@@ -4,7 +4,13 @@ use raphael_data::{
     CrafterStats, CustomRecipeOverrides, MEALS, POTIONS, RECIPES, get_game_settings,
 };
 use raphael_sim::SimulationState;
-use raphael_solver::{AtomicFlag, MacroSolver, SolverException, SolverSettings};
+use raphael_solver::{AtomicFlag, MacroSolver, SolverException, SolverSettings, TropicalSolver};
+
+#[derive(Copy, Clone, clap::ValueEnum, Debug)]
+pub enum Solver {
+    Stock,
+    Tropical,
+}
 
 #[derive(Args, Debug)]
 pub struct SolveArgs {
@@ -91,6 +97,10 @@ pub struct SolveArgs {
     /// Only use Progress-increasing actions at the end of the macro
     #[arg(long, default_value_t = false)]
     pub backload_progress: bool,
+
+    /// Search algorithm to use. Tropical is experimental and does not support adversarial mode
+    #[arg(long, value_enum, default_value_t = Solver::Stock)]
+    pub solver: Solver,
 
     /// Maximum number of threads available to the solver
     #[arg(long)]
@@ -348,13 +358,22 @@ pub fn execute(args: &SolveArgs) -> Result<(), SolverException> {
         allow_non_max_quality_solutions: true,
     };
 
-    let mut solver = MacroSolver::new(
-        solver_settings,
-        Box::new(|_| {}),
-        Box::new(|_| {}),
-        AtomicFlag::new(),
-    );
-    let actions = solver.solve()?;
+    let actions = match args.solver {
+        Solver::Stock => MacroSolver::new(
+            solver_settings,
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            AtomicFlag::new(),
+        )
+        .solve()?,
+        Solver::Tropical => TropicalSolver::new(
+            solver_settings,
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            AtomicFlag::new(),
+        )
+        .solve()?,
+    };
 
     let final_state = SimulationState::from_macro(&settings, &actions).unwrap();
     let state_quality = final_state.quality;

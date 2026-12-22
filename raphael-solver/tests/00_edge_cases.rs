@@ -662,10 +662,6 @@ fn standalone_observe_required_to_finish() {
         }
     "#]];
     let actions = test_with_settings(solver_settings, expected_score, expected_runtime_stats);
-    // Observe and Veneration can trade places without changing the score.
-    #[cfg(feature = "tropical")]
-    assert!(actions.contains(&Action::Observe));
-    #[cfg(not(feature = "tropical"))]
     assert_eq!(
         actions,
         [
@@ -747,8 +743,7 @@ fn delicate_synthesis_required_to_finish() {
         allowed_actions: ActionMask::none()
             .add(Action::BasicSynthesis)
             .add(Action::DelicateSynthesis),
-        // Tropical supports only normal conditions. Both modes require Delicate Synthesis.
-        adversarial: !cfg!(feature = "tropical"),
+        adversarial: true,
         backload_progress: false,
         stellar_steady_hand_charges: 0,
     };

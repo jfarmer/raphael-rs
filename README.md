@@ -74,25 +74,20 @@ The current minimal supported Rust version (MSRV) is 1.92.0.
 
 ### Experimental Tropical solver
 
-The default build uses the existing best-first search. Enable `raphael-solver/tropical`
-at compile time to use [`TropicalSolver`](raphael-solver/src/tropical/mod.rs)
-for `MacroSolver::solve`.
-Both the CLI and GUI use the selected implementation.
+The default solver is the existing best-first search (`MacroSolver`).
+[`TropicalSolver`](raphael-solver/src/tropical/mod.rs) is compiled alongside it.
+Select it under **Solver settings** in the GUI, or with `--solver` in the CLI:
 
 ```sh
-cargo run --release -p raphael-gui --features raphael-solver/tropical
-cargo run --release -p raphael-cli --features raphael-solver/tropical -- solve --recipe-id 1945 --level 5 --stats 39 39 194
-./raphael-gui/build-web.sh --features raphael-solver/tropical
+cargo run --release -p raphael-cli -- solve --recipe-id 1945 --level 5 --stats 39 39 194 --solver tropical
 ```
 
-The web script requires GNU `cp` and `mv`. On macOS with Homebrew coreutils,
-add `$(brew --prefix coreutils)/libexec/gnubin` to the front of `PATH`.
+The stock solver never runs when Tropical is selected. If Tropical cannot solve
+a craft, it returns an error. The GUI only reuses saved rotations from the
+selected solver.
 
-Omit the feature to switch back. The GUI tags Tropical results with `-tropical`
-so automatic history lookup only reuses results from the selected solver.
-Earlier `-adaptive` rotations remain visible in the history.
-To test both configurations, run `cargo test -p raphael-solver` and
-`cargo test -p raphael-solver --features tropical`.
+Tropical has no memory limit. It can use tens of gigabytes when specialist
+actions are combined with Stellar Steady Hand charges.
 
 [Horizon](raphael-solver/src/tropical/horizon/mod.rs) tries successively
 longer macros that reach the target quality. It can also rule out a finish
@@ -112,7 +107,6 @@ and turns available for repairs. [Contour](raphael-solver/src/tropical/contour/b
 prices elapsed ticks for progress and uses saturating addition for packed
 quality scores. Each search keeps its own vectorized loop.
 
-The Tropical build runs both searches independently of the stock solver.
 The CLI example above reaches 96 of 120 quality in four lines. Set
 `RUST_LOG=info` to see the `Tropical / Horizon` and `Tropical / Contour` timers.
 Either search can request the shared bound, so `Tropical / Pooled Bound`
@@ -123,7 +117,7 @@ and quality gains of 1–2,000, at most 2,000 CP and durability in multiples
 of five from 5 to 100. Required progress must be positive. The remaining
 quality target after initial quality must be 1–65,534. Positive Stellar
 Steady Hand charges require the action to be available. Unsupported settings
-return an error. Use the default build for those settings, including
+return an error. Use the stock solver for those settings, including
 **Ensure 100% reliability** and an already satisfied quality target.
 
 For a native release build with checked arithmetic, debug assertions and
@@ -133,7 +127,7 @@ panic unwinding, set the following Cargo overrides for that invocation.
 CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true \
 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true \
 CARGO_PROFILE_RELEASE_PANIC=unwind \
-cargo build --release -p raphael-cli --features raphael-solver/tropical
+cargo build --release -p raphael-cli
 ```
 
 ### Native GUI

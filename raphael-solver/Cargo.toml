@@ -23,8 +23,6 @@ smallvec = { version = "1.15.1", features = ["const_generics", "union"] }
 bump-scope = "2.2.0"
 
 [features]
-# Try fixed lengths first, then finish with the all-lengths search.
-tropical = []
 serde = ["dep:serde", "raphael-sim/serde"]
 
 [dev-dependencies]

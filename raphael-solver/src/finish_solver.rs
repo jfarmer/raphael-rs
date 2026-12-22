@@ -6,7 +6,6 @@ use crate::{
     SolverException, SolverSettings,
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     macros::internal_error,
-    stats::FinishSolverStats,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -50,6 +49,12 @@ impl CpProgressBreakpoints {
             self.breakpoints.push(Breakpoint { cp, progress });
         }
     }
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct FinishSolverStats {
+    pub states: usize,
+    pub values: usize,
 }
 
 pub struct FinishSolver {

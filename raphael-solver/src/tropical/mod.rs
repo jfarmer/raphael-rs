@@ -5,45 +5,78 @@ mod contour;
 mod horizon;
 mod query;
 
-use crate::{AtomicFlag, SolverException, SolverSettings};
+use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;
 use horizon::HorizonSolver;
 use query::{Candidate, Query, Score};
 use raphael_sim::Action;
 
-#[derive(Default)]
-pub(crate) struct Statistics {
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Statistics {
     pub generated_labels: usize,
     pub expanded_labels: usize,
     pub bound_states: usize,
     pub bound_values: usize,
 }
 
-/// One admitted query. Both searches charge the same counters, including on error.
-pub(crate) struct TropicalSolver<'a> {
-    query: Query<'a>,
-    stats: &'a mut Statistics,
+type SolutionCallback<'a> = dyn Fn(&[Action]) + 'a;
+type ProgressCallback<'a> = dyn Fn(usize) + 'a;
+
+pub struct TropicalSolver<'a> {
+    settings: SolverSettings,
+    solution_callback: Box<SolutionCallback<'a>>,
+    progress_callback: Box<ProgressCallback<'a>>,
+    interrupt_signal: AtomicFlag,
+    last_solve_runtime_stats: Statistics,
 }
 
 impl<'a> TropicalSolver<'a> {
-    pub(crate) fn new(
+    pub fn new(
         settings: SolverSettings,
-        stop: &'a AtomicFlag,
-        progress: &'a dyn Fn(usize),
-        stats: &'a mut Statistics,
-    ) -> Result<Self, SolverException> {
-        Ok(Self {
-            query: Query::new(settings, stop, progress)?,
-            stats,
-        })
+        solution_callback: Box<SolutionCallback<'a>>,
+        progress_callback: Box<ProgressCallback<'a>>,
+        interrupt_signal: AtomicFlag,
+    ) -> Self {
+        Self {
+            settings,
+            solution_callback,
+            progress_callback,
+            interrupt_signal,
+            last_solve_runtime_stats: Statistics::default(),
+        }
     }
 
-    pub(crate) fn solve(self) -> Result<Vec<Action>, SolverException> {
-        let winner = match HorizonSolver::solve(&self.query, self.stats)? {
+    /// Search for a full-quality macro at successive fixed lengths. A completed
+    /// length can settle the optimum, and an independent progress bound can
+    /// exclude every finish. Resolve all other requests over all lengths.
+    ///
+    /// Requires non-adversarial settings, job level 1..=100, base gains 1..=2000,
+    /// positive progress, quality 1..=65534, CP up to 2000 and durability in
+    /// multiples of five from 5 to 100. Charges require Stellar Steady Hand.
+    ///
+    /// Returns [SolverException::InternalError] for unsupported settings and
+    /// [SolverException::Interrupted] for cancellation. The solution callback
+    /// receives only the final macro after replay.
+    pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
+        self.last_solve_runtime_stats = Statistics::default();
+        let _total_time = ScopedTimer::new("Tropical / Total Time");
+        let query = Query::new(
+            self.settings,
+            &self.interrupt_signal,
+            &*self.progress_callback,
+        )?;
+        let stats = &mut self.last_solve_runtime_stats;
+        let winner = match HorizonSolver::solve(&query, stats)? {
             horizon::Outcome::Solved(candidate) => candidate,
-            horizon::Outcome::Handoff => ContourSolver::solve(&self.query, self.stats)?,
+            horizon::Outcome::Handoff => ContourSolver::solve(&query, stats)?,
         };
-        self.query.replay(winner)
+        let actions = query.replay(winner)?;
+        (self.solution_callback)(&actions);
+        Ok(actions)
+    }
+
+    pub fn runtime_stats(&self) -> Statistics {
+        self.last_solve_runtime_stats
     }
 }
 

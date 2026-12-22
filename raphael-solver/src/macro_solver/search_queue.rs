@@ -9,7 +9,6 @@ use smallvec::SmallVec;
 use crate::{
     SolverException, SolverSettings,
     actions::{ActionCombo, use_action_combo},
-    stats::SearchQueueStats,
 };
 
 use super::pareto_front::ParetoFront;
@@ -123,6 +122,12 @@ impl CandidateRun {
 pub struct Batch {
     pub score: SearchScore,
     pub nodes: Vec<(SimulationState, usize)>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SearchQueueStats {
+    pub inserted_nodes: usize,
+    pub processed_nodes: usize,
 }
 
 pub struct SearchQueue {

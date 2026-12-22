@@ -2,12 +2,15 @@ use bump_scope::BumpPool;
 use raphael_sim::*;
 use rayon::prelude::*;
 
-use super::{MacroSolver, search_queue::SearchScore};
+use super::search_queue::{SearchQueueStats, SearchScore};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
+use crate::finish_solver::FinishSolverStats;
 use crate::macro_solver::search_queue::{Batch, Candidate, SearchQueue};
-use crate::quality_upper_bound_solver::{QualityUbSolverShard, QualityUbStates};
-use crate::stats::MacroSolverStats;
-use crate::step_lower_bound_solver::StepLbSolverShard;
+use crate::quality_upper_bound_solver::{
+    QualityUbSolverShard, QualityUbSolverStats, QualityUbStates,
+};
+use crate::step_lower_bound_solver::{StepLbSolverShard, StepLbSolverStats};
+use crate::utils::AtomicFlag;
 use crate::utils::ScopedTimer;
 use crate::{FinishSolver, QualityUbSolver, SolverException, SolverSettings, StepLbSolver};
 
@@ -33,7 +36,43 @@ impl Solution {
 /// A lower number reduces the number of worker shards but deteriorates load balancing.
 const CHUNKS_PER_THREAD: usize = 16;
 
-impl MacroSolver<'_> {
+type SolutionCallback<'a> = dyn Fn(&[Action]) + 'a;
+type ProgressCallback<'a> = dyn Fn(usize) + 'a;
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MacroSolverStats {
+    pub search_queue_stats: SearchQueueStats,
+    pub finish_solver_stats: FinishSolverStats,
+    pub quality_ub_stats: QualityUbSolverStats,
+    pub step_lb_stats: StepLbSolverStats,
+}
+
+pub struct MacroSolver<'a> {
+    settings: SolverSettings,
+    solution_callback: Box<SolutionCallback<'a>>,
+    progress_callback: Box<ProgressCallback<'a>>,
+    finish_solver: FinishSolver,
+    interrupt_signal: AtomicFlag,
+    last_solve_runtime_stats: MacroSolverStats,
+}
+
+impl<'a> MacroSolver<'a> {
+    pub fn new(
+        settings: SolverSettings,
+        solution_callback: Box<SolutionCallback<'a>>,
+        progress_callback: Box<ProgressCallback<'a>>,
+        interrupt_signal: AtomicFlag,
+    ) -> Self {
+        Self {
+            settings,
+            solution_callback,
+            progress_callback,
+            finish_solver: FinishSolver::new(settings),
+            interrupt_signal,
+            last_solve_runtime_stats: MacroSolverStats::default(),
+        }
+    }
+
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         log::debug!(
             "rayon::current_num_threads() = {}",
@@ -195,6 +234,10 @@ impl MacroSolver<'_> {
         }
 
         solution.ok_or(SolverException::NoSolution)
+    }
+
+    pub fn runtime_stats(&self) -> MacroSolverStats {
+        self.last_solve_runtime_stats
     }
 }
 

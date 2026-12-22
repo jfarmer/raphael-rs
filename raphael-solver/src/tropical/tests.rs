@@ -1,5 +1,4 @@
 use super::*;
-use crate::MacroSolver;
 use raphael_sim::{ActionMask, Settings, SimulationState};
 use std::cell::{Cell, RefCell};
 
@@ -36,7 +35,7 @@ fn callback_and_cancellation_use_the_real_layers() {
     let stop = AtomicFlag::new();
     let current = Cell::new(0);
     let answers = RefCell::new(Vec::new());
-    let mut solver = MacroSolver::new(
+    let mut solver = TropicalSolver::new(
         s,
         Box::new(|a| answers.borrow_mut().push(a.to_vec())),
         Box::new(|n| {
@@ -47,16 +46,13 @@ fn callback_and_cancellation_use_the_real_layers() {
     );
     let result = solver.solve().unwrap();
     assert_eq!(answers.borrow().as_slice(), &[result]);
-    assert_eq!(
-        current.get(),
-        solver.runtime_stats().search_queue_stats.processed_nodes
-    );
+    assert_eq!(current.get(), solver.runtime_stats().expanded_labels);
     assert!(current.get() > 0);
     stop.set();
     assert_eq!(solver.solve(), Err(SolverException::Interrupted));
     assert_eq!(answers.borrow().len(), 1);
     stop.clear();
-    let mut solver = MacroSolver::new(
+    let mut solver = TropicalSolver::new(
         s,
         Box::new(|_| panic!("no provisional solutions")),
         Box::new(|_| stop.set()),
@@ -80,7 +76,7 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
     let winner = ContourSolver::solve(&query, &mut stats).unwrap();
     assert!(query.cached_quality_bound().is_some());
     let answers = RefCell::new(Vec::new());
-    let mut solver = MacroSolver::new(
+    let mut solver = TropicalSolver::new(
         s,
         Box::new(|a| answers.borrow_mut().push(a.to_vec())),
         Box::new(|_| {}),
@@ -88,15 +84,12 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
     );
     let actions = solver.solve().unwrap();
     assert_eq!(answers.borrow().as_slice(), &[winner.actions]);
-    assert_eq!(
-        solver.runtime_stats().step_lb_stats.values,
-        stats.bound_values
-    );
+    assert_eq!(solver.runtime_stats().bound_values, stats.bound_values);
     let end = SimulationState::from_macro(&s.simulator_settings, &actions).unwrap();
     assert!(end.progress >= s.max_progress() && end.quality == 0);
     assert_eq!(actions.len(), 1);
     s.allow_non_max_quality_solutions = false;
-    let mut solver = MacroSolver::new(
+    let mut solver = TropicalSolver::new(
         s,
         Box::new(|_| panic!("no solution callback")),
         Box::new(|_| {}),
@@ -135,12 +128,12 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
     assert_eq!(stats.generated_labels, generated + fresh.generated_labels);
     assert_eq!(stats.bound_values, built);
 
-    let mut solver = MacroSolver::new(s, Box::new(|_| {}), Box::new(|_| {}), stop.clone());
+    let mut solver = TropicalSolver::new(s, Box::new(|_| {}), Box::new(|_| {}), stop.clone());
     let dispatched = solver.solve().unwrap();
-    assert_eq!(solver.runtime_stats().step_lb_stats.values, built);
-    let queue = solver.runtime_stats().search_queue_stats;
-    assert_eq!(queue.processed_nodes, stats.expanded_labels);
-    assert_eq!(queue.inserted_nodes, stats.generated_labels);
+    assert_eq!(solver.runtime_stats().bound_values, built);
+    let runtime = solver.runtime_stats();
+    assert_eq!(runtime.expanded_labels, stats.expanded_labels);
+    assert_eq!(runtime.generated_labels, stats.generated_labels);
     for actions in [cold.actions, warm.actions, dispatched] {
         let end = SimulationState::from_macro(&s.simulator_settings, &actions).unwrap();
         assert!(end.progress >= s.max_progress());
@@ -157,12 +150,17 @@ fn unsupported_settings_decline_before_any_tables_are_written() {
         s.simulator_settings.adversarial = adv;
         s.simulator_settings.stellar_steady_hand_charges = charges;
         s.simulator_settings.max_durability = d;
-        let mut stats = Statistics::default();
+        let mut solver = TropicalSolver::new(
+            s,
+            Box::new(|_| panic!("no solution callback")),
+            Box::new(|_| {}),
+            AtomicFlag::new(),
+        );
         assert!(matches!(
-            TropicalSolver::new(s, &AtomicFlag::new(), &|_| {}, &mut stats),
+            solver.solve(),
             Err(SolverException::InternalError(_))
         ));
-        assert_eq!(stats.bound_values, 0);
+        assert_eq!(solver.runtime_stats().bound_values, 0);
     }
 }
 
@@ -170,7 +168,7 @@ fn unsupported_settings_decline_before_any_tables_are_written() {
 fn progress_certificate_retains_its_counters() {
     let mut s = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
     s.simulator_settings.max_progress = 7000;
-    let mut solver = MacroSolver::new(
+    let mut solver = TropicalSolver::new(
         s,
         Box::new(|_| panic!("no finish")),
         Box::new(|_| {}),
@@ -178,8 +176,20 @@ fn progress_certificate_retains_its_counters() {
     );
     assert_eq!(solver.solve(), Err(SolverException::NoSolution));
     let stats = solver.runtime_stats();
-    assert!(stats.step_lb_stats.values > 0);
-    assert_eq!(stats.search_queue_stats.processed_nodes, 0);
+    assert!(stats.bound_values > 0);
+    assert_eq!(stats.expanded_labels, 0);
+}
+
+#[test]
+fn delicate_synthesis_required_to_finish() {
+    let mut s = settings(&[Action::BasicSynthesis, Action::DelicateSynthesis]);
+    s.simulator_settings.max_cp = 32;
+    s.simulator_settings.max_durability = 10;
+    s.simulator_settings.max_progress = 150;
+    s.simulator_settings.max_quality = 100;
+    s.simulator_settings.base_progress = 100;
+    let mut solver = TropicalSolver::new(s, Box::new(|_| {}), Box::new(|_| {}), AtomicFlag::new());
+    assert_eq!(solver.solve(), Ok(vec![Action::DelicateSynthesis]));
 }
 
 #[test]

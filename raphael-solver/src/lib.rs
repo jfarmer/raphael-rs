@@ -1,25 +1,19 @@
 mod actions;
-mod stats;
-#[cfg(feature = "tropical")]
-mod tropical;
 
-#[cfg(not(feature = "tropical"))]
 mod finish_solver;
+use finish_solver::FinishSolver;
 
-#[cfg(not(feature = "tropical"))]
 mod quality_upper_bound_solver;
+use quality_upper_bound_solver::*;
 
-#[cfg(not(feature = "tropical"))]
 mod step_lower_bound_solver;
-
-#[cfg(not(feature = "tropical"))]
-use {
-    finish_solver::FinishSolver, quality_upper_bound_solver::QualityUbSolver,
-    step_lower_bound_solver::StepLbSolver,
-};
+use step_lower_bound_solver::StepLbSolver;
 
 mod macro_solver;
 pub use macro_solver::MacroSolver;
+
+mod tropical;
+pub use tropical::TropicalSolver;
 
 mod utils;
 pub use utils::AtomicFlag;
@@ -56,7 +50,6 @@ impl std::fmt::Debug for SolverException {
     }
 }
 
-#[cfg(not(feature = "tropical"))]
 mod macros {
     macro_rules! internal_error {
         ( $desc:expr, $( $x:expr ),* ) => {

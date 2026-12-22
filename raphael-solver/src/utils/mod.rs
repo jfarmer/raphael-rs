@@ -1,13 +1,10 @@
 mod atomic_flag;
-#[cfg(not(feature = "tropical"))]
 mod pareto_front_builder;
 
 pub use atomic_flag::AtomicFlag;
-#[cfg(not(feature = "tropical"))]
 pub use pareto_front_builder::{ParetoFrontBuilder, ParetoValue};
 use raphael_sim::*;
 
-#[cfg(not(feature = "tropical"))]
 use crate::{
     SolverSettings,
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
@@ -37,7 +34,6 @@ impl Drop for ScopedTimer {
     }
 }
 
-#[cfg(not(feature = "tropical"))]
 /// The only way to increase the InnerQuiet effect is to use Quality-increasing actions,
 /// which means that all states with InnerQuiet must have some amount of Quality.
 /// This function finds a lower-bound on the minimum amount of Quality a state with `n` InnerQuiet can have.
