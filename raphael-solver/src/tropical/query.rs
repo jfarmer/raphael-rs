@@ -37,11 +37,7 @@ impl<'a> Query<'a> {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
         }
-        if !admitted(settings) {
-            return Err(SolverException::InternalError(
-                "Settings outside the supported domain of the two searches".into(),
-            ));
-        }
+        check_supported(settings)?;
         Ok(Self {
             settings,
             stop,
@@ -112,7 +108,7 @@ fn zero_target_matches_enumeration_but_is_outside_public_admission() {
         settings.simulator_settings.backload_progress = backload;
         assert!(matches!(
             Query::new(settings, &stop, &|_| {}),
-            Err(SolverException::InternalError(_))
+            Err(SolverException::UnsupportedSettings(_))
         ));
         let query = Query {
             settings,
@@ -146,16 +142,33 @@ fn replay_valid(settings: SolverSettings, candidate: &Candidate) -> bool {
         && (settings.allow_non_max_quality_solutions || score.quality >= sim.max_quality)
 }
 
-fn admitted(settings: SolverSettings) -> bool {
+fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {
     let sim = &settings.simulator_settings;
-    (1..=100).contains(&sim.job_level)
-        && (1..=2000).contains(&sim.base_progress)
-        && (1..=2000).contains(&sim.base_quality)
-        && sim.max_progress != 0
-        && (1..u16::MAX).contains(&sim.max_quality)
-        && sim.max_cp <= 2000
-        && (5..=100).contains(&sim.max_durability)
-        && sim.max_durability.is_multiple_of(5)
-        && !sim.adversarial
-        && (sim.stellar_steady_hand_charges == 0 || sim.is_action_allowed::<StellarSteadyHand>())
+    let requirement = if sim.adversarial {
+        "adversarial mode (\"Ensure 100% reliability\") to be off"
+    } else if sim.max_quality == 0 {
+        "a target quality above the initial quality"
+    } else if sim.max_quality == u16::MAX {
+        "a target quality of at most 65534 above the initial quality"
+    } else if sim.max_progress == 0 {
+        "a recipe that needs progress"
+    } else if !(1..=100).contains(&sim.job_level) {
+        "a job level from 1 to 100"
+    } else if !(1..=2000).contains(&sim.base_progress) {
+        "a base progress from 1 to 2000"
+    } else if !(1..=2000).contains(&sim.base_quality) {
+        "a base quality from 1 to 2000"
+    } else if sim.max_cp > 2000 {
+        "at most 2000 CP"
+    } else if !(5..=100).contains(&sim.max_durability) || !sim.max_durability.is_multiple_of(5) {
+        "a durability from 5 to 100 in multiples of 5"
+    } else if sim.stellar_steady_hand_charges != 0 && !sim.is_action_allowed::<StellarSteadyHand>()
+    {
+        "Stellar Steady Hand to be allowed when it has charges"
+    } else {
+        return Ok(());
+    };
+    Err(SolverException::UnsupportedSettings(format!(
+        "The Tropical solver requires {requirement}."
+    )))
 }

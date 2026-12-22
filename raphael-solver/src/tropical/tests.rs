@@ -145,22 +145,38 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
 
 #[test]
 fn unsupported_settings_decline_before_any_tables_are_written() {
-    let mut s = settings(&[Action::BasicSynthesis]);
-    for (adv, charges, d) in [(true, 0, 40), (false, 1, 40), (false, 0, 37)] {
-        s.simulator_settings.adversarial = adv;
-        s.simulator_settings.stellar_steady_hand_charges = charges;
-        s.simulator_settings.max_durability = d;
+    let base = settings(&[Action::BasicSynthesis]);
+    type Change = fn(&mut Settings);
+    let cases: [(&str, Change); 14] = [
+        ("adversarial", |s| s.adversarial = true),
+        ("above the initial quality", |s| s.max_quality = 0),
+        ("65534", |s| s.max_quality = u16::MAX),
+        ("needs progress", |s| s.max_progress = 0),
+        ("job level", |s| s.job_level = 0),
+        ("job level", |s| s.job_level = 101),
+        ("base progress", |s| s.base_progress = 0),
+        ("base progress", |s| s.base_progress = 2001),
+        ("base quality", |s| s.base_quality = 0),
+        ("base quality", |s| s.base_quality = 2001),
+        ("CP", |s| s.max_cp = 2001),
+        ("durability", |s| s.max_durability = 105),
+        ("durability", |s| s.max_durability = 37),
+        ("Stellar Steady Hand", |s| s.stellar_steady_hand_charges = 1),
+    ];
+    for (name, change) in cases {
+        let mut s = base;
+        change(&mut s.simulator_settings);
         let mut solver = TropicalSolver::new(
             s,
             Box::new(|_| panic!("no solution callback")),
             Box::new(|_| {}),
             AtomicFlag::new(),
         );
-        assert!(matches!(
-            solver.solve(),
-            Err(SolverException::InternalError(_))
-        ));
-        assert_eq!(solver.runtime_stats().bound_values, 0);
+        let Err(SolverException::UnsupportedSettings(message)) = solver.solve() else {
+            panic!("{name}: settings were accepted");
+        };
+        assert!(message.contains(name), "{name}: {message}");
+        assert_eq!(solver.runtime_stats().bound_values, 0, "{name}");
     }
 }
 

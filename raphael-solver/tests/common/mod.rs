@@ -76,7 +76,7 @@ pub fn test_with_settings(
     if settings.simulator_settings.adversarial || settings.max_quality() == 0 {
         assert!(matches!(
             tropical_result,
-            Err(SolverException::InternalError(_))
+            Err(SolverException::UnsupportedSettings(_))
         ));
         assert_eq!(tropical.runtime_stats().expanded_labels, 0);
     } else {

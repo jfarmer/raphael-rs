@@ -54,7 +54,7 @@ impl<'a> TropicalSolver<'a> {
     /// positive progress, quality 1..=65534, CP up to 2000 and durability in
     /// multiples of five from 5 to 100. Charges require Stellar Steady Hand.
     ///
-    /// Returns [SolverException::InternalError] for unsupported settings and
+    /// Returns [SolverException::UnsupportedSettings] for unsupported settings and
     /// [SolverException::Interrupted] for cancellation. The solution callback
     /// receives only the final macro after replay.
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {

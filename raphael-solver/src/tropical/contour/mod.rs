@@ -430,7 +430,7 @@ mod feasibility {
         settings.simulator_settings.adversarial = true;
         assert!(matches!(
             run(settings),
-            Err(SolverException::InternalError(_))
+            Err(SolverException::UnsupportedSettings(_))
         ));
     }
 }
