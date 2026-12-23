@@ -169,11 +169,11 @@ struct NodeId(usize);
 /// Only reachable nodes get a row, in descending order of remaining budget.
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
 #[repr(transparent)]
-struct RowId(u16);
+struct RowId(u32);
 
 impl From<RowId> for usize {
     fn from(row: RowId) -> Self {
-        Self::from(row.0)
+        row.0 as usize
     }
 }
 
@@ -450,7 +450,7 @@ impl Arc {
 }
 
 // Every budget layer scans these arcs. Keep all five fields packed.
-const _: () = assert!(size_of::<Arc>() == 5 * size_of::<u16>());
+const _: () = assert!(size_of::<Arc>() == size_of::<RowId>() + 4 * size_of::<u16>());
 
 // In this relaxation more budget and less remaining demand can only
 // increase the best suffix value. A larger positive gain also preserves
@@ -926,7 +926,7 @@ impl BudgetSchedule {
             });
         }
         for (j, &node) in active.iter().enumerate() {
-            vertices[node.0].row = Some(RowId(u16::try_from(j).ok()?));
+            vertices[node.0].row = Some(RowId(u32::try_from(j).ok()?));
         }
         Some(vertices)
     }

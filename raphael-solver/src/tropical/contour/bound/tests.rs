@@ -124,7 +124,7 @@ fn assigning_children_preserves_first_discovery_and_duplicate_edges() {
 }
 
 #[test]
-fn packing_declines_the_first_row_that_would_wrap() {
+fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
     let last = usize::from(u16::MAX);
     let nodes: Vec<_> = (0..=last + 1).map(NodeId).collect();
     let sim = crate::tropical::tests::settings(&[]).simulator_settings;
@@ -139,9 +139,11 @@ fn packing_declines_the_first_row_that_would_wrap() {
         root_budget: 0,
     };
     let vertices = schedule.vertices(&nodes[..=last]).unwrap();
-    assert_eq!(vertices[last].row, Some(RowId(u16::MAX)));
+    assert_eq!(vertices[last].row, Some(RowId(u32::from(u16::MAX))));
     assert_eq!(vertices[last + 1].row, None);
-    assert!(schedule.vertices(&nodes).is_none());
+    let vertices = schedule.vertices(&nodes).unwrap();
+    assert_eq!(vertices[0].row, Some(RowId(0)));
+    assert_eq!(vertices[last + 1].row, Some(RowId(1 << 16)));
 }
 
 #[test]
