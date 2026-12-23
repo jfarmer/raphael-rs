@@ -408,13 +408,61 @@ impl PriceDomain {
         best
     }
 }
+#[derive(Clone, Copy)]
+struct PricePlan {
+    layers: usize,
+}
+
+impl PricePlan {
+    fn new(layers: usize) -> Option<Self> {
+        // Every price includes the zero-length layer.
+        (layers > usize::from(DEFAULT_HORIZON)).then_some(Self { layers })
+    }
+
+    fn for_graph(g: &Graph) -> Option<Self> {
+        let bytes = g
+            .rows
+            .checked_mul(g.edges.len())?
+            .checked_mul(size_of::<MaxPlus<i32>>())?;
+        Self::new(MAXIMUM_TABLE_BYTES / bytes)
+    }
+
+    fn price_limit(self, layers_per_price: usize) -> usize {
+        MAXIMUM_PRICES.min(self.layers / layers_per_price)
+    }
+
+    // Keep every original price through the default horizon. Beyond it,
+    // trade at most the last price for additional length layers.
+    fn extended_horizon(self, prices: usize) -> u8 {
+        let keep = prices.saturating_sub(1).max(1);
+        (self.layers / keep - 1).min(usize::from(MAX_HORIZON)) as u8
+    }
+}
+
 struct PriceTable {
     price: Prices,
     weights: Vec<Vec<MaxPlus<i32>>>,
     stride: usize,
+    initial_horizon: usize,
+    radius: i32,
     values: Vec<MaxPlus<i32>>,
 }
 impl PriceTable {
+    // Every walk has at most horizon edges. Even after adding
+    // positive rewards, an impossible cell stays below NEG / 2.
+    fn safe_length(radius: i32, horizon: usize) -> bool {
+        i64::from(radius) * (horizon as i64) < i64::from(-NEG) / 3
+    }
+
+    fn reservation_layers(end: usize, initial_horizon: usize) -> usize {
+        // Round only within the original allowance. Further lengths get
+        // exactly the layers released by the other prices.
+        (end + 1)
+            .next_multiple_of(4)
+            .min(initial_horizon + 1)
+            .max(end + 1)
+    }
+
     fn new(g: &Graph, horizon: usize, price: Prices, stats: &mut Statistics) -> Option<Self> {
         let weights: Vec<Vec<_>> = g
             .edges
@@ -427,9 +475,7 @@ impl PriceTable {
             .map(|v| v.0.abs())
             .max()?
             .max(price.tick);
-        // Every walk has at most horizon edges. Even after adding
-        // positive rewards, an impossible cell stays below NEG / 2.
-        if i64::from(radius) * horizon as i64 >= i64::from(-NEG) / 3 {
+        if !Self::safe_length(radius, horizon) {
             return None;
         }
         // Reserve address space up front on native platforms, touching
@@ -455,6 +501,8 @@ impl PriceTable {
             price,
             weights,
             stride,
+            initial_horizon: horizon,
+            radius,
             values,
         })
     }
@@ -480,12 +528,12 @@ impl PriceTable {
         if first > end {
             return Some(());
         }
+        if !Self::safe_length(self.radius, end) {
+            return None;
+        }
         let size = stride.checked_mul(end + 1)?;
         if self.values.capacity() < size {
-            let layers = (end + 1)
-                .next_multiple_of(4)
-                .min(usize::from(DEFAULT_HORIZON) + 1)
-                .max(end + 1);
+            let layers = Self::reservation_layers(end, self.initial_horizon);
             let extra = stride.checked_mul(layers)?.checked_sub(self.values.len())?;
             self.values.try_reserve_exact(extra).ok()?;
         }
@@ -594,6 +642,7 @@ impl PriceTable {
 }
 pub(super) struct Bound {
     g: Graph,
+    plan: PricePlan,
     tables: Vec<PriceTable>,
     progress: usize,
     quality: u16,
@@ -613,12 +662,8 @@ impl Bound {
         let g = Graph::compile(settings, axis, stop)?;
         let (p, reward) = g.grid.project(progress, sim.max_quality);
         let horizon = usize::from(DEFAULT_HORIZON);
-        let cells = g
-            .rows
-            .checked_mul(g.edges.len())?
-            .checked_mul(horizon + 1)?;
-        let size = cells.checked_mul(size_of::<MaxPlus<i32>>())?;
-        let limit = MAXIMUM_PRICES.min(MAXIMUM_TABLE_BYTES / size);
+        let plan = PricePlan::for_graph(&g)?;
+        let limit = plan.price_limit(horizon + 1);
         let domain = PriceDomain::new(sim);
         let root = SimulationState::new(sim);
         let quality = sim.max_quality;
@@ -689,6 +734,7 @@ impl Bound {
         }
         Some(Self {
             g,
+            plan,
             tables,
             progress,
             quality,
@@ -696,15 +742,8 @@ impl Bound {
         })
     }
 
-    fn layer_capacity(&self) -> usize {
-        MAXIMUM_TABLE_BYTES / size_of::<MaxPlus<i32>>() / self.layer_size()
-    }
-
-    // Keep every original price through the default horizon. Beyond it,
-    // trade at most the last price for additional length layers.
     pub(super) fn last_candidate_length(&self) -> u8 {
-        let prices = self.tables.len().saturating_sub(1).max(1);
-        (self.layer_capacity() / prices - 1).min(usize::from(MAX_HORIZON)) as u8
+        self.plan.extended_horizon(self.tables.len())
     }
 
     pub(super) fn prepare(
@@ -717,7 +756,7 @@ impl Bound {
         // can ask for the whole horizon.
         if horizon > DEFAULT_HORIZON {
             self.tables
-                .truncate(self.layer_capacity() / usize::from(horizon));
+                .truncate(self.plan.price_limit(usize::from(horizon)));
         }
         for table in &mut self.tables {
             table.extend(&self.g, usize::from(horizon - 1), stop, stats)?;

@@ -5,6 +5,52 @@ fn graph(s: SolverSettings, axis: Axis) -> Graph {
     Graph::compile(s, axis, &AtomicFlag::new()).unwrap()
 }
 
+#[test]
+fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
+    assert!(PricePlan::new(30).is_none());
+    for (layers, prices, last) in [
+        (31, 1, 30),
+        (50, 1, 49),
+        (62, 2, 60),
+        (93, 3, 45),
+        (203, 6, 39),
+    ] {
+        let plan = PricePlan::new(layers).unwrap();
+        assert_eq!(plan.price_limit(31), prices);
+        assert_eq!(plan.extended_horizon(prices), last);
+        assert!(plan.price_limit(usize::from(last) + 1) >= (prices - 1).max(1));
+    }
+}
+
+#[test]
+fn block_growth_respects_each_price_allowance() {
+    for layers in [31, 46] {
+        for end in 0..layers {
+            let reserve = PriceTable::reservation_layers(end, layers - 1);
+            assert!((end + 1..=layers).contains(&reserve));
+        }
+        assert_eq!(
+            PriceTable::reservation_layers(layers, layers - 1),
+            layers + 1
+        );
+    }
+}
+
+#[test]
+fn extending_a_price_rechecks_the_unreachable_sentinel() {
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
+    let mut stats = Statistics::default();
+    let price = Prices {
+        tick: 9_000_000,
+        ..Prices::default()
+    };
+    let mut table = PriceTable::new(&g, 30, price, &mut stats).unwrap();
+    let stop = AtomicFlag::new();
+    table.extend(&g, 37, &stop, &mut stats).unwrap();
+    assert!(table.extend(&g, 38, &stop, &mut stats).is_none());
+    assert_eq!(table.values.len(), 38 * g.size());
+}
+
 fn scalar_check(table: &PriceTable, g: &Graph) {
     for index in 0..table.values.len() {
         let k = index / g.size();
