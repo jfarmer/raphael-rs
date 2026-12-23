@@ -978,11 +978,10 @@ impl RowIndex {
     }
 
     fn rows(&self, edges: &[Vec<Edge>]) -> Option<Vec<Row>> {
-        let mut rows = Vec::with_capacity(self.active.len());
-        for &node in &self.active {
-            rows.push(self.row(node, &edges[node.0])?);
-        }
-        Some(rows)
+        self.active
+            .par_iter()
+            .map(|&node| self.row(node, &edges[node.0]))
+            .collect()
     }
 }
 
