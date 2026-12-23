@@ -20,7 +20,8 @@ fn a_faster_cycle_can_still_certify_a_progress_band() {
         .collect();
     let bound = ProgressBound::certify(&rows, 2, &AtomicFlag::new()).unwrap();
     assert!(bound.rate * 45 >= 8 * 36);
-    assert!(bound.band(419, 0, 112).width < 120);
+    // At tick zero even rate 9 appears tight. At 108 it needs all 120 lanes.
+    assert!(bound.band(419, 108, 112).width < 120);
 }
 
 #[test]
@@ -211,6 +212,24 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
 mod priced_examples {
     use super::*;
 
+    #[test]
+    fn price_specialists_only_when_the_exact_graph_does_not_fit() {
+        let stop = AtomicFlag::new();
+        let mut settings = crate::tropical::tests::settings(&[]);
+        let sim = &mut settings.simulator_settings;
+        sim.max_cp = 300;
+        sim.max_progress = 2500;
+        sim.max_quality = 20000;
+        sim.base_progress = 250;
+        sim.base_quality = 250;
+        sim.allowed_actions = ActionMask::regular().add(Action::HeartAndSoul);
+        for charges in [1, 3] {
+            settings.simulator_settings.stellar_steady_hand_charges = charges;
+            let bound = Bound::construct(settings, &stop, &mut Statistics::default()).unwrap();
+            assert_eq!(bound.graph.price_specialists, charges == 3);
+        }
+    }
+
     fn best_quality(
         sim: &crate::SolverSettings,
         state: SimulationState,
@@ -233,10 +252,40 @@ mod priced_examples {
         answer
     }
 
+    fn check_suffixes(settings: crate::SolverSettings) {
+        let sim = &settings.simulator_settings;
+        let mut best = FxHashMap::default();
+        assert!(best_quality(&settings, SimulationState::new(sim), &mut best).is_some());
+        let stop = AtomicFlag::new();
+        let mut graph =
+            Graph::compile_with_specialists(settings, &stop, policy::RAPID, true).unwrap();
+        for (cp_step, progress_scale) in [
+            (1, policy::REGULAR),
+            (2, policy::RAPID),
+            (2, 2 * policy::RAPID),
+        ] {
+            let grid = Grid {
+                cp_step,
+                progress_scale,
+            };
+            let data = graph.try_grid(grid, &stop).unwrap();
+            let table = graph.finish(data, &mut Statistics::default());
+            for (&s, &score) in &best {
+                if let Some(q) = score {
+                    assert!(
+                        table.upper(s) >= i32::from(q),
+                        "{s:?} {sim:?} {progress_scale} {q}"
+                    );
+                }
+            }
+            graph = table.graph;
+        }
+    }
+
     #[test]
     fn specialist_credit_preserves_legal_suffixes() {
         use Action::*;
-        let basic = [
+        let mut settings = crate::tropical::tests::settings(&[
             BasicSynthesis,
             BasicTouch,
             RapidSynthesis,
@@ -248,15 +297,16 @@ mod priced_examples {
             Manipulation,
             PrudentTouch,
             ByregotsBlessing,
-        ]
-        .into_iter()
-        .fold(ActionMask::none(), ActionMask::add);
+        ]);
+        let sim = &mut settings.simulator_settings;
+        sim.base_quality = 101;
+        sim.max_quality = 2000;
+        let basic = sim.allowed_actions;
         let with_heart = basic
             .add(HeartAndSoul)
             .add(IntensiveSynthesis)
             .add(PreciseTouch)
             .add(TricksOfTheTrade);
-        let stop = AtomicFlag::new();
 
         for backload_progress in [false, true] {
             for allowed_actions in [
@@ -268,59 +318,19 @@ mod priced_examples {
                     [(18, 25, 505, 101), (32, 30, 611, 113)]
                 {
                     for stellar_steady_hand_charges in [1, 2, 3, 4] {
-                        let sim = Settings {
-                            max_cp,
-                            max_durability,
-                            max_progress,
-                            max_quality: 2000,
-                            base_progress,
-                            base_quality: 101,
-                            job_level: 100,
-                            allowed_actions,
-                            stellar_steady_hand_charges,
-                            backload_progress,
-                            adversarial: false,
-                        };
-                        let settings = crate::SolverSettings {
-                            simulator_settings: sim,
-                            allow_non_max_quality_solutions: true,
-                        };
-                        let mut best = FxHashMap::default();
-                        assert!(
-                            best_quality(&settings, SimulationState::new(&sim), &mut best)
-                                .is_some()
-                        );
-                        for (cp_step, progress_scale) in [
-                            (1, policy::REGULAR),
-                            (2, policy::RAPID),
-                            (2, 2 * policy::RAPID),
-                        ] {
-                            let graph = Graph::compile_with_specialists(
-                                settings,
-                                &stop,
-                                policy::RAPID,
-                                true,
-                            )
-                            .unwrap();
-                            let data = graph
-                                .try_grid(
-                                    Grid {
-                                        cp_step,
-                                        progress_scale,
-                                    },
-                                    &stop,
-                                )
-                                .unwrap();
-                            let table = graph.finish(data, &mut Statistics::default());
-                            for (&s, &score) in &best {
-                                if let Some(q) = score {
-                                    assert!(
-                                        table.upper(s) >= i32::from(q),
-                                        "{s:?} {sim:?} {progress_scale} {q}"
-                                    );
-                                }
-                            }
-                        }
+                        check_suffixes(crate::SolverSettings {
+                            simulator_settings: Settings {
+                                max_cp,
+                                max_durability,
+                                max_progress,
+                                base_progress,
+                                allowed_actions,
+                                stellar_steady_hand_charges,
+                                backload_progress,
+                                ..settings.simulator_settings
+                            },
+                            ..settings
+                        });
                     }
                 }
             }
