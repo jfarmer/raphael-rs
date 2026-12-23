@@ -436,19 +436,15 @@ impl Graph {
     fn compile(
         settings: crate::SolverSettings,
         stop: &AtomicFlag,
-        scale: i32,
         specialists: Specialists,
     ) -> Option<Self> {
         let sim = &settings.simulator_settings;
         let start = specialists.key(Effects::initial(sim));
         let projector = Projector::new(settings, specialists);
-        // Exchange progress columns for effect vertices. The separate
-        // byte check below still applies to the actual table.
-        let graph_limit = policy::GRAPH_LIMIT * scale as usize / policy::REGULAR as usize;
         let mut nodes = EffectIndex::new(start);
         let mut edges = Vec::new();
         while edges.len() < nodes.by_id.len() {
-            if nodes.by_id.len() > graph_limit || stop.is_set() {
+            if nodes.by_id.len() > policy::GRAPH_LIMIT || stop.is_set() {
                 return None;
             }
             let effects = nodes.by_id[edges.len()];
@@ -692,6 +688,19 @@ impl Strip {
         let width = (lo.max(high) + 1 - lo).next_multiple_of(W);
         Self { lo, width }
     }
+
+    fn union(self, other: Self) -> Self {
+        let lo = self.lo.min(other.lo);
+        let end = (self.lo + self.width).max(other.lo + other.width);
+        Self {
+            lo,
+            width: end - lo,
+        }
+    }
+
+    fn contains(self, demand: usize) -> bool {
+        demand >= self.lo && demand - self.lo < self.width
+    }
 }
 
 fn strips(
@@ -873,9 +882,8 @@ struct Schedule {
     budget: Budget,
     vertices: Vec<Vertex>,
     rows: Vec<Row>,
-    origins: Vec<usize>,
     strips: Vec<Strip>,
-    states: usize,
+    layout: Layout,
 }
 
 pub(super) struct Bound {
@@ -1014,9 +1022,30 @@ impl BudgetSchedule {
     }
 }
 
+// Block b stores layers (b - 1) * layers + 1 through b * layers. Each
+// stored cell is the maximum over those layers, so it is an upper bound
+// for all of them.
+struct Blocks {
+    layers: usize,
+    strips: Vec<Strip>,
+    origins: Vec<usize>,
+}
+
+impl Blocks {
+    fn index(&self, t: usize) -> usize {
+        t.div_ceil(self.layers)
+    }
+}
+
 struct Layout {
     states: usize,
-    origins: Vec<usize>,
+    // Number of live rows in each layer.
+    live: Vec<usize>,
+    // Capacity of each slot of the window that `fill_blocks` uses. Layer t
+    // is kept in slot t % window.len(). There is a slot for every delay, so
+    // no arc can still read a layer when it is overwritten.
+    window: Vec<usize>,
+    blocks: Blocks,
 }
 
 impl Layout {
@@ -1029,17 +1058,66 @@ impl Layout {
         count
     }
 
-    fn plan(rows: &[Row], strips: &[Strip]) -> Option<Self> {
+    fn plan(rows: &[Row], strips: &[Strip], layers: usize) -> Option<Self> {
+        let delays = rows.iter().flat_map(|row| &row.arcs).map(|arc| arc.delay);
+        let slots = usize::from(delays.max().unwrap_or(1));
         let mut states = 0usize;
-        let mut origins = vec![0usize];
+        let mut live = Vec::with_capacity(strips.len());
+        let mut window = vec![0usize; slots];
+        let mut blocks = Blocks {
+            layers,
+            strips: Vec::new(),
+            origins: vec![0],
+        };
+        let mut block_rows = Vec::new();
         let mut count = rows.len();
-        for (t, strip) in strips.iter().enumerate() {
+        for (t, &strip) in strips.iter().enumerate() {
             count = Self::live(rows, t, count);
             states = states.checked_add(count)?;
-            let total = count.checked_mul(strip.width)?;
-            origins.push(origins[t].checked_add(total)?);
+            live.push(count);
+            let slot = t % window.len();
+            window[slot] = window[slot].max(count.checked_mul(strip.width)?);
+            if blocks.index(t) == blocks.strips.len() {
+                // The first layer of a block has the most live rows.
+                blocks.strips.push(strip);
+                block_rows.push(count);
+            } else {
+                let block = blocks.strips.last_mut()?;
+                *block = block.union(strip);
+            }
         }
-        Some(Self { states, origins })
+        for (strip, count) in blocks.strips.iter().zip(block_rows) {
+            let origin = *blocks.origins.last()?;
+            let total = count.checked_mul(strip.width)?;
+            blocks.origins.push(origin.checked_add(total)?);
+        }
+        Some(Self {
+            states,
+            live,
+            window,
+            blocks,
+        })
+    }
+
+    fn stored(&self) -> usize {
+        self.blocks.origins[self.blocks.strips.len()]
+    }
+
+    // Cells of the largest layer slot.
+    fn widest(&self) -> usize {
+        self.window.iter().copied().max().unwrap_or(0)
+    }
+
+    // Blocks of several layers are allocated together with the window and
+    // the layer being filled.
+    fn fits(&self) -> bool {
+        let mut cells = self.stored();
+        if self.blocks.layers > 1 {
+            cells = cells
+                .saturating_add(self.window.iter().sum())
+                .saturating_add(self.widest());
+        }
+        cells <= policy::TABLE_CELLS
     }
 }
 
@@ -1129,69 +1207,83 @@ impl Graph {
         if stop.is_set() {
             return None;
         }
-        let Layout { states, origins } = Layout::plan(&rows, &strips)?;
-        let len = origins[h + 1];
-        let limit = match self.specialists {
-            Specialists::Exact => policy::TABLE_CELLS,
-            Specialists::Priced { .. } => policy::PRICED_TABLE_CELLS,
-        };
-        if len > limit {
-            return None;
-        }
+        let layout = Layout::plan(&rows, &strips, 1)?;
         Some(Schedule {
             target: sim.max_quality,
             budget,
             vertices,
             rows,
             strips,
-            origins,
-            states,
+            layout,
         })
     }
 
-    fn try_grid(&self, grid: Grid, stop: &AtomicFlag) -> Option<(Schedule, Vec<u16>)> {
-        if stop.is_set() {
-            return None;
-        }
-        let schedule = self.schedule(grid, stop)?;
+    #[cfg(test)]
+    fn try_grid(
+        &self,
+        grid: Grid,
+        layers: usize,
+        stop: &AtomicFlag,
+    ) -> Option<(Schedule, Vec<u16>)> {
+        let mut schedule = self.schedule(grid, stop)?;
+        schedule.layout = Layout::plan(&schedule.rows, &schedule.strips, layers)?;
         let values = schedule.fill(stop)?;
         Some((schedule, values))
     }
 
-    fn choose(&self, rapid: bool, stop: &AtomicFlag) -> Option<(Schedule, Vec<u16>)> {
-        let vertices = self.edges.len();
-        if vertices <= policy::GRAPH_LIMIT {
-            for cp_step in policy::QUANTA {
-                let grid = Grid {
-                    cp_step,
-                    progress_scale: policy::REGULAR,
-                };
-                if let Some(data) = self.try_grid(grid, stop) {
-                    return Some(data);
+    // Try single layers at every CP step before blocks. A block rounds the
+    // budget up once per lookup, but the CP step rounds it on every arc, so
+    // blocks start again from the smallest step.
+    fn choose(&self, progress_scale: i32, stop: &AtomicFlag) -> Option<(Schedule, Vec<u16>)> {
+        let mut schedules = Vec::with_capacity(policy::QUANTA.len());
+        for cp_step in policy::QUANTA {
+            if stop.is_set() {
+                return None;
+            }
+            let grid = Grid {
+                cp_step,
+                progress_scale,
+            };
+            let Some(schedule) = self.schedule(grid, stop) else {
+                continue;
+            };
+            if schedule.layout.fits()
+                && let Some(values) = schedule.fill(stop)
+            {
+                return Some((schedule, values));
+            }
+            schedules.push(schedule);
+        }
+        for mut schedule in schedules {
+            let largest = policy::BLOCK_CP / schedule.budget.grid.cp_step;
+            for layers in 2..=largest as usize {
+                schedule.layout = Layout::plan(&schedule.rows, &schedule.strips, layers)?;
+                if schedule.layout.fits()
+                    && let Some(values) = schedule.fill(stop)
+                {
+                    return Some((schedule, values));
                 }
             }
-        }
-        if rapid {
-            let grid = Grid {
-                cp_step: 2,
-                progress_scale: policy::fallback_scale(vertices),
-            };
-            return self.try_grid(grid, stop);
         }
         None
     }
 
     fn finish(self, data: (Schedule, Vec<u16>), stats: &mut Statistics) -> Bound {
         let (schedule, values) = data;
-        stats.bound_states = stats.bound_states.saturating_add(schedule.states);
+        stats.bound_states = stats.bound_states.saturating_add(schedule.layout.states);
         stats.bound_values = stats.bound_values.saturating_add(values.len());
-        let bound = Bound {
+        let mut bound = Bound {
             graph: self,
             schedule,
             values,
         };
         #[cfg(test)]
         bound.check();
+        // Lookups do not follow transitions. Free them before the search.
+        bound.graph.edges = Vec::new();
+        for row in &mut bound.schedule.rows {
+            row.arcs = Vec::new();
+        }
         bound
     }
 }
@@ -1214,6 +1306,8 @@ fn parallel_chunks<T: Sync>(
 
 struct Layer<'a> {
     past: &'a [u16],
+    // Start of each layer in `past`.
+    origins: &'a [usize],
     table: &'a Schedule,
     t: usize,
     bias: u16,
@@ -1224,7 +1318,7 @@ impl ChunkUpdate<Row> for Layer<'_> {
         fill_row(
             dst,
             self.past,
-            &self.table.origins,
+            self.origins,
             &self.table.strips,
             &row.arcs,
             self.t,
@@ -1234,22 +1328,28 @@ impl ChunkUpdate<Row> for Layer<'_> {
 }
 
 impl Schedule {
-    fn fill_layer(&self, values: &mut [u16], t: usize, bias: u16) {
-        let Self {
-            rows,
-            origins,
-            strips,
-            ..
-        } = self;
-        let (past, rest) = values.split_at_mut(origins[t]);
-        let width = strips[t].width;
-        let layer = &mut rest[..origins[t + 1] - origins[t]];
+    fn read(&self, values: &[u16], t: usize, cell: Lookup) -> i32 {
+        let blocks = &self.layout.blocks;
+        let b = blocks.index(t);
+        // Outside its own strip a layer has a known answer. Another layer
+        // of the block may hold a value there that does not cover this one.
+        let strip = if self.strips[t].contains(cell.demand) {
+            blocks.strips[b]
+        } else {
+            self.strips[t]
+        };
+        read_cell(values, blocks.origins[b], strip, cell, self.target)
+    }
+
+    fn fill_layer(&self, past: &[u16], origins: &[usize], layer: &mut [u16], t: usize, bias: u16) {
+        let width = self.strips[t].width;
         parallel_chunks(
             layer,
             width,
-            rows,
+            &self.rows,
             Layer {
                 past,
+                origins,
                 table: self,
                 t,
                 bias,
@@ -1257,26 +1357,84 @@ impl Schedule {
         );
     }
 
-    fn fill_all(&self, stop: &AtomicFlag, values: &mut [u16], bias: u16) -> Option<()> {
+    fn store(&self, values: &mut [u16], layer: &[u16], t: usize) {
+        let Blocks {
+            strips, origins, ..
+        } = &self.layout.blocks;
+        let b = self.layout.blocks.index(t);
+        let Strip { lo, width } = strips[b];
+        let strip = self.strips[t];
+        let skip = strip.lo - lo;
+        let block = &mut values[origins[b]..origins[b + 1]];
+        block
+            .par_chunks_mut(width)
+            .zip(layer.par_chunks(strip.width))
+            .with_min_len(policy::ROW_GRAIN)
+            .for_each(|(dst, src)| {
+                combine(
+                    dst[skip..].as_chunks_mut::<8>().0,
+                    src.as_chunks::<8>().0,
+                    0,
+                    0,
+                );
+            });
+    }
+
+    // Keep recent layers in a window, and store each finished layer in its
+    // block before its slot is reused.
+    fn fill_blocks(&self, stop: &AtomicFlag, values: &mut [u16], bias: u16) -> Option<()> {
+        let slots = &self.layout.window;
+        let mut starts = vec![0usize];
+        for &cells in slots {
+            starts.push(starts[starts.len() - 1] + cells);
+        }
+        let origins: Vec<usize> = (0..self.strips.len())
+            .map(|t| starts[t % slots.len()])
+            .collect();
+        let mut window = Vec::new();
+        window.try_reserve_exact(starts[slots.len()]).ok()?;
+        window.resize(starts[slots.len()], 0u16);
+        let mut layer = Vec::new();
+        layer.try_reserve_exact(self.layout.widest()).ok()?;
         for t in 0..self.strips.len() {
             if stop.is_set() {
                 return None;
             }
-            self.fill_layer(values, t, bias);
+            layer.clear();
+            layer.resize(self.layout.live[t] * self.strips[t].width, 0);
+            self.fill_layer(&window, &origins, &mut layer, t, bias);
+            self.store(values, &layer, t);
+            window[origins[t]..][..layer.len()].copy_from_slice(&layer);
+        }
+        Some(())
+    }
+
+    fn fill_all(&self, stop: &AtomicFlag, values: &mut [u16], bias: u16) -> Option<()> {
+        let origins = &self.layout.blocks.origins;
+        for t in 0..self.strips.len() {
+            if stop.is_set() {
+                return None;
+            }
+            let (past, rest) = values.split_at_mut(origins[t]);
+            let layer = &mut rest[..origins[t + 1] - origins[t]];
+            self.fill_layer(past, origins, layer, t, bias);
         }
         Some(())
     }
 
     fn fill(&self, stop: &AtomicFlag) -> Option<Vec<u16>> {
-        let origins = &self.origins;
-        let len = *origins.last()?;
+        let len = self.layout.stored();
         let mut values = Vec::new();
         values.try_reserve_exact(len).ok()?;
         values.resize(len, 0u16);
         let bias = u16::MAX - self.target;
         // A legal zero-gain finish has code bias. Unreachable entries start
         // lower. Their artificial values can only loosen the upper bound.
-        self.fill_all(stop, &mut values, bias)?;
+        if self.layout.blocks.layers == 1 {
+            self.fill_all(stop, &mut values, bias)?;
+        } else {
+            self.fill_blocks(stop, &mut values, bias)?;
+        }
         Some(values)
     }
 }
@@ -1292,24 +1450,22 @@ impl Bound {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Option<Self> {
-        let sim = settings.simulator_settings;
-        let rapid =
-            sim.stellar_steady_hand_charges > 0 && sim.is_action_allowed::<RapidSynthesis>();
-        let max_scale = if rapid {
-            policy::RAPID
+        let priced = Specialists::priced(&settings.simulator_settings);
+        // Pricing saves more memory than the next width does.
+        let exact_widths = if priced.is_some() {
+            1
         } else {
-            policy::REGULAR
+            policy::WIDTHS.len()
         };
-        let mut attempt = |specialists| {
-            let graph = Graph::compile(settings, stop, max_scale, specialists)?;
-            let data = graph.choose(rapid, stop)?;
-            Some(graph.finish(data, stats))
-        };
-        attempt(Specialists::Exact).or_else(|| {
-            if !rapid || stop.is_set() {
-                return None;
-            }
-            attempt(Specialists::priced(&sim)?)
+        let choices = [
+            (Some(Specialists::Exact), &policy::WIDTHS[..exact_widths]),
+            (priced, &policy::WIDTHS[..]),
+        ];
+        choices.into_iter().find_map(|(specialists, widths)| {
+            let graph = Graph::compile(settings, stop, specialists?)?;
+            let mut widths = widths.iter();
+            let table = widths.find_map(|&width| graph.choose(width, stop))?;
+            Some(graph.finish(table, stats))
         })
     }
 
@@ -1319,17 +1475,13 @@ impl Bound {
         progress_scale: i32,
         stats: &mut Statistics,
     ) -> Option<Self> {
-        let graph = Graph::compile(
-            query.settings(),
-            query.stop(),
-            progress_scale,
-            Specialists::Exact,
-        )?;
+        let graph = Graph::compile(query.settings(), query.stop(), Specialists::Exact)?;
         let data = graph.try_grid(
             Grid {
                 cp_step: 2,
                 progress_scale,
             },
+            1,
             query.stop(),
         )?;
         Some(graph.finish(data, stats))
@@ -1363,24 +1515,25 @@ impl Bound {
             demand: schedule.budget.demand(need),
             earned: s.quality,
         };
-        read_cell(
-            &self.values,
-            schedule.origins[t],
-            schedule.strips[t],
-            cell,
-            target,
-        )
+        schedule.read(&self.values, t, cell)
     }
 
     #[cfg(test)]
     fn check(&self) {
         let schedule = &self.schedule;
+        let Blocks {
+            layers, origins, ..
+        } = &schedule.layout.blocks;
+        // The recurrence can be read back only when each layer is stored.
+        if *layers != 1 {
+            return;
+        }
         let bias = u16::MAX - self.graph.sim.max_quality;
         let stride = self.values.len().div_ceil(200000).max(1);
         let g = &self.graph;
         for slot in (0..self.values.len()).step_by(stride) {
-            let t = schedule.origins.partition_point(|&v| v <= slot) - 1;
-            let k = slot - schedule.origins[t];
+            let t = origins.partition_point(|&v| v <= slot) - 1;
+            let k = slot - origins[t];
             let row = schedule.strips[t];
             let j = k / row.width;
             let p = k % row.width + row.lo;
@@ -1409,11 +1562,11 @@ impl Bound {
                     if idx - row.lo >= row.width {
                         continue;
                     }
-                    let pos = schedule.origins[next]
+                    let pos = origins[next]
                         + usize::from(schedule.vertices[child].row.unwrap()) * row.width
                         + idx
                         - row.lo;
-                    assert!(next < t && pos < schedule.origins[next + 1]);
+                    assert!(next < t && pos < origins[next + 1]);
                     let v = self.values[pos].max(if p <= r && e.progress > 0 { bias } else { 0 });
                     best = best.max(v.saturating_add(e.quality as u16));
                 }

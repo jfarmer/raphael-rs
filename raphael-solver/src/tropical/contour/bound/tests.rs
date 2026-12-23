@@ -161,7 +161,7 @@ fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
     let sim = crate::tropical::tests::settings(&[]).simulator_settings;
     let grid = Grid {
         cp_step: 1,
-        progress_scale: policy::REGULAR,
+        progress_scale: policy::WIDTHS[0],
     };
     let schedule = BudgetSchedule {
         budget: Budget::new(&sim, grid),
@@ -215,25 +215,84 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
     }
 }
 
+#[test]
+fn a_block_stores_the_maximum_of_its_layers() {
+    let stop = AtomicFlag::new();
+    let mut settings = crate::tropical::tests::settings(&[]);
+    let sim = &mut settings.simulator_settings;
+    sim.max_cp = 120;
+    sim.max_durability = 40;
+    sim.max_progress = 5000;
+    sim.max_quality = 6000;
+    sim.base_progress = 250;
+    sim.base_quality = 250;
+    sim.job_level = 100;
+    sim.allowed_actions = ActionMask::regular();
+    let graph = Graph::compile(settings, &stop, Specialists::Exact).unwrap();
+    let grid = Grid {
+        cp_step: 1,
+        progress_scale: policy::WIDTHS[0],
+    };
+    let (exact, layers) = graph.try_grid(grid, 1, &stop).unwrap();
+    let origins = &exact.layout.blocks.origins;
+    for size in [2, 3, 6] {
+        let (table, values) = graph.try_grid(grid, size, &stop).unwrap();
+        let blocks = &table.layout.blocks;
+        let mut expected = vec![0; values.len()];
+        for (t, strip) in exact.strips.iter().enumerate() {
+            let b = blocks.index(t);
+            let block = blocks.strips[b];
+            for (i, &value) in layers[origins[t]..origins[t + 1]].iter().enumerate() {
+                let demand = strip.lo + i % strip.width;
+                let slot = blocks.origins[b] + i / strip.width * block.width + demand - block.lo;
+                expected[slot] = value.max(expected[slot]);
+            }
+        }
+        assert!(values == expected, "{size} layers");
+        // Read every cell, and one past each end of its strip.
+        let mut outside = 0;
+        for (t, strip) in exact.strips.iter().enumerate() {
+            let block = blocks.strips[blocks.index(t)];
+            outside += usize::from(block.lo < strip.lo);
+            for row in 0..exact.layout.live[t] {
+                for demand in strip.lo.saturating_sub(1)..=strip.lo + strip.width {
+                    let cell = || Lookup {
+                        row: RowId(row as u32),
+                        demand,
+                        earned: 0,
+                    };
+                    let value = exact.read(&layers, t, cell());
+                    assert!(
+                        table.read(&values, t, cell()) >= value,
+                        "{size} {t} {row} {demand}"
+                    );
+                }
+            }
+        }
+        assert!(outside > 0);
+    }
+}
+
 mod priced_examples {
     use super::*;
 
     #[test]
-    fn price_specialists_only_when_the_exact_graph_does_not_fit() {
+    fn price_specialists_only_when_the_exact_table_does_not_fit() {
         let stop = AtomicFlag::new();
         let mut settings = crate::tropical::tests::settings(&[]);
         let sim = &mut settings.simulator_settings;
-        sim.max_cp = 300;
-        sim.max_progress = 2500;
+        sim.max_cp = 600;
         sim.max_quality = 20000;
         sim.base_progress = 250;
         sim.base_quality = 250;
         sim.allowed_actions = ActionMask::regular().add(Action::HeartAndSoul);
         let priced = Specialists::priced(sim).unwrap();
-        for (charges, expected) in [(1, Specialists::Exact), (3, priced)] {
-            settings.simulator_settings.stellar_steady_hand_charges = charges;
+        sim.stellar_steady_hand_charges = 3;
+        for (max_progress, expected) in [(2500, Specialists::Exact), (16000, priced)] {
+            settings.simulator_settings.max_progress = max_progress;
             let bound = Bound::construct(settings, &stop, &mut Statistics::default()).unwrap();
             assert_eq!(bound.graph.specialists, expected);
+            assert!(bound.schedule.layout.blocks.layers > 1);
         }
     }
 
@@ -264,33 +323,29 @@ mod priced_examples {
         let mut best = FxHashMap::default();
         assert!(best_quality(&settings, SimulationState::new(sim), &mut best).is_some());
         let stop = AtomicFlag::new();
-        let mut graph = Graph::compile(
-            settings,
-            &stop,
-            policy::RAPID,
-            Specialists::priced(sim).unwrap(),
-        )
-        .unwrap();
+        let priced = Specialists::priced(sim).unwrap();
         for (cp_step, progress_scale) in [
-            (1, policy::REGULAR),
-            (2, policy::RAPID),
-            (2, 2 * policy::RAPID),
+            (1, policy::WIDTHS[0]),
+            (2, policy::WIDTHS[1]),
+            (2, policy::WIDTHS[2]),
         ] {
             let grid = Grid {
                 cp_step,
                 progress_scale,
             };
-            let data = graph.try_grid(grid, &stop).unwrap();
-            let table = graph.finish(data, &mut Statistics::default());
-            for (&s, &score) in &best {
-                if let Some(q) = score {
-                    assert!(
-                        table.upper(s) >= i32::from(q),
-                        "{s:?} {sim:?} {progress_scale} {q}"
-                    );
+            for layers in [1, 3, 6] {
+                let graph = Graph::compile(settings, &stop, priced).unwrap();
+                let data = graph.try_grid(grid, layers, &stop).unwrap();
+                let table = graph.finish(data, &mut Statistics::default());
+                for (&s, &score) in &best {
+                    if let Some(q) = score {
+                        assert!(
+                            table.upper(s) >= i32::from(q),
+                            "{s:?} {sim:?} {progress_scale} {layers} {q}"
+                        );
+                    }
                 }
             }
-            graph = table.graph;
         }
     }
 
