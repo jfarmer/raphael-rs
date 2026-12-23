@@ -6,7 +6,7 @@ use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 #[cfg(test)]
 use crate::tropical::Query;
 use crate::tropical::algebra::{self, MaxPlus, Monomial};
-use crate::{AtomicFlag, tropical::Statistics};
+use crate::{AtomicFlag, SolverException, tropical::Statistics};
 use raphael_sim::*;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -14,6 +14,17 @@ use rustc_hash::FxHashMap;
 const CP: u16 = 2000;
 const DUR: u16 = 100;
 const W: usize = 8;
+
+/// Why a table was not built. Cancellation is a `SolverException` instead,
+/// because no other table should be tried after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refusal {
+    TooLarge,
+    OutOfMemory,
+    /// A value does not fit its packed type, or no offsets were found that
+    /// make every delay positive.
+    Unrepresentable,
+}
 
 #[derive(Clone, Copy)]
 struct Grid {
@@ -437,28 +448,33 @@ impl Graph {
         settings: crate::SolverSettings,
         stop: &AtomicFlag,
         specialists: Specialists,
-    ) -> Option<Self> {
+    ) -> Result<Result<Self, Refusal>, SolverException> {
         let sim = &settings.simulator_settings;
         let start = specialists.key(Effects::initial(sim));
         let projector = Projector::new(settings, specialists);
         let mut nodes = EffectIndex::new(start);
         let mut edges = Vec::new();
         while edges.len() < nodes.by_id.len() {
-            if nodes.by_id.len() > policy::GRAPH_LIMIT || stop.is_set() {
-                return None;
+            if stop.is_set() {
+                return Err(SolverException::Interrupted);
+            }
+            if nodes.by_id.len() > policy::GRAPH_LIMIT {
+                return Ok(Err(Refusal::TooLarge));
             }
             let effects = nodes.by_id[edges.len()];
-            let raw = projector.row(effects)?;
+            let Some(raw) = projector.row(effects) else {
+                return Ok(Err(Refusal::Unrepresentable));
+            };
             let row = nodes.assign_child_ids(raw);
             edges.push(row);
         }
-        Some(Self {
+        Ok(Ok(Self {
             specialists,
             nodes,
             edges,
             mm: projector.mm,
             sim: settings.simulator_settings,
-        })
+        }))
     }
 
     fn phases(&self, budget: Budget) -> Vec<i32> {
@@ -640,7 +656,7 @@ impl ProgressBound {
         best
     }
 
-    fn certify(rows: &[Row], step: i32, stop: &AtomicFlag) -> Option<Self> {
+    fn certify(rows: &[Row], step: i32, stop: &AtomicFlag) -> Result<Self, SolverException> {
         let mut rate = policy::PROGRESS_RATE * i64::from(step);
         assert!(rate >= 0);
         let mut credit = vec![0i64; rows.len()];
@@ -651,11 +667,11 @@ impl ProgressBound {
         loop {
             for _ in 0..policy::MAX_RELAXATIONS {
                 if stop.is_set() {
-                    return None;
+                    return Err(SolverException::Interrupted);
                 }
                 if !Self::sweep(rows, &mut credit, rate) {
                     // Every arc satisfies 8*gain <= rate*delay + credit[i] - credit[j].
-                    return Some(Self {
+                    return Ok(Self {
                         rate,
                         root: credit[0],
                         max: Self::largest(&credit),
@@ -709,9 +725,9 @@ fn strips(
     target: usize,
     step: i32,
     stop: &AtomicFlag,
-) -> Option<Vec<Strip>> {
+) -> Result<Vec<Strip>, SolverException> {
     let bound = ProgressBound::certify(rows, step, stop)?;
-    Some((0..=h).map(|t| bound.band(h, t, target)).collect())
+    Ok((0..=h).map(|t| bound.band(h, t, target)).collect())
 }
 
 use wide::u16x8 as Lanes;
@@ -1183,10 +1199,18 @@ impl Graph {
 
     // All grids reuse the same effects and simulator transitions. Each grid
     // must establish positive delays and fresh storage bounds before filling.
-    fn schedule(&self, grid: Grid, stop: &AtomicFlag) -> Option<Schedule> {
+    fn schedule(
+        &self,
+        grid: Grid,
+        stop: &AtomicFlag,
+    ) -> Result<Result<Schedule, Refusal>, SolverException> {
         let sim = &self.sim;
-        let index = self.reindex(grid)?;
-        let rows = index.rows(&self.edges)?;
+        let Some(index) = self.reindex(grid) else {
+            return Ok(Err(Refusal::Unrepresentable));
+        };
+        let Some(rows) = index.rows(&self.edges) else {
+            return Ok(Err(Refusal::Unrepresentable));
+        };
         let RowIndex {
             budget_schedule:
                 BudgetSchedule {
@@ -1204,18 +1228,17 @@ impl Graph {
             grid.cp_step,
             stop,
         )?;
-        if stop.is_set() {
-            return None;
-        }
-        let layout = Layout::plan(&rows, &strips, 1)?;
-        Some(Schedule {
+        let Some(layout) = Layout::plan(&rows, &strips, 1) else {
+            return Ok(Err(Refusal::TooLarge));
+        };
+        Ok(Ok(Schedule {
             target: sim.max_quality,
             budget,
             vertices,
             rows,
             strips,
             layout,
-        })
+        }))
     }
 
     #[cfg(test)]
@@ -1225,47 +1248,56 @@ impl Graph {
         layers: usize,
         stop: &AtomicFlag,
     ) -> Option<(Schedule, Vec<u16>)> {
-        let mut schedule = self.schedule(grid, stop)?;
+        let mut schedule = self.schedule(grid, stop).ok()?.ok()?;
         schedule.layout = Layout::plan(&schedule.rows, &schedule.strips, layers)?;
-        let values = schedule.fill(stop)?;
+        let values = schedule.fill(stop).ok()?.ok()?;
         Some((schedule, values))
     }
 
-    // Try single layers at every CP step before blocks. A block rounds the
-    // budget up once per lookup, but the CP step rounds it on every arc, so
-    // blocks start again from the smallest step.
-    fn choose(&self, progress_scale: i32, stop: &AtomicFlag) -> Option<(Schedule, Vec<u16>)> {
+    // Try single layers at every CP step before blocks. Blocks at 1 CP give a
+    // tighter bound than single layers at 2 CP, because a block rounds the
+    // budget up once per lookup and the CP step rounds it on every arc. They
+    // also fill twice as many layers, and trying them first was slower overall
+    // in measurements. An `Err` holds the reason for the last table tried.
+    fn choose(
+        &self,
+        progress_scale: i32,
+        stop: &AtomicFlag,
+    ) -> Result<Result<(Schedule, Vec<u16>), Refusal>, SolverException> {
+        let mut refusal = Refusal::TooLarge;
         let mut schedules = Vec::with_capacity(policy::QUANTA.len());
         for cp_step in policy::QUANTA {
-            if stop.is_set() {
-                return None;
-            }
             let grid = Grid {
                 cp_step,
                 progress_scale,
             };
-            let Some(schedule) = self.schedule(grid, stop) else {
-                continue;
+            let schedule = match self.schedule(grid, stop)? {
+                Ok(schedule) => schedule,
+                Err(reason) => {
+                    refusal = reason;
+                    continue;
+                }
             };
-            if schedule.layout.fits()
-                && let Some(values) = schedule.fill(stop)
-            {
-                return Some((schedule, values));
+            match schedule.fill(stop)? {
+                Ok(values) => return Ok(Ok((schedule, values))),
+                Err(reason) => refusal = reason,
             }
             schedules.push(schedule);
         }
         for mut schedule in schedules {
             let largest = policy::BLOCK_CP / schedule.budget.grid.cp_step;
             for layers in 2..=largest as usize {
-                schedule.layout = Layout::plan(&schedule.rows, &schedule.strips, layers)?;
-                if schedule.layout.fits()
-                    && let Some(values) = schedule.fill(stop)
-                {
-                    return Some((schedule, values));
+                let Some(layout) = Layout::plan(&schedule.rows, &schedule.strips, layers) else {
+                    return Ok(Err(Refusal::TooLarge));
+                };
+                schedule.layout = layout;
+                match schedule.fill(stop)? {
+                    Ok(values) => return Ok(Ok((schedule, values))),
+                    Err(reason) => refusal = reason,
                 }
             }
         }
-        None
+        Ok(Err(refusal))
     }
 
     fn finish(self, data: (Schedule, Vec<u16>), stats: &mut Statistics) -> Bound {
@@ -1382,7 +1414,12 @@ impl Schedule {
 
     // Keep recent layers in a window, and store each finished layer in its
     // block before its slot is reused.
-    fn fill_blocks(&self, stop: &AtomicFlag, values: &mut [u16], bias: u16) -> Option<()> {
+    fn fill_blocks(
+        &self,
+        stop: &AtomicFlag,
+        values: &mut [u16],
+        bias: u16,
+    ) -> Result<Result<(), Refusal>, SolverException> {
         let slots = &self.layout.window;
         let mut starts = vec![0usize];
         for &cells in slots {
@@ -1392,13 +1429,16 @@ impl Schedule {
             .map(|t| starts[t % slots.len()])
             .collect();
         let mut window = Vec::new();
-        window.try_reserve_exact(starts[slots.len()]).ok()?;
-        window.resize(starts[slots.len()], 0u16);
         let mut layer = Vec::new();
-        layer.try_reserve_exact(self.layout.widest()).ok()?;
+        if window.try_reserve_exact(starts[slots.len()]).is_err()
+            || layer.try_reserve_exact(self.layout.widest()).is_err()
+        {
+            return Ok(Err(Refusal::OutOfMemory));
+        }
+        window.resize(starts[slots.len()], 0u16);
         for t in 0..self.strips.len() {
             if stop.is_set() {
-                return None;
+                return Err(SolverException::Interrupted);
             }
             layer.clear();
             layer.resize(self.layout.live[t] * self.strips[t].width, 0);
@@ -1406,36 +1446,49 @@ impl Schedule {
             self.store(values, &layer, t);
             window[origins[t]..][..layer.len()].copy_from_slice(&layer);
         }
-        Some(())
+        Ok(Ok(()))
     }
 
-    fn fill_all(&self, stop: &AtomicFlag, values: &mut [u16], bias: u16) -> Option<()> {
+    fn fill_all(
+        &self,
+        stop: &AtomicFlag,
+        values: &mut [u16],
+        bias: u16,
+    ) -> Result<(), SolverException> {
         let origins = &self.layout.blocks.origins;
         for t in 0..self.strips.len() {
             if stop.is_set() {
-                return None;
+                return Err(SolverException::Interrupted);
             }
             let (past, rest) = values.split_at_mut(origins[t]);
             let layer = &mut rest[..origins[t + 1] - origins[t]];
             self.fill_layer(past, origins, layer, t, bias);
         }
-        Some(())
+        Ok(())
     }
 
-    fn fill(&self, stop: &AtomicFlag) -> Option<Vec<u16>> {
+    fn fill(&self, stop: &AtomicFlag) -> Result<Result<Vec<u16>, Refusal>, SolverException> {
+        if stop.is_set() {
+            return Err(SolverException::Interrupted);
+        }
+        if !self.layout.fits() {
+            return Ok(Err(Refusal::TooLarge));
+        }
         let len = self.layout.stored();
         let mut values = Vec::new();
-        values.try_reserve_exact(len).ok()?;
+        if values.try_reserve_exact(len).is_err() {
+            return Ok(Err(Refusal::OutOfMemory));
+        }
         values.resize(len, 0u16);
         let bias = u16::MAX - self.target;
         // A legal zero-gain finish has code bias. Unreachable entries start
         // lower. Their artificial values can only loosen the upper bound.
         if self.layout.blocks.layers == 1 {
             self.fill_all(stop, &mut values, bias)?;
-        } else {
-            self.fill_blocks(stop, &mut values, bias)?;
+        } else if let Err(reason) = self.fill_blocks(stop, &mut values, bias)? {
+            return Ok(Err(reason));
         }
-        Some(values)
+        Ok(Ok(values))
     }
 }
 
@@ -1443,15 +1496,17 @@ impl Bound {
     #[cfg(test)]
     pub(super) fn build(query: &Query<'_>, stats: &mut Statistics) -> Option<Self> {
         Self::construct(query.settings(), query.stop(), stats)
+            .ok()?
+            .ok()
     }
 
     pub(super) fn construct(
         settings: crate::SolverSettings,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Option<Self> {
+    ) -> Result<Result<Self, Refusal>, SolverException> {
         let priced = Specialists::priced(&settings.simulator_settings);
-        // Pricing saves more memory than the next width does.
+        // In measurements, wider columns cost more labels than pricing did.
         let exact_widths = if priced.is_some() {
             1
         } else {
@@ -1461,12 +1516,26 @@ impl Bound {
             (Some(Specialists::Exact), &policy::WIDTHS[..exact_widths]),
             (priced, &policy::WIDTHS[..]),
         ];
-        choices.into_iter().find_map(|(specialists, widths)| {
-            let graph = Graph::compile(settings, stop, specialists?)?;
-            let mut widths = widths.iter();
-            let table = widths.find_map(|&width| graph.choose(width, stop))?;
-            Some(graph.finish(table, stats))
-        })
+        let mut refusal = Refusal::TooLarge;
+        for (specialists, widths) in choices {
+            let Some(specialists) = specialists else {
+                continue;
+            };
+            let graph = match Graph::compile(settings, stop, specialists)? {
+                Ok(graph) => graph,
+                Err(reason) => {
+                    refusal = reason;
+                    continue;
+                }
+            };
+            for &width in widths {
+                match graph.choose(width, stop)? {
+                    Ok(table) => return Ok(Ok(graph.finish(table, stats))),
+                    Err(reason) => refusal = reason,
+                }
+            }
+        }
+        Ok(Err(refusal))
     }
 
     #[cfg(test)]
@@ -1475,7 +1544,9 @@ impl Bound {
         progress_scale: i32,
         stats: &mut Statistics,
     ) -> Option<Self> {
-        let graph = Graph::compile(query.settings(), query.stop(), Specialists::Exact)?;
+        let graph = Graph::compile(query.settings(), query.stop(), Specialists::Exact)
+            .ok()?
+            .ok()?;
         let data = graph.try_grid(
             Grid {
                 cp_step: 2,

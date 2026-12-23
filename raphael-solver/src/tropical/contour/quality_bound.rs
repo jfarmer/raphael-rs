@@ -1,10 +1,11 @@
 //! A pooled table and the quality target used for its construction.
 use super::{Query, SimulationState, Statistics, bound};
+use crate::SolverException;
 use crate::utils::ScopedTimer;
 
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
-    table: Option<bound::Bound>,
+    table: Result<bound::Bound, bound::Refusal>,
 }
 
 #[derive(Clone, Copy)]
@@ -37,7 +38,10 @@ impl Ceiling {
 }
 
 impl PooledQualityBound {
-    pub(in crate::tropical) fn build(query: &Query<'_>, stats: &mut Statistics) -> Self {
+    pub(in crate::tropical) fn build(
+        query: &Query<'_>,
+        stats: &mut Statistics,
+    ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         Self::construct(query.settings(), query.stop(), stats)
     }
@@ -46,25 +50,28 @@ impl PooledQualityBound {
         settings: crate::SolverSettings,
         stop: &crate::AtomicFlag,
         stats: &mut Statistics,
-    ) -> Self {
+    ) -> Result<Self, SolverException> {
         let sim = settings.simulator_settings;
-        let table = bound::Bound::construct(settings, stop, stats);
+        let table = bound::Bound::construct(settings, stop, stats)?;
         let target = sim.max_quality;
         let root = match &table {
-            Some(bound) => bound.upper(SimulationState::new(&sim)),
-            None => i32::from(target),
+            Ok(bound) => bound.upper(SimulationState::new(&sim)),
+            Err(reason) => {
+                log::warn!("Searching without a pooled bound: {reason:?}");
+                i32::from(target)
+            }
         };
-        Self {
+        Ok(Self {
             ceiling: Ceiling::from_root(target, root),
             table,
-        }
+        })
     }
 
     #[cfg(test)]
     pub(in crate::tropical) fn unavailable(target: u16) -> Self {
         Self {
             ceiling: Ceiling::from_root(target, i32::from(target)),
-            table: None,
+            table: Err(bound::Refusal::TooLarge),
         }
     }
 
@@ -74,7 +81,7 @@ impl PooledQualityBound {
     }
 
     pub(super) fn has_table(&self) -> bool {
-        self.table.is_some()
+        self.table.is_ok()
     }
 
     pub(super) fn ceiling(&self) -> Ceiling {
@@ -84,8 +91,8 @@ impl PooledQualityBound {
     #[inline]
     pub(super) fn upper(&self, state: SimulationState) -> i32 {
         match &self.table {
-            Some(bound) => bound.upper(state),
-            None => i32::from(self.ceiling.target),
+            Ok(bound) => bound.upper(state),
+            Err(_) => i32::from(self.ceiling.target),
         }
     }
 

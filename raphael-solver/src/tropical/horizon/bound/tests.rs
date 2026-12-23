@@ -48,16 +48,38 @@ fn continue_after_every_initial_length_is_excluded() {
 }
 
 #[test]
+fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
+    let stop = AtomicFlag::new();
+    let mut stats = Statistics::default();
+    let price = |cp| Prices {
+        cp,
+        ..Prices::default()
+    };
+    let mut prices = PriceTables {
+        plan: PricePlan::new(203).unwrap(),
+        tables: (0..6)
+            .map(|cp| PriceTable::new(&g, 30, price(cp), &mut stats).unwrap())
+            .collect(),
+    };
+    // Six tables of 33 layers fit in 203 layers. Six of 34 do not.
+    for (end, oldest) in [(30, 0), (32, 0), (33, 1), (39, 1), (40, 2)] {
+        prices.extend_to(&g, end, &stop, &mut stats).unwrap();
+        assert!(prices.tables.iter().map(|t| t.price.cp).eq(oldest..6));
+        for table in &prices.tables {
+            assert_eq!(table.values.len(), (end + 1) * g.size());
+        }
+    }
+}
+
+#[test]
 fn block_growth_respects_each_price_allowance() {
     for layers in [31, 46] {
         for end in 0..layers {
-            let reserve = PriceTable::reservation_layers(end, layers - 1);
+            let reserve = PriceTable::reservation_layers(end, layers);
             assert!((end + 1..=layers).contains(&reserve));
         }
-        assert_eq!(
-            PriceTable::reservation_layers(layers, layers - 1),
-            layers + 1
-        );
+        assert_eq!(PriceTable::reservation_layers(layers, layers), layers + 1);
     }
 }
 
@@ -71,8 +93,8 @@ fn extending_a_price_rechecks_the_unreachable_sentinel() {
     };
     let mut table = PriceTable::new(&g, 30, price, &mut stats).unwrap();
     let stop = AtomicFlag::new();
-    table.extend(&g, 37, &stop, &mut stats).unwrap();
-    assert!(table.extend(&g, 38, &stop, &mut stats).is_none());
+    table.extend(&g, 37, 38, &stop, &mut stats).unwrap();
+    assert!(table.extend(&g, 38, 39, &stop, &mut stats).is_none());
     assert_eq!(table.values.len(), 38 * g.size());
 }
 
@@ -171,7 +193,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
         for k in [1, 1, 4, 2, 6] {
             let used = (delayed.values.len() / g.size()).max(k + 1);
             delayed
-                .extend(&g, k, &AtomicFlag::new(), &mut stats)
+                .extend(&g, k, 7, &AtomicFlag::new(), &mut stats)
                 .unwrap();
             assert_eq!(delayed.values, table.values[..used * g.size()]);
             assert_eq!(stats.bound_values, used * g.size());

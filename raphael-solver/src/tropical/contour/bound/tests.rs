@@ -28,7 +28,7 @@ fn a_faster_cycle_can_still_certify_a_progress_band() {
 fn cancellation_abandons_strip_construction() {
     let stop = AtomicFlag::new();
     stop.set();
-    assert!(strips(&[], 419, 112, 2, &stop).is_none());
+    assert!(strips(&[], 419, 112, 2, &stop).is_err());
 }
 
 #[test]
@@ -228,7 +228,9 @@ fn a_block_stores_the_maximum_of_its_layers() {
     sim.base_quality = 250;
     sim.job_level = 100;
     sim.allowed_actions = ActionMask::regular();
-    let graph = Graph::compile(settings, &stop, Specialists::Exact).unwrap();
+    let graph = Graph::compile(settings, &stop, Specialists::Exact)
+        .unwrap()
+        .unwrap();
     let grid = Grid {
         cp_step: 1,
         progress_scale: policy::WIDTHS[0],
@@ -290,7 +292,9 @@ mod priced_examples {
         sim.stellar_steady_hand_charges = 3;
         for (max_progress, expected) in [(2500, Specialists::Exact), (16000, priced)] {
             settings.simulator_settings.max_progress = max_progress;
-            let bound = Bound::construct(settings, &stop, &mut Statistics::default()).unwrap();
+            let bound = Bound::construct(settings, &stop, &mut Statistics::default())
+                .unwrap()
+                .unwrap();
             assert_eq!(bound.graph.specialists, expected);
             assert!(bound.schedule.layout.blocks.layers > 1);
         }
@@ -334,7 +338,7 @@ mod priced_examples {
                 progress_scale,
             };
             for layers in [1, 3, 6] {
-                let graph = Graph::compile(settings, &stop, priced).unwrap();
+                let graph = Graph::compile(settings, &stop, priced).unwrap().unwrap();
                 let data = graph.try_grid(grid, layers, &stop).unwrap();
                 let table = graph.finish(data, &mut Statistics::default());
                 for (&s, &score) in &best {
