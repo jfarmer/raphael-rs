@@ -437,13 +437,23 @@ impl PricePlan {
         let keep = prices.saturating_sub(1).max(1);
         (self.layers / keep - 1).min(usize::from(MAX_HORIZON)) as u8
     }
+
+    // Drop the oldest prices first. The first price is always zero, so its
+    // table ignores CP and durability and excludes the fewest states.
+    fn make_room(self, tables: &mut Vec<PriceTable>, horizon: usize) {
+        let excess = tables.len().saturating_sub(self.price_limit(horizon + 1));
+        tables.drain(..excess);
+        for table in tables {
+            table.planned_horizon = horizon;
+        }
+    }
 }
 
 struct PriceTable {
     price: Prices,
     weights: Vec<Vec<MaxPlus<i32>>>,
     stride: usize,
-    initial_horizon: usize,
+    planned_horizon: usize,
     radius: i32,
     values: Vec<MaxPlus<i32>>,
 }
@@ -454,12 +464,11 @@ impl PriceTable {
         i64::from(radius) * (horizon as i64) < i64::from(-NEG) / 3
     }
 
-    fn reservation_layers(end: usize, initial_horizon: usize) -> usize {
-        // Round only within the original allowance. Further lengths get
-        // exactly the layers released by the other prices.
+    fn reservation_layers(end: usize, planned_horizon: usize) -> usize {
+        // Round only within the planned allowance.
         (end + 1)
             .next_multiple_of(4)
-            .min(initial_horizon + 1)
+            .min(planned_horizon + 1)
             .max(end + 1)
     }
 
@@ -501,7 +510,7 @@ impl PriceTable {
             price,
             weights,
             stride,
-            initial_horizon: horizon,
+            planned_horizon: horizon,
             radius,
             values,
         })
@@ -533,7 +542,7 @@ impl PriceTable {
         }
         let size = stride.checked_mul(end + 1)?;
         if self.values.capacity() < size {
-            let layers = Self::reservation_layers(end, self.initial_horizon);
+            let layers = Self::reservation_layers(end, self.planned_horizon);
             let extra = stride.checked_mul(layers)?.checked_sub(self.values.len())?;
             self.values.try_reserve_exact(extra).ok()?;
         }
@@ -681,7 +690,9 @@ impl Bound {
             // Only the first surviving length supplies the next price cuts.
             let upper = loop {
                 let mut ceiling = i32::MAX;
-                for table in &mut tables {
+                // Later prices are usually tighter. Tables skipped here are
+                // extended once a length survives.
+                for table in tables.iter_mut().rev() {
                     table.extend(&g, current, stop, stats)?;
                     ceiling = ceiling.min(table.upper(root, current, p));
                     if ceiling < target {
@@ -703,7 +714,7 @@ impl Bound {
                         return None;
                     }
                     limit = plan.price_limit(horizon + 1);
-                    tables.truncate(limit);
+                    plan.make_room(&mut tables, horizon);
                 }
             };
             // Preserve price order, including ties between supporting cuts.
@@ -769,8 +780,8 @@ impl Bound {
         // The first transition spends at least one line. No live successor
         // can ask for the whole horizon.
         if horizon > DEFAULT_HORIZON {
-            self.tables
-                .truncate(self.plan.price_limit(usize::from(horizon)));
+            let last = usize::from(self.last_candidate_length) - 1;
+            self.plan.make_room(&mut self.tables, last);
         }
         for table in &mut self.tables {
             table.extend(&self.g, usize::from(horizon - 1), stop, stats)?;
