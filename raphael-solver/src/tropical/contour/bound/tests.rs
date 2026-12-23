@@ -93,7 +93,6 @@ fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
 fn shifted_budget_covers_refunds_and_zero_balance() {
     for step in [1, 2] {
         let b = Budget {
-            price_specialists: false,
             num: 17,
             den: 2,
             grid: Grid {
@@ -223,10 +222,11 @@ mod priced_examples {
         sim.base_progress = 250;
         sim.base_quality = 250;
         sim.allowed_actions = ActionMask::regular().add(Action::HeartAndSoul);
-        for charges in [1, 3] {
+        let priced = Specialists::priced(sim).unwrap();
+        for (charges, expected) in [(1, Specialists::Exact), (3, priced)] {
             settings.simulator_settings.stellar_steady_hand_charges = charges;
             let bound = Bound::construct(settings, &stop, &mut Statistics::default()).unwrap();
-            assert_eq!(bound.graph.price_specialists, charges == 3);
+            assert_eq!(bound.graph.specialists, expected);
         }
     }
 
@@ -257,8 +257,13 @@ mod priced_examples {
         let mut best = FxHashMap::default();
         assert!(best_quality(&settings, SimulationState::new(sim), &mut best).is_some());
         let stop = AtomicFlag::new();
-        let mut graph =
-            Graph::compile_with_specialists(settings, &stop, policy::RAPID, true).unwrap();
+        let mut graph = Graph::compile(
+            settings,
+            &stop,
+            policy::RAPID,
+            Specialists::priced(sim).unwrap(),
+        )
+        .unwrap();
         for (cp_step, progress_scale) in [
             (1, policy::REGULAR),
             (2, policy::RAPID),

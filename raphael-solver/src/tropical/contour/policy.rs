@@ -7,6 +7,18 @@ use std::cmp::Reverse;
 // Try whole CP first. A coarser table may fit when a fine one does not.
 pub(super) const QUANTA: [i32; 2] = [1, 2];
 pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
+// On large Stellar graphs, a coarse table can cost more in
+// surviving labels than a fine table saves in allocation.
+pub(super) const PRICED_TABLE_CELLS: usize = if cfg!(target_pointer_width = "64") {
+    3 * TABLE_CELLS
+} else {
+    TABLE_CELLS
+};
+// Heart and Soul must cost more than the 20 CP Tricks refund.
+// The two prices control how much extra use the relaxation permits.
+pub(super) const HEART_PRICE: i32 = 34;
+pub(super) const INNOVATION_PRICE: i32 = 8;
+
 pub(super) const GRAPH_LIMIT: usize = 24_000;
 pub(super) const MAX_RELAXATIONS: usize = 65;
 // Widths in thousandths of base progress. Five eighths of a base
