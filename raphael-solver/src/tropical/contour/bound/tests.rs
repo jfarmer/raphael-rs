@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn a_faster_cycle_can_still_certify_a_progress_band() {
+    let rows: Vec<_> = (0..5)
+        .map(|i| {
+            let (gain, delay) = if i == 0 { (0, 5) } else { (9, 10) };
+            Row {
+                original: NodeId(i),
+                limit: 419,
+                arcs: vec![Arc {
+                    child: RowId(((i + 1) % 5) as u32),
+                    start: delay,
+                    gain,
+                    delay,
+                    quality: 0,
+                }],
+            }
+        })
+        .collect();
+    let bound = ProgressBound::certify(&rows, 2, &AtomicFlag::new()).unwrap();
+    assert!(bound.rate * 45 >= 8 * 36);
+    assert!(bound.band(419, 0, 112).width < 120);
+}
+
+#[test]
 fn progress_price_must_cover_a_cycle_before_dropping_columns() {
     let rows = [Row {
         original: NodeId(0),

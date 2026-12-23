@@ -626,23 +626,31 @@ impl ProgressBound {
     }
 
     fn certify(rows: &[Row], step: i32, stop: &AtomicFlag) -> Option<Self> {
-        let rate = policy::PROGRESS_RATE * i64::from(step);
+        let mut rate = policy::PROGRESS_RATE * i64::from(step);
         assert!(rate >= 0);
         let mut credit = vec![0i64; rows.len()];
-        for _ in 0..policy::MAX_RELAXATIONS {
-            if stop.is_set() {
-                return None;
+        // A positive cycle can defeat this price for any number of sweeps.
+        // Try successively larger prices, resetting the vertex credits.
+        // Every delay is positive, so 8 * u16::MAX covers every arc alone.
+        let mut increment = 1;
+        loop {
+            for _ in 0..policy::MAX_RELAXATIONS {
+                if stop.is_set() {
+                    return None;
+                }
+                if !Self::sweep(rows, &mut credit, rate) {
+                    // Every arc satisfies 8*gain <= rate*delay + credit[i] - credit[j].
+                    return Some(Self {
+                        rate,
+                        root: credit[0],
+                        max: Self::largest(&credit),
+                    });
+                }
             }
-            if !Self::sweep(rows, &mut credit, rate) {
-                // Every arc satisfies 8*gain <= rate*delay + credit[i] - credit[j].
-                return Some(Self {
-                    rate,
-                    root: credit[0],
-                    max: Self::largest(&credit),
-                });
-            }
+            rate += increment;
+            increment *= 2;
+            credit.fill(0);
         }
-        None
     }
 
     fn reach(self, credit: i64, ticks: usize, target: usize) -> usize {
