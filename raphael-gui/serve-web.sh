@@ -6,8 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # The wasm config enables atomics & shared memory, which the multi-threaded solver requires.
-cp --no-target-directory ./.cargo/config.toml ./.cargo/config.toml.backup
-cp --no-target-directory ./.cargo/config_wasm.toml ./.cargo/config.toml
-trap "mv --no-target-directory ./.cargo/config.toml.backup ./.cargo/config.toml" EXIT
+cp ./.cargo/config.toml ./.cargo/config.toml.backup
+cp ./.cargo/config_wasm.toml ./.cargo/config.toml
+trap "mv ./.cargo/config.toml.backup ./.cargo/config.toml" EXIT
 
 trunk serve --config raphael-gui/Trunk.toml --release "$@"
