@@ -1107,7 +1107,14 @@ impl Graph {
         }
         let Layout { states, origins } = Layout::plan(&rows, &strips)?;
         let len = origins[h + 1];
-        if len > policy::TABLE_CELLS {
+        // On large Stellar graphs, a coarse table can cost more in
+        // surviving labels than a fine table saves in allocation.
+        let limit = if self.price_specialists && cfg!(target_pointer_width = "64") {
+            3 * policy::TABLE_CELLS
+        } else {
+            policy::TABLE_CELLS
+        };
+        if len > limit {
             return None;
         }
         Some(Schedule {

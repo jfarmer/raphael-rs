@@ -267,7 +267,11 @@ mod priced_examples {
                             best_quality(&settings, SimulationState::new(&sim), &mut best)
                                 .is_some()
                         );
-                        for progress_scale in [policy::RAPID, 2 * policy::RAPID] {
+                        for (cp_step, progress_scale) in [
+                            (1, policy::REGULAR),
+                            (2, policy::RAPID),
+                            (2, 2 * policy::RAPID),
+                        ] {
                             let graph = Graph::compile_with_specialists(
                                 settings,
                                 &stop,
@@ -278,7 +282,7 @@ mod priced_examples {
                             let data = graph
                                 .try_grid(
                                     Grid {
-                                        cp_step: 2,
+                                        cp_step,
                                         progress_scale,
                                     },
                                     &stop,
