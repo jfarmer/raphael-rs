@@ -596,7 +596,7 @@ struct Row {
     arcs: Vec<Arc>,
 }
 // Nonnegative potentials give a progress bound on EVERY walk, including
-// a prefix stopped before a finish. If certification fails, keep all lanes.
+// a prefix stopped before a finish.
 #[derive(Clone, Copy)]
 struct Strip {
     lo: usize,
@@ -694,16 +694,15 @@ impl Strip {
     }
 }
 
-fn strips(rows: &[Row], h: usize, target: usize, step: i32, stop: &AtomicFlag) -> Vec<Strip> {
-    let len = h + 1;
-    let Some(bound) = ProgressBound::certify(rows, step, stop) else {
-        return vec![Strip::padded(0, target); len];
-    };
-    let mut bands = Vec::with_capacity(len);
-    for t in 0..len {
-        bands.push(bound.band(h, t, target));
-    }
-    bands
+fn strips(
+    rows: &[Row],
+    h: usize,
+    target: usize,
+    step: i32,
+    stop: &AtomicFlag,
+) -> Option<Vec<Strip>> {
+    let bound = ProgressBound::certify(rows, step, stop)?;
+    Some((0..=h).map(|t| bound.band(h, t, target)).collect())
 }
 
 use wide::u16x8 as Lanes;
@@ -1127,7 +1126,7 @@ impl Graph {
             budget.demand(i32::from(sim.max_progress)),
             grid.cp_step,
             stop,
-        );
+        )?;
         if stop.is_set() {
             return None;
         }
