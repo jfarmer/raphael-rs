@@ -29,6 +29,7 @@ struct Repair {
 
 #[derive(Clone, Copy)]
 struct Budget {
+    price_specialists: bool,
     // Units are five durability points. Extra credit offsets repair overpricing.
     num: i32,
     den: i32,
@@ -115,6 +116,7 @@ impl Budget {
             extra,
             refund,
             grid,
+            price_specialists: false,
             base: i32::from(sim.base_progress),
         }
     }
@@ -143,10 +145,34 @@ impl Budget {
             };
         let cp = i32::from(s.cp);
         let all = cp + 20 * i32::from(s.effects.heart_and_soul_available());
-        (cp * self.den + d * self.num + all * self.extra / self.refund + phase)
+        let budget = if self.price_specialists {
+            cp + specialist_credit(s.effects)
+        } else {
+            cp
+        };
+        (budget * self.den + d * self.num + all * self.extra / self.refund + phase)
             .div_euclid(self.grid.cp_step * self.den)
     }
 }
+
+const HEART_PRICE: i32 = 34;
+const INNOVATION_PRICE: i32 = 8;
+
+// Add credit for each unused action and charge the same amount on its
+// transition. The extra credit stays nonnegative along every legal suffix.
+// Heart and Soul must cost more than the 20 CP Tricks refund.
+// The two prices control how much extra use the relaxation permits.
+fn specialist_credit(effects: Effects) -> i32 {
+    HEART_PRICE * i32::from(effects.heart_and_soul_available())
+        + INNOVATION_PRICE * i32::from(effects.quick_innovation_available())
+}
+
+fn with_availability(effects: Effects, source: Effects) -> Effects {
+    effects
+        .with_heart_and_soul_available(source.heart_and_soul_available())
+        .with_quick_innovation_available(source.quick_innovation_available())
+}
+
 fn key(mut e: Effects) -> Effects {
     e.set_manipulation(0);
     e.set_trained_perfection_active(false);
@@ -189,6 +215,7 @@ struct Edge<D = NodeId> {
 // A transition is first expressed in effect keys. The graph builder
 // gives these keys dense indices as it encounters them.
 struct Projector {
+    price_specialists: bool,
     settings: crate::SolverSettings,
     mm: i32,
 }
@@ -205,7 +232,11 @@ impl Projector {
         let mm = i32::from(crate::utils::maximum_muscle_memory_utilization(sim)) + 1;
         sim.max_cp = CP + 20;
         sim.max_progress = u16::MAX;
-        Self { settings, mm }
+        Self {
+            settings,
+            mm,
+            price_specialists: false,
+        }
     }
 
     fn tick(effects: Effects) -> Option<Edge<Effects>> {
@@ -276,9 +307,23 @@ impl Projector {
             } else {
                 0
             };
+        let mut child = key(after.effects);
+        let mut cp = i32::from(CP) - i32::from(after.cp);
+        if self.price_specialists {
+            // Backloaded progress clears Quick Innovation without using it.
+            // Only the activating action incurs a charge.
+            for &a in action.actions() {
+                cp += match a {
+                    Action::HeartAndSoul => HEART_PRICE,
+                    Action::QuickInnovation => INNOVATION_PRICE,
+                    _ => 0,
+                };
+            }
+            child = with_availability(child, effects);
+        }
         let edge = Edge {
-            child: key(after.effects),
-            cp: i32::from(CP) - i32::from(after.cp),
+            child,
+            cp,
             progress,
             dur: (i32::from(DUR) - i32::from(after.durability)) / 5,
             quality: i32::from(after.quality),
@@ -356,6 +401,7 @@ impl EffectIndex {
 }
 
 struct Graph {
+    price_specialists: bool,
     sim: Settings,
     nodes: EffectIndex,
     edges: Vec<Vec<Edge>>,
@@ -364,9 +410,19 @@ struct Graph {
 
 impl Graph {
     fn compile(settings: crate::SolverSettings, stop: &AtomicFlag, scale: i32) -> Option<Self> {
+        Self::compile_with_specialists(settings, stop, scale, false)
+    }
+
+    fn compile_with_specialists(
+        settings: crate::SolverSettings,
+        stop: &AtomicFlag,
+        scale: i32,
+        price_specialists: bool,
+    ) -> Option<Self> {
         let sim = &settings.simulator_settings;
         let start = key(Effects::initial(sim));
-        let projector = Projector::new(settings);
+        let mut projector = Projector::new(settings);
+        projector.price_specialists = price_specialists;
         // Exchange progress columns for effect vertices. The separate
         // byte check below still applies to the actual table.
         let graph_limit = policy::GRAPH_LIMIT * scale as usize / policy::REGULAR as usize;
@@ -382,6 +438,7 @@ impl Graph {
             edges.push(row);
         }
         Some(Self {
+            price_specialists,
             nodes,
             edges,
             mm: projector.mm,
@@ -964,7 +1021,8 @@ impl Layout {
 impl Graph {
     fn budget_schedule(&self, grid: Grid) -> Option<BudgetSchedule> {
         let sim = &self.sim;
-        let budget = Budget::new(sim, grid);
+        let mut budget = Budget::new(sim, grid);
+        budget.price_specialists = self.price_specialists;
         let phase = self.phases(budget);
         let capacity = budget.state(SimulationState::new(sim), phase[0]);
         let offset = self.offsets(budget, &phase)?;
@@ -1214,7 +1272,15 @@ impl Bound {
         } else {
             policy::REGULAR
         };
-        let graph = Graph::compile(settings, stop, max_scale)?;
+        if let Some(graph) = Graph::compile(settings, stop, max_scale)
+            && let Some(data) = graph.choose(rapid, stop)
+        {
+            return Some(graph.finish(data, stats));
+        }
+        if !rapid || stop.is_set() || specialist_credit(Effects::initial(&sim)) == 0 {
+            return None;
+        }
+        let graph = Graph::compile_with_specialists(settings, stop, max_scale, true)?;
         let data = graph.choose(rapid, stop)?;
         Some(graph.finish(data, stats))
     }
@@ -1240,7 +1306,11 @@ impl Bound {
         let g = &self.graph;
         let target = self.schedule.target;
         let schedule = &self.schedule;
-        let Some(&NodeId(i)) = g.nodes.by_effects.get(&key(s.effects)) else {
+        let mut effects = key(s.effects);
+        if g.price_specialists {
+            effects = with_availability(effects, g.nodes.by_id[0]);
+        }
+        let Some(&NodeId(i)) = g.nodes.by_effects.get(&effects) else {
             return i32::from(target);
         };
         let v = schedule.vertices[i];

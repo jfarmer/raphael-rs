@@ -69,6 +69,7 @@ fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
 fn shifted_budget_covers_refunds_and_zero_balance() {
     for step in [1, 2] {
         let b = Budget {
+            price_specialists: false,
             num: 17,
             den: 2,
             grid: Grid {
@@ -179,6 +180,122 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
                     dst, expected,
                     "low={low}, from={from}, gain={gain}, quality={quality}"
                 );
+            }
+        }
+    }
+}
+
+mod priced_examples {
+    use super::*;
+
+    fn best_quality(
+        sim: &crate::SolverSettings,
+        state: SimulationState,
+        best: &mut FxHashMap<SimulationState, Option<u16>>,
+    ) -> Option<u16> {
+        if let Some(&known) = best.get(&state) {
+            return known;
+        }
+        let settings = &sim.simulator_settings;
+        if state.is_final(settings) {
+            return (state.progress >= settings.max_progress)
+                .then_some(state.quality.min(settings.max_quality));
+        }
+        let answer = FULL_SEARCH_ACTIONS
+            .iter()
+            .filter_map(|&a| use_action_combo(sim, state, a).ok())
+            .filter_map(|child| best_quality(sim, child, best))
+            .max();
+        best.insert(state, answer);
+        answer
+    }
+
+    #[test]
+    fn specialist_credit_preserves_legal_suffixes() {
+        use Action::*;
+        let basic = [
+            BasicSynthesis,
+            BasicTouch,
+            RapidSynthesis,
+            StellarSteadyHand,
+            HastyTouch,
+            DaringTouch,
+            Veneration,
+            Innovation,
+            Manipulation,
+            PrudentTouch,
+            ByregotsBlessing,
+        ]
+        .into_iter()
+        .fold(ActionMask::none(), ActionMask::add);
+        let with_heart = basic
+            .add(HeartAndSoul)
+            .add(IntensiveSynthesis)
+            .add(PreciseTouch)
+            .add(TricksOfTheTrade);
+        let stop = AtomicFlag::new();
+
+        for backload_progress in [false, true] {
+            for allowed_actions in [
+                with_heart,
+                basic.add(QuickInnovation),
+                with_heart.add(QuickInnovation),
+            ] {
+                for (max_cp, max_durability, max_progress, base_progress) in
+                    [(18, 25, 505, 101), (32, 30, 611, 113)]
+                {
+                    for stellar_steady_hand_charges in [1, 2, 3, 4] {
+                        let sim = Settings {
+                            max_cp,
+                            max_durability,
+                            max_progress,
+                            max_quality: 2000,
+                            base_progress,
+                            base_quality: 101,
+                            job_level: 100,
+                            allowed_actions,
+                            stellar_steady_hand_charges,
+                            backload_progress,
+                            adversarial: false,
+                        };
+                        let settings = crate::SolverSettings {
+                            simulator_settings: sim,
+                            allow_non_max_quality_solutions: true,
+                        };
+                        let mut best = FxHashMap::default();
+                        assert!(
+                            best_quality(&settings, SimulationState::new(&sim), &mut best)
+                                .is_some()
+                        );
+                        for progress_scale in [policy::RAPID, 2 * policy::RAPID] {
+                            let graph = Graph::compile_with_specialists(
+                                settings,
+                                &stop,
+                                policy::RAPID,
+                                true,
+                            )
+                            .unwrap();
+                            let data = graph
+                                .try_grid(
+                                    Grid {
+                                        cp_step: 2,
+                                        progress_scale,
+                                    },
+                                    &stop,
+                                )
+                                .unwrap();
+                            let table = graph.finish(data, &mut Statistics::default());
+                            for (&s, &score) in &best {
+                                if let Some(q) = score {
+                                    assert!(
+                                        table.upper(s) >= i32::from(q),
+                                        "{s:?} {sim:?} {progress_scale} {q}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
