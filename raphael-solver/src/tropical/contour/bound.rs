@@ -173,7 +173,7 @@ struct RowId(u32);
 
 impl From<RowId> for usize {
     fn from(row: RowId) -> Self {
-        row.0 as usize
+        row.0 as Self
     }
 }
 

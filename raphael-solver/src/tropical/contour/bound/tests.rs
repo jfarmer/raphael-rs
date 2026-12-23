@@ -143,7 +143,7 @@ fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
     assert_eq!(vertices[last + 1].row, None);
     let vertices = schedule.vertices(&nodes).unwrap();
     assert_eq!(vertices[0].row, Some(RowId(0)));
-    assert_eq!(vertices[last + 1].row, Some(RowId(1 << 16)));
+    assert_eq!(vertices[last + 1].row.map(usize::from), Some(last + 1));
 }
 
 #[test]
