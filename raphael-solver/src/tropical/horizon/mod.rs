@@ -263,7 +263,7 @@ impl<'a> HorizonSolver<'a> {
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
         let (mut older, mut recent) = (0, 0);
-        for horizon in self.bound.first_candidate_length..=self.bound.last_candidate_length() {
+        for horizon in self.bound.first_candidate_length..=self.bound.last_candidate_length {
             let probe = query.cached_quality_bound().is_none()
                 && settings.allow_non_max_quality_solutions
                 && (horizon - self.bound.first_candidate_length >= MISSES

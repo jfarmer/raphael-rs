@@ -23,6 +23,31 @@ fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
 }
 
 #[test]
+fn continue_after_every_initial_length_is_excluded() {
+    use Action::*;
+    let mut s = settings(&[BasicSynthesis, BasicTouch, ImmaculateMend]);
+    let sim = &mut s.simulator_settings;
+    sim.max_cp = 1000;
+    sim.max_durability = 100;
+    sim.base_progress = 100;
+    sim.max_quality = 50;
+    let stop = AtomicFlag::new();
+    for progress in [120, 3600] {
+        s.simulator_settings.max_progress = progress;
+        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let mut stats = Statistics::default();
+        let bound = Bound::build(&query, Axis::Progress, &mut stats).unwrap();
+        if progress == 120 {
+            assert_eq!(bound.first_candidate_length, 2);
+        } else {
+            // Thirty Basic Syntheses leave no step for quality.
+            assert!(bound.first_candidate_length > DEFAULT_HORIZON);
+            assert!(bound.first_candidate_length <= bound.last_candidate_length);
+        }
+    }
+}
+
+#[test]
 fn block_growth_respects_each_price_allowance() {
     for layers in [31, 46] {
         for end in 0..layers {

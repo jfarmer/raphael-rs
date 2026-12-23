@@ -647,6 +647,7 @@ pub(super) struct Bound {
     progress: usize,
     quality: u16,
     pub(super) first_candidate_length: u8,
+    pub(super) last_candidate_length: u8,
 }
 
 impl Bound {
@@ -661,9 +662,9 @@ impl Bound {
         let progress = usize::from(sim.max_progress);
         let g = Graph::compile(settings, axis, stop)?;
         let (p, reward) = g.grid.project(progress, sim.max_quality);
-        let horizon = usize::from(DEFAULT_HORIZON);
+        let mut horizon = usize::from(DEFAULT_HORIZON);
         let plan = PricePlan::for_graph(&g)?;
-        let limit = plan.price_limit(horizon + 1);
+        let mut limit = plan.price_limit(horizon + 1);
         let domain = PriceDomain::new(sim);
         let root = SimulationState::new(sim);
         let quality = sim.max_quality;
@@ -671,7 +672,7 @@ impl Bound {
         let mut tables = Vec::with_capacity(limit);
         let mut price = Prices::default();
         let mut current = 1;
-        for _ in 0..limit {
+        while tables.len() < limit {
             let Some(table) = PriceTable::new(&g, horizon, price, stats) else {
                 break;
             };
@@ -692,7 +693,17 @@ impl Bound {
                 }
                 current += 1;
                 if current > horizon {
-                    return None;
+                    // Search cannot extend an envelope that never admitted a
+                    // length. Keep the exclusions and continue at the next one.
+                    if horizon != usize::from(DEFAULT_HORIZON) {
+                        return None;
+                    }
+                    horizon = usize::from(plan.extended_horizon(limit));
+                    if current > horizon {
+                        return None;
+                    }
+                    limit = plan.price_limit(horizon + 1);
+                    tables.truncate(limit);
                 }
             };
             // Preserve price order, including ties between supporting cuts.
@@ -732,6 +743,12 @@ impl Bound {
         if tables.is_empty() || stop.is_set() {
             return None;
         }
+        // Spend at most one price across construction and search together.
+        let last_candidate_length = if horizon == usize::from(DEFAULT_HORIZON) {
+            plan.extended_horizon(tables.len())
+        } else {
+            horizon as u8
+        };
         Some(Self {
             g,
             plan,
@@ -739,11 +756,8 @@ impl Bound {
             progress,
             quality,
             first_candidate_length: current as u8,
+            last_candidate_length,
         })
-    }
-
-    pub(super) fn last_candidate_length(&self) -> u8 {
-        self.plan.extended_horizon(self.tables.len())
     }
 
     pub(super) fn prepare(
