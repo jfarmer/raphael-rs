@@ -16,9 +16,9 @@ fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
         (203, 6, 39),
     ] {
         let plan = PricePlan::new(layers).unwrap();
-        assert_eq!(plan.price_limit(31), prices);
+        assert_eq!(plan.price_limit(30), prices);
         assert_eq!(plan.extended_horizon(prices), last);
-        assert!(plan.price_limit(usize::from(last) + 1) >= (prices - 1).max(1));
+        assert!(plan.price_limit(usize::from(last)) >= (prices - 1).max(1));
     }
 }
 
@@ -59,12 +59,14 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
     let mut prices = PriceTables {
         plan: PricePlan::new(203).unwrap(),
         tables: (0..6)
-            .map(|cp| PriceTable::new(&g, 30, price(cp), &mut stats).unwrap())
+            .map(|cp| PriceTable::new(&g, 30, 31, price(cp), &mut stats).unwrap())
             .collect(),
     };
     // Six tables of 33 layers fit in 203 layers. Six of 34 do not.
     for (end, oldest) in [(30, 0), (32, 0), (33, 1), (39, 1), (40, 2)] {
-        prices.extend_to(&g, end, &stop, &mut stats).unwrap();
+        prices
+            .extend_to(&g, end, &stop, &mut stats, |_| true)
+            .unwrap();
         assert!(prices.tables.iter().map(|t| t.price.cp).eq(oldest..6));
         for table in &prices.tables {
             assert_eq!(table.values.len(), (end + 1) * g.size());
@@ -81,6 +83,15 @@ fn block_growth_respects_each_price_allowance() {
         }
         assert_eq!(PriceTable::reservation_layers(layers, layers), layers + 1);
     }
+    // All the tables together stay within the plan at every length.
+    for layers in 31..=800 {
+        let plan = PricePlan::new(layers).unwrap();
+        for end in 0..=usize::from(plan.extended_horizon(plan.price_limit(30))) {
+            let most = plan.layers_per_price(end);
+            let reserve = PriceTable::reservation_layers(end, most);
+            assert!(plan.price_limit(end) * reserve <= layers, "{layers} {end}");
+        }
+    }
 }
 
 #[test]
@@ -91,7 +102,7 @@ fn extending_a_price_rechecks_the_unreachable_sentinel() {
         tick: 9_000_000,
         ..Prices::default()
     };
-    let mut table = PriceTable::new(&g, 30, price, &mut stats).unwrap();
+    let mut table = PriceTable::new(&g, 30, 31, price, &mut stats).unwrap();
     let stop = AtomicFlag::new();
     table.extend(&g, 37, 38, &stop, &mut stats).unwrap();
     assert!(table.extend(&g, 38, 39, &stop, &mut stats).is_none());
@@ -189,7 +200,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
         let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
         scalar_check(&table, &g);
         let mut stats = Statistics::default();
-        let mut delayed = PriceTable::new(&g, 6, x, &mut stats).unwrap();
+        let mut delayed = PriceTable::new(&g, 6, 7, x, &mut stats).unwrap();
         for k in [1, 1, 4, 2, 6] {
             let used = (delayed.values.len() / g.size()).max(k + 1);
             delayed

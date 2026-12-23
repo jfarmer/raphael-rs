@@ -205,17 +205,22 @@ impl<'a> HorizonSolver<'a> {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
         }
-        let Some(bound) = bound else {
-            if axis == Axis::Quality {
-                let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
-                let upper = durability::progress_upper_bound(settings, stop, stats);
-                if stop.is_set() {
-                    return Err(SolverException::Interrupted);
-                }
-                if upper.is_some_and(|p| p < sim.max_progress) {
-                    return Err(SolverException::NoSolution);
-                }
+        // If no length up to the default horizon can finish, the required
+        // progress may be out of reach at every length.
+        let long = bound
+            .as_ref()
+            .is_none_or(|bound| bound.first_candidate_length > DEFAULT_HORIZON);
+        if long && axis == Axis::Quality {
+            let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
+            let upper = durability::progress_upper_bound(settings, stop, stats);
+            if stop.is_set() {
+                return Err(SolverException::Interrupted);
             }
+            if upper.is_some_and(|p| p < sim.max_progress) {
+                return Err(SolverException::NoSolution);
+            }
+        }
+        let Some(bound) = bound else {
             return Ok(Outcome::Handoff);
         };
         Self {

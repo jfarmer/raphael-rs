@@ -19,7 +19,10 @@ const W: usize = 8;
 /// because no other table should be tried after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refusal {
-    TooLarge,
+    /// More than `GRAPH_LIMIT` effect states.
+    GraphTooLarge,
+    /// More than `TABLE_CELLS` cells.
+    TableTooLarge,
     OutOfMemory,
     /// A value does not fit its packed type, or no offsets were found that
     /// make every delay positive.
@@ -459,7 +462,7 @@ impl Graph {
                 return Err(SolverException::Interrupted);
             }
             if nodes.by_id.len() > policy::GRAPH_LIMIT {
-                return Ok(Err(Refusal::TooLarge));
+                return Ok(Err(Refusal::GraphTooLarge));
             }
             let effects = nodes.by_id[edges.len()];
             let Some(raw) = projector.row(effects) else {
@@ -1229,7 +1232,7 @@ impl Graph {
             stop,
         )?;
         let Some(layout) = Layout::plan(&rows, &strips, 1) else {
-            return Ok(Err(Refusal::TooLarge));
+            return Ok(Err(Refusal::TableTooLarge));
         };
         Ok(Ok(Schedule {
             target: sim.max_quality,
@@ -1264,7 +1267,7 @@ impl Graph {
         progress_scale: i32,
         stop: &AtomicFlag,
     ) -> Result<Result<(Schedule, Vec<u16>), Refusal>, SolverException> {
-        let mut refusal = Refusal::TooLarge;
+        let mut refusal = Refusal::TableTooLarge;
         let mut schedules = Vec::with_capacity(policy::QUANTA.len());
         for cp_step in policy::QUANTA {
             let grid = Grid {
@@ -1288,7 +1291,8 @@ impl Graph {
             let largest = policy::BLOCK_CP / schedule.budget.grid.cp_step;
             for layers in 2..=largest as usize {
                 let Some(layout) = Layout::plan(&schedule.rows, &schedule.strips, layers) else {
-                    return Ok(Err(Refusal::TooLarge));
+                    refusal = Refusal::TableTooLarge;
+                    break;
                 };
                 schedule.layout = layout;
                 match schedule.fill(stop)? {
@@ -1472,7 +1476,7 @@ impl Schedule {
             return Err(SolverException::Interrupted);
         }
         if !self.layout.fits() {
-            return Ok(Err(Refusal::TooLarge));
+            return Ok(Err(Refusal::TableTooLarge));
         }
         let len = self.layout.stored();
         let mut values = Vec::new();
@@ -1516,7 +1520,7 @@ impl Bound {
             (Some(Specialists::Exact), &policy::WIDTHS[..exact_widths]),
             (priced, &policy::WIDTHS[..]),
         ];
-        let mut refusal = Refusal::TooLarge;
+        let mut refusal = Refusal::TableTooLarge;
         for (specialists, widths) in choices {
             let Some(specialists) = specialists else {
                 continue;

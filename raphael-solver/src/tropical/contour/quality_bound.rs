@@ -5,7 +5,7 @@ use crate::utils::ScopedTimer;
 
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
-    table: Result<bound::Bound, bound::Refusal>,
+    table: Option<bound::Bound>,
 }
 
 #[derive(Clone, Copy)]
@@ -52,14 +52,17 @@ impl PooledQualityBound {
         stats: &mut Statistics,
     ) -> Result<Self, SolverException> {
         let sim = settings.simulator_settings;
-        let table = bound::Bound::construct(settings, stop, stats)?;
-        let target = sim.max_quality;
-        let root = match &table {
-            Ok(bound) => bound.upper(SimulationState::new(&sim)),
+        let table = match bound::Bound::construct(settings, stop, stats)? {
+            Ok(bound) => Some(bound),
             Err(reason) => {
                 log::warn!("Searching without a pooled bound: {reason:?}");
-                i32::from(target)
+                None
             }
+        };
+        let target = sim.max_quality;
+        let root = match &table {
+            Some(bound) => bound.upper(SimulationState::new(&sim)),
+            None => i32::from(target),
         };
         Ok(Self {
             ceiling: Ceiling::from_root(target, root),
@@ -71,7 +74,7 @@ impl PooledQualityBound {
     pub(in crate::tropical) fn unavailable(target: u16) -> Self {
         Self {
             ceiling: Ceiling::from_root(target, i32::from(target)),
-            table: Err(bound::Refusal::TooLarge),
+            table: None,
         }
     }
 
@@ -81,7 +84,7 @@ impl PooledQualityBound {
     }
 
     pub(super) fn has_table(&self) -> bool {
-        self.table.is_ok()
+        self.table.is_some()
     }
 
     pub(super) fn ceiling(&self) -> Ceiling {
@@ -91,8 +94,8 @@ impl PooledQualityBound {
     #[inline]
     pub(super) fn upper(&self, state: SimulationState) -> i32 {
         match &self.table {
-            Ok(bound) => bound.upper(state),
-            Err(_) => i32::from(self.ceiling.target),
+            Some(bound) => bound.upper(state),
+            None => i32::from(self.ceiling.target),
         }
     }
 
