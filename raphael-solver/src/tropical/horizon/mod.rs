@@ -18,7 +18,8 @@ use rayon::prelude::*;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 
-const MAX_HORIZON: u8 = 30;
+const DEFAULT_HORIZON: u8 = 30;
+const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 const MAX_EXPANDED_LABELS: usize = 12_000_000;
 const MAX_PENDING_LABELS: usize = 4_000_000;
 const CHUNK: usize = 96;
@@ -262,7 +263,7 @@ impl<'a> HorizonSolver<'a> {
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
         let (mut older, mut recent) = (0, 0);
-        for horizon in self.bound.first_candidate_length..=MAX_HORIZON {
+        for horizon in self.bound.first_candidate_length..=self.bound.last_candidate_length() {
             let probe = query.cached_quality_bound().is_none()
                 && settings.allow_non_max_quality_solutions
                 && (horizon - self.bound.first_candidate_length >= MISSES

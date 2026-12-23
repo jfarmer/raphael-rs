@@ -5,7 +5,7 @@
 //! Taking the minimum across all tested prices tightens the bound.
 //! Only an evaluated price can rule out a suffix. The model and tolerance
 //! below determine whether another table is worth constructing.
-use super::{MAX_HORIZON, Query, Statistics};
+use super::{DEFAULT_HORIZON, MAX_HORIZON, Query, Statistics};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::algebra::{self, Binomial, MaxPlus, Monomial};
 use crate::{AtomicFlag, SolverSettings};
@@ -34,7 +34,7 @@ impl Axis {
     // For larger demands, take the smaller normalized axis as columns.
     pub(super) fn select(sim: &Settings) -> Self {
         if 5 * u32::from(sim.max_progress)
-            > 9 * u32::from(MAX_HORIZON) * u32::from(sim.base_progress)
+            > 9 * u32::from(DEFAULT_HORIZON) * u32::from(sim.base_progress)
             && u32::from(sim.max_quality) * u32::from(sim.base_progress)
                 < u32::from(sim.max_progress) * u32::from(sim.base_quality)
         {
@@ -484,7 +484,8 @@ impl PriceTable {
         if self.values.capacity() < size {
             let layers = (end + 1)
                 .next_multiple_of(4)
-                .min(usize::from(MAX_HORIZON) + 1);
+                .min(usize::from(DEFAULT_HORIZON) + 1)
+                .max(end + 1);
             let extra = stride.checked_mul(layers)?.checked_sub(self.values.len())?;
             self.values.try_reserve_exact(extra).ok()?;
         }
@@ -611,7 +612,7 @@ impl Bound {
         let progress = usize::from(sim.max_progress);
         let g = Graph::compile(settings, axis, stop)?;
         let (p, reward) = g.grid.project(progress, sim.max_quality);
-        let horizon = usize::from(MAX_HORIZON);
+        let horizon = usize::from(DEFAULT_HORIZON);
         let cells = g
             .rows
             .checked_mul(g.edges.len())?
@@ -695,6 +696,17 @@ impl Bound {
         })
     }
 
+    fn layer_capacity(&self) -> usize {
+        MAXIMUM_TABLE_BYTES / size_of::<MaxPlus<i32>>() / self.layer_size()
+    }
+
+    // Keep every original price through the default horizon. Beyond it,
+    // trade at most the last price for additional length layers.
+    pub(super) fn last_candidate_length(&self) -> u8 {
+        let prices = self.tables.len().saturating_sub(1).max(1);
+        (self.layer_capacity() / prices - 1).min(usize::from(MAX_HORIZON)) as u8
+    }
+
     pub(super) fn prepare(
         &mut self,
         horizon: u8,
@@ -703,6 +715,10 @@ impl Bound {
     ) -> Option<()> {
         // The first transition spends at least one line. No live successor
         // can ask for the whole horizon.
+        if horizon > DEFAULT_HORIZON {
+            self.tables
+                .truncate(self.layer_capacity() / usize::from(horizon));
+        }
         for table in &mut self.tables {
             table.extend(&self.g, usize::from(horizon - 1), stop, stats)?;
         }
