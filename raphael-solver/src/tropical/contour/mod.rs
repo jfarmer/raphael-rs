@@ -29,14 +29,14 @@ use crate::{
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
         label_list::LabelList,
-        layer::{EffectsKey, HasEffects, Layer},
+        layer::{EffectsKey, Layer, Pending, PendingLabel},
         trace::{Entry, ROOT, Trace},
     },
     utils::ScopedTimer,
 };
 use expand::SearchMode;
 use frontier::{BandPlan, Frontier, LowerBands, Status};
-use layers::{LabelsByDepth, Pending};
+use layers::LabelsByDepth;
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -63,9 +63,13 @@ const _: () = assert!(size_of::<Label>() == 32);
 const _: () = assert!(size_of::<Label>() >= 24);
 const _: () = assert!(size_of::<Entry>() >= 1);
 
-impl HasEffects for Label {
+impl PendingLabel for Label {
     fn effects(&self) -> Effects {
         self.effects
+    }
+
+    fn action(&self) -> ActionCombo {
+        self.action
     }
 }
 
@@ -348,7 +352,7 @@ impl QualityInterval {
         incumbent: Option<Candidate>,
         plan: Option<BandPlan>,
     ) -> depth::SearchState {
-        let mut pending = Pending::new();
+        let mut pending = Pending::default();
         let (trace, saved, lower) = if ceiling.upper() < self.floor {
             // A rejected root supplies no coverage for the next interval.
             (Trace::new(), LabelsByDepth::new(), None)

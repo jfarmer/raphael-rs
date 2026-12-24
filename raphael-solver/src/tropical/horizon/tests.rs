@@ -42,10 +42,16 @@ fn enumerate(
 }
 
 #[test]
-fn early_compaction_preserves_each_pending_frontier_across_wraparound() {
+fn early_compaction_preserves_each_pending_frontier() {
     let s = settings(&[Action::BasicSynthesis]);
-    let mut early: [Vec<Label>; 4] = Default::default();
-    for d in 4u8..=6 {
+    let mut pending = Pending::default();
+    let mut late: [Vec<Label>; 3] = Default::default();
+    let actions = [
+        ActionCombo::Single(Action::BasicTouch),
+        ActionCombo::StandardTouch,
+        ActionCombo::AdvancedTouch,
+    ];
+    for ((d, action), late) in (4u8..).zip(actions).zip(&mut late) {
         let make = |cp, quality, extra| Label {
             state: SimulationState {
                 cp,
@@ -54,31 +60,25 @@ fn early_compaction_preserves_each_pending_frontier_across_wraparound() {
             },
             duration: 2 * u16::from(d) + extra,
             parent: ROOT,
-            action: ActionCombo::None,
+            action,
         };
-        early[usize::from(d) % 4] = vec![
+        *late = vec![
             make(9, 4, 0),
             make(10, 4, 0),
             make(8, 7, d.into()),
             make(10, 4, 0),
         ];
+        late.iter().for_each(|label| pending.queue(*label));
     }
-    let mut late = early.clone();
-    let mut layers = early.map(|labels| {
-        let mut layer = Layer::default();
-        labels.into_iter().for_each(|label| layer.push(label));
-        layer
-    });
-    compact_pending(&mut layers, 3, 7);
-    let mut early = layers.map(|layer| layer.into_groups().concat());
-    for d in 4u8..=6 {
-        let i = usize::from(d) % 4;
-        assert_eq!(early[i].len(), 2);
+    compact_pending(&mut pending, 3);
+    for (d, mut late) in (4u8..).zip(late) {
+        let mut early = pending.advance().into_groups().concat();
+        assert_eq!(early.len(), 2);
         // A new prefix dominates both an earlier survivor and its discards.
-        let mut x = late[i][0];
+        let mut x = late[0];
         x.state.cp = 11;
         x.state.quality = 5;
-        for batch in [&mut early[i], &mut late[i]] {
+        for batch in [&mut early, &mut late] {
             batch.push(x);
             prune(batch, d);
         }
@@ -87,8 +87,8 @@ fn early_compaction_preserves_each_pending_frontier_across_wraparound() {
                 .map(|v| (v.key(), v.state.cp, v.state.quality, v.duration))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(keys(&early[i]), keys(&late[i]));
-        assert_eq!(early[i].len(), 2);
+        assert_eq!(keys(&early), keys(&late));
+        assert_eq!(early.len(), 2);
     }
 }
 

@@ -1,5 +1,4 @@
-//! A grouped action consumes one to three lines. After we take depth d,
-//! these lists hold exactly the destinations d+1, d+2 and d+3.
+//! The labels that Contour saves for lower quality intervals and the history of expanded ones.
 use super::{Label, LabelList, Layer, compact, expand::Cut, quality_bound::Ceiling};
 
 /// Labels sorted by `Label::key`. Only `into_sources` and `Expanded` create them.
@@ -28,54 +27,6 @@ pub(super) fn into_sources(
     let labels = queued.into_groups().concat();
     debug_assert!(labels.is_sorted_by_key(Label::key));
     SortedLabels(labels)
-}
-
-pub(super) struct Pending {
-    now: Layer<Label>,
-    next: Layer<Label>,
-    last: Layer<Label>,
-}
-
-impl Pending {
-    pub fn new() -> Self {
-        Self {
-            now: Layer::default(),
-            next: Layer::default(),
-            last: Layer::default(),
-        }
-    }
-
-    pub fn seed(&mut self, root: Label) {
-        self.now.push(root);
-    }
-
-    pub fn waiting(&self) -> bool {
-        self.count() > 0
-    }
-
-    pub fn count(&self) -> usize {
-        self.now.count() + self.next.count() + self.last.count()
-    }
-
-    pub fn advance(self) -> (Layer<Label>, Self) {
-        (
-            self.now,
-            Self {
-                now: self.next,
-                next: self.last,
-                last: Layer::default(),
-            },
-        )
-    }
-
-    pub fn queue(&mut self, label: Label) {
-        match label.action.steps() {
-            1 => self.now.push(label),
-            2 => self.next.push(label),
-            3 => self.last.push(label),
-            steps => unreachable!("an action takes one to three lines, not {steps}"),
-        }
-    }
 }
 
 // A crossing is stored at its absolute depth. A resumed pass takes the
@@ -194,7 +145,7 @@ impl LabelsByDepth {
 
 #[test]
 fn a_queued_label_waits_for_its_depth() {
-    use super::ActionCombo;
+    use super::{ActionCombo, Pending};
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
@@ -204,13 +155,11 @@ fn a_queued_label_waits_for_its_depth() {
         (2, ActionCombo::StandardTouch),
         (3, ActionCombo::AdvancedTouch),
     ] {
-        let mut pending = Pending::new();
+        let mut pending = Pending::default();
         pending.queue(Label::new(state, 3, action, 0, 0));
         for step in 1..=steps {
             assert!(pending.waiting());
-            let (now, rest) = pending.advance();
-            assert_eq!(now.count(), usize::from(step == steps));
-            pending = rest;
+            assert_eq!(pending.advance().count(), usize::from(step == steps));
         }
         assert!(!pending.waiting());
     }

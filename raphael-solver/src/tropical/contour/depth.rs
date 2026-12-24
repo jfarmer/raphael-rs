@@ -37,8 +37,7 @@ impl SearchState {
             .frontier
             .cut(settings.simulator_settings.max_quality, schedule.floor);
         self.frontier.drop_unused(cut);
-        let (mut queued, remaining) = self.frontier.pending.advance();
-        self.frontier.pending = remaining;
+        let mut queued = self.frontier.pending.advance();
         for chunk in self.saved.take(lines).chunks {
             for label in chunk {
                 queued.push(label);

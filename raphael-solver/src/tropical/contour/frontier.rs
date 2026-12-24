@@ -97,7 +97,7 @@ impl LowerBands {
 }
 
 pub(super) struct Frontier {
-    pub pending: Pending,
+    pub pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
     pub lower: Option<LowerBands>,
 }

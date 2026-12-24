@@ -4,6 +4,7 @@ use raphael_sim::Effects;
 use rayon::prelude::*;
 
 use super::label_list::LabelList;
+use crate::actions::ActionCombo;
 
 const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
@@ -15,8 +16,10 @@ const GROUPS_AT_ONCE: usize = 4;
 /// Most layers are small. Giving their groups to other threads would take longer than the work.
 const SMALL_LAYER: usize = 1 << 15;
 
-pub(super) trait HasEffects {
+pub(super) trait PendingLabel {
     fn effects(&self) -> Effects;
+    /// The action that led to this label.
+    fn action(&self) -> ActionCombo;
 }
 
 /// Different effects have different keys, because the factor is odd. The high bits depend on
@@ -49,7 +52,7 @@ impl<L> Default for Layer<L> {
     }
 }
 
-impl<L: HasEffects + Send> Layer<L> {
+impl<L: PendingLabel + Send> Layer<L> {
     pub fn push(&mut self, label: L) {
         self.groups[EffectsKey::new(label.effects()).group()].push(label);
     }
@@ -92,5 +95,52 @@ impl<L: HasEffects + Send> Layer<L> {
 
     pub fn into_groups(self) -> [Vec<L>; GROUPS] {
         self.groups.map(LabelList::into_vec)
+    }
+}
+
+/// The layers that wait for expansion. An action takes one to three steps. So after
+/// `advance` returns the layer of depth d, these are the layers of depths d+1, d+2 and d+3.
+pub(super) struct Pending<L> {
+    layers: [Layer<L>; 3],
+}
+
+impl<L> Default for Pending<L> {
+    fn default() -> Self {
+        Self {
+            layers: Default::default(),
+        }
+    }
+}
+
+impl<L: PendingLabel + Send> Pending<L> {
+    /// Add the label of the initial state. The next `advance` returns it.
+    pub fn seed(&mut self, root: L) {
+        self.layers[0].push(root);
+    }
+
+    pub fn queue(&mut self, label: L) {
+        let steps = label.action().steps();
+        assert!(steps > 0, "only the initial state has no action");
+        self.layers[usize::from(steps) - 1].push(label);
+    }
+
+    pub fn count(&self) -> usize {
+        self.layers.iter().map(Layer::count).sum()
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.count() > 0
+    }
+
+    /// Take the layer of the next depth.
+    pub fn advance(&mut self) -> Layer<L> {
+        let next = std::mem::take(&mut self.layers[0]);
+        self.layers.rotate_left(1);
+        next
+    }
+
+    /// The layers in order of depth.
+    pub fn layers_mut(&mut self) -> &mut [Layer<L>; 3] {
+        &mut self.layers
     }
 }

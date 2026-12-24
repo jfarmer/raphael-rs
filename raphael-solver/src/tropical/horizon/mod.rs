@@ -10,7 +10,7 @@ use super::{
     Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
     contour::PooledQualityBound,
     graph::NodeId,
-    layer::{HasEffects, Layer},
+    layer::{Layer, Pending, PendingLabel},
     shared_action::SharedAction,
     trace::{Entry, ROOT, Trace},
 };
@@ -43,9 +43,13 @@ struct Label {
     action: ActionCombo,
 }
 
-impl HasEffects for Label {
+impl PendingLabel for Label {
     fn effects(&self) -> Effects {
         self.state.effects
+    }
+
+    fn action(&self) -> ActionCombo {
+        self.action
     }
 }
 
@@ -128,13 +132,12 @@ fn into_parts(mut layer: Layer<Label>, depth: u8) -> Vec<Vec<Label>> {
     parts
 }
 
-fn compact_pending(layers: &mut [Layer<Label>; 4], depth: u8, horizon: u8) -> usize {
-    // A later batch cannot revive a dominated label. Each occupied slot
-    // contains a single future depth, even across wraparound.
-    for next in depth + 1..=(depth + 3).min(horizon - 1) {
-        layers[usize::from(next) % 4].prune(|labels| prune(labels, next));
+/// `depth` is the depth of the layer that `pending` returned last.
+fn compact_pending(pending: &mut Pending<Label>, depth: u8) {
+    // A later batch cannot revive a dominated label.
+    for (next, layer) in (depth + 1..).zip(pending.layers_mut()) {
+        layer.prune(|labels| prune(labels, next));
     }
-    layers.iter().map(Layer::count).sum()
 }
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
@@ -348,20 +351,17 @@ impl<'a> HorizonSolver<'a> {
                     Ok(Outcome::Handoff)
                 };
             }
-            // Combos take one to three lines. A fourth slot lets us take
-            // the input layer before generating its three possible outputs.
-            let mut layers: [Layer<Label>; 4] = Default::default();
+            let mut pending = Pending::default();
             let mut trace = Trace::new();
             let mut compact_above = LARGE_PENDING_LABELS;
-            layers[0].push(initial);
+            pending.seed(initial);
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
             for depth in 0..horizon {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
-                let layer = std::mem::take(&mut layers[usize::from(depth) % 4]);
-                let current = into_parts(layer, depth);
+                let current = into_parts(pending.advance(), depth);
                 let count = current.iter().map(Vec::len).sum::<usize>();
                 let durability = self.durability_bound(count, stats);
                 let remaining = horizon - depth;
@@ -396,23 +396,22 @@ impl<'a> HorizonSolver<'a> {
                                     best = Some(v);
                                 }
                             } else {
-                                let next = depth + v.action.steps();
-                                layers[usize::from(next) % 4].push(v);
+                                pending.queue(v);
                             }
                         }
                     }
-                    if layers.iter().map(Layer::count).sum::<usize>() > compact_above {
+                    if pending.count() > compact_above {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(Outcome::Handoff);
                         }
                         if checks.quality_bound.is_none() {
-                            for layer in &mut layers {
+                            for layer in pending.layers_mut() {
                                 layer.retain(|v| quality_bound.may_reach_cap(v.state));
                             }
                         }
-                        let pending = compact_pending(&mut layers, depth, horizon);
-                        compact_above = LARGE_PENDING_LABELS.max(2 * pending);
+                        compact_pending(&mut pending, depth);
+                        compact_above = LARGE_PENDING_LABELS.max(2 * pending.count());
                     }
                 }
                 query.report(stats.expanded_labels);
