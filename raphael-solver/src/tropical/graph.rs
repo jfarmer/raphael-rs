@@ -1,8 +1,8 @@
 //! The graph of effects behind both bounds. Only adversarial mode uses the second
 //! outcome of a touch and the second case of a state.
 use super::{CheckedSettings, best_quality};
-use crate::AtomicFlag;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
+use crate::{AtomicFlag, SolverSettings};
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState};
 use rustc_hash::FxHashMap;
 
@@ -34,15 +34,6 @@ pub(super) enum Outcomes<T> {
     /// The Normal and the Poor outcome of a touch that Poor can hit. The value of the
     /// touch is the smaller of the two.
     Either([T; 2]),
-}
-
-impl<T> Outcomes<T> {
-    pub(super) fn map<U>(self, mut f: impl FnMut(T) -> U) -> Outcomes<U> {
-        match self {
-            Self::Single(outcome) => Outcomes::Single(f(outcome)),
-            Self::Either(outcomes) => Outcomes::Either(outcomes.map(f)),
-        }
-    }
 }
 
 impl Node {
@@ -117,6 +108,21 @@ impl<E> Moves<E> {
     /// Every move, including both outcomes of each pair.
     pub(super) fn iter(&self) -> impl Iterator<Item = &E> {
         self.single.iter().chain(self.either.iter().flatten())
+    }
+
+    /// The number of moves that `iter` yields.
+    pub(super) fn len(&self) -> usize {
+        self.single.len() + 2 * self.either.len()
+    }
+
+    /// The move at position `i` of `iter`.
+    pub(super) fn get(&self, i: usize) -> &E {
+        if i < self.single.len() {
+            &self.single[i]
+        } else {
+            let pair = i - self.single.len();
+            &self.either[pair / 2][pair % 2]
+        }
     }
 
     pub(super) fn map<U>(&self, mut f: impl FnMut(&E) -> U) -> Moves<U> {
@@ -266,58 +272,74 @@ impl<R: Relaxation> Graph<R> {
             mm,
         };
         graph.insert(start);
-        while let Some(&node) = graph.nodes().get(graph.edges.len()) {
+        while graph.edges.len() < graph.nodes.by_id.len() {
             if stop.is_set() {
                 return Err(GraphError::Interrupted);
             }
-            if graph.nodes().len() > R::NODE_LIMIT {
+            if graph.nodes.by_id.len() > R::NODE_LIMIT {
                 return Err(GraphError::TooLarge);
             }
+            let node = graph.nodes.by_id[graph.edges.len()];
             let tick = graph.insert(node.tick_down());
             graph.tick.push(tick);
-            let mut row = Moves::new();
-            for action in FULL_SEARCH_ACTIONS {
-                if covered_by_tick(action) {
-                    continue;
-                }
-                // Trained Eye reads accumulated quality. Its opener guard can
-                // survive only Heart and Soul and Quick Innovation, both worth zero.
-                let Ok(after) = use_action_combo(&sim, node.state(CP, DUR), action) else {
-                    continue;
-                };
-                if after.progress == u16::MAX {
-                    return Err(GraphError::Unrepresentable);
-                }
-                let step = Step {
-                    action,
-                    cp: i32::from(CP) - i32::from(after.cp),
-                    dur: i32::from((DUR - after.durability) / 5),
-                    progress: i32::from(after.progress)
-                        + i32::from(graph.muscle_memory(after.effects)),
-                    synthesis: after.progress > 0,
-                };
-                let mut push = |step| {
-                    row.push(Node::outcomes(after).map(|outcome| {
-                        let child = graph.insert(outcome.child);
-                        relaxation.edge(step, child, outcome.quality)
-                    }));
-                };
-                push(step);
-                // A final action may consume five durability beyond the
-                // remaining budget. Underfunded Groundwork loses half its gain.
-                if action == ActionCombo::Single(Action::Groundwork)
-                    && node.effects.waste_not() == 0
-                {
-                    push(Step {
-                        dur: 2,
-                        progress: step.progress / 2,
-                        ..step
-                    });
-                }
-            }
+            let row = graph.row(&sim, node)?;
             graph.edges.push(row);
         }
         Ok(graph)
+    }
+
+    /// The moves of every action out of `node`.
+    fn row(&mut self, sim: &SolverSettings, node: Node) -> Result<Moves<R::Edge>, GraphError> {
+        let mut row = Moves::new();
+        for action in FULL_SEARCH_ACTIONS {
+            if covered_by_tick(action) {
+                continue;
+            }
+            // Trained Eye reads accumulated quality. Its opener guard can
+            // survive only Heart and Soul and Quick Innovation, both worth zero.
+            let Ok(after) = use_action_combo(sim, node.state(CP, DUR), action) else {
+                continue;
+            };
+            if after.progress == u16::MAX {
+                return Err(GraphError::Unrepresentable);
+            }
+            let step = Step {
+                action,
+                cp: i32::from(CP) - i32::from(after.cp),
+                dur: i32::from((DUR - after.durability) / 5),
+                progress: i32::from(after.progress) + i32::from(self.muscle_memory(after.effects)),
+                synthesis: after.progress > 0,
+            };
+            self.push(&mut row, step, after);
+            // A final action may consume five durability beyond the
+            // remaining budget. Underfunded Groundwork loses half its gain.
+            if action == ActionCombo::Single(Action::Groundwork) && node.effects.waste_not() == 0 {
+                let short = Step {
+                    dur: 2,
+                    progress: step.progress / 2,
+                    ..step
+                };
+                self.push(&mut row, short, after);
+            }
+        }
+        Ok(row)
+    }
+
+    /// Add the outcomes of the action that led to `after` to `row`.
+    fn push(&mut self, row: &mut Moves<R::Edge>, step: Step, after: SimulationState) {
+        let edges = match Node::outcomes(after) {
+            Outcomes::Single(outcome) => Outcomes::Single(self.edge(step, outcome)),
+            Outcomes::Either([normal, poor]) => {
+                let normal = self.edge(step, normal);
+                Outcomes::Either([normal, self.edge(step, poor)])
+            }
+        };
+        row.push(edges);
+    }
+
+    fn edge(&mut self, step: Step, outcome: Outcome) -> R::Edge {
+        let child = self.insert(outcome.child);
+        self.relaxation.edge(step, child, outcome.quality)
     }
 
     fn insert(&mut self, node: Node) -> NodeId {
@@ -376,5 +398,16 @@ mod tests {
         let ids = [root, other, root, other].map(|node| nodes.get_or_insert(node));
         assert_eq!(ids, [0, 1, 0, 1].map(NodeId));
         assert_eq!(nodes.by_id, [root, other]);
+    }
+
+    #[test]
+    fn get_follows_iter() {
+        let moves = Moves {
+            single: vec![1, 2, 3],
+            either: vec![[4, 5], [6, 7]],
+        };
+        let by_index: Vec<_> = (0..moves.len()).map(|i| *moves.get(i)).collect();
+        assert_eq!(by_index, moves.iter().copied().collect::<Vec<_>>());
+        assert_eq!(Moves::<u8>::new().len(), 0);
     }
 }
