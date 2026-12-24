@@ -106,49 +106,6 @@ impl Expanded {
         self.count
     }
 
-    // Find the next run in a sorted row. Regardless of the order,
-    // only an actual same-key witness can cause a deletion.
-    fn first(old: &[Label], mut start: usize, target: Label) -> usize {
-        let mut end = old.len();
-        if start < end && old[start].key() < target.key() {
-            while start < end {
-                let mid = start + (end - start) / 2;
-                if old[mid].key() < target.key() {
-                    start = mid + 1;
-                } else {
-                    end = mid;
-                }
-            }
-        }
-        start
-    }
-
-    fn covered(old: &[Label], mut i: usize, label: Label, ceiling: Ceiling) -> bool {
-        while i < old.len() && old[i].key() == label.key() {
-            if old[i].dominates(label, ceiling) {
-                return true;
-            }
-            i += 1;
-        }
-        false
-    }
-
-    fn filter(old: &[Label], sources: &mut Vec<Label>, ceiling: Ceiling) {
-        let mut start = 0;
-        let mut used = 0;
-        let mut i = 0;
-        while i < sources.len() {
-            let label = sources[i];
-            start = Self::first(old, start, label);
-            if !Self::covered(old, start, label, ceiling) {
-                sources[used] = label;
-                used += 1;
-            }
-            i += 1;
-        }
-        sources.truncate(used);
-    }
-
     fn merge(old: &[Label], new: &[Label]) -> Vec<Label> {
         let mut merged = Vec::with_capacity(old.len() + new.len());
         let mut i = 0;
@@ -166,13 +123,23 @@ impl Expanded {
         merged
     }
 
-    /// Ignore an absent row. A source is removed only when a prior
-    /// label with the same key dominates it at this depth.
+    /// `sources` must be sorted by `Label::key`.
     pub fn remove_dominated(&self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
-        let depth = usize::from(lines);
-        if depth < self.rows.len() {
-            Self::filter(&self.rows[depth], sources, ceiling);
-        }
+        let Some(old) = self.rows.get(usize::from(lines)) else {
+            return;
+        };
+        let mut run = 0..0;
+        sources.retain(|label| {
+            let key = label.key();
+            if run.is_empty() || old[run.start].key() != key {
+                let start = run.end + old[run.end..].partition_point(|a| a.key() < key);
+                let end = start + old[start..].partition_point(|a| a.key() == key);
+                run = start..end;
+            }
+            !old[run.clone()]
+                .iter()
+                .any(|a| a.dominates(*label, ceiling))
+        });
     }
 
     /// `sources` must be sorted by `Label::key`.
