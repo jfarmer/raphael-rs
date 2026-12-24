@@ -271,15 +271,17 @@ impl<'a> HorizonSolver<'a> {
         // Both budgets are empirical. Only work at shorter, exhausted
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
-        let (mut older, mut recent) = (0, 0);
-        let (mut older_bounds, mut recent_bounds) = (0, 0);
+        let (mut oldest, mut older, mut recent) = (0, 0, 0);
+        let (mut oldest_bounds, mut older_bounds, mut recent_bounds) = (0, 0, 0);
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
         for horizon in lengths {
-            // The work grows with each length until one succeeds. If it stops growing, full quality
-            // is probably out of reach. A bound built during either length removes labels, so the
-            // two counts do not compare.
-            let stalled = older > 0 && recent <= older && older_bounds == self.optional_bounds();
+            // The work grows faster with each length until one succeeds. If the growth slows, full
+            // quality is probably out of reach. A bound built during these lengths removes labels,
+            // so the counts do not compare.
+            let bounds = self.optional_bounds();
+            let stalled = older > 0 && recent <= older && older_bounds == bounds
+                || oldest > 0 && recent + oldest <= 2 * older && oldest_bounds == bounds;
             let untested =
                 query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
             if stalled && !untested {
@@ -294,7 +296,8 @@ impl<'a> HorizonSolver<'a> {
                 return Ok(Outcome::Handoff);
             }
             let before = stats.expanded_labels;
-            (older_bounds, recent_bounds) = (recent_bounds, self.optional_bounds());
+            (oldest_bounds, older_bounds, recent_bounds) =
+                (older_bounds, recent_bounds, self.optional_bounds());
             if self.bound.prepare(horizon, stop, stats).is_none() {
                 return if stop.is_set() {
                     Err(SolverException::Interrupted)
@@ -375,7 +378,7 @@ impl<'a> HorizonSolver<'a> {
                 };
                 return Ok(Outcome::Solved(candidate));
             }
-            (older, recent) = (recent, stats.expanded_labels - before);
+            (oldest, older, recent) = (older, recent, stats.expanded_labels - before);
         }
         Ok(Outcome::Handoff)
     }
