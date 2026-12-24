@@ -82,8 +82,10 @@ impl<L: PendingLabel + Send> Layer<L> {
         self.groups[EffectsKey::new(label.effects()).group()].push(label)
     }
 
+    // The closure makes formal verification easier than a method path does.
+    #[expect(clippy::redundant_closure_for_method_calls)]
     pub fn count(&self) -> usize {
-        self.groups.iter().map(LabelList::count).sum()
+        self.groups.iter().map(|group| group.count()).sum()
     }
 
     pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
@@ -164,8 +166,10 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.layers[usize::from(steps) - 1].push(label)
     }
 
+    // The closure makes formal verification easier than a method path does.
+    #[expect(clippy::redundant_closure_for_method_calls)]
     pub fn count(&self) -> usize {
-        self.layers.iter().map(Layer::count).sum()
+        self.layers.iter().map(|layer| layer.count()).sum()
     }
 
     pub fn waiting(&self) -> bool {

@@ -143,8 +143,9 @@ impl Expanded {
 
     pub fn add(&mut self, depth: u16, sources: &SortedLabels) -> Result<(), TryReserveError> {
         let row = usize::from(depth);
-        if self.rows.len() <= row {
-            self.rows.resize_with(row + 1, SortedLabels::default);
+        // This loop makes formal verification easier than `resize_with` does.
+        while self.rows.len() <= row {
+            self.rows.push(SortedLabels::default());
         }
         self.rows[row] = Self::merge(&self.rows[row], sources)?;
         self.count += sources.len();

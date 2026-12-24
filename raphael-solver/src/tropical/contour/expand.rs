@@ -161,13 +161,18 @@ impl Expansion {
                 .zip(StateBlock::kept_actions(&blocks))
                 .enumerate()
             {
-                out.extend(kept.filter_map(|i| {
+                // This loop makes formal verification easier than `extend` with a closure does.
+                for i in kept {
                     let shared = &actions[i];
                     let upper = shared.place().map(|_| {
                         uppers[i * blocks.len() + n / StateBlock::LEN][n % StateBlock::LEN]
                     });
-                    self.child(quality_bound, mode, source, parent, shared, upper)
-                }));
+                    if let Some(child) =
+                        self.child(quality_bound, mode, source, parent, shared, upper)
+                    {
+                        out.push(child);
+                    }
+                }
                 parent += 1;
             }
         }
