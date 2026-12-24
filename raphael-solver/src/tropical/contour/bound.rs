@@ -290,9 +290,10 @@ impl Graph {
         };
         // A tick is a free edge here.
         let ticks = std::mem::take(&mut graph.tick);
-        for (i, (row, child)) in graph.edges.iter_mut().zip(ticks).enumerate() {
+        for i in 0..ticks.len() {
+            let child = ticks[i];
             if child != NodeId(i) {
-                row.single.push(Edge {
+                graph.edges[i].single.push(Edge {
                     child,
                     ..Edge::default()
                 });
