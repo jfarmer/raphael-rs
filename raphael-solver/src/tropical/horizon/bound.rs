@@ -101,7 +101,7 @@ impl Grid {
 
 impl Relaxation for Grid {
     type Edge = Edge;
-    const NODE_LIMIT: usize = 24_000;
+    const NODE_LIMIT: usize = super::NODE_LIMIT;
 
     fn key(self, mut e: Effects) -> Effects {
         if self.specialist {
@@ -216,8 +216,11 @@ impl Graph {
         }
         Ok(graph)
     }
-    fn shape(&self) -> Option<Shape> {
-        Shape::new(self.edges.len(), self.relaxation.rows)
+    fn shape(&self) -> Shape {
+        Shape {
+            nodes: self.edges.len(),
+            width: self.relaxation.rows,
+        }
     }
 }
 
@@ -415,7 +418,7 @@ impl PricePlan {
     }
 
     fn for_graph(g: &Graph) -> Option<Self> {
-        let bytes = g.shape()?.size().checked_mul(size_of::<MaxPlus<i32>>())?;
+        let bytes = g.shape().size()?.checked_mul(size_of::<MaxPlus<i32>>())?;
         Self::new(MAXIMUM_TABLE_BYTES / bytes)
     }
 
@@ -563,12 +566,12 @@ impl PriceTable {
         if !Self::safe_length(radius, horizon) {
             return None;
         }
-        let mut values = LengthTable::new(g.shape()?);
+        let mut values = LengthTable::new(g.shape())?;
         values
             .add(MaxPlus(NEG), |_, _, row| row[0] = MaxPlus(0))
             .ok()?;
         stats.bound_states += g.edges.len();
-        stats.bound_values += values.shape().size();
+        stats.bound_values += values.size();
         let perfection = [0, 1, 2, 3].map(|index| {
             price.perfection(
                 Effects::new()
@@ -636,7 +639,7 @@ impl PriceTable {
                 .add(MaxPlus(NEG), fill)
                 .map_err(|_| BoundError::Unavailable)?;
             stats.bound_states += g.edges.len();
-            stats.bound_values += self.values.shape().size();
+            stats.bound_values += self.values.size();
         }
         Ok(())
     }
@@ -719,7 +722,7 @@ pub(super) struct Bound {
 
 impl Bound {
     pub(super) fn layer_size(&self) -> usize {
-        (self.prices.tables.last()).map_or(0, |table| table.values.shape().size())
+        (self.prices.tables.last()).map_or(0, |table| table.values.size())
     }
 
     pub(super) fn axis(&self) -> Axis {

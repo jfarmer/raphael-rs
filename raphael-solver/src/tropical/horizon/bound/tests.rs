@@ -188,7 +188,7 @@ fn extending_a_price_rechecks_the_unreachable_sentinel() {
 }
 
 fn scalar_check(table: &PriceTable, g: &Graph) {
-    let size = table.values.shape().size();
+    let size = table.values.size();
     for index in 0..table.values.count() * size {
         let k = index / size;
         let id = (index % size) / g.relaxation.rows;
@@ -308,7 +308,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
                     table.values.row(k, NodeId(id))
                 );
             }
-            assert_eq!(stats.bound_values, used * table.values.shape().size());
+            assert_eq!(stats.bound_values, used * table.values.size());
             assert_eq!(stats.bound_states, used * g.edges.len());
         }
         for k in 1..=6 {

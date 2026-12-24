@@ -31,6 +31,8 @@ use std::collections::TryReserveError;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
+/// A bound with more nodes is not built.
+const NODE_LIMIT: usize = 24_000;
 const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };

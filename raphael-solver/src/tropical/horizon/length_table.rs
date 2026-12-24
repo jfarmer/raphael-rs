@@ -5,40 +5,39 @@ use std::collections::TryReserveError;
 /// The dimensions of one length of a `LengthTable`.
 #[derive(Clone, Copy)]
 pub(super) struct Shape {
-    width: usize,
-    size: usize,
+    pub nodes: usize,
+    /// The number of values in the row of a node.
+    pub width: usize,
 }
 
 impl Shape {
-    /// Return `None` if the number of values overflows.
-    pub fn new(nodes: usize, width: usize) -> Option<Self> {
-        let size = nodes.checked_mul(width)?;
-        Some(Self { width, size })
-    }
-
-    /// The number of values.
-    pub fn size(self) -> usize {
-        self.size
+    /// The number of values, or `None` if it overflows.
+    pub fn size(self) -> Option<usize> {
+        self.nodes.checked_mul(self.width)
     }
 }
 
 /// One row of values for each node and each path length. Every length has its own allocation, so
 /// that freeing the longest lengths never allocates or moves the others.
 pub(super) struct LengthTable<T> {
-    shape: Shape,
+    width: usize,
+    size: usize,
     lengths: Vec<Vec<T>>,
 }
 
 impl<T: Copy + Send + Sync> LengthTable<T> {
-    pub fn new(shape: Shape) -> Self {
-        Self {
-            shape,
+    /// Return `None` if the size of a length overflows.
+    pub fn new(shape: Shape) -> Option<Self> {
+        Some(Self {
+            width: shape.width,
+            size: shape.size()?,
             lengths: Vec::new(),
-        }
+        })
     }
 
-    pub fn shape(&self) -> Shape {
-        self.shape
+    /// The number of values of each length.
+    pub fn size(&self) -> usize {
+        self.size
     }
 
     /// The number of lengths. The longest one is `count() - 1`.
@@ -47,7 +46,7 @@ impl<T: Copy + Send + Sync> LengthTable<T> {
     }
 
     pub fn bytes(&self) -> usize {
-        self.count() * self.shape.size * size_of::<T>()
+        self.count() * self.size * size_of::<T>()
     }
 
     /// Add the next length. `fill` gets the shorter lengths, a node and its new row, where every
@@ -59,10 +58,10 @@ impl<T: Copy + Send + Sync> LengthTable<T> {
     ) -> Result<(), TryReserveError> {
         self.lengths.try_reserve(1)?;
         let mut values = Vec::new();
-        values.try_reserve_exact(self.shape.size)?;
-        values.resize(self.shape.size, initial);
+        values.try_reserve_exact(self.size)?;
+        values.resize(self.size, initial);
         values
-            .par_chunks_mut(self.shape.width)
+            .par_chunks_mut(self.width)
             .enumerate()
             .for_each(|(id, row)| fill(self, NodeId(id), row));
         self.lengths.push(values);
@@ -76,6 +75,6 @@ impl<T: Copy + Send + Sync> LengthTable<T> {
 
     #[inline]
     pub fn row(&self, length: usize, NodeId(id): NodeId) -> &[T] {
-        &self.lengths[length][id * self.shape.width..][..self.shape.width]
+        &self.lengths[length][id * self.width..][..self.width]
     }
 }
