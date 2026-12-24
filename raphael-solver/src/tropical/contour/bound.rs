@@ -871,7 +871,7 @@ impl RowIndex {
                 insert_pair(&mut either, [normal, poor]);
             }
         }
-        either.sort_unstable_by_key(|pair| pair[0].start);
+        either.sort_unstable_by_key(|[normal, _]| normal.start);
         Some(either)
     }
 

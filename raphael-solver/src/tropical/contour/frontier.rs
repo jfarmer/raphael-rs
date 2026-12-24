@@ -109,7 +109,7 @@ pub(super) struct Frontier {
 }
 
 impl Frontier {
-    // An incumbent at the floor rules out any lower interval.
+    // Once the incumbent reaches the floor, no lower interval follows.
     pub fn drop_unused(&mut self, cut: Cut) {
         if !cut.saves()
             && let Some(lower) = &mut self.lower
