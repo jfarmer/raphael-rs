@@ -166,8 +166,8 @@ fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {
         "a base quality from 1 to 2000"
     } else if sim.max_cp > 2000 {
         "at most 2000 CP"
-    } else if !(5..=100).contains(&sim.max_durability) || !sim.max_durability.is_multiple_of(5) {
-        "a durability from 5 to 100 in multiples of 5"
+    } else if !(1..=100).contains(&sim.max_durability) {
+        "a durability from 1 to 100"
     } else if sim.stellar_steady_hand_charges != 0 && !sim.is_action_allowed::<StellarSteadyHand>()
     {
         "Stellar Steady Hand to be allowed when it has charges"

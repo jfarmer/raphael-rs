@@ -158,7 +158,7 @@ fn unsupported_settings_decline_before_any_tables_are_written() {
         ("base quality", |s| s.base_quality = 2001),
         ("CP", |s| s.max_cp = 2001),
         ("durability", |s| s.max_durability = 105),
-        ("durability", |s| s.max_durability = 37),
+        ("durability", |s| s.max_durability = 0),
         ("Stellar Steady Hand", |s| s.stellar_steady_hand_charges = 1),
     ];
     for (name, change) in cases {

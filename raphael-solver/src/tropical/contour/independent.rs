@@ -169,6 +169,52 @@ fn adversarial_search_matches_the_simulator() {
     }
 }
 
+// Groundwork loses half its progress when it costs more than the durability left, so
+// rounding the durability of the search would change these results.
+#[test]
+fn any_durability_matches_the_simulator() {
+    use Action::*;
+    let actions = [
+        BasicSynthesis,
+        BasicTouch,
+        Groundwork,
+        WasteNot,
+        MasterMend,
+        Manipulation,
+        ImmaculateMend,
+        TrainedPerfection,
+    ];
+    let mut changed = 0;
+    for max_durability in [1, 4, 11, 18, 19, 23, 32, 36] {
+        for max_cp in [18, 88, 130] {
+            for (max_progress, max_quality) in [(180, 0), (181, 100), (360, 200), (481, 300)] {
+                let sim = Settings {
+                    job_level: 100,
+                    max_cp,
+                    max_durability,
+                    max_progress,
+                    max_quality,
+                    base_progress: 100,
+                    base_quality: 100,
+                    allowed_actions: actions.iter().fold(ActionMask::none(), |m, &a| m.add(a)),
+                    adversarial: false,
+                    backload_progress: false,
+                    stellar_steady_hand_charges: 0,
+                };
+                compare(sim);
+                let rounded = Settings {
+                    max_durability: max_durability.next_multiple_of(5),
+                    ..sim
+                };
+                let best =
+                    |sim| enumerate(&sim, SimulationState::new(&sim), &mut FxHashMap::default());
+                changed += usize::from(best(sim) != best(rounded));
+            }
+        }
+    }
+    assert!(changed > 0);
+}
+
 #[test]
 fn opener_and_four_charges_retain_their_raw_scores() {
     use Action::*;
