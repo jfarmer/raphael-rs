@@ -1030,9 +1030,10 @@ impl Layout {
     fn fits(&self) -> bool {
         let mut cells = self.stored();
         if self.blocks.layers > 1 {
-            cells = cells
-                .saturating_add(self.window.iter().sum())
-                .saturating_add(self.widest());
+            for &slot in &self.window {
+                cells = cells.saturating_add(slot);
+            }
+            cells = cells.saturating_add(self.widest());
         }
         cells <= policy::TABLE_CELLS
     }
