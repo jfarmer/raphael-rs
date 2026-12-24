@@ -35,8 +35,8 @@ pub(super) fn into_sources(
     cut: Cut,
     ceiling: Ceiling,
 ) -> Result<SortedLabels, TryReserveError> {
-    let lines = queued.depth();
-    queued.retain(|label| cut.eligible(label.upper, lines));
+    let depth = queued.depth();
+    queued.retain(|label| cut.eligible(label.upper, depth));
     SortedLabels::join(queued.prune(ceiling)?)
 }
 
@@ -51,25 +51,26 @@ impl LabelsByDepth {
         Self { rows: Vec::new() }
     }
 
-    pub fn pending(&self, lines: u16) -> bool {
-        usize::from(lines) < self.rows.len()
+    /// Whether there can be labels at `depth` or deeper.
+    pub fn reaches(&self, depth: u16) -> bool {
+        usize::from(depth) < self.rows.len()
     }
 
     pub fn count(&self) -> usize {
         self.rows.iter().map(LabelList::count).sum()
     }
 
-    pub fn save(&mut self, lines: u16, label: Label) -> Result<(), TryReserveError> {
-        let depth = usize::from(lines);
-        while self.rows.len() <= depth {
+    pub fn save(&mut self, depth: u16, label: Label) -> Result<(), TryReserveError> {
+        let row = usize::from(depth);
+        while self.rows.len() <= row {
             self.rows.push(LabelList::default());
         }
-        self.rows[depth].push(label)
+        self.rows[row].push(label)
     }
 
-    pub fn take(&mut self, lines: u16) -> LabelList<Label> {
+    pub fn take(&mut self, depth: u16) -> LabelList<Label> {
         self.rows
-            .get_mut(usize::from(lines))
+            .get_mut(usize::from(depth))
             .map(std::mem::take)
             .unwrap_or_default()
     }
@@ -115,8 +116,8 @@ impl Expanded {
         Ok(SortedLabels(merged))
     }
 
-    pub fn remove_dominated(&self, lines: u16, sources: &mut SortedLabels, ceiling: Ceiling) {
-        let Some(SortedLabels(old)) = self.rows.get(usize::from(lines)) else {
+    pub fn remove_dominated(&self, depth: u16, sources: &mut SortedLabels, ceiling: Ceiling) {
+        let Some(SortedLabels(old)) = self.rows.get(usize::from(depth)) else {
             return;
         };
         let mut run = 0..0;
@@ -133,19 +134,19 @@ impl Expanded {
         });
     }
 
-    /// Free the rows up to depth `lines`. The rest of the pass reads only deeper rows.
-    pub fn free(&mut self, lines: u16) {
-        for row in self.rows.iter_mut().take(usize::from(lines) + 1) {
+    /// Free the rows up to `depth`. The rest of the pass reads only deeper rows.
+    pub fn free(&mut self, depth: u16) {
+        for row in self.rows.iter_mut().take(usize::from(depth) + 1) {
             self.count -= std::mem::take(row).len();
         }
     }
 
-    pub fn add(&mut self, lines: u16, sources: &SortedLabels) -> Result<(), TryReserveError> {
-        let depth = usize::from(lines);
-        if self.rows.len() <= depth {
-            self.rows.resize_with(depth + 1, SortedLabels::default);
+    pub fn add(&mut self, depth: u16, sources: &SortedLabels) -> Result<(), TryReserveError> {
+        let row = usize::from(depth);
+        if self.rows.len() <= row {
+            self.rows.resize_with(row + 1, SortedLabels::default);
         }
-        self.rows[depth] = Self::merge(&self.rows[depth], sources)?;
+        self.rows[row] = Self::merge(&self.rows[row], sources)?;
         self.count += sources.len();
         Ok(())
     }
@@ -229,14 +230,14 @@ fn groups_give_the_same_sources_as_one_sort() {
         }
         let cut = Cut::new(super::expand::Limits {
             incumbent: 0,
-            best_length: 2,
+            best_steps: 2,
             floor: 4,
             lowest: 4,
         });
         let sources = into_sources(queued, cut, ceiling).unwrap().into_vec();
         assert!(sources.is_sorted_by_key(Label::key));
         let eligible = expected.len();
-        super::compact(&mut expected, ceiling);
+        super::prune(&mut expected, ceiling);
         assert!(sources.len() < eligible / 2);
         assert_eq!(parents(&sources), parents(&expected));
     }

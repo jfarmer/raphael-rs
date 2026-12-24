@@ -13,7 +13,7 @@ const BATCH: usize = 128;
 #[derive(Clone, Copy)]
 pub(super) struct Cut {
     threshold: u16,
-    best_length: u16,
+    best_steps: u16,
     min_upper_to_keep: u16,
 }
 
@@ -21,8 +21,8 @@ pub(super) struct Cut {
 pub(super) struct Limits {
     /// The quality of the best macro so far.
     pub incumbent: u16,
-    /// Its length, if it reaches `floor`.
-    pub best_length: u16,
+    /// Its number of steps, if it reaches `floor`.
+    pub best_steps: u16,
     pub floor: u16,
     /// The lowest upper bound that is saved for a lower interval, or `floor` when none is
     /// saved.
@@ -33,14 +33,14 @@ impl Cut {
     pub fn new(limits: Limits) -> Self {
         let Limits {
             incumbent,
-            best_length,
+            best_steps,
             floor,
             lowest,
         } = limits;
         debug_assert!(lowest <= floor);
         Self {
             threshold: incumbent.max(floor),
-            best_length,
+            best_steps,
             min_upper_to_keep: incumbent.max(lowest),
         }
     }
@@ -55,13 +55,13 @@ impl Cut {
         upper < self.threshold
     }
 
-    pub fn eligible(self, upper: u16, lines: u16) -> bool {
-        upper >= self.threshold && (upper > self.threshold || lines < self.best_length)
+    pub fn eligible(self, upper: u16, depth: u16) -> bool {
+        upper >= self.threshold && (upper > self.threshold || depth < self.best_steps)
     }
 
     // Live children below the threshold can still seed a lower interval.
-    fn retain(self, upper: u16, lines: u16) -> bool {
-        upper >= self.min_upper_to_keep && (upper != self.threshold || lines < self.best_length)
+    fn retain(self, upper: u16, depth: u16) -> bool {
+        upper >= self.min_upper_to_keep && (upper != self.threshold || depth < self.best_steps)
     }
 }
 
@@ -76,7 +76,7 @@ pub(super) enum SearchMode<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Expansion {
     pub settings: CheckedSettings,
-    pub lines: u16,
+    pub depth: u16,
     pub cut: Cut,
 }
 
@@ -112,8 +112,8 @@ impl Expansion {
             } else {
                 quality_bound.upper(state)?.min(source.upper.into()) as u16
             };
-            let lines = self.lines + u16::from(shared.steps().get());
-            if !self.cut.retain(upper, lines) {
+            let depth = self.depth + u16::from(shared.steps().get());
+            if !self.cut.retain(upper, depth) {
                 return None;
             }
             if let SearchMode::Exhaustive(breakpoints) = mode {

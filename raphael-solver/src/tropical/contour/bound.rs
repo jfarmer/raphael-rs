@@ -1234,13 +1234,13 @@ fn parallel_chunks<T: Sync>(
         .for_each(|(part, row)| update.apply(part, row));
 }
 
-struct Layer<'a> {
+struct FillLayer<'a> {
     past: Past<'a>,
     t: usize,
     bias: u16,
 }
 
-impl ChunkUpdate<Row> for Layer<'_> {
+impl ChunkUpdate<Row> for FillLayer<'_> {
     fn apply(&self, dst: &mut [u16], row: &Row) {
         fill_row(dst, self.past, &row.arcs.single, self.t, self.bias);
         // This is empty in normal mode.
@@ -1266,7 +1266,7 @@ impl Schedule {
         };
         let bias = u16::MAX - self.target;
         let width = self.strips[t].width();
-        parallel_chunks(layer, width, &self.rows, Layer { past, t, bias });
+        parallel_chunks(layer, width, &self.rows, FillLayer { past, t, bias });
     }
 
     fn store(&self, blocks: &Blocks, values: &mut [u16], layer: &[u16], t: usize) {

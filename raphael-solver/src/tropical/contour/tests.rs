@@ -157,7 +157,7 @@ fn when_both_words_reach_the_cap_the_faster_one_survives() {
     assert_eq!((x.quality, x.duration), (468, 9));
     assert_eq!((y.quality, y.duration), (332, 8));
     let mut labels = vec![x, y];
-    compact(&mut labels, ceiling);
+    prune(&mut labels, ceiling);
     assert!(labels.iter().any(|e| e.duration == y.duration));
 }
 
@@ -208,7 +208,7 @@ fn only_a_proposal_may_truncate_a_layer() {
         }
         let mut stats = Statistics::default();
         let result = state.exhaust(
-            depth::Schedule {
+            depth::Pass {
                 solver: &solver,
                 mode,
                 floor: 0,
@@ -281,13 +281,13 @@ fn expansion_matches_the_simulator() {
         let [lowest, floor, incumbent] = limits;
         // Many states have the same upper bound as the target.
         let floor = *[floor, sim.max_quality].choose(&mut rng).unwrap();
-        let (lines, best_length) = (10, rng.random_range(10..14));
+        let (depth, best_steps) = (10, rng.random_range(10..14));
         let expansion = Expansion {
             settings: query.settings(),
-            lines,
+            depth,
             cut: Cut::new(Limits {
                 incumbent: incumbent.min(floor),
-                best_length,
+                best_steps,
                 floor,
                 lowest,
             }),
@@ -308,7 +308,7 @@ fn expansion_matches_the_simulator() {
                 } else {
                     continue;
                 };
-                let repeats = upper == floor && lines + u16::from(action.steps()) >= best_length;
+                let repeats = upper == floor && depth + u16::from(action.steps()) >= best_steps;
                 if upper >= lowest.max(incumbent.min(floor)) && (finishes || !repeats) {
                     finished += usize::from(finishes);
                     expected.push((state, parent as u32, action, upper));

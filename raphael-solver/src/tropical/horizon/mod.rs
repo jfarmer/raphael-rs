@@ -239,7 +239,7 @@ fn stalled(attempts: &[Attempt], bounds: usize) -> bool {
     shrinks || slows
 }
 
-pub(super) enum Outcome {
+pub(super) enum HorizonResult {
     Solved(Candidate),
     /// Only the query's cached bound and the counters survive a handoff.
     Handoff,
@@ -255,7 +255,7 @@ impl<'a> HorizonSolver<'a> {
     pub(super) fn solve(
         query: &'a Query<'a>,
         stats: &mut Statistics,
-    ) -> Result<Outcome, SolverException> {
+    ) -> Result<HorizonResult, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon");
         let settings = query.settings();
         let stop = query.stop();
@@ -278,7 +278,7 @@ impl<'a> HorizonSolver<'a> {
             }
         }
         let Some(bound) = bound else {
-            return Ok(Outcome::Handoff);
+            return Ok(HorizonResult::Handoff);
         };
         let mut solver = Self {
             query,
@@ -288,7 +288,7 @@ impl<'a> HorizonSolver<'a> {
         match solver.search(stats) {
             // Contour can still solve the query once this search has freed its memory.
             Err(SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded) => {
-                Ok(Outcome::Handoff)
+                Ok(HorizonResult::Handoff)
             }
             result => result,
         }
@@ -327,7 +327,7 @@ impl<'a> HorizonSolver<'a> {
             + usize::from(self.durability.get().is_some_and(Option::is_some))
     }
 
-    fn search(&mut self, stats: &mut Statistics) -> Result<Outcome, SolverException> {
+    fn search(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
         let query = self.query;
         let settings = query.settings();
         let stop = query.stop();
@@ -349,7 +349,7 @@ impl<'a> HorizonSolver<'a> {
             let untested =
                 query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
             if stalled && !untested {
-                return Ok(Outcome::Handoff);
+                return Ok(HorizonResult::Handoff);
             }
             let probe = untested
                 && (stalled
@@ -357,13 +357,13 @@ impl<'a> HorizonSolver<'a> {
                     || stats.expanded_labels > self.bound.layer_size()
                     || forecast_large(&attempts));
             if probe && !query.quality_bound(stats)?.root_may_reach_cap() {
-                return Ok(Outcome::Handoff);
+                return Ok(HorizonResult::Handoff);
             }
             let before = stats.expanded_labels;
             let bounds = self.optional_bounds();
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
             let Some(layers) = prepared else {
-                return Ok(Outcome::Handoff);
+                return Ok(HorizonResult::Handoff);
             };
             let mut pending = Pending::new();
             let mut trace = Trace::new();
@@ -411,7 +411,7 @@ impl<'a> HorizonSolver<'a> {
                     if pending.exceeds_limit() {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {
-                            return Ok(Outcome::Handoff);
+                            return Ok(HorizonResult::Handoff);
                         }
                         if checks.quality_bound.is_none() {
                             pending.retain(|v| quality_bound.may_reach_cap(v.state));
@@ -434,14 +434,14 @@ impl<'a> HorizonSolver<'a> {
                         duration: last.duration,
                     },
                 };
-                return Ok(Outcome::Solved(candidate));
+                return Ok(HorizonResult::Solved(candidate));
             }
             attempts.push(Attempt {
                 expanded: stats.expanded_labels - before,
                 bounds,
             });
         }
-        Ok(Outcome::Handoff)
+        Ok(HorizonResult::Handoff)
     }
 }
 

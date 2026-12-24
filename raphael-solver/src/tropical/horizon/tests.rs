@@ -9,12 +9,12 @@ type Score = (u8, u16, Reverse<u16>);
 fn enumerate(
     s: SolverSettings,
     state: SimulationState,
-    lines: u8,
+    steps: u8,
     duration: u16,
     best: &mut Option<Score>,
 ) {
     if state.is_final(&s.simulator_settings) {
-        let score = (lines, duration, Reverse(state.quality));
+        let score = (steps, duration, Reverse(state.quality));
         if state.progress >= s.max_progress()
             && state.quality >= s.max_quality()
             && best.is_none_or(|x| score < x)
@@ -23,17 +23,17 @@ fn enumerate(
         }
         return;
     }
-    if lines >= 5 || best.is_some_and(|(n, _, _)| lines >= n) {
+    if steps >= 5 || best.is_some_and(|(n, _, _)| steps >= n) {
         return;
     }
     for a in FULL_SEARCH_ACTIONS {
-        if lines + a.steps() <= 5
+        if steps + a.steps() <= 5
             && let Ok(child) = use_action_combo(&s, state, a)
         {
             enumerate(
                 s,
                 child,
-                lines + a.steps(),
+                steps + a.steps(),
                 duration + u16::from(a.duration()),
                 best,
             );
@@ -42,7 +42,7 @@ fn enumerate(
 }
 
 #[test]
-fn early_compaction_preserves_each_pending_frontier() {
+fn early_pruning_preserves_each_pending_frontier() {
     let s = settings(&[Action::BasicSynthesis]);
     let mut pending = Pending::new();
     // The layer of depth 3 is taken, so the next one has depth 4.
@@ -131,7 +131,7 @@ pub(in crate::tropical) fn check_enumeration(query: &Query<'_>) {
     let mut best = None;
     enumerate(*s, SimulationState::new(sim), 0, 0, &mut best);
     let mut stats = Statistics::default();
-    let Outcome::Solved(candidate) = HorizonSolver::solve(query, &mut stats).unwrap() else {
+    let HorizonResult::Solved(candidate) = HorizonSolver::solve(query, &mut stats).unwrap() else {
         panic!("Horizon should settle this small search");
     };
     let actions = query.replay(candidate).unwrap();

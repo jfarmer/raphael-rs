@@ -180,7 +180,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
         assert_eq!(best.0, UNIT * 100 - 36 - 18 + tick.max(12));
         assert_eq!(best, price.value(path) * price.perfection(state.effects));
 
-        // Two remaining lines allow only one more Manipulation tick.
+        // Two remaining steps allow only one more Manipulation tick.
         let budget = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
         for (available, active, bonus) in [
             (true, false, (12 - tick).max(0)),
@@ -252,12 +252,12 @@ fn kink_between_opposite_marginal_costs() {
     let s = settings(&[]);
     let domain = PriceDomain::new(&s.simulator_settings, false);
     let (lo, den, next) = domain.lower(&[
-        Cut::default(),
-        Cut {
+        PriceCut::default(),
+        PriceCut {
             q: 100,
             g: [-2, 0, 0, 0],
         },
-        Cut {
+        PriceCut {
             q: 80,
             g: [1, 0, 0, 0],
         },
@@ -272,11 +272,11 @@ fn kink_between_reuse_and_the_unused_credit() {
     let domain = PriceDomain::new(&s.simulator_settings, false);
     // One walk uses Heart and Soul three times, and one never does.
     let (lo, den, next) = domain.lower(&[
-        Cut {
+        PriceCut {
             q: 100,
             g: [0, 0, 0, -2],
         },
-        Cut {
+        PriceCut {
             q: 40,
             g: [0, 0, 0, 1],
         },
@@ -325,11 +325,11 @@ impl Check<'_> {
         }
         let mut best = None;
         for a in FULL_SEARCH_ACTIONS {
-            let lines = usize::from(a.steps());
-            if lines <= k
+            let steps = usize::from(a.steps());
+            if steps <= k
                 && let Ok(child) = use_action_combo(&self.settings, state, a)
             {
-                best = best.max(self.best(child, k - lines));
+                best = best.max(self.best(child, k - steps));
             }
         }
         if let Some(quality) = best

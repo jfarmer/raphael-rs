@@ -33,7 +33,7 @@ pub(super) enum Axis {
 
 impl Axis {
     // Policy only. A horizon of fully traited Basic Synthesis under
-    // Veneration supplies 1.8 base units per line before rounding.
+    // Veneration supplies 1.8 base units per step before rounding.
     // For larger demands, take the smaller normalized axis as columns.
     pub(super) fn select(sim: &Settings) -> Self {
         if 5 * u32::from(sim.max_progress)
@@ -252,11 +252,11 @@ impl Prices {
 // Optimize the accumulated cuts exactly in four dimensions. The fifth
 // coordinate, the objective value, is recovered by choosing an active cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, PartialOrd, Ord)]
-struct Cut {
+struct PriceCut {
     q: i64,
     g: [i64; 4],
 }
-impl From<Term> for Cut {
+impl From<Term> for PriceCut {
     fn from(term: Term) -> Self {
         Self {
             q: i64::from(term.coefficient),
@@ -264,7 +264,7 @@ impl From<Term> for Cut {
         }
     }
 }
-impl Cut {
+impl PriceCut {
     fn minus(self, b: Self) -> Self {
         Self {
             q: self.q - b.q,
@@ -294,7 +294,7 @@ fn cross(a: [i64; 4], b: [i64; 4], c: [i64; 4]) -> [i64; 4] {
 
 struct PriceDomain {
     // Require each inequality g·p <= 0.
-    inequalities: Vec<Cut>,
+    inequalities: Vec<PriceCut>,
 }
 impl PriceDomain {
     fn new(sim: &Settings, exact_heart: bool) -> Self {
@@ -317,7 +317,7 @@ impl PriceDomain {
             p.push([0, 0, 0, 1]);
         }
         Self {
-            inequalities: p.into_iter().map(|g| Cut { q: 0, g }).collect(),
+            inequalities: p.into_iter().map(|g| PriceCut { q: 0, g }).collect(),
         }
     }
 
@@ -346,7 +346,7 @@ impl PriceDomain {
 
     // Minimize max(0, max(cuts)). Inside the cell of one active cut this
     // objective is affine. Four independent planes define a vertex.
-    fn lower(&self, cuts: &[Cut]) -> (i64, i64, Option<Prices>) {
+    fn lower(&self, cuts: &[PriceCut]) -> (i64, i64, Option<Prices>) {
         let mut best = (i64::MAX, 1, None);
         let mut faces = self.inequalities.clone();
         for &c in cuts {
@@ -839,9 +839,9 @@ impl Bound {
                 }
             };
             // Preserve price order, including ties between supporting cuts.
-            let mut cuts = vec![Cut::default()];
+            let mut cuts = vec![PriceCut::default()];
             let mut insert = |term| {
-                let cut = Cut::from(term);
+                let cut = PriceCut::from(term);
                 if !cuts.contains(&cut) {
                     cuts.push(cut);
                 }
@@ -897,7 +897,7 @@ impl Bound {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<impl Iterator<Item = LayerBound<'a>> + use<'a>, BoundError> {
-        // The first transition spends at least one line. No live successor
+        // The first transition spends at least one step. No live successor
         // can ask for the whole horizon.
         self.prices
             .extend_to(usize::from(horizon - 1), stop, stats, |_| true)?;

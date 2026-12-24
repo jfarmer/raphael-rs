@@ -86,7 +86,7 @@ impl PendingLabel for Label {
     type Rule = Ceiling;
 
     fn prune(labels: &mut Vec<Self>, _depth: u16, ceiling: Ceiling) {
-        compact(labels, ceiling);
+        prune(labels, ceiling);
     }
 }
 
@@ -160,7 +160,7 @@ impl Label {
 
 // Exact at fixed depth. Higher durability may
 // upgrade an underfunded last Groundwork but cannot shorten a live prefix.
-fn reduce(v: &mut [Label], ceiling: Ceiling) -> usize {
+fn remove_dominated(v: &mut [Label], ceiling: Ceiling) -> usize {
     use std::ops::Range;
 
     fn covered(v: &[Label], a: Label, ceiling: Ceiling) -> bool {
@@ -216,9 +216,9 @@ fn order_labels(v: &mut [Label]) {
     v.par_sort_unstable_by_key(Label::key);
 }
 
-fn compact(v: &mut Vec<Label>, ceiling: Ceiling) {
+fn prune(v: &mut Vec<Label>, ceiling: Ceiling) {
     order_labels(v);
-    let used = reduce(v, ceiling);
+    let used = remove_dominated(v, ceiling);
     v.truncate(used);
 }
 
@@ -285,7 +285,7 @@ impl<'a> ContourSolver<'a> {
         mode: SearchMode<'_>,
         stats: &mut Statistics,
     ) -> Result<depth::SearchState, SolverException> {
-        let schedule = depth::Schedule {
+        let pass = depth::Pass {
             solver: self,
             mode,
             floor: interval.floor,
@@ -296,7 +296,7 @@ impl<'a> ContourSolver<'a> {
             incumbent,
             plan,
         )?;
-        state.exhaust(schedule, stats)
+        state.exhaust(pass, stats)
     }
 
     fn propose(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
@@ -429,7 +429,7 @@ impl<'a> QualitySweep<'a> {
             solver,
             plan: BandPlan {
                 span,
-                limit: policy::CACHE_PENDING,
+                limit: policy::KEPT_LABELS,
             },
             interval: QualityInterval::root(floor),
             incumbent,
@@ -707,7 +707,7 @@ mod stellar {
                     }
                     let span = NonZeroU16::new(gap.div_ceil(4)).unwrap();
                     // Small limits drop bands, so that later bands restart at the root.
-                    for limit in [0, 3, 20, policy::CACHE_PENDING] {
+                    for limit in [0, 3, 20, policy::KEPT_LABELS] {
                         let solver = ContourSolver::new(&query, &mut stats).unwrap();
                         let mut sweep = QualitySweep::new(solver, span, best.0 + gap, None);
                         sweep.plan.limit = limit;
