@@ -16,6 +16,9 @@ const GROUPS_AT_ONCE: usize = 4;
 /// Most layers are small. Giving their groups to other threads would take longer than the work.
 const SMALL_LAYER: usize = 1 << 15;
 
+/// Fewer waiting labels than this are not pruned before their layer is taken.
+pub(super) const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
+
 pub(super) trait PendingLabel {
     fn effects(&self) -> Effects;
     /// The action that led to this label.
@@ -102,12 +105,15 @@ impl<L: PendingLabel + Send> Layer<L> {
 /// `advance` returns the layer of depth d, these are the layers of depths d+1, d+2 and d+3.
 pub(super) struct Pending<L> {
     layers: [Layer<L>; 3],
+    /// The labels are pruned when there are more than this.
+    limit: usize,
 }
 
 impl<L> Default for Pending<L> {
     fn default() -> Self {
         Self {
             layers: Default::default(),
+            limit: LARGE_PENDING_LABELS,
         }
     }
 }
@@ -139,8 +145,24 @@ impl<L: PendingLabel + Send> Pending<L> {
         next
     }
 
-    /// The layers in order of depth.
-    pub fn layers_mut(&mut self) -> &mut [Layer<L>; 3] {
-        &mut self.layers
+    pub fn exceeds_limit(&self) -> bool {
+        self.count() > self.limit
+    }
+
+    pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
+        for layer in &mut self.layers {
+            layer.retain(&keep);
+        }
+    }
+
+    /// Call `prune` for each group of each layer (see `Layer::prune`). Its first argument is
+    /// the number of steps from the depth of the last `advance` to the layer. The new limit
+    /// is twice the number of labels that are left, so the total cost of pruning is in
+    /// proportion to the number of labels that are queued.
+    pub fn prune(&mut self, prune: impl Fn(u8, &mut Vec<L>) + Sync) {
+        for (steps, layer) in (1..).zip(&mut self.layers) {
+            layer.prune(|labels| prune(steps, labels));
+        }
+        self.limit = LARGE_PENDING_LABELS.max(2 * self.count());
     }
 }

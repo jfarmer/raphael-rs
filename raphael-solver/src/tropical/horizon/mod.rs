@@ -10,7 +10,7 @@ use super::{
     Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
     contour::PooledQualityBound,
     graph::NodeId,
-    layer::{Layer, Pending, PendingLabel},
+    layer::{LARGE_PENDING_LABELS, Layer, Pending, PendingLabel},
     shared_action::SharedAction,
     trace::{Entry, ROOT, Trace},
 };
@@ -27,7 +27,6 @@ use std::cmp::Reverse;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
-const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
 const CHUNK: usize = 96;
 
 // `Checks::expand` keeps one bit for each action.
@@ -130,14 +129,6 @@ fn into_parts(mut layer: Layer<Label>, depth: u8) -> Vec<Vec<Label>> {
         }
     }
     parts
-}
-
-/// `depth` is the depth of the layer that `pending` returned last.
-fn compact_pending(pending: &mut Pending<Label>, depth: u8) {
-    // A later batch cannot revive a dominated label.
-    for (next, layer) in (depth + 1..).zip(pending.layers_mut()) {
-        layer.prune(|labels| prune(labels, next));
-    }
 }
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
@@ -353,7 +344,6 @@ impl<'a> HorizonSolver<'a> {
             }
             let mut pending = Pending::default();
             let mut trace = Trace::new();
-            let mut compact_above = LARGE_PENDING_LABELS;
             pending.seed(initial);
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
@@ -400,18 +390,16 @@ impl<'a> HorizonSolver<'a> {
                             }
                         }
                     }
-                    if pending.count() > compact_above {
+                    if pending.exceeds_limit() {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(Outcome::Handoff);
                         }
                         if checks.quality_bound.is_none() {
-                            for layer in pending.layers_mut() {
-                                layer.retain(|v| quality_bound.may_reach_cap(v.state));
-                            }
+                            pending.retain(|v| quality_bound.may_reach_cap(v.state));
                         }
-                        compact_pending(&mut pending, depth);
-                        compact_above = LARGE_PENDING_LABELS.max(2 * pending.count());
+                        // A later batch cannot revive a dominated label.
+                        pending.prune(|steps, labels| prune(labels, depth + steps));
                     }
                 }
                 query.report(stats.expanded_labels);

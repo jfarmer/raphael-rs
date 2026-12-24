@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, num::NonZeroU16};
 
 use super::{
-    Candidate, Label, LabelsByDepth, Pending, Score, Statistics, Trace,
+    Candidate, Label, LabelsByDepth, Pending, Score, Statistics, Trace, compact,
     expand::{Cut, Expansion, SearchMode},
     layers::{Expanded, SortedLabels},
     policy,
@@ -228,6 +228,12 @@ impl LayerExpansion<'_> {
             let live = frontier.collect(self.expansion, trace, &batches, stats);
             if matches!(self.mode, SearchMode::Proposal) && live > policy::PROPOSAL_PENDING {
                 return Status::ProposalLimit;
+            }
+            if frontier.pending.exceeds_limit() {
+                // A label that is dominated now cannot lead to a better result than the label
+                // that dominates it, so it does not have to wait until its layer is taken.
+                let ceiling = self.quality_bound.ceiling();
+                frontier.pending.prune(|_, labels| compact(labels, ceiling));
             }
             start = end;
         }

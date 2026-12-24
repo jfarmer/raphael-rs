@@ -70,7 +70,7 @@ fn early_compaction_preserves_each_pending_frontier() {
         ];
         late.iter().for_each(|label| pending.queue(*label));
     }
-    compact_pending(&mut pending, 3);
+    pending.prune(|steps, labels| prune(labels, 3 + steps));
     for (d, mut late) in (4u8..).zip(late) {
         let mut early = pending.advance().into_groups().concat();
         assert_eq!(early.len(), 2);
