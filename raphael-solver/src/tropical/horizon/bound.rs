@@ -12,6 +12,7 @@ use crate::{AtomicFlag, SolverSettings};
 use raphael_sim::*;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
+use std::ops::RangeInclusive;
 
 const CP: u16 = 2000;
 const DUR: u16 = 100;
@@ -447,6 +448,7 @@ impl PricePlan {
 // The tables share the layers in `plan`. Tables are added, extended and
 // dropped only here, so that their reservations always fit in the plan.
 struct PriceTables {
+    g: Graph,
     plan: PricePlan,
     tables: Vec<PriceTable>,
 }
@@ -458,7 +460,6 @@ impl PriceTables {
 
     fn add(
         &mut self,
-        g: &Graph,
         horizon: usize,
         end: usize,
         price: Prices,
@@ -466,7 +467,7 @@ impl PriceTables {
     ) -> Option<()> {
         let most = self.plan.layers_per_price(end);
         self.tables
-            .push(PriceTable::new(g, horizon, most, price, stats)?);
+            .push(PriceTable::new(&self.g, horizon, most, price, stats)?);
         Some(())
     }
 
@@ -476,7 +477,6 @@ impl PriceTables {
     // and durability and excludes the fewest states.
     fn extend_to(
         &mut self,
-        g: &Graph,
         end: usize,
         stop: &AtomicFlag,
         stats: &mut Statistics,
@@ -486,7 +486,7 @@ impl PriceTables {
         self.tables.drain(..excess);
         let most = self.plan.layers_per_price(end);
         for table in self.tables.iter_mut().rev() {
-            table.extend(g, end, most, stop, stats)?;
+            table.extend(&self.g, end, most, stop, stats)?;
             if !more(table) {
                 break;
             }
@@ -698,17 +698,15 @@ impl PriceTable {
     }
 }
 pub(super) struct Bound {
-    g: Graph,
     prices: PriceTables,
     progress: usize,
     quality: u16,
-    pub(super) first_candidate_length: u8,
-    pub(super) last_candidate_length: u8,
+    pub(super) candidate_lengths: RangeInclusive<u8>,
 }
 
 impl Bound {
     pub(super) fn layer_size(&self) -> usize {
-        self.g.size()
+        self.prices.g.size()
     }
 
     pub(super) fn build(query: &Query<'_>, axis: Axis, stats: &mut Statistics) -> Option<Self> {
@@ -725,13 +723,14 @@ impl Bound {
         let quality = sim.max_quality;
         let target = reward * UNIT;
         let mut prices = PriceTables {
+            g,
             plan,
             tables: Vec::with_capacity(plan.price_limit(horizon)),
         };
         let mut price = Prices::default();
         let mut current = 1;
         while !prices.full(current) {
-            if prices.add(&g, horizon, current, price, stats).is_none() {
+            if prices.add(horizon, current, price, stats).is_none() {
                 break;
             }
             // A length excluded at any price never becomes feasible again.
@@ -740,7 +739,7 @@ impl Bound {
                 let mut ceiling = i32::MAX;
                 // Later prices are usually tighter. Tables skipped here are
                 // extended once a length survives.
-                prices.extend_to(&g, current, stop, stats, |table| {
+                prices.extend_to(current, stop, stats, |table| {
                     ceiling = ceiling.min(table.upper(root, current, p));
                     ceiling >= target
                 })?;
@@ -770,7 +769,7 @@ impl Bound {
                 }
             };
             for table in &prices.tables {
-                if let Some(term) = table.witness(&g, root, current, p) {
+                if let Some(term) = table.witness(&prices.g, root, current, p) {
                     if root.effects.trained_perfection_available() {
                         for choice in term * optional_perfection() {
                             insert(choice);
@@ -805,12 +804,10 @@ impl Bound {
             horizon as u8
         };
         Some(Self {
-            g,
             prices,
             progress,
             quality,
-            first_candidate_length: current as u8,
-            last_candidate_length,
+            candidate_lengths: current as u8..=last_candidate_length,
         })
     }
 
@@ -823,7 +820,7 @@ impl Bound {
         // The first transition spends at least one line. No live successor
         // can ask for the whole horizon.
         self.prices
-            .extend_to(&self.g, usize::from(horizon - 1), stop, stats, |_| true)
+            .extend_to(usize::from(horizon - 1), stop, stats, |_| true)
     }
 
     #[inline]
@@ -832,7 +829,7 @@ impl Bound {
         if k > usize::from(MAX_HORIZON) {
             return true;
         }
-        let g = &self.g;
+        let g = &self.prices.g;
         let Some(&id) = g.index.get(&g.grid.key(state.effects)) else {
             return true;
         };
