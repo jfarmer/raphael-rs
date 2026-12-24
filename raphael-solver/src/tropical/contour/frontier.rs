@@ -6,11 +6,11 @@ use std::{
     ops::ControlFlow::{self, Break, Continue},
 };
 
-use crate::SolverException;
+use crate::{SolverException, actions::ActionCombo};
 
 use super::{
     Candidate, Label, LabelsByDepth, Pending, Recorded, Score, Statistics, Trace,
-    expand::{Cut, Expansion, SearchMode},
+    expand::{Cut, Expansion, Limits, SearchMode},
     layers::{Expanded, SortedLabels},
     policy,
     quality_bound::Ceiling,
@@ -154,7 +154,12 @@ impl Frontier {
             None => (0, u16::MAX),
         };
         let lowest = self.lower.as_ref().map_or(floor, LowerBands::floor);
-        Cut::new(current, best_length, floor, lowest)
+        Cut::new(Limits {
+            incumbent: current,
+            best_length,
+            floor,
+            lowest,
+        })
     }
 
     fn accept(
@@ -164,7 +169,7 @@ impl Frontier {
         child: Label,
     ) -> Result<(), TryReserveError> {
         let sim = &expansion.settings.simulator_settings;
-        let steps = child.action.steps();
+        let steps = child.action.map_or(0, ActionCombo::steps);
         let lines = expansion.lines + u16::from(steps);
         if child.progress >= sim.max_progress {
             let score = Score {
@@ -243,13 +248,22 @@ impl LayerExpansion<'_> {
 
 #[test]
 fn shrink_drops_the_lowest_bands() {
+    use super::LabelFields;
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
     let settings = settings(&[Action::BasicTouch]);
     let state = SimulationState::new(&settings.simulator_settings);
-    let action = super::ActionCombo::Single(Action::BasicTouch);
-    let label = |upper| Label::new(state, 3, action, 0, upper);
+    let action = ActionCombo::Single(Action::BasicTouch);
+    let label = |upper| {
+        Label::from(LabelFields {
+            state,
+            duration: 3,
+            upper,
+            parent: 0,
+            action: Some(action),
+        })
+    };
     // Bands 50..80, 20..50 and 0..20.
     let plan = BandPlan {
         span: NonZeroU16::new(30).unwrap(),

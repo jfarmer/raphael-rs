@@ -11,13 +11,12 @@ use crate::AtomicFlag;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
     graph::{self, BoundError, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase},
-    shared_action::SharedAction,
+    shared_action::{Located, SharedAction},
     state_block::{StateBlock, durability_units},
 };
 use raphael_sim::*;
 use rayon::prelude::*;
-use std::ops::RangeInclusive;
-use std::slice::from_ref;
+use std::{num::NonZeroU8, ops::RangeInclusive, slice::from_ref};
 
 const NEG: i32 = -1_000_000_000;
 const UNIT: i32 = 64;
@@ -892,86 +891,77 @@ impl Bound {
         })
     }
 
-    pub(super) fn prepare(
-        &mut self,
+    pub(super) fn prepare<'a>(
+        &'a mut self,
         horizon: u8,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<Prepared<'_>, BoundError> {
+    ) -> Result<impl Iterator<Item = LayerBound<'a>> + use<'a>, BoundError> {
         // The first transition spends at least one line. No live successor
         // can ask for the whole horizon.
         self.prices
             .extend_to(usize::from(horizon - 1), stop, stats, |_| true)?;
-        Ok(Prepared(self))
+        Ok((1..=horizon).rev().map(|remaining| LayerBound {
+            bound: self,
+            remaining,
+        }))
     }
 }
 
-/// A bound that `Bound::prepare` has extended. States can be checked only with this type,
-/// because the check reads past the end of tables that are too short.
+/// The bound for labels that have `remaining` steps left. `Bound::prepare` has extended the
+/// tables to every shorter length.
 #[derive(Clone, Copy)]
-pub(super) struct Prepared<'a>(&'a Bound);
+pub(super) struct LayerBound<'a> {
+    bound: &'a Bound,
+    remaining: u8,
+}
 
-impl Prepared<'_> {
+/// The bound for a child of such a label.
+#[derive(Clone, Copy)]
+pub(super) struct ChildBound<'a> {
+    bound: &'a Bound,
+    steps_left: u8,
+}
+
+impl<'a> LayerBound<'a> {
     pub(super) fn layer_size(self) -> usize {
-        self.0.layer_size()
+        self.bound.layer_size()
     }
 
     pub(super) fn axis(self) -> Axis {
-        self.0.axis()
+        self.bound.axis()
+    }
+
+    /// Return `None` if fewer than `steps` steps are left.
+    #[inline]
+    pub(super) fn after(self, steps: NonZeroU8) -> Option<ChildBound<'a>> {
+        Some(ChildBound {
+            bound: self.bound,
+            steps_left: self.remaining.checked_sub(steps.get())?,
+        })
     }
 
     pub(super) fn locate(self, effects: Effects) -> Option<NodeId> {
-        self.0.prices.g.find(Node {
+        self.bound.prices.g.find(Node {
             effects,
             after_poor: false,
         })
     }
 
-    /// If `node` is given, `reject` has already checked the newest table.
-    #[inline]
-    pub(super) fn may_finish_at_cap(
-        self,
-        node: Option<NodeId>,
-        state: SimulationState,
-        k: u8,
-    ) -> bool {
-        if let Some(node) = node {
-            debug_assert_eq!(self.locate(state.effects), Some(node));
-            debug_assert_eq!(state.unreliable_quality, 0);
-            let earned = u32::from(state.quality);
-            let Some((newest, older)) = self.0.prices.tables.split_last() else {
-                return true;
-            };
-            debug_assert!(self.may_reach(from_ref(newest), node, state, earned, k));
-            return older.is_empty() || self.may_reach(older, node, state, earned, k);
-        }
-        let (normal, poor) = WorstCase::split(state);
-        [Some(normal), poor].into_iter().flatten().all(|case| {
-            self.0
-                .prices
-                .g
-                .find(case.node(state.effects))
-                .is_none_or(|node| {
-                    self.may_reach(&self.0.prices.tables, node, state, case.earned(), k)
-                })
-        })
-    }
-
     /// Clear the bit of the action in `kept` for each state that the action ends, or that cannot
     /// finish after it. This checks only the newest table, which rejects most states.
-    pub(super) fn reject(
-        self,
-        run: &mut [StateBlock],
-        shared: &SharedAction<NodeId>,
-        remaining: u8,
-    ) {
-        let k = usize::from(remaining.saturating_sub(shared.steps));
-        let (Some(NodeId(id)), Some(change), Some(table), 1..) =
-            (shared.place, &shared.change, self.0.prices.tables.last(), k)
-        else {
+    pub(super) fn reject(self, run: &mut [StateBlock], shared: &SharedAction<NodeId>) {
+        let (Some(child), Some(change), Some(table)) = (
+            self.after(shared.steps()),
+            shared.change(),
+            self.bound.prices.tables.last(),
+        ) else {
             return;
         };
-        let g = &self.0.prices.g;
+        let (Some(NodeId(id)), k @ 1..) = (change.place, usize::from(child.steps_left)) else {
+            return;
+        };
+        let g = &self.bound.prices.g;
         let (grid, price) = (g.relaxation, table.price);
         let row = &table.values[k * table.stride + id * grid.rows..][..grid.rows];
         let empty = Node {
@@ -981,9 +971,9 @@ impl Prepared<'_> {
         .state(0, 0);
         let credit = price.credit(empty, k).0;
         let max_cp = i32::from(g.settings.max_cp());
-        let progress_left = self.0.progress as i32 - i32::from(change.progress);
+        let progress_left = self.bound.progress as i32 - i32::from(change.progress);
         let progress_needed = progress_left - i32::from(g.muscle_memory(change.effects));
-        let quality_needed = i32::from(self.0.quality) - i32::from(change.quality);
+        let quality_needed = i32::from(self.bound.quality) - i32::from(change.quality);
         let (cp_change, durability_change) = (i32::from(change.cp), i32::from(change.durability));
         let max_durability_after = i32::from(change.max_durability_after);
         for block in run {
@@ -1008,9 +998,47 @@ impl Prepared<'_> {
             for i in 0..StateBlock::LEN {
                 // The sum is negative for an unreachable cell, which holds about `NEG`.
                 let rejected = slack[i].min(cells[i] + surplus[i]) < 0;
-                block.kept[i] &= !(u64::from(rejected) << shared.index);
+                block.kept[i] &= !(u64::from(rejected) << shared.index());
             }
         }
+    }
+}
+
+impl ChildBound<'_> {
+    #[inline]
+    pub(super) fn steps_left(self) -> u8 {
+        self.steps_left
+    }
+
+    /// Whether this is the end of the macro.
+    #[inline]
+    pub(super) fn is_end(self) -> bool {
+        self.steps_left == 0
+    }
+
+    /// If `child` has a place, `LayerBound::reject` has already checked the newest table.
+    #[inline]
+    pub(super) fn may_finish_at_cap(self, child: Located<NodeId>) -> bool {
+        let state = child.state();
+        if let Some(node) = child.place() {
+            debug_assert_eq!(state.unreliable_quality, 0);
+            let earned = u32::from(state.quality);
+            let Some((newest, older)) = self.bound.prices.tables.split_last() else {
+                return true;
+            };
+            debug_assert!(self.may_reach(from_ref(newest), node, state, earned));
+            return older.is_empty() || self.may_reach(older, node, state, earned);
+        }
+        let (normal, poor) = WorstCase::split(state);
+        [Some(normal), poor].into_iter().flatten().all(|case| {
+            self.bound
+                .prices
+                .g
+                .find(case.node(state.effects))
+                .is_none_or(|node| {
+                    self.may_reach(&self.bound.prices.tables, node, state, case.earned())
+                })
+        })
     }
 
     #[inline(always)]
@@ -1020,18 +1048,14 @@ impl Prepared<'_> {
         NodeId(id): NodeId,
         state: SimulationState,
         earned: u32,
-        k: u8,
     ) -> bool {
-        let k = usize::from(k);
-        if k > usize::from(MAX_HORIZON) {
-            return true;
-        }
-        let g = &self.0.prices.g;
-        let p = (self.0.progress - usize::from(state.progress))
+        let k = usize::from(self.steps_left);
+        let g = &self.bound.prices.g;
+        let p = (self.bound.progress - usize::from(state.progress))
             .saturating_sub(usize::from(g.muscle_memory(state.effects)));
         let (demand, reward) = g.relaxation.project(
             p as i32,
-            u32::from(self.0.quality).saturating_sub(earned) as i32,
+            u32::from(self.bound.quality).saturating_sub(earned) as i32,
         );
         let pos = id * g.relaxation.rows + demand as usize;
         let target = reward * UNIT;

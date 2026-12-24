@@ -1,10 +1,7 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::tropical::{
-    horizon::{Label, ROOT},
-    tests::settings,
-};
+use crate::tropical::{horizon::Label, tests::settings};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 fn graph(s: SolverSettings, axis: Axis, exact_heart: bool) -> Graph {
@@ -560,9 +557,10 @@ fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
             quality: sim.max_quality,
             candidate_lengths: 1..=9,
         };
-        let bound = bound
-            .prepare(9, &AtomicFlag::new(), &mut Statistics::default())
-            .unwrap();
+        let layers = bound
+            .prepare(12, &AtomicFlag::new(), &mut Statistics::default())
+            .unwrap()
+            .collect::<Vec<_>>();
         let (mut live, mut total) = (0, 0);
         for _ in 0..200 {
             let mut state = SimulationState::new(&sim);
@@ -583,27 +581,28 @@ fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
                     ..state
                 },
                 duration: 0,
-                parent: ROOT,
-                action: ActionCombo::None,
+                parent: 0,
+                action: None,
             });
-            let after = rng.random_range(1..=8);
+            let layer = *layers[..12 - 3].choose(&mut rng).unwrap();
             let actions: Vec<_> =
-                SharedAction::all(&checked, state.effects, run.len(), |e| bound.locate(e))
+                SharedAction::all(&checked, state.effects, run.len(), |e| layer.locate(e))
                     .collect();
             for shared in &actions {
-                if shared.place.is_none() || shared.change.is_none() {
+                if shared.place().is_none() {
                     continue;
                 }
+                let after = layer.after(shared.steps()).unwrap();
                 let mut blocks = Vec::new();
                 StateBlock::fill(&mut blocks, &run, |v| v.state, &actions);
-                bound.reject(&mut blocks, shared, after + shared.steps);
+                layer.reject(&mut blocks, shared);
                 for (label, kept) in run.iter().zip(blocks[0].kept) {
-                    if let Ok(child) = use_action_combo(&s, label.state, shared.action)
+                    if let Ok(child) = use_action_combo(&s, label.state, shared.action())
                         && !child.is_final(&sim)
                     {
-                        let expected = bound.may_finish_at_cap(None, child, after);
-                        let kept = kept >> shared.index & 1 == 1;
-                        assert_eq!(kept, expected, "{axis:?} {after} {:?}", shared.action);
+                        let expected = after.may_finish_at_cap(child.into());
+                        let kept = kept >> shared.index() & 1 == 1;
+                        assert_eq!(kept, expected, "{axis:?} {:?}", shared.action());
                         live += usize::from(expected);
                         total += 1;
                     }

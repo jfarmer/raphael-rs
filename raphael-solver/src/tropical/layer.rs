@@ -23,8 +23,8 @@ const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
 
 pub(super) trait PendingLabel {
     fn effects(&self) -> Effects;
-    /// The action that led to this label.
-    fn action(&self) -> ActionCombo;
+    /// The action that led to this label, or `None` for the initial state.
+    fn action(&self) -> Option<ActionCombo>;
 
     /// What `prune` needs besides the labels and their depth.
     type Rule: Copy + Sync;
@@ -158,14 +158,9 @@ impl<L: PendingLabel + Send> Pending<L> {
         }
     }
 
-    /// Add the label of the initial state. The next `advance` returns it.
-    pub fn seed(&mut self, root: L) -> Result<(), TryReserveError> {
-        self.layers[0].push(root)
-    }
-
+    /// The next `advance` returns a label without an action.
     pub fn push(&mut self, label: L) -> Result<(), TryReserveError> {
-        let steps = label.action().steps();
-        assert!(steps > 0, "only the initial state has no action");
+        let steps = label.action().map_or(1, ActionCombo::steps);
         self.layers[usize::from(steps) - 1].push(label)
     }
 

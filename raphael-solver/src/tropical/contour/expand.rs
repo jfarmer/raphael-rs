@@ -2,7 +2,8 @@
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
 use super::{
-    CheckedSettings, Label, PooledQualityBound, Recorded, bound::Place, progress::Breakpoints,
+    CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded, bound::Place,
+    progress::Breakpoints,
 };
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 
@@ -16,10 +17,26 @@ pub(super) struct Cut {
     min_upper_to_keep: u16,
 }
 
+/// What `Cut::new` needs.
+pub(super) struct Limits {
+    /// The quality of the best macro so far.
+    pub incumbent: u16,
+    /// Its length, if it reaches `floor`.
+    pub best_length: u16,
+    pub floor: u16,
+    /// The lowest upper bound that is saved for a lower interval, or `floor` when none is
+    /// saved.
+    pub lowest: u16,
+}
+
 impl Cut {
-    /// `lowest` is the lowest upper bound that is saved for a lower interval, or `floor`
-    /// when none is saved.
-    pub fn new(incumbent: u16, best_length: u16, floor: u16, lowest: u16) -> Self {
+    pub fn new(limits: Limits) -> Self {
+        let Limits {
+            incumbent,
+            best_length,
+            floor,
+            lowest,
+        } = limits;
         debug_assert!(lowest <= floor);
         Self {
             threshold: incumbent.max(floor),
@@ -75,7 +92,7 @@ impl Expansion {
         upper: Option<u16>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
-        let mut state = shared.apply(&self.settings, source.state())?;
+        let mut state = shared.apply(&self.settings, source.state())?.state();
         let upper = if state.is_final(sim) {
             if state.progress < sim.max_progress {
                 return None;
@@ -95,7 +112,7 @@ impl Expansion {
             } else {
                 quality_bound.upper(state)?.min(source.upper.into()) as u16
             };
-            let lines = self.lines + u16::from(shared.steps);
+            let lines = self.lines + u16::from(shared.steps().get());
             if !self.cut.retain(upper, lines) {
                 return None;
             }
@@ -104,8 +121,13 @@ impl Expansion {
             }
             upper
         };
-        let duration = source.duration + shared.duration;
-        Some(Label::new(state, duration, shared.action, parent, upper))
+        Some(Label::from(LabelFields {
+            state,
+            duration: source.duration + shared.duration(),
+            upper,
+            parent,
+            action: Some(shared.action()),
+        }))
     }
 
     // Position in the trace is determined by the source, independently
@@ -141,7 +163,7 @@ impl Expansion {
             {
                 out.extend(kept.filter_map(|i| {
                     let shared = &actions[i];
-                    let upper = shared.place.map(|_| {
+                    let upper = shared.place().map(|_| {
                         uppers[i * blocks.len() + n / StateBlock::LEN][n % StateBlock::LEN]
                     });
                     self.child(quality_bound, mode, source, parent, shared, upper)

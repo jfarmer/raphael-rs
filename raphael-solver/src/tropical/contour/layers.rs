@@ -160,6 +160,7 @@ impl LabelsByDepth {
 
 #[test]
 fn a_queued_label_waits_for_its_depth() {
+    use super::LabelFields;
     use super::{ActionCombo, Pending};
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
@@ -171,7 +172,14 @@ fn a_queued_label_waits_for_its_depth() {
         (3, ActionCombo::AdvancedTouch),
     ] {
         let mut pending = Pending::new();
-        pending.push(Label::new(state, 3, action, 0, 0)).unwrap();
+        let label = Label::from(LabelFields {
+            state,
+            duration: 3,
+            upper: 0,
+            parent: 0,
+            action: Some(action),
+        });
+        pending.push(label).unwrap();
         for step in 1..=steps {
             assert!(pending.waiting());
             let layer = pending.advance();
@@ -184,6 +192,7 @@ fn a_queued_label_waits_for_its_depth() {
 
 #[test]
 fn groups_give_the_same_sources_as_one_sort() {
+    use super::LabelFields;
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
@@ -206,13 +215,24 @@ fn groups_give_the_same_sources_as_one_sort() {
             state.progress = (i * 7 % 5) as u16;
             state.quality = (i * 7919 % 997) as u16;
             state.cp = (i.wrapping_mul(104_729) % 101) as u16;
-            let label = Label::new(state, 3, action, i, (i % 7) as u16);
+            let label = Label::from(LabelFields {
+                state,
+                duration: 3,
+                upper: (i % 7) as u16,
+                parent: i,
+                action: Some(action),
+            });
             queued.push(label).unwrap();
             if label.upper >= 4 {
                 expected.push(label);
             }
         }
-        let cut = Cut::new(0, 2, 4, 4);
+        let cut = Cut::new(super::expand::Limits {
+            incumbent: 0,
+            best_length: 2,
+            floor: 4,
+            lowest: 4,
+        });
         let sources = into_sources(queued, cut, ceiling).unwrap().into_vec();
         assert!(sources.is_sorted_by_key(Label::key));
         let eligible = expected.len();
@@ -224,6 +244,7 @@ fn groups_give_the_same_sources_as_one_sort() {
 
 #[test]
 fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
+    use super::LabelFields;
     use crate::tropical::tests::settings;
     use rand::{Rng, SeedableRng};
     use raphael_sim::{Action, SimulationState};
@@ -249,8 +270,13 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
                     state.durability = rng.random_range(0..6);
                     state.quality = rng.random_range(0..6);
                     state.unreliable_quality = rng.random_range(0..losses);
-                    let duration = rng.random_range(0..6);
-                    Label::new(state, duration, super::ActionCombo::None, 0, 0)
+                    Label::from(LabelFields {
+                        state,
+                        duration: rng.random_range(0..6),
+                        upper: 0,
+                        parent: 0,
+                        action: None,
+                    })
                 })
                 .collect();
             sources.sort_by_key(Label::key);

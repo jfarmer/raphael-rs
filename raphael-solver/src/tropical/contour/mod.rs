@@ -31,7 +31,7 @@ use crate::{
         Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
         label_list::{LabelList, append},
         layer::{EffectsKey, Layer, Pending, PendingLabel, PrunedLayer},
-        trace::{Entry, ROOT, Recorded, Trace},
+        trace::{Entry, Recorded, Trace},
     },
     utils::ScopedTimer,
 };
@@ -55,7 +55,17 @@ struct Label {
     unreliable_quality: u16,
     duration: u16,
     upper: u16,
-    action: ActionCombo,
+    /// `None` for the initial state, which has no parent.
+    action: Option<ActionCombo>,
+}
+
+/// The fields of a `Label` with the state as one value.
+struct LabelFields {
+    state: SimulationState,
+    duration: u16,
+    upper: u16,
+    parent: u32,
+    action: Option<ActionCombo>,
 }
 
 const _: () = assert!(size_of::<Label>() == 32);
@@ -69,7 +79,7 @@ impl PendingLabel for Label {
         self.effects
     }
 
-    fn action(&self) -> ActionCombo {
+    fn action(&self) -> Option<ActionCombo> {
         self.action
     }
 
@@ -80,14 +90,15 @@ impl PendingLabel for Label {
     }
 }
 
-impl Label {
-    fn new(
-        state: SimulationState,
-        duration: u16,
-        action: ActionCombo,
-        parent: u32,
-        upper: u16,
-    ) -> Self {
+impl From<LabelFields> for Label {
+    fn from(fields: LabelFields) -> Self {
+        let LabelFields {
+            state,
+            duration,
+            upper,
+            parent,
+            action,
+        } = fields;
         let SimulationState {
             cp,
             durability,
@@ -109,9 +120,11 @@ impl Label {
             action,
         }
     }
+}
 
+impl Label {
     fn entry(&self) -> Entry {
-        (self.parent, self.action)
+        self.action.map(|action| (self.parent, action))
     }
 
     fn state(&self) -> SimulationState {
@@ -367,13 +380,13 @@ impl QualityInterval {
                     lower,
                 } => (trace, labels, Some(lower)),
                 Start::Root => {
-                    pending.seed(Label::new(
-                        SimulationState::new(&settings.simulator_settings),
-                        0,
-                        ActionCombo::None,
-                        ROOT,
-                        ceiling.upper(),
-                    ))?;
+                    pending.push(Label::from(LabelFields {
+                        state: SimulationState::new(&settings.simulator_settings),
+                        duration: 0,
+                        upper: ceiling.upper(),
+                        parent: 0,
+                        action: None,
+                    }))?;
                     (
                         Trace::new(),
                         LabelsByDepth::new(),
