@@ -10,7 +10,7 @@ use super::{
     Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
     contour::PooledQualityBound,
     graph::NodeId,
-    label_list::LabelList,
+    layer::{HasEffects, Layer},
     shared_action::SharedAction,
     trace::{Entry, ROOT, Trace},
 };
@@ -19,21 +19,21 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound};
-use raphael_sim::{Action, SimulationState};
+use bound::{Axis, Block, Bound, LANES};
+use raphael_sim::{Action, Effects, SimulationState};
 use rayon::prelude::*;
-use rustc_hash::FxHasher;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
-use std::hash::Hasher;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
 const CHUNK: usize = 96;
+
+// `Checks::expand` keeps one bit for each action.
+const _: () = assert!(FULL_SEARCH_ACTIONS.len() < 64);
+
 const PART: usize = CHUNK * 512;
-// Pruning copies a group, so this limits the extra memory to a quarter of a layer.
-const GROUPS_AT_ONCE: usize = 4;
 
 #[derive(Clone, Copy)]
 struct Label {
@@ -41,6 +41,12 @@ struct Label {
     duration: u16,
     parent: u32,
     action: ActionCombo,
+}
+
+impl HasEffects for Label {
+    fn effects(&self) -> Effects {
+        self.state.effects
+    }
 }
 
 impl Label {
@@ -108,64 +114,25 @@ fn prune(labels: &mut Vec<Label>, depth: u8) {
     labels.truncate(used);
 }
 
-fn take_pruned(group: &mut LabelList<Label>, depth: u8) -> Vec<Label> {
-    let mut labels = std::mem::take(group).into_vec();
-    prune(&mut labels, depth);
-    labels
-}
-
-/// The labels of one depth in groups. Labels with the same effects are in the same group,
-/// and `prune` compares only those. So each group is copied and sorted separately, and
-/// `Checks::expand` still gets long runs of labels with the same effects.
-#[derive(Default)]
-struct Layer {
-    groups: [LabelList<Label>; 16],
-}
-
-impl Layer {
-    fn push(&mut self, label: Label) {
-        let mut hasher = FxHasher::default();
-        hasher.write_u64(label.state.effects.into_bits());
-        let group = hasher.finish() as usize % self.groups.len();
-        self.groups[group].push(label);
-    }
-
-    fn count(&self) -> usize {
-        self.groups.iter().map(LabelList::count).sum()
-    }
-
-    fn prune(&mut self, depth: u8) {
-        for groups in self.groups.chunks_mut(GROUPS_AT_ONCE) {
-            groups.par_iter_mut().for_each(|group| {
-                let mut labels = take_pruned(group, depth);
-                labels.shrink_to_fit();
-                *group = labels.into();
-            });
+/// Prune the labels and split them into parts of at most `PART`. A part can hold several
+/// small groups, so that a small layer is still expanded in one step.
+fn into_parts(mut layer: Layer<Label>, depth: u8) -> Vec<Vec<Label>> {
+    layer.prune(|labels| prune(labels, depth));
+    let mut parts: Vec<Vec<Label>> = Vec::new();
+    for labels in layer.into_groups() {
+        match parts.last_mut() {
+            Some(part) if part.len() + labels.len() <= PART => part.extend(labels),
+            _ => parts.extend(labels.chunks(PART).map(<[Label]>::to_vec)),
         }
     }
-
-    /// Prune the labels and split them into parts of at most `PART`. A part can hold several
-    /// small groups, so that a small layer is still expanded in one step.
-    fn into_parts(mut self, depth: u8) -> Vec<Vec<Label>> {
-        let mut parts: Vec<Vec<Label>> = Vec::new();
-        for groups in self.groups.chunks_mut(GROUPS_AT_ONCE) {
-            let pruned = groups.par_iter_mut().map(|group| take_pruned(group, depth));
-            for labels in pruned.collect::<Vec<_>>() {
-                match parts.last_mut() {
-                    Some(part) if part.len() + labels.len() <= PART => part.extend(labels),
-                    _ => parts.extend(labels.chunks(PART).map(<[Label]>::to_vec)),
-                }
-            }
-        }
-        parts
-    }
+    parts
 }
 
-fn compact_pending(layers: &mut [Layer; 4], depth: u8, horizon: u8) -> usize {
+fn compact_pending(layers: &mut [Layer<Label>; 4], depth: u8, horizon: u8) -> usize {
     // A later batch cannot revive a dominated label. Each occupied slot
     // contains a single future depth, even across wraparound.
     for next in depth + 1..=(depth + 3).min(horizon - 1) {
-        layers[usize::from(next) % 4].prune(next);
+        layers[usize::from(next) % 4].prune(|labels| prune(labels, next));
     }
     layers.iter().map(Layer::count).sum()
 }
@@ -179,18 +146,28 @@ struct Checks<'a> {
 }
 
 impl Checks<'_> {
-    fn expand(&self, labels: &[Label], start: usize, remaining: u8) -> Vec<Label> {
+    fn expand(&self, labels: &[Label], start: u32, remaining: u8) -> Vec<Label> {
         let mut out = Vec::new();
         let mut actions = Vec::new();
-        let mut parent = start as u32;
+        let mut blocks = Vec::new();
+        let mut parent = start;
         for run in labels.chunk_by(|a, b| a.state.effects == b.state.effects) {
             let effects = run[0].state.effects;
             actions.clear();
             actions.extend(SharedAction::all(self.settings, effects, run.len(), |e| {
                 self.bound.locate(e)
             }));
-            for v in run {
-                for shared in &actions {
+            let all = (1u64 << actions.len()) - 1;
+            blocks.clear();
+            blocks.extend(run.chunks(LANES).map(|labels| Block::new(labels, all)));
+            for (action, shared) in actions.iter().enumerate() {
+                self.bound.reject(&mut blocks, shared, remaining, action);
+            }
+            let kept = blocks.iter().flat_map(|block| block.kept);
+            for (v, mut kept) in run.iter().zip(kept) {
+                while kept != 0 {
+                    let shared = &actions[kept.trailing_zeros() as usize];
+                    kept &= kept - 1;
                     if let Some(child) = self.child(v, parent, shared, remaining) {
                         out.push(child);
                     }
@@ -320,7 +297,7 @@ impl<'a> HorizonSolver<'a> {
     // The number of bounds in use that were not built at the start.
     fn optional_bounds(&self) -> usize {
         usize::from(self.query.cached_quality_bound().is_some())
-            + usize::from(self.durability.get().is_some())
+            + usize::from(self.durability.get().is_some_and(Option::is_some))
     }
 
     fn search(&mut self, stats: &mut Statistics) -> Result<Outcome, SolverException> {
@@ -373,7 +350,7 @@ impl<'a> HorizonSolver<'a> {
             }
             // Combos take one to three lines. A fourth slot lets us take
             // the input layer before generating its three possible outputs.
-            let mut layers: [Layer; 4] = Default::default();
+            let mut layers: [Layer<Label>; 4] = Default::default();
             let mut trace = Trace::new();
             let mut compact_above = LARGE_PENDING_LABELS;
             layers[0].push(initial);
@@ -383,11 +360,9 @@ impl<'a> HorizonSolver<'a> {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
-                let current = std::mem::take(&mut layers[usize::from(depth) % 4]).into_parts(depth);
+                let layer = std::mem::take(&mut layers[usize::from(depth) % 4]);
+                let current = into_parts(layer, depth);
                 let count = current.iter().map(Vec::len).sum::<usize>();
-                if u32::try_from(trace.len() + count).is_err() {
-                    return Ok(Outcome::Handoff);
-                }
                 let durability = self.durability_bound(count, stats);
                 let remaining = horizon - depth;
                 // Bound transient storage even when one layer fans out widely.
@@ -401,11 +376,15 @@ impl<'a> HorizonSolver<'a> {
                         quality_bound: query.cached_quality_bound(),
                         durability,
                     };
-                    let start = trace.record(input.iter().map(Label::entry));
+                    let Some(start) = trace.record(input.iter().map(Label::entry)) else {
+                        return Ok(Outcome::Handoff);
+                    };
                     let siblings = input
                         .par_chunks(CHUNK)
                         .enumerate()
-                        .map(|(i, chunk)| checks.expand(chunk, start + i * CHUNK, remaining))
+                        .map(|(i, chunk)| {
+                            checks.expand(chunk, start + (i * CHUNK) as u32, remaining)
+                        })
                         .collect::<Vec<_>>();
                     stats.expanded_labels += input.len();
                     for out in siblings {
@@ -428,9 +407,8 @@ impl<'a> HorizonSolver<'a> {
                             return Ok(Outcome::Handoff);
                         }
                         if checks.quality_bound.is_none() {
-                            let groups = layers.iter_mut().flat_map(|layer| &mut layer.groups);
-                            for chunk in groups.flat_map(|group| &mut group.chunks) {
-                                chunk.retain(|v| quality_bound.may_reach_cap(v.state));
+                            for layer in &mut layers {
+                                layer.retain(|v| quality_bound.may_reach_cap(v.state));
                             }
                         }
                         let pending = compact_pending(&mut layers, depth, horizon);

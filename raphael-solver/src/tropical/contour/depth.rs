@@ -1,9 +1,9 @@
 //! One pass over increasing primitive lengths. The current labels are
 //! removed before expansion. Every child is strictly deeper.
 use super::{
-    ContourSolver, Label, LabelsByDepth, Statistics, Trace, compact,
+    ContourSolver, Label, LabelsByDepth, Statistics, Trace,
     expand::{Expansion, SearchMode},
-    frontier::{Frontier, Layer, Status},
+    frontier::{Frontier, LayerExpansion, Status},
     layers, policy,
 };
 
@@ -37,22 +37,27 @@ impl SearchState {
             .frontier
             .cut(settings.simulator_settings.max_quality, schedule.floor);
         self.frontier.drop_unused(cut);
-        let (queued, remaining) = self.frontier.pending.advance();
+        let (mut queued, remaining) = self.frontier.pending.advance();
         self.frontier.pending = remaining;
-        let mut sources = layers::gather([queued, self.saved.take(lines)], lines, cut);
-        compact(&mut sources, solver.quality_bound.ceiling());
-        // `compact` often removes more than half of the labels.
-        sources.shrink_to_fit();
+        for chunk in self.saved.take(lines).chunks {
+            for label in chunk {
+                queued.push(label);
+            }
+        }
+        let mut sources = layers::into_sources(queued, lines, cut, solver.quality_bound.ceiling());
         self.frontier
             .admit(lines, &mut sources, solver.quality_bound.ceiling());
+        let mut sources = sources.into_vec();
         if matches!(schedule.mode, SearchMode::Proposal) {
             policy::propose(&mut sources);
             if self.trace.len().saturating_add(sources.len()) > policy::PROPOSAL_LABELS {
                 return (self, Status::ProposalLimit);
             }
         }
-        let base = self.trace.record(sources.iter().map(Label::entry));
-        let layer = Layer {
+        let Some(base) = self.trace.record(sources.iter().map(Label::entry)) else {
+            return (self, Status::TraceFull);
+        };
+        let layer = LayerExpansion {
             expansion: Expansion {
                 settings,
                 lines,
@@ -76,8 +81,7 @@ impl SearchState {
             self = next;
             match status {
                 Status::Complete => {}
-                Status::ProposalLimit => return (self, Status::ProposalLimit),
-                Status::Interrupted => return (self, Status::Interrupted),
+                status => return (self, status),
             }
             schedule.solver.query.report(stats.expanded_labels);
             lines += 1;
