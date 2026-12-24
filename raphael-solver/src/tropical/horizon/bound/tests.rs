@@ -140,12 +140,12 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
 #[test]
 fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
     // Basic Touch, a credited tick and Groundwork.
-    let path = Term::new(100, [-36, -6, 1]);
+    let path = Term::new(100, [-36, -6, 1, 0]);
     let alternatives = path * optional_perfection();
     assert!(
         alternatives
             .into_iter()
-            .eq([path, Term::new(100, [-36, -2, 0])])
+            .eq([path, Term::new(100, [-36, -2, 0, 0])])
     );
     let mut state =
         SimulationState::new(&settings(&[Action::TrainedPerfection]).simulator_settings);
@@ -155,6 +155,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             cp: 1,
             dur: 3,
             tick,
+            ..Prices::default()
         };
         let best = alternatives.eval(price.coordinates(), UNIT);
         assert_eq!(best.0, UNIT * 100 - 36 - 18 + tick.max(12));
@@ -195,7 +196,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
     let g = graph(s, Axis::Progress);
     for cp in [0, 100, 3200] {
         let x = PriceDomain::new(&s.simulator_settings)
-            .prices([cp, 4000, 0], i64::from(UNIT))
+            .prices([cp, 4000, 0, 0], i64::from(UNIT))
             .unwrap();
         let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
         scalar_check(&table, &g);
@@ -227,15 +228,34 @@ fn kink_between_opposite_marginal_costs() {
         Cut::default(),
         Cut {
             q: 100,
-            g: [-2, 0, 0],
+            g: [-2, 0, 0, 0],
         },
         Cut {
             q: 80,
-            g: [1, 0, 0],
+            g: [1, 0, 0, 0],
         },
     ]);
     assert_eq!(3 * lo, 260 * den);
     assert_eq!(next.unwrap().cp, (20 * UNIT + 1) / 3);
+}
+
+#[test]
+fn kink_between_reuse_and_the_unused_credit() {
+    let s = settings(&[]);
+    let domain = PriceDomain::new(&s.simulator_settings);
+    // One walk uses Heart and Soul three times, and one never does.
+    let (lo, den, next) = domain.lower(&[
+        Cut {
+            q: 100,
+            g: [0, 0, 0, -2],
+        },
+        Cut {
+            q: 40,
+            g: [0, 0, 0, 1],
+        },
+    ]);
+    assert_eq!(lo, 60 * den);
+    assert_eq!(next.unwrap().heart, 20 * UNIT);
 }
 
 // For each reachable prefix and exact suffix length, maximize raw quality by
@@ -355,6 +375,8 @@ fn no_price_excludes_a_real_suffix() {
                 IntensiveSynthesis,
             ][..],
         ),
+        // Only Heart and Soul allows any quality here.
+        (40, false, &[BasicSynthesis, HeartAndSoul, PreciseTouch][..]),
         (
             40,
             true,
@@ -381,11 +403,12 @@ fn no_price_excludes_a_real_suffix() {
             let g = graph(s, axis);
             let domain = PriceDomain::new(&s.simulator_settings);
             let prices = [
-                [0, 0, 0],
-                [0, 70, 0],
-                [9, 110, 5],
-                [30, 160, 0],
-                [1, 5, 500],
+                [0, 0, 0, 0],
+                [0, 70, 0, 0],
+                [9, 110, 5, 0],
+                [30, 160, 0, 300],
+                [1, 5, 500, 5000],
+                [0, 0, 0, 5000],
             ];
             let tables = prices.map(|x| {
                 PriceTable::build(&g, 5, domain.prices(x, 1).unwrap(), &AtomicFlag::new()).unwrap()
