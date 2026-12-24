@@ -167,6 +167,11 @@ fn optional_perfection() -> Binomial<4> {
     Term::ONE + D.powi(4) / T
 }
 
+fn perfection_index(effects: Effects) -> usize {
+    usize::from(effects.trained_perfection_available())
+        | usize::from(effects.trained_perfection_active()) << 1
+}
+
 fn budget(state: SimulationState, k: usize) -> Term {
     // The final action can overdraw one unit. Manipulation cannot
     // restore durability on that last action.
@@ -240,12 +245,6 @@ impl Prices {
         } else {
             MaxPlus(0)
         }
-    }
-
-    fn credit(self, state: SimulationState, k: usize) -> MaxPlus<i32> {
-        // At the domain limits, CP contributes at most 2000 * 100_000
-        // and durability at most (20 + 1 + 8 + 4) * 1_000_000.
-        self.value(budget(state, k)) * self.perfection(state.effects)
     }
 }
 // Each witness gives an affine lower bound on the convex relaxed reward.
@@ -540,6 +539,8 @@ fn relax_either(
 
 struct PriceTable {
     price: Prices,
+    /// `Prices::perfection` for each `perfection_index`.
+    perfection: [MaxPlus<i32>; 4],
     /// The weights of `Graph::edges`.
     weights: Vec<Moves<MaxPlus<i32>>>,
     stride: usize,
@@ -598,8 +599,16 @@ impl PriceTable {
         }
         stats.bound_states += g.edges.len();
         stats.bound_values += stride;
+        let perfection = [0, 1, 2, 3].map(|index| {
+            price.perfection(
+                Effects::new()
+                    .with_trained_perfection_available(index & 1 != 0)
+                    .with_trained_perfection_active(index & 2 != 0),
+            )
+        });
         Some(Self {
             price,
+            perfection,
             weights,
             stride,
             radius,
@@ -683,12 +692,18 @@ impl PriceTable {
         Ok(())
     }
 
+    fn credit(&self, state: SimulationState, k: usize) -> MaxPlus<i32> {
+        // At the domain limits, CP contributes at most 2000 * 100_000
+        // and durability at most (20 + 1 + 8 + 4) * 1_000_000.
+        self.price.value(budget(state, k)) * self.perfection[perfection_index(state.effects)]
+    }
+
     fn upper(&self, s: SimulationState, k: usize, pos: usize) -> i32 {
         let v = self.values[k * self.stride + pos];
         if v.0 < NEG / 2 {
             return NEG;
         }
-        (v * self.price.credit(s, k)).0
+        (v * self.credit(s, k)).0
     }
 
     // Differentiate only along a maximizing walk. A tie supplies a valid
@@ -969,7 +984,7 @@ impl<'a> LayerBound<'a> {
             after_poor: false,
         }
         .state(0, 0);
-        let credit = price.credit(empty, k).0;
+        let credit = table.credit(empty, k).0;
         let max_cp = i32::from(g.settings.max_cp());
         let progress_left = self.bound.progress as i32 - i32::from(change.progress);
         let progress_needed = progress_left - i32::from(g.muscle_memory(change.effects));
@@ -994,7 +1009,11 @@ impl<'a> LayerBound<'a> {
                     credit + cp.min(max_cp) * price.cp + durability_units(durability) * price.dur
                         - reward * UNIT;
             }
-            let cells = demand.map(|demand| row[demand as usize].0);
+            // This is a loop because the compiler does not always inline `array::map` here.
+            let mut cells = [0; StateBlock::LEN];
+            for (cell, demand) in cells.iter_mut().zip(demand) {
+                *cell = row[demand as usize].0;
+            }
             for i in 0..StateBlock::LEN {
                 // The sum is negative for an unreachable cell, which holds about `NEG`.
                 let rejected = slack[i].min(cells[i] + surplus[i]) < 0;

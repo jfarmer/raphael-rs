@@ -166,8 +166,9 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             .into_iter()
             .eq([path, Term::new(100, [-36, -2, 0, 0])])
     );
-    let mut state =
-        SimulationState::new(&settings(&[Action::TrainedPerfection]).simulator_settings);
+    let settings = settings(&[Action::BasicSynthesis, Action::TrainedPerfection]);
+    let g = graph(settings, Axis::Progress, false);
+    let mut state = SimulationState::new(&settings.simulator_settings);
     state.effects.set_manipulation(3);
     for tick in [5, 12, 20] {
         let price = Prices {
@@ -180,6 +181,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
         assert_eq!(best.0, UNIT * 100 - 36 - 18 + tick.max(12));
         assert_eq!(best, price.value(path) * price.perfection(state.effects));
 
+        let table = PriceTable::new(&g, 2, 3, price, &mut Statistics::default()).unwrap();
         // Two remaining steps allow only one more Manipulation tick.
         let budget = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
         for (available, active, bonus) in [
@@ -190,7 +192,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             let mut state = state;
             state.effects.set_trained_perfection_available(available);
             state.effects.set_trained_perfection_active(active);
-            assert_eq!(price.credit(state, 2).0, budget + bonus);
+            assert_eq!(table.credit(state, 2).0, budget + bonus);
         }
     }
 }
