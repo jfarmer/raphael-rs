@@ -5,10 +5,10 @@
 //! Taking the minimum across all tested prices tightens the bound.
 //! Only an evaluated price can rule out a suffix. The model and tolerance
 //! below determine whether another table is worth constructing.
-use super::{DEFAULT_HORIZON, MAX_HORIZON, Query, Statistics};
+use super::{CheckedSettings, DEFAULT_HORIZON, MAX_HORIZON, Query, Statistics};
+use crate::AtomicFlag;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::algebra::{self, Binomial, MaxPlus, Monomial};
-use crate::{AtomicFlag, SolverSettings};
 use raphael_sim::*;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -147,7 +147,7 @@ struct Graph {
     grid: Grid,
 }
 impl Graph {
-    fn compile(mut settings: SolverSettings, axis: Axis, stop: &AtomicFlag) -> Option<Self> {
+    fn compile(settings: CheckedSettings, axis: Axis, stop: &AtomicFlag) -> Option<Self> {
         let grid = Grid::new(&settings.simulator_settings, axis);
         let (demand, _) =
             grid.project(usize::from(settings.max_progress()), settings.max_quality());
@@ -158,9 +158,9 @@ impl Graph {
         let mut queue = vec![start];
         let mut edges = Vec::new();
         let mut tick = Vec::new();
+        let mut settings = *settings;
         settings.simulator_settings.max_cp = CP + 20;
         settings.simulator_settings.max_progress = u16::MAX;
-        settings.simulator_settings.adversarial = false;
         while edges.len() < queue.len() {
             if stop.is_set() || queue.len() > 24_000 {
                 return None;
@@ -707,6 +707,10 @@ pub(super) struct Bound {
 impl Bound {
     pub(super) fn layer_size(&self) -> usize {
         self.prices.g.size()
+    }
+
+    pub(super) fn axis(&self) -> Axis {
+        self.prices.g.grid.axis
     }
 
     pub(super) fn build(query: &Query<'_>, axis: Axis, stats: &mut Statistics) -> Option<Self> {

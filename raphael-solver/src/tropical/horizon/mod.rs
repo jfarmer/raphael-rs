@@ -6,9 +6,9 @@
 mod bound;
 mod durability;
 
-use super::{Candidate, Query, Score, Statistics, contour::PooledQualityBound};
+use super::{Candidate, CheckedSettings, Query, Score, Statistics, contour::PooledQualityBound};
 use crate::{
-    SolverException, SolverSettings,
+    SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
@@ -116,7 +116,7 @@ fn reconstruct(trace: &[(u32, ActionCombo)], last: Label) -> Vec<Action> {
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
 struct Checks<'a> {
-    settings: &'a SolverSettings,
+    settings: &'a CheckedSettings,
     bound: &'a Bound,
     quality_bound: Option<&'a PooledQualityBound>,
     durability: Option<&'a durability::Table>,
@@ -184,7 +184,6 @@ pub(super) enum Outcome {
 
 pub(super) struct HorizonSolver<'a> {
     query: &'a Query<'a>,
-    axis: Axis,
     bound: Bound,
     durability: OnceCell<Option<durability::Table>>,
 }
@@ -225,7 +224,6 @@ impl<'a> HorizonSolver<'a> {
         };
         Self {
             query,
-            axis,
             bound,
             durability: OnceCell::new(),
         }
@@ -240,7 +238,7 @@ impl<'a> HorizonSolver<'a> {
         incoming: usize,
         stats: &mut Statistics,
     ) -> Option<&durability::Table> {
-        if self.axis != Axis::Quality
+        if self.bound.axis() != Axis::Quality
             || stats.expanded_labels + incoming <= 4 * self.bound.layer_size()
         {
             return None;

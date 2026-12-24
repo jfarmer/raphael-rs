@@ -1,8 +1,9 @@
 use super::*;
+use crate::SolverSettings;
 use crate::tropical::tests::settings;
 
 fn graph(s: SolverSettings, axis: Axis) -> Graph {
-    Graph::compile(s, axis, &AtomicFlag::new()).unwrap()
+    Graph::compile(CheckedSettings::new(s).unwrap(), axis, &AtomicFlag::new()).unwrap()
 }
 
 #[test]

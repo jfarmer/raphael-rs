@@ -8,7 +8,8 @@ use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 #[cfg(test)]
 use crate::tropical::Query;
 use crate::tropical::algebra::{self, MaxPlus, Monomial};
-use crate::{AtomicFlag, SolverException, tropical::Statistics};
+use crate::tropical::{CheckedSettings, Statistics};
+use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -282,7 +283,8 @@ enum Projection {
 }
 
 impl Projector {
-    fn new(mut settings: crate::SolverSettings, specialists: Specialists) -> Self {
+    fn new(settings: CheckedSettings, specialists: Specialists) -> Self {
+        let mut settings = *settings;
         let sim = &mut settings.simulator_settings;
         let mm = i32::from(crate::utils::maximum_muscle_memory_utilization(sim)) + 1;
         sim.max_cp = CP + 20;
@@ -453,7 +455,7 @@ struct Graph {
 
 impl Graph {
     fn compile(
-        settings: crate::SolverSettings,
+        settings: CheckedSettings,
         stop: &AtomicFlag,
         specialists: Specialists,
     ) -> Result<Result<Self, Refusal>, SolverException> {
@@ -1485,7 +1487,7 @@ impl Bound {
     }
 
     pub(super) fn construct(
-        settings: crate::SolverSettings,
+        settings: CheckedSettings,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Result<Self, Refusal>, SolverException> {
