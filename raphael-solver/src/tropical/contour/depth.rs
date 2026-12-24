@@ -42,22 +42,22 @@ impl SearchState {
         {
             lower.drop_bands();
         }
-        let (mut sources, remaining) = self.frontier.pending.advance();
+        let (queued, remaining) = self.frontier.pending.advance();
         self.frontier.pending = remaining;
-        self.saved.drain(lines, &mut sources);
-        layers::filter(&mut sources, lines, cut);
+        let mut sources = layers::gather([queued, self.saved.take(lines)], lines, cut);
         compact(&mut sources, solver.quality_bound.ceiling());
+        // `compact` often removes more than half of the labels.
+        sources.shrink_to_fit();
         if let Some(lower) = &mut self.frontier.lower {
             lower.admit(lines, &mut sources, solver.quality_bound.ceiling());
         }
-        let offset = self.trace.len();
         if matches!(schedule.mode, SearchMode::Proposal) {
             policy::propose(&mut sources);
-            if offset.saturating_add(sources.len()) > policy::PROPOSAL_LABELS {
+            if self.trace.len().saturating_add(sources.len()) > policy::PROPOSAL_LABELS {
                 return (self, Status::ProposalLimit);
             }
         }
-        self.trace.record(&sources);
+        let base = self.trace.record(&sources);
         let layer = Layer {
             expansion: Expansion {
                 settings,
@@ -68,7 +68,7 @@ impl SearchState {
             quality_bound: solver.quality_bound,
             stop: solver.query.stop(),
         };
-        let status = layer.run(&sources, &self.trace, offset, &mut self.frontier, stats);
+        let status = layer.run(&sources, &self.trace, base, &mut self.frontier, stats);
         (self, status)
     }
 
