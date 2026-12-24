@@ -4,8 +4,10 @@ mod algebra;
 mod contour;
 mod graph;
 mod horizon;
+mod label_list;
 mod query;
 mod shared_action;
+mod trace;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;

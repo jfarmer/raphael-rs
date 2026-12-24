@@ -62,7 +62,9 @@ fn early_compaction_preserves_each_pending_frontier_across_wraparound() {
         ];
     }
     let mut late = early.clone();
-    compact_pending(&mut early, 3, 7);
+    let mut lists = early.map(LabelList::from);
+    compact_pending(&mut lists, 3, 7);
+    let mut early = lists.map(LabelList::into_vec);
     for d in 4u8..=6 {
         let i = usize::from(d) % 4;
         assert_eq!(early[i].len(), 2);

@@ -1,37 +1,9 @@
 //! A grouped action consumes one to three lines. After we take depth d,
 //! these lists hold exactly the destinations d+1, d+2 and d+3.
-use super::{Label, expand::Cut, quality_bound::Ceiling};
-
-/// A list that grows without moving its labels. A growing `Vec` holds its old and its new
-/// buffer while it copies, and then up to half of the new one is unused.
-#[derive(Default)]
-pub(super) struct LabelList {
-    chunks: Vec<Vec<Label>>,
-}
-
-impl LabelList {
-    const FIRST_CHUNK: usize = 16;
-    const LARGEST_CHUNK: usize = 1 << 15;
-
-    pub fn count(&self) -> usize {
-        self.chunks.iter().map(Vec::len).sum()
-    }
-
-    pub fn push(&mut self, label: Label) {
-        match self.chunks.last_mut() {
-            Some(chunk) if chunk.len() < chunk.capacity() => chunk.push(label),
-            _ => {
-                let size = self.count().clamp(Self::FIRST_CHUNK, Self::LARGEST_CHUNK);
-                let mut chunk = Vec::with_capacity(size);
-                chunk.push(label);
-                self.chunks.push(chunk);
-            }
-        }
-    }
-}
+use super::{Label, LabelList, expand::Cut, quality_bound::Ceiling};
 
 /// Join the lists of one depth, without the labels that `cut` excludes.
-pub(super) fn gather(lists: [LabelList; 2], lines: u16, cut: Cut) -> Vec<Label> {
+pub(super) fn gather(lists: [LabelList<Label>; 2], lines: u16, cut: Cut) -> Vec<Label> {
     let eligible = |label: &Label| cut.eligible(label.upper, lines);
     // A new incumbent can exclude most of the labels, so count before allocating.
     let chunks = lists.iter().flat_map(|list| &list.chunks);
@@ -44,9 +16,9 @@ pub(super) fn gather(lists: [LabelList; 2], lines: u16, cut: Cut) -> Vec<Label> 
 }
 
 pub(super) struct Pending {
-    now: LabelList,
-    next: LabelList,
-    last: LabelList,
+    now: LabelList<Label>,
+    next: LabelList<Label>,
+    last: LabelList<Label>,
 }
 
 impl Pending {
@@ -70,7 +42,7 @@ impl Pending {
         self.now.count() + self.next.count() + self.last.count()
     }
 
-    pub fn advance(self) -> (LabelList, Self) {
+    pub fn advance(self) -> (LabelList<Label>, Self) {
         (
             self.now,
             Self {
@@ -93,7 +65,7 @@ impl Pending {
 // A crossing is stored at its absolute depth. A resumed pass takes the
 // list of each depth, and `gather` joins it with the queued labels.
 pub(super) struct LabelsByDepth {
-    rows: Vec<LabelList>,
+    rows: Vec<LabelList<Label>>,
 }
 
 impl LabelsByDepth {
@@ -117,7 +89,7 @@ impl LabelsByDepth {
         self.rows[depth].push(label);
     }
 
-    pub fn take(&mut self, lines: u16) -> LabelList {
+    pub fn take(&mut self, lines: u16) -> LabelList<Label> {
         self.rows
             .get_mut(usize::from(lines))
             .map(std::mem::take)
@@ -236,7 +208,7 @@ fn gather_keeps_the_eligible_labels_in_order() {
     let action = super::ActionCombo::Single(Action::BasicTouch);
     let label = |parent: usize| Label::new(state, 3, action, parent as u32, (parent % 7) as u16);
     // The first list fills several chunks of the largest size.
-    let first = 3 * LabelList::LARGEST_CHUNK + 5;
+    let first = 3 * LabelList::<Label>::LARGEST_CHUNK + 5;
     let total = first + 20;
     let mut lists = [LabelList::default(), LabelList::default()];
     for parent in 0..total {
@@ -245,7 +217,7 @@ fn gather_keeps_the_eligible_labels_in_order() {
     assert_eq!(lists.each_ref().map(LabelList::count), [first, 20]);
     for list in &lists {
         let sizes = || list.chunks.iter().map(Vec::capacity);
-        assert!(sizes().all(|size| size <= LabelList::LARGEST_CHUNK));
+        assert!(sizes().all(|size| size <= LabelList::<Label>::LARGEST_CHUNK));
         assert!(sizes().sum::<usize>() <= 2 * list.count());
     }
     let labels = gather(lists, 1, Cut::new(0, 2, 4, 4));
