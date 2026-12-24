@@ -272,14 +272,13 @@ impl<R: Relaxation> Graph<R> {
             mm,
         };
         graph.insert(start);
-        while graph.edges.len() < graph.nodes.by_id.len() {
+        while let Some(&node) = graph.nodes().get(graph.edges.len()) {
             if stop.is_set() {
                 return Err(GraphError::Interrupted);
             }
-            if graph.nodes.by_id.len() > R::NODE_LIMIT {
+            if graph.nodes().len() > R::NODE_LIMIT {
                 return Err(GraphError::TooLarge);
             }
-            let node = graph.nodes.by_id[graph.edges.len()];
             let tick = graph.insert(node.tick_down());
             graph.tick.push(tick);
             let row = graph.row(&sim, node)?;

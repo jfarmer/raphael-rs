@@ -34,15 +34,11 @@ pub(super) struct LowerBands {
 
 impl LowerBands {
     pub fn new(top: u16, plan: BandPlan) -> Self {
-        let count = usize::from(top.div_ceil(plan.span.get()));
-        let mut bands = VecDeque::with_capacity(count);
-        while bands.len() < count {
-            bands.push_back(LabelsByDepth::new());
-        }
+        let bands = top.div_ceil(plan.span.get());
         Self {
             top,
             plan,
-            bands,
+            bands: (0..bands).map(|_| LabelsByDepth::new()).collect(),
             saved: 0,
             expanded: Expanded::new(),
         }
@@ -50,18 +46,14 @@ impl LowerBands {
 
     /// Lowest upper bound that is still saved. Equal to `top` when no band is left.
     fn floor(&self) -> u16 {
-        let mut floor = self.top;
-        let mut left = self.bands.len();
-        while left > 0 {
-            floor = floor.saturating_sub(self.plan.span.get());
-            left -= 1;
-        }
-        floor
+        (0..self.bands.len()).fold(self.top, |floor, _| {
+            floor.saturating_sub(self.plan.span.get())
+        })
     }
 
     fn save(&mut self, lines: u16, child: Label) {
         debug_assert!(child.upper < self.top);
-        let band = (self.top - 1 - child.upper) / self.plan.span.get();
+        let band = (self.top - 1 - child.upper) / self.plan.span;
         // A block can hold children of a band that was dropped after its cut was taken.
         if let Some(labels) = self.bands.get_mut(usize::from(band)) {
             labels.save(lines, child);

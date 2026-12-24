@@ -208,15 +208,15 @@ impl Specialists {
         }
         // Backloaded progress clears Quick Innovation without using it.
         // Only the activating action incurs a charge.
-        let mut price = 0;
-        for action in action.actions() {
-            price += match action {
+        action
+            .actions()
+            .iter()
+            .map(|a| match a {
                 Action::HeartAndSoul => policy::HEART_PRICE,
                 Action::QuickInnovation => policy::INNOVATION_PRICE,
                 _ => 0,
-            };
-        }
-        price
+            })
+            .sum()
     }
 }
 
@@ -563,12 +563,7 @@ fn strips(
     stop: &AtomicFlag,
 ) -> Result<Vec<Strip>, SolverException> {
     let bound = ProgressBound::certify(rows, step, stop)?;
-    let len = h + 1;
-    let mut bands = Vec::with_capacity(len);
-    for t in 0..len {
-        bands.push(bound.band(h, t, target));
-    }
-    Ok(bands)
+    Ok((0..=h).map(|t| bound.band(h, t, target)).collect())
 }
 
 use wide::u16x8 as Lanes;
@@ -1032,10 +1027,9 @@ impl Layout {
     fn fits(&self) -> bool {
         let mut cells = self.stored();
         if self.blocks.layers > 1 {
-            for &slot in &self.window {
-                cells = cells.saturating_add(slot);
-            }
-            cells = cells.saturating_add(self.widest());
+            cells = cells
+                .saturating_add(self.window.iter().sum())
+                .saturating_add(self.widest());
         }
         cells <= policy::TABLE_CELLS
     }
