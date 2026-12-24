@@ -29,8 +29,8 @@ use crate::{
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
         label_list::LabelList,
-        layer::{EffectsKey, Layer, Pending, PendingLabel},
-        trace::{Entry, ROOT, Trace},
+        layer::{EffectsKey, Layer, Pending, PendingLabel, PrunedLayer},
+        trace::{Entry, ROOT, Recorded, Trace},
     },
     utils::ScopedTimer,
 };
@@ -70,6 +70,12 @@ impl PendingLabel for Label {
 
     fn action(&self) -> ActionCombo {
         self.action
+    }
+
+    type Rule = Ceiling;
+
+    fn prune(labels: &mut Vec<Self>, _depth: u16, ceiling: Ceiling) {
+        compact(labels, ceiling);
     }
 }
 
@@ -352,7 +358,7 @@ impl QualityInterval {
         incumbent: Option<Candidate>,
         plan: Option<BandPlan>,
     ) -> depth::SearchState {
-        let mut pending = Pending::default();
+        let mut pending = Pending::new();
         let (trace, saved, lower) = if ceiling.upper() < self.floor {
             // A rejected root supplies no coverage for the next interval.
             (Trace::new(), LabelsByDepth::new(), None)

@@ -1,11 +1,18 @@
 //! The labels that Contour saves for lower quality intervals and the history of expanded ones.
-use super::{Label, LabelList, Layer, compact, expand::Cut, quality_bound::Ceiling};
+use super::{Label, LabelList, Layer, PrunedLayer, expand::Cut, quality_bound::Ceiling};
 
-/// Labels sorted by `Label::key`. Only `into_sources` and `Expanded` create them.
+/// Labels sorted by `Label::key`. Only `join` and `Expanded` create them.
 #[derive(Default)]
 pub(super) struct SortedLabels(Vec<Label>);
 
 impl SortedLabels {
+    /// `Label::key` starts with the `EffectsKey`, so the groups are in order.
+    fn join(layer: PrunedLayer<Label>) -> Self {
+        let labels = layer.into_groups().concat();
+        debug_assert!(labels.is_sorted_by_key(Label::key));
+        Self(labels)
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -16,17 +23,10 @@ impl SortedLabels {
 }
 
 /// Return the labels that `cut` allows and no other label dominates.
-pub(super) fn into_sources(
-    mut queued: Layer<Label>,
-    lines: u16,
-    cut: Cut,
-    ceiling: Ceiling,
-) -> SortedLabels {
+pub(super) fn into_sources(mut queued: Layer<Label>, cut: Cut, ceiling: Ceiling) -> SortedLabels {
+    let lines = queued.depth();
     queued.retain(|label| cut.eligible(label.upper, lines));
-    queued.prune(|labels| compact(labels, ceiling));
-    let labels = queued.into_groups().concat();
-    debug_assert!(labels.is_sorted_by_key(Label::key));
-    SortedLabels(labels)
+    SortedLabels::join(queued.prune(ceiling))
 }
 
 // A crossing is stored at its absolute depth. A resumed pass takes the
@@ -155,11 +155,13 @@ fn a_queued_label_waits_for_its_depth() {
         (2, ActionCombo::StandardTouch),
         (3, ActionCombo::AdvancedTouch),
     ] {
-        let mut pending = Pending::default();
-        pending.queue(Label::new(state, 3, action, 0, 0));
+        let mut pending = Pending::new();
+        pending.push(Label::new(state, 3, action, 0, 0));
         for step in 1..=steps {
             assert!(pending.waiting());
-            assert_eq!(pending.advance().count(), usize::from(step == steps));
+            let layer = pending.advance();
+            assert_eq!(layer.depth(), step - 1);
+            assert_eq!(layer.count(), usize::from(step == steps));
         }
         assert!(!pending.waiting());
     }
@@ -180,7 +182,7 @@ fn groups_give_the_same_sources_as_one_sort() {
     };
     // `Layer` uses several threads only for the second count.
     for count in [20_000_u32, 100_000] {
-        let mut queued = Layer::default();
+        let mut queued = Layer::new(1);
         let mut expected = Vec::new();
         for i in 0..count {
             let mut state = start;
@@ -196,10 +198,10 @@ fn groups_give_the_same_sources_as_one_sort() {
             }
         }
         let cut = Cut::new(0, 2, 4, 4);
-        let sources = into_sources(queued, 1, cut, ceiling).into_vec();
+        let sources = into_sources(queued, cut, ceiling).into_vec();
         assert!(sources.is_sorted_by_key(Label::key));
         let eligible = expected.len();
-        compact(&mut expected, ceiling);
+        super::compact(&mut expected, ceiling);
         assert!(sources.len() < eligible / 2);
         assert_eq!(parents(&sources), parents(&expected));
     }

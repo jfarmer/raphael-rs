@@ -23,6 +23,15 @@ pub(super) trait PendingLabel {
     fn effects(&self) -> Effects;
     /// The action that led to this label.
     fn action(&self) -> ActionCombo;
+
+    /// What `prune` needs besides the labels and their depth.
+    type Rule: Copy + Sync;
+
+    /// Sort the labels and remove the dominated ones. A label may be compared only with labels
+    /// that have the same effects.
+    fn prune(labels: &mut Vec<Self>, depth: u16, rule: Self::Rule)
+    where
+        Self: Sized;
 }
 
 /// Different effects have different keys, because the factor is odd. The high bits depend on
@@ -44,18 +53,26 @@ impl EffectsKey {
 /// Labels with the same effects are in the same group. If each group is sorted by
 /// `EffectsKey`, the groups joined in order are sorted too.
 pub(super) struct Layer<L> {
+    depth: u16,
     groups: [LabelList<L>; GROUPS],
 }
 
-impl<L> Default for Layer<L> {
-    fn default() -> Self {
+/// A layer in which each group is sorted and has no dominated labels. A new label could break
+/// both, so labels can be added only after `reopen`.
+pub(super) struct PrunedLayer<L>(Layer<L>);
+
+impl<L: PendingLabel + Send> Layer<L> {
+    pub fn new(depth: u16) -> Self {
         Self {
+            depth,
             groups: Default::default(),
         }
     }
-}
 
-impl<L: PendingLabel + Send> Layer<L> {
+    pub fn depth(&self) -> u16 {
+        self.depth
+    }
+
     pub fn push(&mut self, label: L) {
         self.groups[EffectsKey::new(label.effects()).group()].push(label);
     }
@@ -72,17 +89,17 @@ impl<L: PendingLabel + Send> Layer<L> {
         });
     }
 
-    /// Call `prune` for each group. `prune` may only reorder and remove labels, and may
-    /// compare only labels with the same effects.
-    pub fn prune(&mut self, prune: impl Fn(&mut Vec<L>) + Sync) {
+    pub fn prune(mut self, rule: L::Rule) -> PrunedLayer<L> {
+        let depth = self.depth;
         self.for_each_group(|group| {
             let mut labels = std::mem::take(group).into_vec();
-            prune(&mut labels);
+            L::prune(&mut labels, depth, rule);
             // `prune` often removes more than half of the labels. Free that memory before the
             // same thread copies the next group.
             labels.shrink_to_fit();
             *group = labels.into();
         });
+        PrunedLayer(self)
     }
 
     fn for_each_group(&mut self, change: impl Fn(&mut LabelList<L>) + Sync) {
@@ -95,9 +112,16 @@ impl<L: PendingLabel + Send> Layer<L> {
             }
         }
     }
+}
 
+impl<L> PrunedLayer<L> {
     pub fn into_groups(self) -> [Vec<L>; GROUPS] {
-        self.groups.map(LabelList::into_vec)
+        self.0.groups.map(LabelList::into_vec)
+    }
+
+    /// Allow new labels again.
+    fn reopen(self) -> Layer<L> {
+        self.0
     }
 }
 
@@ -109,22 +133,20 @@ pub(super) struct Pending<L> {
     limit: usize,
 }
 
-impl<L> Default for Pending<L> {
-    fn default() -> Self {
+impl<L: PendingLabel + Send> Pending<L> {
+    pub fn new() -> Self {
         Self {
-            layers: Default::default(),
+            layers: [0, 1, 2].map(Layer::new),
             limit: LARGE_PENDING_LABELS,
         }
     }
-}
 
-impl<L: PendingLabel + Send> Pending<L> {
     /// Add the label of the initial state. The next `advance` returns it.
     pub fn seed(&mut self, root: L) {
         self.layers[0].push(root);
     }
 
-    pub fn queue(&mut self, label: L) {
+    pub fn push(&mut self, label: L) {
         let steps = label.action().steps();
         assert!(steps > 0, "only the initial state has no action");
         self.layers[usize::from(steps) - 1].push(label);
@@ -138,9 +160,14 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.count() > 0
     }
 
-    /// Take the layer of the next depth.
+    /// The depth of the layer that `advance` returns next.
+    pub fn next_depth(&self) -> u16 {
+        self.layers[0].depth
+    }
+
     pub fn advance(&mut self) -> Layer<L> {
-        let next = std::mem::take(&mut self.layers[0]);
+        let last = Layer::new(self.next_depth() + 3);
+        let next = std::mem::replace(&mut self.layers[0], last);
         self.layers.rotate_left(1);
         next
     }
@@ -155,13 +182,12 @@ impl<L: PendingLabel + Send> Pending<L> {
         }
     }
 
-    /// Call `prune` for each group of each layer (see `Layer::prune`). Its first argument is
-    /// the number of steps from the depth of the last `advance` to the layer. The new limit
-    /// is twice the number of labels that are left, so the total cost of pruning is in
-    /// proportion to the number of labels that are queued.
-    pub fn prune(&mut self, prune: impl Fn(u8, &mut Vec<L>) + Sync) {
-        for (steps, layer) in (1..).zip(&mut self.layers) {
-            layer.prune(|labels| prune(steps, labels));
+    /// The new limit is twice the number of labels that are left, so the total cost of pruning
+    /// is in proportion to the number of labels that are added.
+    pub fn prune(&mut self, rule: L::Rule) {
+        for layer in &mut self.layers {
+            let labels = std::mem::replace(layer, Layer::new(layer.depth));
+            *layer = labels.prune(rule).reopen();
         }
         self.limit = LARGE_PENDING_LABELS.max(2 * self.count());
     }
