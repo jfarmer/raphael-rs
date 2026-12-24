@@ -2,9 +2,9 @@
 //! A retained crossing keeps the same history when its interval resumes.
 use raphael_sim::Action;
 
-use super::{ActionCombo, Candidate, Label, Score};
+use super::{ActionCombo, Candidate, Label, ROOT, Score};
 
-type Entry = (usize, ActionCombo);
+type Entry = (u32, ActionCombo);
 
 struct TraceLayer {
     /// Index in the trace of `entries[0]`.
@@ -37,6 +37,10 @@ impl Trace {
             first,
             entries: entries.collect(),
         });
+        assert!(
+            self.len() <= ROOT as usize,
+            "a parent index must fit in u32"
+        );
         first
     }
 
@@ -50,8 +54,8 @@ impl Trace {
         let mut groups = Vec::new();
         groups.push(end.action);
         let mut parent = end.parent;
-        while parent != usize::MAX {
-            let (next, action) = self.entry(parent);
+        while parent != ROOT {
+            let (next, action) = self.entry(parent as usize);
             groups.push(action);
             parent = next;
         }
@@ -70,7 +74,7 @@ impl Trace {
 
     pub fn consider(&self, incumbent: &mut Option<Candidate>, target: u16, end: Label, lines: u16) {
         let score = Score {
-            quality: end.state.quality,
+            quality: end.quality,
             steps: lines,
             duration: end.duration,
         };
@@ -107,13 +111,9 @@ fn every_entry_is_found_across_layers_and_empty_layers() {
     use crate::tropical::tests::settings;
     use raphael_sim::SimulationState;
 
-    let label = |parent| Label {
-        state: SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings),
-        action: ActionCombo::Single(Action::BasicTouch),
-        duration: 3,
-        parent,
-        upper: 0,
-    };
+    let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
+    let action = ActionCombo::Single(Action::BasicTouch);
+    let label = |parent: usize| Label::new(state, 3, action, parent as u32, 0);
     let mut trace = Trace::new();
     let mut count = 0;
     for size in [1, 0, 3, 0, 0, 2] {
@@ -122,6 +122,6 @@ fn every_entry_is_found_across_layers_and_empty_layers() {
         count += size;
     }
     assert_eq!(trace.len(), count);
-    let parents: Vec<usize> = (0..count).map(|i| trace.entry(i).0).collect();
+    let parents: Vec<u32> = (0..count).map(|i| trace.entry(i).0).collect();
     assert_eq!(parents, [0, 10, 20, 30, 40, 50]);
 }

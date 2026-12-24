@@ -211,13 +211,9 @@ fn a_queued_label_waits_for_its_depth() {
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
-    let label = Label {
-        state: SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings),
-        action: super::ActionCombo::Single(Action::BasicTouch),
-        duration: 3,
-        parent: 0,
-        upper: 0,
-    };
+    let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
+    let action = super::ActionCombo::Single(Action::BasicTouch);
+    let label = Label::new(state, 3, action, 0, 0);
     for steps in 1..=3 {
         let mut pending = Pending::new();
         pending.queue(steps, label);
@@ -237,13 +233,8 @@ fn gather_keeps_the_eligible_labels_in_order() {
     use raphael_sim::{Action, SimulationState};
 
     let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
-    let label = |parent: usize| Label {
-        state,
-        action: super::ActionCombo::Single(Action::BasicTouch),
-        duration: 3,
-        parent,
-        upper: (parent % 7) as u16,
-    };
+    let action = super::ActionCombo::Single(Action::BasicTouch);
+    let label = |parent: usize| Label::new(state, 3, action, parent as u32, (parent % 7) as u16);
     // The first list fills several chunks of the largest size.
     let first = 3 * LabelList::LARGEST_CHUNK + 5;
     let total = first + 20;
@@ -259,7 +250,7 @@ fn gather_keeps_the_eligible_labels_in_order() {
     }
     let labels = gather(lists, 1, Cut::new(0, 2, 4, 4));
     assert_eq!(labels.capacity(), labels.len());
-    let parents: Vec<usize> = labels.iter().map(|label| label.parent).collect();
+    let parents: Vec<usize> = labels.iter().map(|label| label.parent as usize).collect();
     let expected: Vec<usize> = (0..total).filter(|parent| parent % 7 >= 4).collect();
     assert_eq!(parents, expected);
 }
@@ -291,17 +282,12 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
                     state.durability = rng.random_range(0..6);
                     state.quality = rng.random_range(0..6);
                     state.unreliable_quality = rng.random_range(0..losses);
-                    Label {
-                        state,
-                        duration: rng.random_range(0..6),
-                        action: super::ActionCombo::None,
-                        parent: 0,
-                        upper: 0,
-                    }
+                    let duration = rng.random_range(0..6);
+                    Label::new(state, duration, super::ActionCombo::None, 0, 0)
                 })
                 .collect();
             sources.sort_by_key(Label::key);
-            let fields = |l: &Label| (l.state, l.duration);
+            let fields = |l: &Label| (l.state(), l.duration);
             let expected: Vec<_> = sources
                 .iter()
                 .filter(|l| {
