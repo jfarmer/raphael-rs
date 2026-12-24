@@ -80,7 +80,10 @@ impl LowerBands {
     /// `sources` must be sorted by `Label::key`.
     fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
         self.expanded.remove_dominated(lines, sources, ceiling);
-        if !self.bands.is_empty() && self.expanded.count() + sources.len() <= self.plan.limit {
+        if self.bands.is_empty() {
+            // The next interval restarts at the root with a new history.
+            self.expanded.free(lines);
+        } else if self.expanded.count() + sources.len() <= self.plan.limit {
             self.expanded.add(lines, sources);
         }
     }

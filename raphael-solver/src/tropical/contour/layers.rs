@@ -180,6 +180,13 @@ impl Expanded {
         });
     }
 
+    /// Free the rows up to depth `lines`. The rest of the pass reads only deeper rows.
+    pub fn free(&mut self, lines: u16) {
+        for row in self.rows.iter_mut().take(usize::from(lines) + 1) {
+            self.count -= std::mem::take(row).len();
+        }
+    }
+
     /// `sources` must be sorted by `Label::key`.
     pub fn add(&mut self, lines: u16, sources: &[Label]) {
         let depth = usize::from(lines);
@@ -314,6 +321,11 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
             assert!(expanded.rows[3].is_sorted_by_key(Label::key));
         }
         assert_eq!(expanded.count, before.len());
+        expanded.free(2);
+        assert_eq!(expanded.count, before.len());
+        expanded.free(3);
+        assert_eq!(expanded.count, 0);
+        assert!(expanded.rows[3].is_empty());
     }
     assert!(dropped > 0);
 }
