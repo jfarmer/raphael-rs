@@ -1,19 +1,60 @@
 //! A grouped action consumes one to three lines. After we take depth d,
-//! these vectors hold exactly the destinations d+1, d+2 and d+3.
+//! these lists hold exactly the destinations d+1, d+2 and d+3.
 use super::{Label, expand::Cut, quality_bound::Ceiling};
 
+/// A list that grows without moving its labels. A growing `Vec` holds its old and its new
+/// buffer while it copies, and then up to half of the new one is unused.
+#[derive(Default)]
+pub(super) struct LabelList {
+    chunks: Vec<Vec<Label>>,
+}
+
+impl LabelList {
+    const FIRST_CHUNK: usize = 16;
+    const LARGEST_CHUNK: usize = 1 << 15;
+
+    pub fn count(&self) -> usize {
+        self.chunks.iter().map(Vec::len).sum()
+    }
+
+    pub fn push(&mut self, label: Label) {
+        match self.chunks.last_mut() {
+            Some(chunk) if chunk.len() < chunk.capacity() => chunk.push(label),
+            _ => {
+                let size = self.count().clamp(Self::FIRST_CHUNK, Self::LARGEST_CHUNK);
+                let mut chunk = Vec::with_capacity(size);
+                chunk.push(label);
+                self.chunks.push(chunk);
+            }
+        }
+    }
+}
+
+/// Join the lists of one depth, without the labels that `cut` excludes.
+pub(super) fn gather(lists: [LabelList; 2], lines: u16, cut: Cut) -> Vec<Label> {
+    let eligible = |label: &Label| cut.eligible(label.upper, lines);
+    // A new incumbent can exclude most of the labels, so count before allocating.
+    let chunks = lists.iter().flat_map(|list| &list.chunks);
+    let count = chunks.flatten().filter(|label| eligible(label)).count();
+    let mut labels = Vec::with_capacity(count);
+    for chunk in lists.into_iter().flat_map(|list| list.chunks) {
+        labels.extend(chunk.into_iter().filter(eligible));
+    }
+    labels
+}
+
 pub(super) struct Pending {
-    now: Vec<Label>,
-    next: Vec<Label>,
-    last: Vec<Label>,
+    now: LabelList,
+    next: LabelList,
+    last: LabelList,
 }
 
 impl Pending {
     pub fn new() -> Self {
         Self {
-            now: Vec::new(),
-            next: Vec::new(),
-            last: Vec::new(),
+            now: LabelList::default(),
+            next: LabelList::default(),
+            last: LabelList::default(),
         }
     }
 
@@ -22,20 +63,20 @@ impl Pending {
     }
 
     pub fn waiting(&self) -> bool {
-        !self.now.is_empty() || !self.next.is_empty() || !self.last.is_empty()
+        self.count() > 0
     }
 
     pub fn count(&self) -> usize {
-        self.now.len() + self.next.len() + self.last.len()
+        self.now.count() + self.next.count() + self.last.count()
     }
 
-    pub fn advance(self) -> (Vec<Label>, Self) {
+    pub fn advance(self) -> (LabelList, Self) {
         (
             self.now,
             Self {
                 now: self.next,
                 next: self.last,
-                last: Vec::new(),
+                last: LabelList::default(),
             },
         )
     }
@@ -49,10 +90,10 @@ impl Pending {
     }
 }
 
-// A crossing is stored at its absolute depth. A resumed pass moves
-// each depth into the active layer before filtering the combined vector.
+// A crossing is stored at its absolute depth. A resumed pass takes the
+// list of each depth, and `gather` joins it with the queued labels.
 pub(super) struct LabelsByDepth {
-    rows: Vec<Vec<Label>>,
+    rows: Vec<LabelList>,
 }
 
 impl LabelsByDepth {
@@ -67,7 +108,7 @@ impl LabelsByDepth {
     pub fn count(&self) -> usize {
         let mut count = 0;
         for row in &self.rows {
-            count += row.len();
+            count += row.count();
         }
         count
     }
@@ -75,15 +116,16 @@ impl LabelsByDepth {
     pub fn save(&mut self, lines: u16, label: Label) {
         let depth = usize::from(lines);
         while self.rows.len() <= depth {
-            self.rows.push(Vec::new());
+            self.rows.push(LabelList::default());
         }
         self.rows[depth].push(label);
     }
 
-    pub fn drain(&mut self, lines: u16, layer: &mut Vec<Label>) {
-        if self.pending(lines) {
-            layer.append(&mut std::mem::take(&mut self.rows[usize::from(lines)]));
-        }
+    pub fn take(&mut self, lines: u16) -> LabelList {
+        self.rows
+            .get_mut(usize::from(lines))
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 }
 
@@ -154,25 +196,69 @@ impl Expanded {
     }
 }
 
-pub(super) fn filter(labels: &mut Vec<Label>, lines: u16, cut: Cut) {
-    let mut kept = 0;
-    let mut i = 0;
-    while i < labels.len() {
-        let label = labels[i];
-        if cut.eligible(label.upper, lines) {
-            labels[kept] = label;
-            kept += 1;
-        }
-        i += 1;
-    }
-    labels.truncate(kept);
-}
-
 #[cfg(test)]
 impl LabelsByDepth {
     pub fn has_labels(&self) -> bool {
-        self.rows.iter().any(|row| !row.is_empty())
+        self.count() > 0
     }
+}
+
+#[test]
+fn a_queued_label_waits_for_its_depth() {
+    use crate::tropical::tests::settings;
+    use raphael_sim::{Action, SimulationState};
+
+    let label = Label {
+        state: SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings),
+        action: super::ActionCombo::Single(Action::BasicTouch),
+        duration: 3,
+        parent: 0,
+        upper: 0,
+    };
+    for steps in 1..=3 {
+        let mut pending = Pending::new();
+        pending.queue(steps, label);
+        for step in 1..=steps {
+            assert!(pending.waiting());
+            let (now, rest) = pending.advance();
+            assert_eq!(now.count(), usize::from(step == steps));
+            pending = rest;
+        }
+        assert!(!pending.waiting());
+    }
+}
+
+#[test]
+fn gather_keeps_the_eligible_labels_in_order() {
+    use crate::tropical::tests::settings;
+    use raphael_sim::{Action, SimulationState};
+
+    let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
+    let label = |parent: usize| Label {
+        state,
+        action: super::ActionCombo::Single(Action::BasicTouch),
+        duration: 3,
+        parent,
+        upper: (parent % 7) as u16,
+    };
+    // The first list fills several chunks of the largest size.
+    let first = 3 * LabelList::LARGEST_CHUNK + 5;
+    let total = first + 20;
+    let mut lists = [LabelList::default(), LabelList::default()];
+    for parent in 0..total {
+        lists[usize::from(parent >= first)].push(label(parent));
+    }
+    assert_eq!(lists.each_ref().map(LabelList::count), [first, 20]);
+    for list in &lists {
+        let sizes = || list.chunks.iter().map(Vec::capacity);
+        assert!(sizes().all(|size| size <= LabelList::LARGEST_CHUNK));
+        assert!(sizes().sum::<usize>() <= 2 * list.count());
+    }
+    let labels = gather(lists, 1, Cut::new(0, 2, 4, 4));
+    assert_eq!(labels.capacity(), labels.len());
+    let parents: Vec<usize> = labels.iter().map(|label| label.parent).collect();
+    let expected: Vec<usize> = (0..total).filter(|parent| parent % 7 >= 4).collect();
+    assert_eq!(parents, expected);
 }
 
 #[test]
