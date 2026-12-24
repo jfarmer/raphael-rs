@@ -734,8 +734,8 @@ fn fill_either(dst: &mut [u16], past: Past<'_>, touches: &[[Arc; 2]], t: usize, 
         poor.fill(0);
         fill_row(&mut normal, past, std::slice::from_ref(a), t, bias);
         fill_row(&mut poor, past, std::slice::from_ref(b), t, bias);
-        for ((v, &a), &b) in dst.iter_mut().zip(&normal).zip(&poor) {
-            *v = (*v).max(a.min(b));
+        for i in 0..dst.len() {
+            dst[i] = dst[i].max(normal[i].min(poor[i]));
         }
     }
 }
