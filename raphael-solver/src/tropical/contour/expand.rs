@@ -136,33 +136,32 @@ impl Expansion {
         self,
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
-        sources: &Recorded<'_, Label>,
+        first: u32,
+        labels: &[Label],
     ) -> Vec<Label> {
         let mut out = Vec::new();
-        let mut parent = sources.first();
+        let mut parent = first;
         let mut actions = Vec::new();
         let mut blocks = Vec::new();
         // The upper bounds of all blocks for the first action, then for the second, ...
         let mut uppers = Vec::new();
-        for run in sources.labels().chunk_by(|a, b| a.effects == b.effects) {
-            actions.clear();
-            actions.extend(SharedAction::all(
-                &self.settings,
-                run[0].effects,
-                run.len(),
-                |e| quality_bound.locate(e),
-            ));
-            StateBlock::fill(&mut blocks, run, Label::state, &actions);
+        for run in labels.chunk_by(|a, b| a.effects == b.effects) {
+            SharedAction::fill(&mut actions, &self.settings, run[0].effects, run.len(), |e| {
+                quality_bound.locate(e)
+            });
+            StateBlock::fill(&mut blocks, run, |label| label.state(), &actions);
             uppers.resize(actions.len() * blocks.len(), [0; StateBlock::LEN]);
-            for (shared, uppers) in actions.iter().zip(uppers.chunks_mut(blocks.len())) {
-                quality_bound.reject(&mut blocks, shared, self.cut.min_upper_to_keep, uppers);
+            let width = blocks.len();
+            for i in 0..actions.len() {
+                let uppers = &mut uppers[i * width..(i + 1) * width];
+                quality_bound.reject(&mut blocks, &actions[i], self.cut.min_upper_to_keep, uppers);
             }
-            for (n, (source, kept)) in (run.iter())
-                .zip(StateBlock::kept_actions(&blocks))
-                .enumerate()
-            {
+            for (n, source) in run.iter().enumerate() {
+                let mut kept = StateBlock::kept(&blocks, n);
                 // This loop makes formal verification easier than `extend` with a closure does.
-                for i in kept {
+                while kept != 0 {
+                    let i = kept.trailing_zeros() as usize;
+                    kept &= kept - 1;
                     let shared = &actions[i];
                     let upper = shared.place().map(|_| {
                         uppers[i * blocks.len() + n / StateBlock::LEN][n % StateBlock::LEN]
@@ -189,7 +188,7 @@ impl Expansion {
 
         sources
             .par_chunks(BATCH)
-            .map(|batch| self.batch(quality_bound, mode, &batch))
+            .map(|batch| self.batch(quality_bound, mode, batch.first(), batch.labels()))
             .collect()
     }
 }

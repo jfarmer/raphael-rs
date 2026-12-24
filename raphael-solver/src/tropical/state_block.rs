@@ -27,7 +27,7 @@ impl StateBlock {
         actions: &[SharedAction<P>],
     ) {
         blocks.clear();
-        blocks.extend(run.chunks(Self::LEN).map(|labels| {
+        for labels in run.chunks(Self::LEN) {
             let mut block = Self {
                 cp: [0; Self::LEN],
                 durability: [0; Self::LEN],
@@ -35,14 +35,15 @@ impl StateBlock {
                 quality: [0; Self::LEN],
                 kept: [(1 << actions.len()) - 1; Self::LEN],
             };
-            for (i, state) in labels.iter().map(&state).enumerate() {
+            for (i, label) in labels.iter().enumerate() {
+                let state = state(label);
                 block.cp[i] = i32::from(state.cp);
                 block.durability[i] = i32::from(state.durability);
                 block.progress[i] = i32::from(state.progress);
                 block.quality[i] = i32::from(state.quality);
             }
-            block
-        }));
+            blocks.push(block);
+        }
     }
 
     /// The indices of the kept actions for each state.
@@ -54,6 +55,11 @@ impl StateBlock {
                 Some(action)
             })
         })
+    }
+
+    /// The kept actions of state `n`, one bit for each action.
+    pub fn kept(blocks: &[Self], n: usize) -> u64 {
+        blocks[n / Self::LEN].kept[n % Self::LEN]
     }
 }
 

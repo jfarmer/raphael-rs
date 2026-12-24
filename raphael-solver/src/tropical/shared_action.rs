@@ -104,6 +104,38 @@ impl<P: Copy> SharedAction<P> {
             })
     }
 
+    /// Replace `actions` with the actions that `all` returns.
+    pub fn fill(
+        actions: &mut Vec<Self>,
+        settings: &CheckedSettings,
+        effects: Effects,
+        run: usize,
+        locate: impl Fn(Effects) -> Option<P>,
+    ) {
+        actions.clear();
+        let share = run >= MIN_SHARED_RUN && !settings.simulator_settings.adversarial;
+        for action in FULL_SEARCH_ACTIONS {
+            let change = if share {
+                match StateChange::find(settings, effects, action, &locate) {
+                    Ok(change) => change,
+                    Err(_) => continue,
+                }
+            } else {
+                None
+            };
+            let Some(steps) = NonZeroU8::new(action.steps()) else {
+                continue;
+            };
+            actions.push(Self {
+                index: actions.len(),
+                action,
+                steps,
+                duration: u16::from(action.duration()),
+                change,
+            });
+        }
+    }
+
     #[inline]
     pub fn apply(&self, settings: &CheckedSettings, state: SimulationState) -> Option<Located<P>> {
         let sim = &settings.simulator_settings;
