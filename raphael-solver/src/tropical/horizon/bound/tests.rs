@@ -1,9 +1,16 @@
 use super::*;
 use crate::SolverSettings;
+use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::tests::settings;
 
-fn graph(s: SolverSettings, axis: Axis) -> Graph {
-    Graph::compile(CheckedSettings::new(s).unwrap(), axis, &AtomicFlag::new()).unwrap()
+fn graph(s: SolverSettings, axis: Axis, exact_heart: bool) -> Graph {
+    Graph::compile(
+        CheckedSettings::new(s).unwrap(),
+        axis,
+        exact_heart,
+        &AtomicFlag::new(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -50,7 +57,7 @@ fn continue_after_every_initial_length_is_excluded() {
 
 #[test]
 fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
-    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress, false);
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let price = |cp| Prices {
@@ -96,7 +103,7 @@ fn block_growth_respects_each_price_allowance() {
 
 #[test]
 fn extending_a_price_rechecks_the_unreachable_sentinel() {
-    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress, false);
     let mut stats = Statistics::default();
     let price = Prices {
         tick: 9_000_000,
@@ -112,25 +119,33 @@ fn extending_a_price_rechecks_the_unreachable_sentinel() {
 fn scalar_check(table: &PriceTable, g: &Graph) {
     for index in 0..table.values.len() {
         let k = index / g.size();
-        let id = (index % g.size()) / g.rows;
-        let p = index % g.rows;
+        let id = (index % g.size()) / g.relaxation.rows;
+        let p = index % g.relaxation.rows;
         let mut best = if k == 0 && p == 0 { 0 } else { NEG };
         if k > 1 {
-            let MaxPlus(v) = table.values[(k - 1) * g.size() + g.tick[id] * g.rows + p];
+            let MaxPlus(v) =
+                table.values[(k - 1) * g.size() + g.tick[id].0 * g.relaxation.rows + p];
             if v > NEG / 2 {
                 best = v + table.price.tick;
             }
         }
-        for e in &g.edges[id] {
+        let value = |e: &Edge| {
             if k < e.steps || (k == e.steps && !e.synthesis) {
-                continue;
+                return NEG;
             }
-            let MaxPlus(v) = table.values
-                [(k - e.steps) * g.size() + e.child * g.rows + p.saturating_sub(e.gain)];
-            if v > NEG / 2 {
-                let weight = UNIT * e.reward - table.price.cp * e.cp - table.price.dur * e.dur;
-                best = best.max(v + weight);
+            let MaxPlus(v) = table.values[(k - e.steps) * g.size()
+                + e.child.0 * g.relaxation.rows
+                + p.saturating_sub(e.gain)];
+            if v < NEG / 2 {
+                return NEG;
             }
+            v + UNIT * e.reward - table.price.cp * e.cp - table.price.dur * e.dur
+        };
+        for e in &g.edges[id].single {
+            best = best.max(value(e));
+        }
+        for [normal, poor] in &g.edges[id].either {
+            best = best.max(value(normal).min(value(poor)));
         }
         let MaxPlus(v) = table.values[index];
         assert_eq!(best, if v < NEG / 2 { NEG } else { v }, "{k} {id} {p}");
@@ -140,12 +155,12 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
 #[test]
 fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
     // Basic Touch, a credited tick and Groundwork.
-    let path = Term::new(100, [-36, -6, 1]);
+    let path = Term::new(100, [-36, -6, 1, 0]);
     let alternatives = path * optional_perfection();
     assert!(
         alternatives
             .into_iter()
-            .eq([path, Term::new(100, [-36, -2, 0])])
+            .eq([path, Term::new(100, [-36, -2, 0, 0])])
     );
     let mut state =
         SimulationState::new(&settings(&[Action::TrainedPerfection]).simulator_settings);
@@ -155,6 +170,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             cp: 1,
             dur: 3,
             tick,
+            ..Prices::default()
         };
         let best = alternatives.eval(price.coordinates(), UNIT);
         assert_eq!(best.0, UNIT * 100 - 36 - 18 + tick.max(12));
@@ -178,7 +194,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
 #[test]
 fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
     use Action::*;
-    let s = settings(&[
+    let mut s = settings(&[
         Groundwork,
         BasicSynthesis,
         BasicTouch,
@@ -191,11 +207,19 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
         TricksOfTheTrade,
         MasterMend,
     ]);
-    let root = SimulationState::new(&s.simulator_settings);
-    let g = graph(s, Axis::Progress);
-    for cp in [0, 100, 3200] {
-        let x = PriceDomain::new(&s.simulator_settings)
-            .prices([cp, 4000, 0], i64::from(UNIT))
+    for (adversarial, cp) in [false, true]
+        .into_iter()
+        .flat_map(|a| [0, 100, 3200].map(|cp| (a, cp)))
+    {
+        s.simulator_settings.adversarial = adversarial;
+        let root = SimulationState::new(&s.simulator_settings);
+        let g = graph(s, Axis::Progress, false);
+        assert_eq!(
+            g.edges.iter().any(|row| !row.either.is_empty()),
+            adversarial
+        );
+        let x = PriceDomain::new(&s.simulator_settings, false)
+            .prices([cp, 4000, 0, 0], i64::from(UNIT))
             .unwrap();
         let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
         scalar_check(&table, &g);
@@ -211,7 +235,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
             assert_eq!(stats.bound_states, used * g.edges.len());
         }
         for k in 1..=6 {
-            for p in 0..g.rows {
+            for p in 0..g.relaxation.rows {
                 let cut = table.witness(&g, root, k, p);
                 assert_eq!(cut.is_some(), table.upper(root, k, p) != NEG);
             }
@@ -222,20 +246,60 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
 #[test]
 fn kink_between_opposite_marginal_costs() {
     let s = settings(&[]);
-    let domain = PriceDomain::new(&s.simulator_settings);
+    let domain = PriceDomain::new(&s.simulator_settings, false);
     let (lo, den, next) = domain.lower(&[
         Cut::default(),
         Cut {
             q: 100,
-            g: [-2, 0, 0],
+            g: [-2, 0, 0, 0],
         },
         Cut {
             q: 80,
-            g: [1, 0, 0],
+            g: [1, 0, 0, 0],
         },
     ]);
     assert_eq!(3 * lo, 260 * den);
     assert_eq!(next.unwrap().cp, (20 * UNIT + 1) / 3);
+}
+
+#[test]
+fn kink_between_reuse_and_the_unused_credit() {
+    let s = settings(&[]);
+    let domain = PriceDomain::new(&s.simulator_settings, false);
+    // One walk uses Heart and Soul three times, and one never does.
+    let (lo, den, next) = domain.lower(&[
+        Cut {
+            q: 100,
+            g: [0, 0, 0, -2],
+        },
+        Cut {
+            q: 40,
+            g: [0, 0, 0, 1],
+        },
+    ]);
+    assert_eq!(lo, 60 * den);
+    assert_eq!(next.unwrap().heart, 20 * UNIT);
+}
+
+#[test]
+fn exact_states_allow_one_heart_and_soul() {
+    use Action::*;
+    let s = settings(&[BasicSynthesis, HeartAndSoul, PreciseTouch]);
+    let g = graph(s, Axis::Progress, true);
+    let table = PriceTable::build(&g, 5, Prices::default(), &AtomicFlag::new()).unwrap();
+    let start = SimulationState::new(&s.simulator_settings);
+    let after = [HeartAndSoul, PreciseTouch]
+        .into_iter()
+        .fold(start, |state, action| {
+            use_action_combo(&s, state, ActionCombo::Single(action)).unwrap()
+        });
+    let find = |state| g.find(WorstCase::split(state).0, state.effects).unwrap();
+    let (unused, used) = (find(start), find(after));
+    let reward = |NodeId(id), k: usize| table.values[k * g.size() + id * g.relaxation.rows].0;
+    assert_eq!(reward(used, 5), 0);
+    assert!(reward(unused, 3) > 0);
+    // Resources are free here, and five steps have room for a second use.
+    assert_eq!(reward(unused, 5), reward(unused, 3));
 }
 
 // For each reachable prefix and exact suffix length, maximize raw quality by
@@ -262,36 +326,62 @@ impl Check<'_> {
             }
         }
         if let Some(quality) = best
-            && let Some(&id) = self.g.index.get(&self.g.grid.key(state.effects))
+            && let (normal, poor) = WorstCase::split(state)
+            && self.g.find(normal, state.effects).is_some()
         {
-            let demand = usize::from(self.settings.max_progress() - state.progress).saturating_sub(
-                if state.effects.muscle_memory() > 0 {
-                    self.g.grid.mm
-                } else {
-                    0
-                },
-            );
+            let demand = usize::from(self.settings.max_progress() - state.progress)
+                .saturating_sub(usize::from(self.g.muscle_memory(state.effects)));
             // In the transposed table this exact suffix certifies that
             // the progress demand can be met at any smaller quality target.
-            let (columns, reward) = if self.g.grid.axis == Axis::Quality {
-                let q = self.settings.max_quality().min(quality);
-                self.g.grid.project(demand, q.saturating_sub(state.quality))
+            let q = if self.g.relaxation.axis == Axis::Quality {
+                self.settings.max_quality().min(quality)
             } else {
-                self.g.grid.project(demand, quality - state.quality)
+                quality
             };
-            let pos = id * self.g.rows + columns;
-            let required = reward * UNIT;
-            for table in self.tables {
-                assert!(
-                    table.upper(state, k, pos) >= required,
-                    "{k} {state:?} {quality} {:?}",
-                    table.price
-                );
+            for case in [Some(normal), poor].into_iter().flatten() {
+                let NodeId(id) = self.g.find(case, state.effects).unwrap();
+                let missing = u32::from(q).saturating_sub(case.earned()) as u16;
+                let (columns, reward) = self.g.relaxation.project(demand, missing);
+                let pos = id * self.g.relaxation.rows + columns;
+                for table in self.tables {
+                    assert!(
+                        table.upper(state, k, pos) >= reward * UNIT,
+                        "{k} {state:?} {quality} {case:?} {:?}",
+                        table.price
+                    );
+                }
             }
             self.verified += 1;
         }
         best
     }
+}
+
+#[test]
+fn a_touch_has_the_outcomes_of_both_conditions() {
+    let mut s = settings(&[Action::BasicTouch, Action::Innovation, Action::GreatStrides]);
+    s.simulator_settings.adversarial = true;
+    let g = graph(s, Axis::Progress, false);
+    s.simulator_settings.adversarial = false;
+    let mut checked = 0;
+    for (&node, row) in g.nodes().iter().zip(&g.edges) {
+        if node.after_poor {
+            continue;
+        }
+        if node.effects.adversarial_guard_active() {
+            assert!(row.either.is_empty());
+            continue;
+        }
+        let state = node.state(2000, 100);
+        let outcomes = [Condition::Normal, Condition::Poor].map(|condition| {
+            let after = state.use_action(Action::BasicTouch, condition, &s.simulator_settings);
+            i32::from(after.unwrap().quality)
+        });
+        assert_eq!(row.either.len(), 1);
+        assert_eq!(row.either[0].map(|e| e.reward), outcomes);
+        checked += 1;
+    }
+    assert!(checked > 10);
 }
 
 #[test]
@@ -355,6 +445,8 @@ fn no_price_excludes_a_real_suffix() {
                 IntensiveSynthesis,
             ][..],
         ),
+        // Only Heart and Soul allows any quality here.
+        (40, false, &[BasicSynthesis, HeartAndSoul, PreciseTouch][..]),
         (
             40,
             true,
@@ -377,15 +469,25 @@ fn no_price_excludes_a_real_suffix() {
         s.simulator_settings.max_durability = d;
         s.simulator_settings.max_progress = if d == 5 { 181 } else { 350 };
         s.simulator_settings.backload_progress = backload;
-        for axis in [Axis::Progress, Axis::Quality] {
-            let g = graph(s, axis);
-            let domain = PriceDomain::new(&s.simulator_settings);
+        for ((axis, exact_heart), adversarial) in [
+            (Axis::Progress, false),
+            (Axis::Progress, true),
+            (Axis::Quality, false),
+            (Axis::Quality, true),
+        ]
+        .into_iter()
+        .flat_map(|case| [false, true].map(|a| (case, a)))
+        {
+            s.simulator_settings.adversarial = adversarial;
+            let g = graph(s, axis, exact_heart);
+            let domain = PriceDomain::new(&s.simulator_settings, exact_heart);
             let prices = [
-                [0, 0, 0],
-                [0, 70, 0],
-                [9, 110, 5],
-                [30, 160, 0],
-                [1, 5, 500],
+                [0, 0, 0, 0],
+                [0, 70, 0, 0],
+                [9, 110, 5, 0],
+                [30, 160, 0, 300],
+                [1, 5, 500, 5000],
+                [0, 0, 0, 5000],
             ];
             let tables = prices.map(|x| {
                 PriceTable::build(&g, 5, domain.prices(x, 1).unwrap(), &AtomicFlag::new()).unwrap()
