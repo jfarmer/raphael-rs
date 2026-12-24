@@ -1,6 +1,6 @@
 //! A grouped action consumes one to three lines. After we take depth d,
 //! these vectors hold exactly the destinations d+1, d+2 and d+3.
-use super::{Label, expand::Cut, policy, quality_bound::Ceiling};
+use super::{Label, expand::Cut, quality_bound::Ceiling};
 
 pub(super) struct Pending {
     now: Vec<Label>,
@@ -64,6 +64,10 @@ impl LabelsByDepth {
         usize::from(lines) < self.rows.len()
     }
 
+    pub fn count(&self) -> usize {
+        self.rows.iter().map(Vec::len).sum()
+    }
+
     pub fn save(&mut self, lines: u16, label: Label) {
         let depth = usize::from(lines);
         while self.rows.len() <= depth {
@@ -74,15 +78,13 @@ impl LabelsByDepth {
 
     pub fn drain(&mut self, lines: u16, layer: &mut Vec<Label>) {
         if self.pending(lines) {
-            layer.append(&mut self.rows[usize::from(lines)]);
+            layer.append(&mut std::mem::take(&mut self.rows[usize::from(lines)]));
         }
     }
 }
 
 /// Labels already expanded since the last restart, by depth. Each row is sorted by `Label::key`.
-/// Their crossings are saved for every band that is still kept, so a label that one of them
-/// dominates cannot improve a later band. Labels past `policy::CACHE_PENDING` are not added,
-/// so a later band can expand labels that they dominate again.
+/// `LowerBands` owns this history and drops it at a restart.
 pub(super) struct Expanded {
     rows: Vec<Vec<Label>>,
     count: usize,
@@ -96,15 +98,15 @@ impl Expanded {
         }
     }
 
-    /// Remove the sources that an expanded label dominates, then add the rest to the row
-    /// if they fit.
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
     /// `sources` must be sorted by `Label::key`.
-    pub fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
-        let depth = usize::from(lines);
-        if self.rows.len() <= depth {
-            self.rows.resize_with(depth + 1, Vec::new);
-        }
-        let old = &self.rows[depth];
+    pub fn remove_dominated(&self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+        let Some(old) = self.rows.get(usize::from(lines)) else {
+            return;
+        };
         let mut run = 0..0;
         sources.retain(|label| {
             let key = label.key();
@@ -117,8 +119,13 @@ impl Expanded {
                 .iter()
                 .any(|a| a.dominates(*label, ceiling))
         });
-        if self.count + sources.len() > policy::CACHE_PENDING {
-            return;
+    }
+
+    /// `sources` must be sorted by `Label::key`.
+    pub fn add(&mut self, lines: u16, sources: &[Label]) {
+        let depth = usize::from(lines);
+        if self.rows.len() <= depth {
+            self.rows.resize_with(depth + 1, Vec::new);
         }
         self.count += sources.len();
         let old = std::mem::take(&mut self.rows[depth]);
@@ -157,7 +164,7 @@ impl LabelsByDepth {
 }
 
 #[test]
-fn admit_removes_exactly_the_labels_that_an_expanded_label_dominates() {
+fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
     use crate::tropical::tests::settings;
     use rand::{Rng, SeedableRng};
     use raphael_sim::{Action, SimulationState};
@@ -197,7 +204,8 @@ fn admit_removes_exactly_the_labels_that_an_expanded_label_dominates() {
                 .map(fields)
                 .collect();
             let total = sources.len();
-            expanded.admit(3, &mut sources, ceiling);
+            expanded.remove_dominated(3, &mut sources, ceiling);
+            expanded.add(3, &sources);
             assert_eq!(sources.iter().map(fields).collect::<Vec<_>>(), expected);
             dropped += total - sources.len();
             before.extend(&sources);
@@ -205,17 +213,6 @@ fn admit_removes_exactly_the_labels_that_an_expanded_label_dominates() {
             assert!(expanded.rows[3].is_sorted_by_key(Label::key));
         }
         assert_eq!(expanded.count, before.len());
-        // A full history still removes labels, but it does not grow.
-        expanded.count = policy::CACHE_PENDING;
-        let mut sources = before.clone();
-        sources.push(Label {
-            state: SimulationState { cp: 9, ..root },
-            ..before[0]
-        });
-        sources.sort_by_key(Label::key);
-        expanded.admit(3, &mut sources, ceiling);
-        assert!(sources.iter().map(|l| l.state.cp).eq([9]));
-        assert_eq!(expanded.rows[3].len(), before.len());
     }
     assert!(dropped > 0);
 }
