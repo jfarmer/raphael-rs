@@ -2,8 +2,14 @@ use super::*;
 use crate::SolverSettings;
 use crate::tropical::tests::settings;
 
-fn graph(s: SolverSettings, axis: Axis) -> Graph {
-    Graph::compile(CheckedSettings::new(s).unwrap(), axis, &AtomicFlag::new()).unwrap()
+fn graph(s: SolverSettings, axis: Axis, exact_heart: bool) -> Graph {
+    Graph::compile(
+        CheckedSettings::new(s).unwrap(),
+        axis,
+        exact_heart,
+        &AtomicFlag::new(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -50,7 +56,7 @@ fn continue_after_every_initial_length_is_excluded() {
 
 #[test]
 fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
-    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress, false);
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let price = |cp| Prices {
@@ -96,7 +102,7 @@ fn block_growth_respects_each_price_allowance() {
 
 #[test]
 fn extending_a_price_rechecks_the_unreachable_sentinel() {
-    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress, false);
     let mut stats = Statistics::default();
     let price = Prices {
         tick: 9_000_000,
@@ -193,9 +199,9 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
         MasterMend,
     ]);
     let root = SimulationState::new(&s.simulator_settings);
-    let g = graph(s, Axis::Progress);
+    let g = graph(s, Axis::Progress, false);
     for cp in [0, 100, 3200] {
-        let x = PriceDomain::new(&s.simulator_settings)
+        let x = PriceDomain::new(&s.simulator_settings, false)
             .prices([cp, 4000, 0, 0], i64::from(UNIT))
             .unwrap();
         let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
@@ -223,7 +229,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
 #[test]
 fn kink_between_opposite_marginal_costs() {
     let s = settings(&[]);
-    let domain = PriceDomain::new(&s.simulator_settings);
+    let domain = PriceDomain::new(&s.simulator_settings, false);
     let (lo, den, next) = domain.lower(&[
         Cut::default(),
         Cut {
@@ -242,7 +248,7 @@ fn kink_between_opposite_marginal_costs() {
 #[test]
 fn kink_between_reuse_and_the_unused_credit() {
     let s = settings(&[]);
-    let domain = PriceDomain::new(&s.simulator_settings);
+    let domain = PriceDomain::new(&s.simulator_settings, false);
     // One walk uses Heart and Soul three times, and one never does.
     let (lo, den, next) = domain.lower(&[
         Cut {
@@ -256,6 +262,27 @@ fn kink_between_reuse_and_the_unused_credit() {
     ]);
     assert_eq!(lo, 60 * den);
     assert_eq!(next.unwrap().heart, 20 * UNIT);
+}
+
+#[test]
+fn exact_states_allow_one_heart_and_soul() {
+    use Action::*;
+    let s = settings(&[BasicSynthesis, HeartAndSoul, PreciseTouch]);
+    let g = graph(s, Axis::Progress, true);
+    let table = PriceTable::build(&g, 5, Prices::default(), &AtomicFlag::new()).unwrap();
+    let start = SimulationState::new(&s.simulator_settings);
+    let after = [HeartAndSoul, PreciseTouch]
+        .into_iter()
+        .fold(start, |state, action| {
+            use_action_combo(&s, state, ActionCombo::Single(action)).unwrap()
+        });
+    let unused = g.index[&g.grid.key(start.effects)];
+    let used = g.index[&g.grid.key(after.effects)];
+    let reward = |id: usize, k: usize| table.values[k * g.size() + id * g.rows].0;
+    assert_eq!(reward(used, 5), 0);
+    assert!(reward(unused, 3) > 0);
+    // Resources are free here, and five steps have room for a second use.
+    assert_eq!(reward(unused, 5), reward(unused, 3));
 }
 
 // For each reachable prefix and exact suffix length, maximize raw quality by
@@ -399,9 +426,14 @@ fn no_price_excludes_a_real_suffix() {
         s.simulator_settings.max_durability = d;
         s.simulator_settings.max_progress = if d == 5 { 181 } else { 350 };
         s.simulator_settings.backload_progress = backload;
-        for axis in [Axis::Progress, Axis::Quality] {
-            let g = graph(s, axis);
-            let domain = PriceDomain::new(&s.simulator_settings);
+        for (axis, exact_heart) in [
+            (Axis::Progress, false),
+            (Axis::Progress, true),
+            (Axis::Quality, false),
+            (Axis::Quality, true),
+        ] {
+            let g = graph(s, axis, exact_heart);
+            let domain = PriceDomain::new(&s.simulator_settings, exact_heart);
             let prices = [
                 [0, 0, 0, 0],
                 [0, 70, 0, 0],

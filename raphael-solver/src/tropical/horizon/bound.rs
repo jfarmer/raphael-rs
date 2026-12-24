@@ -53,11 +53,14 @@ struct Grid {
     base: usize,
     mm: usize,
     specialist: bool,
+    /// Whether states record that Heart and Soul was used. If not, a price
+    /// charges each use.
+    exact_heart: bool,
     stellar: bool,
 }
 
 impl Grid {
-    fn new(sim: &Settings, axis: Axis) -> Self {
+    fn new(sim: &Settings, axis: Axis, exact_heart: bool) -> Self {
         let base = match axis {
             Axis::Progress => sim.base_progress,
             Axis::Quality => sim.base_quality,
@@ -65,6 +68,7 @@ impl Grid {
         Self {
             axis,
             base: 3 * usize::from(base),
+            exact_heart,
             mm: usize::from(crate::utils::maximum_muscle_memory_utilization(sim)) + 1,
             stellar: sim.stellar_steady_hand_charges != 0,
             specialist: sim.is_action_allowed::<HeartAndSoul>()
@@ -84,7 +88,9 @@ impl Grid {
     }
     fn key(self, mut e: Effects) -> Effects {
         if self.specialist {
-            e.set_heart_and_soul_available(true);
+            if !self.exact_heart {
+                e.set_heart_and_soul_available(true);
+            }
             e.set_quick_innovation_available(true);
         }
         // The remaining count gates only activation. Renewing a charge
@@ -152,8 +158,13 @@ struct Graph {
     grid: Grid,
 }
 impl Graph {
-    fn compile(settings: CheckedSettings, axis: Axis, stop: &AtomicFlag) -> Option<Self> {
-        let grid = Grid::new(&settings.simulator_settings, axis);
+    fn compile(
+        settings: CheckedSettings,
+        axis: Axis,
+        exact_heart: bool,
+        stop: &AtomicFlag,
+    ) -> Option<Self> {
+        let grid = Grid::new(&settings.simulator_settings, axis, exact_heart);
         let (demand, _) =
             grid.project(usize::from(settings.max_progress()), settings.max_quality());
         let rows = (demand + 1).next_multiple_of(W);
@@ -361,7 +372,7 @@ struct PriceDomain {
     inequalities: Vec<Cut>,
 }
 impl PriceDomain {
-    fn new(sim: &Settings) -> Self {
+    fn new(sim: &Settings, exact_heart: bool) -> Self {
         let mut p = vec![[-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0], [0, 0, 0, -1]];
         // A repair that restores at most m units for c CP requires
         // tick >= m * dur - c * cp. All prices are nonnegative.
@@ -374,6 +385,9 @@ impl PriceDomain {
         }
         if sim.is_action_allowed::<ImmaculateMend>() {
             p.push([-i64::from(ImmaculateMend::CP_COST), units, -1, 0]);
+        }
+        if exact_heart {
+            p.push([0, 0, 0, 1]);
         }
         Self {
             inequalities: p.into_iter().map(|g| Cut { q: 0, g }).collect(),
@@ -770,11 +784,24 @@ impl Bound {
         let stop = query.stop();
         let sim = &settings.simulator_settings;
         let progress = usize::from(sim.max_progress);
-        let g = Graph::compile(settings, axis, stop)?;
+        // The best three prices are where up to four cuts meet, and each table
+        // supplies one cut. Without room for four, merge the states that differ
+        // only in Heart and Soul and charge a price for its use instead.
+        let exact = Graph::compile(settings, axis, true, stop).and_then(|g| {
+            let plan = PricePlan::for_graph(&g)?;
+            (plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4).then_some((g, plan))
+        });
+        let (g, plan) = match exact {
+            Some(exact) => exact,
+            None => {
+                let g = Graph::compile(settings, axis, false, stop)?;
+                let plan = PricePlan::for_graph(&g)?;
+                (g, plan)
+            }
+        };
         let (p, reward) = g.grid.project(progress, sim.max_quality);
         let mut horizon = usize::from(DEFAULT_HORIZON);
-        let plan = PricePlan::for_graph(&g)?;
-        let domain = PriceDomain::new(sim);
+        let domain = PriceDomain::new(sim, g.grid.exact_heart);
         let root = SimulationState::new(sim);
         let quality = sim.max_quality;
         let target = reward * UNIT;
