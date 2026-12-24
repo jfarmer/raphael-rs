@@ -7,7 +7,12 @@ mod bound;
 mod durability;
 
 use super::{
-    Candidate, CheckedSettings, Query, Score, Statistics, best_quality, contour::PooledQualityBound,
+    Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
+    contour::PooledQualityBound,
+    graph::NodeId,
+    label_list::LabelList,
+    shared_action::SharedAction,
+    trace::{Entry, ROOT, Trace},
 };
 use crate::{
     SolverException,
@@ -17,14 +22,18 @@ use crate::{
 use bound::{Axis, Bound};
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
+use rustc_hash::FxHasher;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
+use std::hash::Hasher;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
 const CHUNK: usize = 96;
-const ROOT: u32 = u32::MAX;
+const PART: usize = CHUNK * 512;
+// Pruning copies a group, so this limits the extra memory to a quarter of a layer.
+const GROUPS_AT_ONCE: usize = 4;
 
 #[derive(Clone, Copy)]
 struct Label {
@@ -42,6 +51,9 @@ impl Label {
             self.state.progress,
             self.state.durability,
         )
+    }
+    fn entry(&self) -> Entry {
+        (self.parent, self.action)
     }
     fn covers(&self, other: &Self) -> bool {
         self.state.cp >= other.state.cp
@@ -96,30 +108,66 @@ fn prune(labels: &mut Vec<Label>, depth: u8) {
     labels.truncate(used);
 }
 
-fn compact_pending(layers: &mut [Vec<Label>; 4], depth: u8, horizon: u8) -> usize {
+fn take_pruned(group: &mut LabelList<Label>, depth: u8) -> Vec<Label> {
+    let mut labels = std::mem::take(group).into_vec();
+    prune(&mut labels, depth);
+    labels
+}
+
+/// The labels of one depth in groups. Labels with the same effects are in the same group,
+/// and `prune` compares only those. So each group is copied and sorted separately, and
+/// `Checks::expand` still gets long runs of labels with the same effects.
+#[derive(Default)]
+struct Layer {
+    groups: [LabelList<Label>; 16],
+}
+
+impl Layer {
+    fn push(&mut self, label: Label) {
+        let mut hasher = FxHasher::default();
+        hasher.write_u64(label.state.effects.into_bits());
+        let group = hasher.finish() as usize % self.groups.len();
+        self.groups[group].push(label);
+    }
+
+    fn count(&self) -> usize {
+        self.groups.iter().map(LabelList::count).sum()
+    }
+
+    fn prune(&mut self, depth: u8) {
+        for groups in self.groups.chunks_mut(GROUPS_AT_ONCE) {
+            groups.par_iter_mut().for_each(|group| {
+                let mut labels = take_pruned(group, depth);
+                labels.shrink_to_fit();
+                *group = labels.into();
+            });
+        }
+    }
+
+    /// Prune the labels and split them into parts of at most `PART`. A part can hold several
+    /// small groups, so that a small layer is still expanded in one step.
+    fn into_parts(mut self, depth: u8) -> Vec<Vec<Label>> {
+        let mut parts: Vec<Vec<Label>> = Vec::new();
+        for groups in self.groups.chunks_mut(GROUPS_AT_ONCE) {
+            let pruned = groups.par_iter_mut().map(|group| take_pruned(group, depth));
+            for labels in pruned.collect::<Vec<_>>() {
+                match parts.last_mut() {
+                    Some(part) if part.len() + labels.len() <= PART => part.extend(labels),
+                    _ => parts.extend(labels.chunks(PART).map(<[Label]>::to_vec)),
+                }
+            }
+        }
+        parts
+    }
+}
+
+fn compact_pending(layers: &mut [Layer; 4], depth: u8, horizon: u8) -> usize {
     // A later batch cannot revive a dominated label. Each occupied slot
     // contains a single future depth, even across wraparound.
     for next in depth + 1..=(depth + 3).min(horizon - 1) {
-        prune(&mut layers[usize::from(next) % 4], next);
+        layers[usize::from(next) % 4].prune(next);
     }
-    layers.iter().map(Vec::len).sum()
-}
-
-fn reconstruct(trace: &[(u32, ActionCombo)], last: Label) -> Vec<Action> {
-    let mut cursor = last.parent;
-    let mut suffix = vec![last.action];
-    while cursor != ROOT {
-        let (parent, action) = trace[cursor as usize];
-        if action != ActionCombo::None {
-            suffix.push(action);
-        }
-        cursor = parent;
-    }
-    suffix
-        .into_iter()
-        .rev()
-        .flat_map(|a| a.actions().iter().copied())
-        .collect()
+    layers.iter().map(Layer::count).sum()
 }
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
@@ -132,42 +180,52 @@ struct Checks<'a> {
 
 impl Checks<'_> {
     fn expand(&self, labels: &[Label], start: usize, remaining: u8) -> Vec<Label> {
-        let sim = &self.settings.simulator_settings;
         let mut out = Vec::new();
-        for (i, v) in labels.iter().enumerate() {
-            for action in FULL_SEARCH_ACTIONS {
-                let lines = action.steps();
-                if lines > remaining {
-                    continue;
-                }
-                let Ok(state) = use_action_combo(self.settings, v.state, action) else {
-                    continue;
-                };
-                if state.is_final(sim) {
-                    if lines != remaining
-                        || state.progress < sim.max_progress
-                        || state.quality < sim.max_quality
-                    {
-                        continue;
+        let mut actions = Vec::new();
+        let mut parent = start as u32;
+        for run in labels.chunk_by(|a, b| a.state.effects == b.state.effects) {
+            let effects = run[0].state.effects;
+            actions.clear();
+            actions.extend(SharedAction::all(self.settings, effects, run.len(), |e| {
+                self.bound.locate(e)
+            }));
+            for v in run {
+                for shared in &actions {
+                    if let Some(child) = self.child(v, parent, shared, remaining) {
+                        out.push(child);
                     }
-                } else if lines == remaining
-                    || !self.bound.may_finish_at_cap(state, remaining - lines)
-                    || self
-                        .durability
-                        .is_some_and(|b| !b.allows(state, remaining - lines))
-                    || self.quality_bound.is_some_and(|b| !b.may_reach_cap(state))
-                {
-                    continue;
                 }
-                out.push(Label {
-                    state,
-                    duration: v.duration + u16::from(action.duration()),
-                    parent: (start + i) as u32,
-                    action,
-                });
+                parent += 1;
             }
         }
         out
+    }
+
+    #[inline]
+    fn child(
+        &self,
+        v: &Label,
+        parent: u32,
+        shared: &SharedAction<NodeId>,
+        remaining: u8,
+    ) -> Option<Label> {
+        let sim = &self.settings.simulator_settings;
+        let after = remaining.checked_sub(shared.steps)?;
+        let state = shared.apply(self.settings, v.state)?;
+        let keep = if state.is_final(sim) {
+            after == 0 && state.progress >= sim.max_progress && state.quality >= sim.max_quality
+        } else {
+            after != 0
+                && self.bound.may_finish_at_cap(shared.place, state, after)
+                && self.durability.is_none_or(|b| b.allows(state, after))
+                && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
+        };
+        keep.then(|| Label {
+            state,
+            duration: v.duration + shared.duration,
+            parent,
+            action: shared.action,
+        })
     }
 }
 
@@ -315,8 +373,8 @@ impl<'a> HorizonSolver<'a> {
             }
             // Combos take one to three lines. A fourth slot lets us take
             // the input layer before generating its three possible outputs.
-            let mut layers: [Vec<Label>; 4] = Default::default();
-            let mut trace = Vec::new();
+            let mut layers: [Layer; 4] = Default::default();
+            let mut trace = Trace::new();
             let mut compact_above = LARGE_PENDING_LABELS;
             layers[0].push(initial);
             stats.generated_labels += 1;
@@ -325,17 +383,15 @@ impl<'a> HorizonSolver<'a> {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
-                let mut current = std::mem::take(&mut layers[usize::from(depth) % 4]);
-                prune(&mut current, depth);
-                let offset = trace.len();
-                if u32::try_from(offset + current.len()).is_err() {
+                let current = std::mem::take(&mut layers[usize::from(depth) % 4]).into_parts(depth);
+                let count = current.iter().map(Vec::len).sum::<usize>();
+                if u32::try_from(trace.len() + count).is_err() {
                     return Ok(Outcome::Handoff);
                 }
-                let durability = self.durability_bound(current.len(), stats);
-                trace.extend(current.iter().map(|v| (v.parent, v.action)));
+                let durability = self.durability_bound(count, stats);
                 let remaining = horizon - depth;
                 // Bound transient storage even when one layer fans out widely.
-                for (part, input) in current.chunks(CHUNK * 512).enumerate() {
+                for input in current {
                     if stop.is_set() {
                         return Err(SolverException::Interrupted);
                     }
@@ -345,7 +401,7 @@ impl<'a> HorizonSolver<'a> {
                         quality_bound: query.cached_quality_bound(),
                         durability,
                     };
-                    let start = offset + part * CHUNK * 512;
+                    let start = trace.record(input.iter().map(Label::entry));
                     let siblings = input
                         .par_chunks(CHUNK)
                         .enumerate()
@@ -366,14 +422,15 @@ impl<'a> HorizonSolver<'a> {
                             }
                         }
                     }
-                    if layers.iter().map(Vec::len).sum::<usize>() > compact_above {
+                    if layers.iter().map(Layer::count).sum::<usize>() > compact_above {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(Outcome::Handoff);
                         }
                         if checks.quality_bound.is_none() {
-                            for layer in &mut layers {
-                                layer.retain(|v| quality_bound.may_reach_cap(v.state));
+                            let groups = layers.iter_mut().flat_map(|layer| &mut layer.groups);
+                            for chunk in groups.flat_map(|group| &mut group.chunks) {
+                                chunk.retain(|v| quality_bound.may_reach_cap(v.state));
                             }
                         }
                         let pending = compact_pending(&mut layers, depth, horizon);
@@ -387,7 +444,7 @@ impl<'a> HorizonSolver<'a> {
             }
             if let Some(last) = best {
                 let candidate = Candidate {
-                    actions: reconstruct(&trace, last),
+                    actions: trace.actions(last.entry()),
                     score: Score {
                         quality: last.state.quality,
                         steps: u16::from(horizon),

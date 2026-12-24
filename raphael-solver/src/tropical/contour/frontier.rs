@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, num::NonZeroU16};
 
 use super::{
-    Candidate, Label, LabelsByDepth, Pending, Statistics, Trace,
+    Candidate, Label, LabelsByDepth, Pending, Score, Statistics, Trace,
     expand::{Cut, Expansion, SearchMode},
     layers::Expanded,
     policy,
@@ -147,7 +147,12 @@ impl Frontier {
         let steps = child.action.steps();
         let lines = expansion.lines + u16::from(steps);
         if child.progress >= sim.max_progress {
-            trace.consider(&mut self.incumbent, sim.max_quality, child, lines);
+            let score = Score {
+                quality: child.quality,
+                steps: lines,
+                duration: child.duration,
+            };
+            trace.consider(&mut self.incumbent, sim.max_quality, score, child.entry());
         } else if expansion.cut.defers(child.upper) {
             if let Some(lower) = &mut self.lower {
                 lower.save(lines, child);

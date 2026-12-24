@@ -9,7 +9,6 @@ mod layers;
 mod policy;
 mod progress;
 mod quality_bound;
-mod trace;
 
 #[cfg(test)]
 use std::cmp::Reverse;
@@ -20,11 +19,18 @@ use raphael_sim::*;
 use rayon::prelude::*;
 
 #[cfg(test)]
-use crate::{AtomicFlag, SolverSettings, actions::FULL_SEARCH_ACTIONS};
+use crate::{
+    AtomicFlag, SolverSettings,
+    actions::{FULL_SEARCH_ACTIONS, use_action_combo},
+};
 use crate::{
     SolverException,
-    actions::{ActionCombo, use_action_combo},
-    tropical::{Candidate, CheckedSettings, Query, Score, Statistics, best_quality},
+    actions::ActionCombo,
+    tropical::{
+        Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
+        label_list::LabelList,
+        trace::{Entry, ROOT, Trace},
+    },
     utils::ScopedTimer,
 };
 use expand::SearchMode;
@@ -33,10 +39,6 @@ use layers::{LabelsByDepth, Pending};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
-use trace::Trace;
-
-/// The parent of the first label.
-const ROOT: u32 = u32::MAX;
 
 /// A search holds millions of labels. The fields of the state are stored directly, because
 /// `SimulationState` ends in padding that would make a label 40 bytes.
@@ -58,7 +60,7 @@ const _: () = assert!(size_of::<Label>() == 32);
 
 // The allocation bounds in the depth proof use these lower bounds on stride.
 const _: () = assert!(size_of::<Label>() >= 24);
-const _: () = assert!(size_of::<(u32, ActionCombo)>() >= 1);
+const _: () = assert!(size_of::<Entry>() >= 1);
 
 impl Label {
     fn new(
@@ -88,6 +90,10 @@ impl Label {
             upper,
             action,
         }
+    }
+
+    fn entry(&self) -> Entry {
+        (self.parent, self.action)
     }
 
     fn state(&self) -> SimulationState {

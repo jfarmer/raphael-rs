@@ -1,7 +1,7 @@
 //! One pass over increasing primitive lengths. The current labels are
 //! removed before expansion. Every child is strictly deeper.
 use super::{
-    ContourSolver, LabelsByDepth, Statistics, Trace, compact,
+    ContourSolver, Label, LabelsByDepth, Statistics, Trace, compact,
     expand::{Expansion, SearchMode},
     frontier::{Frontier, Layer, Status},
     layers, policy,
@@ -51,7 +51,7 @@ impl SearchState {
                 return (self, Status::ProposalLimit);
             }
         }
-        let base = self.trace.record(&sources);
+        let base = self.trace.record(sources.iter().map(Label::entry));
         let layer = Layer {
             expansion: Expansion {
                 settings,
