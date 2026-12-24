@@ -37,6 +37,10 @@ impl Ceiling {
     }
 }
 
+fn warn_unavailable(reason: bound::Refusal) {
+    log::warn!("Searching without a pooled bound: {reason:?}");
+}
+
 impl PooledQualityBound {
     pub(in crate::tropical) fn build(
         query: &Query<'_>,
@@ -55,7 +59,7 @@ impl PooledQualityBound {
         let table = match bound::Bound::construct(settings, stop, stats)? {
             Ok(bound) => Some(bound),
             Err(reason) => {
-                log::warn!("Searching without a pooled bound: {reason:?}");
+                warn_unavailable(reason);
                 None
             }
         };

@@ -209,15 +209,15 @@ impl Specialists {
         }
         // Backloaded progress clears Quick Innovation without using it.
         // Only the activating action incurs a charge.
-        action
-            .actions()
-            .iter()
-            .map(|a| match a {
+        let mut price = 0;
+        for action in action.actions() {
+            price += match action {
                 Action::HeartAndSoul => policy::HEART_PRICE,
                 Action::QuickInnovation => policy::INNOVATION_PRICE,
                 _ => 0,
-            })
-            .sum()
+            };
+        }
+        price
     }
 
     fn key(self, mut e: Effects) -> Effects {
@@ -661,6 +661,28 @@ impl ProgressBound {
         best
     }
 
+    fn at_rate(
+        rows: &[Row],
+        credit: &mut [i64],
+        rate: i64,
+        stop: &AtomicFlag,
+    ) -> Result<Option<Self>, SolverException> {
+        for _ in 0..policy::MAX_RELAXATIONS {
+            if stop.is_set() {
+                return Err(SolverException::Interrupted);
+            }
+            if !Self::sweep(rows, credit, rate) {
+                // Every arc satisfies 8*gain <= rate*delay + credit[i] - credit[j].
+                return Ok(Some(Self {
+                    rate,
+                    root: credit[0],
+                    max: Self::largest(credit),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
     fn certify(rows: &[Row], step: i32, stop: &AtomicFlag) -> Result<Self, SolverException> {
         let mut rate = policy::PROGRESS_RATE * i64::from(step);
         assert!(rate >= 0);
@@ -670,18 +692,8 @@ impl ProgressBound {
         // Every delay is positive, so 8 * u16::MAX covers every arc alone.
         let mut increment = 1;
         loop {
-            for _ in 0..policy::MAX_RELAXATIONS {
-                if stop.is_set() {
-                    return Err(SolverException::Interrupted);
-                }
-                if !Self::sweep(rows, &mut credit, rate) {
-                    // Every arc satisfies 8*gain <= rate*delay + credit[i] - credit[j].
-                    return Ok(Self {
-                        rate,
-                        root: credit[0],
-                        max: Self::largest(&credit),
-                    });
-                }
+            if let Some(bound) = Self::at_rate(rows, &mut credit, rate, stop)? {
+                return Ok(bound);
             }
             rate += increment;
             increment *= 2;
@@ -711,7 +723,12 @@ fn strips(
     stop: &AtomicFlag,
 ) -> Result<Vec<Strip>, SolverException> {
     let bound = ProgressBound::certify(rows, step, stop)?;
-    Ok((0..=h).map(|t| bound.band(h, t, target)).collect())
+    let len = h + 1;
+    let mut bands = Vec::with_capacity(len);
+    for t in 0..len {
+        bands.push(bound.band(h, t, target));
+    }
+    Ok(bands)
 }
 
 use wide::u16x8 as Lanes;
@@ -1028,6 +1045,14 @@ struct Blocks {
 }
 
 impl Blocks {
+    fn set_origins(&mut self, rows: &[usize]) -> Option<()> {
+        for (i, &count) in rows.iter().enumerate() {
+            let total = count.checked_mul(self.strips[i].width())?;
+            self.origins.push(self.origins[i].checked_add(total)?);
+        }
+        Some(())
+    }
+
     fn index(&self, t: usize) -> usize {
         t.div_ceil(self.layers)
     }
@@ -1054,9 +1079,18 @@ impl Layout {
         count
     }
 
+    fn slots(rows: &[Row]) -> usize {
+        let mut slots = 1;
+        for row in rows {
+            for arc in &row.arcs {
+                slots = slots.max(usize::from(arc.delay));
+            }
+        }
+        slots
+    }
+
     fn plan(rows: &[Row], strips: &[Strip], layers: usize) -> Option<Self> {
-        let delays = rows.iter().flat_map(|row| &row.arcs).map(|arc| arc.delay);
-        let slots = usize::from(delays.max().unwrap_or(1));
+        let slots = Self::slots(rows);
         let mut states = 0usize;
         let mut live = Vec::with_capacity(strips.len());
         let mut window = vec![0usize; slots];
@@ -1082,11 +1116,7 @@ impl Layout {
                 *block = block.union(strip);
             }
         }
-        for (strip, count) in blocks.strips.iter().zip(block_rows) {
-            let origin = *blocks.origins.last()?;
-            let total = count.checked_mul(strip.width())?;
-            blocks.origins.push(origin.checked_add(total)?);
-        }
+        blocks.set_origins(&block_rows)?;
         Some(Self {
             states,
             live,
@@ -1101,7 +1131,11 @@ impl Layout {
 
     // Cells of the largest layer slot.
     fn widest(&self) -> usize {
-        self.window.iter().copied().max().unwrap_or(0)
+        let mut widest = 0;
+        for &cells in &self.window {
+            widest = widest.max(cells);
+        }
+        widest
     }
 
     // Blocks of several layers are allocated together with the window and
@@ -1109,9 +1143,10 @@ impl Layout {
     fn fits(&self) -> bool {
         let mut cells = self.stored();
         if self.blocks.layers > 1 {
-            cells = cells
-                .saturating_add(self.window.iter().sum())
-                .saturating_add(self.widest());
+            for &slot in &self.window {
+                cells = cells.saturating_add(slot);
+            }
+            cells = cells.saturating_add(self.widest());
         }
         cells <= policy::TABLE_CELLS
     }
@@ -1259,20 +1294,33 @@ impl Graph {
                 }
             }
         }
-        for mut schedule in schedules {
-            let largest = policy::BLOCK_CP / schedule.budget.grid.cp_step;
-            for layers in 2..=largest as usize {
-                let Some(planned) = schedule.with_blocks(layers) else {
-                    refusal = Refusal::TableTooLarge;
-                    break;
-                };
-                match Table::build(planned, stop)? {
-                    Ok(table) => return Ok(Ok(table)),
-                    Err((reason, refused)) => {
-                        refusal = reason;
-                        schedule = refused;
-                    }
-                }
+        Self::choose_blocks(schedules, stop, refusal)
+    }
+
+    fn choose_blocks(
+        schedules: Vec<Schedule>,
+        stop: &AtomicFlag,
+        mut refusal: Refusal,
+    ) -> Result<Result<Table, Refusal>, SolverException> {
+        for schedule in schedules {
+            match schedule.try_blocks(stop, refusal)? {
+                Ok(table) => return Ok(Ok(table)),
+                Err(reason) => refusal = reason,
+            }
+        }
+        Ok(Err(refusal))
+    }
+
+    fn choose_width(
+        &self,
+        widths: &[i32],
+        stop: &AtomicFlag,
+        mut refusal: Refusal,
+    ) -> Result<Result<Table, Refusal>, SolverException> {
+        for &width in widths {
+            match self.choose(width, stop)? {
+                Ok(table) => return Ok(Ok(table)),
+                Err(reason) => refusal = reason,
             }
         }
         Ok(Err(refusal))
@@ -1322,7 +1370,48 @@ impl ChunkUpdate<Row> for Layer<'_> {
     }
 }
 
+#[inline(always)]
+fn store_row(dst: &mut [u16], src: &[u16], skip: usize) {
+    combine(
+        dst[skip..].as_chunks_mut::<8>().0,
+        src.as_chunks::<8>().0,
+        0,
+        0,
+    );
+}
+
+// A block can have more rows than the layer, since rows expire as
+// the budget increases. Only the shared prefix receives an update.
+fn parallel_store(block: &mut [u16], width: usize, layer: &[u16], stride: usize, skip: usize) {
+    block
+        .par_chunks_mut(width)
+        .zip(layer.par_chunks(stride))
+        .with_min_len(policy::ROW_GRAIN)
+        .for_each(|(dst, src)| store_row(dst, src, skip));
+}
+
 impl Schedule {
+    fn try_blocks(
+        mut self,
+        stop: &AtomicFlag,
+        mut refusal: Refusal,
+    ) -> Result<Result<Table, Refusal>, SolverException> {
+        let largest = policy::BLOCK_CP / self.budget.grid.cp_step;
+        for layers in 2..=largest as usize {
+            let Some(planned) = self.with_blocks(layers) else {
+                return Ok(Err(Refusal::TableTooLarge));
+            };
+            match Table::build(planned, stop)? {
+                Ok(table) => return Ok(Ok(table)),
+                Err((reason, refused)) => {
+                    refusal = reason;
+                    self = refused;
+                }
+            }
+        }
+        Ok(Err(refusal))
+    }
+
     // Divide the layers into blocks of `layers`.
     fn with_blocks(mut self, layers: usize) -> Option<Self> {
         self.layout = Layout::plan(&self.rows, &self.strips, layers)?;
@@ -1349,18 +1438,7 @@ impl Schedule {
         let strip = self.strips[t];
         let skip = strip.lo() - strips[b].lo();
         let block = &mut values[origins[b]..origins[b + 1]];
-        block
-            .par_chunks_mut(strips[b].width())
-            .zip(layer.par_chunks(strip.width()))
-            .with_min_len(policy::ROW_GRAIN)
-            .for_each(|(dst, src)| {
-                combine(
-                    dst[skip..].as_chunks_mut::<8>().0,
-                    src.as_chunks::<8>().0,
-                    0,
-                    0,
-                );
-            });
+        parallel_store(block, strips[b].width(), layer, strip.width(), skip);
     }
 
     // Keep recent layers in a window, and store each finished layer in its
@@ -1375,9 +1453,10 @@ impl Schedule {
         for &cells in slots {
             starts.push(starts[starts.len() - 1] + cells);
         }
-        let origins: Vec<usize> = (0..self.strips.len())
-            .map(|t| starts[t % slots.len()])
-            .collect();
+        let mut origins = Vec::with_capacity(self.strips.len());
+        for t in 0..self.strips.len() {
+            origins.push(starts[t % slots.len()]);
+        }
         let mut window = Vec::new();
         let mut layer = Vec::new();
         if window.try_reserve_exact(starts[slots.len()]).is_err()
@@ -1514,11 +1593,9 @@ impl Bound {
                     continue;
                 }
             };
-            for &width in widths {
-                match graph.choose(width, stop)? {
-                    Ok(table) => return Ok(Ok(graph.finish(table, stats))),
-                    Err(reason) => refusal = reason,
-                }
+            match graph.choose_width(widths, stop, refusal)? {
+                Ok(table) => return Ok(Ok(graph.finish(table, stats))),
+                Err(reason) => refusal = reason,
             }
         }
         Ok(Err(refusal))
