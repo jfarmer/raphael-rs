@@ -65,7 +65,11 @@ impl LabelsByDepth {
     }
 
     pub fn count(&self) -> usize {
-        self.rows.iter().map(Vec::len).sum()
+        let mut count = 0;
+        for row in &self.rows {
+            count += row.len();
+        }
+        count
     }
 
     pub fn save(&mut self, lines: u16, label: Label) {
@@ -102,43 +106,84 @@ impl Expanded {
         self.count
     }
 
-    /// `sources` must be sorted by `Label::key`.
-    pub fn remove_dominated(&self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
-        let Some(old) = self.rows.get(usize::from(lines)) else {
-            return;
-        };
-        let mut run = 0..0;
-        sources.retain(|label| {
-            let key = label.key();
-            if run.is_empty() || old[run.start].key() != key {
-                let start = run.end + old[run.end..].partition_point(|a| a.key() < key);
-                let end = start + old[start..].partition_point(|a| a.key() == key);
-                run = start..end;
+    // Find the next run in a sorted row. Regardless of the order,
+    // only an actual same-key witness can cause a deletion.
+    fn first(old: &[Label], mut start: usize, target: Label) -> usize {
+        let mut end = old.len();
+        if start < end && old[start].key() < target.key() {
+            while start < end {
+                let mid = start + (end - start) / 2;
+                if old[mid].key() < target.key() {
+                    start = mid + 1;
+                } else {
+                    end = mid;
+                }
             }
-            !old[run.clone()]
-                .iter()
-                .any(|a| a.dominates(*label, ceiling))
-        });
+        }
+        start
+    }
+
+    fn covered(old: &[Label], mut i: usize, label: Label, ceiling: Ceiling) -> bool {
+        while i < old.len() && old[i].key() == label.key() {
+            if old[i].dominates(label, ceiling) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    fn filter(old: &[Label], sources: &mut Vec<Label>, ceiling: Ceiling) {
+        let mut start = 0;
+        let mut used = 0;
+        let mut i = 0;
+        while i < sources.len() {
+            let label = sources[i];
+            start = Self::first(old, start, label);
+            if !Self::covered(old, start, label, ceiling) {
+                sources[used] = label;
+                used += 1;
+            }
+            i += 1;
+        }
+        sources.truncate(used);
+    }
+
+    fn merge(old: &[Label], new: &[Label]) -> Vec<Label> {
+        let mut merged = Vec::with_capacity(old.len() + new.len());
+        let mut i = 0;
+        for &label in old {
+            while i < new.len() && new[i].key() < label.key() {
+                merged.push(new[i]);
+                i += 1;
+            }
+            merged.push(label);
+        }
+        while i < new.len() {
+            merged.push(new[i]);
+            i += 1;
+        }
+        merged
+    }
+
+    /// Ignore an absent row. A source is removed only when a prior
+    /// label with the same key dominates it at this depth.
+    pub fn remove_dominated(&self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+        let depth = usize::from(lines);
+        if depth < self.rows.len() {
+            Self::filter(&self.rows[depth], sources, ceiling);
+        }
     }
 
     /// `sources` must be sorted by `Label::key`.
     pub fn add(&mut self, lines: u16, sources: &[Label]) {
         let depth = usize::from(lines);
-        if self.rows.len() <= depth {
-            self.rows.resize_with(depth + 1, Vec::new);
+        while self.rows.len() <= depth {
+            self.rows.push(Vec::new());
         }
         self.count += sources.len();
         let old = std::mem::take(&mut self.rows[depth]);
-        let mut merged = Vec::with_capacity(old.len() + sources.len());
-        let mut new = sources.iter().peekable();
-        for label in old {
-            while let Some(next) = new.next_if(|next| next.key() < label.key()) {
-                merged.push(*next);
-            }
-            merged.push(label);
-        }
-        merged.extend(new);
-        self.rows[depth] = merged;
+        self.rows[depth] = Self::merge(&old, sources);
     }
 }
 

@@ -36,20 +36,14 @@ impl SearchState {
         let cut = self
             .frontier
             .cut(settings.simulator_settings.max_quality, schedule.floor);
-        // Once the incumbent reaches the floor, no lower interval follows.
-        if !cut.saves()
-            && let Some(lower) = &mut self.frontier.lower
-        {
-            lower.drop_bands();
-        }
+        self.frontier.drop_unused(cut);
         let (mut sources, remaining) = self.frontier.pending.advance();
         self.frontier.pending = remaining;
         self.saved.drain(lines, &mut sources);
         layers::filter(&mut sources, lines, cut);
         compact(&mut sources, solver.quality_bound.ceiling());
-        if let Some(lower) = &mut self.frontier.lower {
-            lower.admit(lines, &mut sources, solver.quality_bound.ceiling());
-        }
+        self.frontier
+            .admit(lines, &mut sources, solver.quality_bound.ceiling());
         let offset = self.trace.len();
         if matches!(schedule.mode, SearchMode::Proposal) {
             policy::propose(&mut sources);

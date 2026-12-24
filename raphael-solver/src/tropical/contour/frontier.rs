@@ -34,11 +34,15 @@ pub(super) struct LowerBands {
 
 impl LowerBands {
     pub fn new(top: u16, plan: BandPlan) -> Self {
-        let bands = top.div_ceil(plan.span.get());
+        let count = usize::from(top.div_ceil(plan.span.get()));
+        let mut bands = VecDeque::with_capacity(count);
+        while bands.len() < count {
+            bands.push_back(LabelsByDepth::new());
+        }
         Self {
             top,
             plan,
-            bands: (0..bands).map(|_| LabelsByDepth::new()).collect(),
+            bands,
             saved: 0,
             expanded: Expanded::new(),
         }
@@ -46,14 +50,18 @@ impl LowerBands {
 
     /// Lowest upper bound that is still saved. Equal to `top` when no band is left.
     fn floor(&self) -> u16 {
-        (0..self.bands.len()).fold(self.top, |floor, _| {
-            floor.saturating_sub(self.plan.span.get())
-        })
+        let mut floor = self.top;
+        let mut left = self.bands.len();
+        while left > 0 {
+            floor = floor.saturating_sub(self.plan.span.get());
+            left -= 1;
+        }
+        floor
     }
 
     fn save(&mut self, lines: u16, child: Label) {
         debug_assert!(child.upper < self.top);
-        let band = (self.top - 1 - child.upper) / self.plan.span;
+        let band = (self.top - 1 - child.upper) / self.plan.span.get();
         // A block can hold children of a band that was dropped after its cut was taken.
         if let Some(labels) = self.bands.get_mut(usize::from(band)) {
             labels.save(lines, child);
@@ -70,7 +78,7 @@ impl LowerBands {
         }
     }
 
-    pub fn drop_bands(&mut self) {
+    fn drop_bands(&mut self) {
         self.bands.clear();
         self.saved = 0;
     }
@@ -78,7 +86,7 @@ impl LowerBands {
     /// Remove the sources that an expanded label dominates. Remember the rest if a lower
     /// band can still use them and they fit in the limit.
     /// `sources` must be sorted by `Label::key`.
-    pub fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+    fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
         self.expanded.remove_dominated(lines, sources, ceiling);
         if !self.bands.is_empty() && self.expanded.count() + sources.len() <= self.plan.limit {
             self.expanded.add(lines, sources);
@@ -101,6 +109,21 @@ pub(super) struct Frontier {
 }
 
 impl Frontier {
+    // An incumbent at the floor rules out any lower interval.
+    pub fn drop_unused(&mut self, cut: Cut) {
+        if !cut.saves()
+            && let Some(lower) = &mut self.lower
+        {
+            lower.drop_bands();
+        }
+    }
+
+    pub fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+        if let Some(lower) = &mut self.lower {
+            lower.admit(lines, sources, ceiling);
+        }
+    }
+
     // All blocks of a layer use this snapshot, even if an earlier block
     // has already supplied a better incumbent.
     pub fn cut(&self, cap: u16, floor: u16) -> Cut {
@@ -117,7 +140,10 @@ impl Frontier {
             }
             None => (0, u16::MAX),
         };
-        let lowest = self.lower.as_ref().map_or(floor, LowerBands::floor);
+        let lowest = match &self.lower {
+            Some(lower) => lower.floor(),
+            None => floor,
+        };
         Cut::new(current, best_length, floor, lowest)
     }
 
