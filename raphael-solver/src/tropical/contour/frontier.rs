@@ -80,7 +80,10 @@ impl LowerBands {
     /// `sources` must be sorted by `Label::key`.
     fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
         self.expanded.remove_dominated(lines, sources, ceiling);
-        if !self.bands.is_empty() && self.expanded.count() + sources.len() <= self.plan.limit {
+        if self.bands.is_empty() {
+            // The next interval restarts at the root with a new history.
+            self.expanded.free(lines);
+        } else if self.expanded.count() + sources.len() <= self.plan.limit {
             self.expanded.add(lines, sources);
         }
     }
@@ -143,7 +146,7 @@ impl Frontier {
         let sim = &expansion.settings.simulator_settings;
         let steps = child.action.steps();
         let lines = expansion.lines + u16::from(steps);
-        if child.state.progress >= sim.max_progress {
+        if child.progress >= sim.max_progress {
             trace.consider(&mut self.incumbent, sim.max_quality, child, lines);
         } else if expansion.cut.defers(child.upper) {
             if let Some(lower) = &mut self.lower {
@@ -235,13 +238,9 @@ fn shrink_drops_the_lowest_bands() {
     use raphael_sim::{Action, SimulationState};
 
     let settings = settings(&[Action::BasicTouch]);
-    let label = |upper| Label {
-        state: SimulationState::new(&settings.simulator_settings),
-        action: super::ActionCombo::Single(Action::BasicTouch),
-        duration: 3,
-        parent: 0,
-        upper,
-    };
+    let state = SimulationState::new(&settings.simulator_settings);
+    let action = super::ActionCombo::Single(Action::BasicTouch);
+    let label = |upper| Label::new(state, 3, action, 0, upper);
     // Bands 50..80, 20..50 and 0..20.
     let plan = BandPlan {
         span: NonZeroU16::new(30).unwrap(),
