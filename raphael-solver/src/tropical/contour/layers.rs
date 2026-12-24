@@ -14,7 +14,11 @@ impl LabelList {
     const LARGEST_CHUNK: usize = 1 << 15;
 
     pub fn count(&self) -> usize {
-        self.chunks.iter().map(Vec::len).sum()
+        let mut count = 0;
+        for chunk in &self.chunks {
+            count += chunk.len();
+        }
+        count
     }
 
     pub fn push(&mut self, label: Label) {
@@ -32,13 +36,25 @@ impl LabelList {
 
 /// Join the lists of one depth, without the labels that `cut` excludes.
 pub(super) fn gather(lists: [LabelList; 2], lines: u16, cut: Cut) -> Vec<Label> {
-    let eligible = |label: &Label| cut.eligible(label.upper, lines);
     // A new incumbent can exclude most of the labels, so count before allocating.
-    let chunks = lists.iter().flat_map(|list| &list.chunks);
-    let count = chunks.flatten().filter(|label| eligible(label)).count();
+    let mut count = 0;
+    for list in &lists {
+        for chunk in &list.chunks {
+            count += chunk
+                .iter()
+                .filter(|label| cut.eligible(label.upper, lines))
+                .count();
+        }
+    }
     let mut labels = Vec::with_capacity(count);
-    for chunk in lists.into_iter().flat_map(|list| list.chunks) {
-        labels.extend(chunk.into_iter().filter(eligible));
+    for list in lists {
+        for chunk in list.chunks {
+            for label in chunk {
+                if cut.eligible(label.upper, lines) {
+                    labels.push(label);
+                }
+            }
+        }
     }
     labels
 }
@@ -122,10 +138,10 @@ impl LabelsByDepth {
     }
 
     pub fn take(&mut self, lines: u16) -> LabelList {
-        self.rows
-            .get_mut(usize::from(lines))
-            .map(std::mem::take)
-            .unwrap_or_default()
+        match self.rows.get_mut(usize::from(lines)) {
+            Some(row) => std::mem::take(row),
+            None => LabelList::default(),
+        }
     }
 }
 
