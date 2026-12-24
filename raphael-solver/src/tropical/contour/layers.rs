@@ -144,6 +144,23 @@ impl Expanded {
         self.count
     }
 
+    fn merge(old: &[Label], new: &[Label]) -> Vec<Label> {
+        let mut merged = Vec::with_capacity(old.len() + new.len());
+        let mut i = 0;
+        for &label in old {
+            while i < new.len() && new[i].key() < label.key() {
+                merged.push(new[i]);
+                i += 1;
+            }
+            merged.push(label);
+        }
+        while i < new.len() {
+            merged.push(new[i]);
+            i += 1;
+        }
+        merged
+    }
+
     /// `sources` must be sorted by `Label::key`.
     pub fn remove_dominated(&self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
         let Some(old) = self.rows.get(usize::from(lines)) else {
@@ -171,16 +188,7 @@ impl Expanded {
         }
         self.count += sources.len();
         let old = std::mem::take(&mut self.rows[depth]);
-        let mut merged = Vec::with_capacity(old.len() + sources.len());
-        let mut new = sources.iter().peekable();
-        for label in old {
-            while let Some(next) = new.next_if(|next| next.key() < label.key()) {
-                merged.push(*next);
-            }
-            merged.push(label);
-        }
-        merged.extend(new);
-        self.rows[depth] = merged;
+        self.rows[depth] = Self::merge(&old, sources);
     }
 }
 
