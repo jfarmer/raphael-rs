@@ -5,6 +5,7 @@ mod contour;
 mod graph;
 mod horizon;
 mod label_list;
+mod layer;
 mod query;
 mod shared_action;
 mod trace;

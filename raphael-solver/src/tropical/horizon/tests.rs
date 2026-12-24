@@ -68,7 +68,7 @@ fn early_compaction_preserves_each_pending_frontier_across_wraparound() {
         layer
     });
     compact_pending(&mut layers, 3, 7);
-    let mut early = layers.map(|layer| layer.groups.map(LabelList::into_vec).concat());
+    let mut early = layers.map(|layer| layer.into_groups().concat());
     for d in 4u8..=6 {
         let i = usize::from(d) % 4;
         assert_eq!(early[i].len(), 2);
@@ -212,7 +212,7 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
         }
         assert_eq!(layer.count(), whole.len());
         prune(&mut whole, 10);
-        let parts = layer.into_parts(10);
+        let parts = into_parts(layer, 10);
         assert_eq!(parts.len() == 1, count == 1000);
         assert!(parts.iter().all(|part| part.len() <= PART));
         let sorted = |labels: &[Label]| {

@@ -5,7 +5,7 @@ use std::{collections::VecDeque, num::NonZeroU16};
 use super::{
     Candidate, Label, LabelsByDepth, Pending, Score, Statistics, Trace,
     expand::{Cut, Expansion, SearchMode},
-    layers::Expanded,
+    layers::{Expanded, SortedLabels},
     policy,
     quality_bound::Ceiling,
 };
@@ -77,8 +77,7 @@ impl LowerBands {
 
     /// Remove the sources that an expanded label dominates. Remember the rest if a lower
     /// band can still use them and they fit in the limit.
-    /// `sources` must be sorted by `Label::key`.
-    fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+    fn admit(&mut self, lines: u16, sources: &mut SortedLabels, ceiling: Ceiling) {
         self.expanded.remove_dominated(lines, sources, ceiling);
         if self.bands.is_empty() {
             // The next interval restarts at the root with a new history.
@@ -113,7 +112,7 @@ impl Frontier {
         }
     }
 
-    pub fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+    pub fn admit(&mut self, lines: u16, sources: &mut SortedLabels, ceiling: Ceiling) {
         if let Some(lower) = &mut self.lower {
             lower.admit(lines, sources, ceiling);
         }
@@ -155,7 +154,7 @@ impl Frontier {
                 lower.save(lines, child);
             }
         } else {
-            self.pending.queue(steps, child);
+            self.pending.queue(child);
         }
     }
 
@@ -192,14 +191,14 @@ pub(super) enum Status {
 
 // Immutable for every worker in this layer. A block reads its source's
 // absolute trail position, independently of how many labels earlier blocks kept.
-pub(super) struct Layer<'a> {
+pub(super) struct LayerExpansion<'a> {
     pub expansion: Expansion,
     pub mode: SearchMode<'a>,
     pub quality_bound: &'a super::PooledQualityBound,
     pub stop: &'a crate::AtomicFlag,
 }
 
-impl Layer<'_> {
+impl LayerExpansion<'_> {
     pub fn run(
         self,
         sources: &[Label],

@@ -29,6 +29,7 @@ use crate::{
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
         label_list::LabelList,
+        layer::{EffectsKey, HasEffects, Layer},
         trace::{Entry, ROOT, Trace},
     },
     utils::ScopedTimer,
@@ -61,6 +62,12 @@ const _: () = assert!(size_of::<Label>() == 32);
 // The allocation bounds in the depth proof use these lower bounds on stride.
 const _: () = assert!(size_of::<Label>() >= 24);
 const _: () = assert!(size_of::<Entry>() >= 1);
+
+impl HasEffects for Label {
+    fn effects(&self) -> Effects {
+        self.effects
+    }
+}
 
 impl Label {
     fn new(
@@ -122,8 +129,8 @@ impl Label {
                     && a.quality > b.quality
                     && best_quality(a) > best_quality(b))
     }
-    fn key(&self) -> (u64, u16) {
-        (self.effects.into_bits(), self.progress)
+    fn key(&self) -> (EffectsKey, u16) {
+        (EffectsKey::new(self.effects), self.progress)
     }
 }
 
