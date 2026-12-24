@@ -70,7 +70,7 @@ impl LowerBands {
         }
     }
 
-    pub fn drop_bands(&mut self) {
+    fn drop_bands(&mut self) {
         self.bands.clear();
         self.saved = 0;
     }
@@ -78,7 +78,7 @@ impl LowerBands {
     /// Remove the sources that an expanded label dominates. Remember the rest if a lower
     /// band can still use them and they fit in the limit.
     /// `sources` must be sorted by `Label::key`.
-    pub fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+    fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
         self.expanded.remove_dominated(lines, sources, ceiling);
         if !self.bands.is_empty() && self.expanded.count() + sources.len() <= self.plan.limit {
             self.expanded.add(lines, sources);
@@ -101,6 +101,21 @@ pub(super) struct Frontier {
 }
 
 impl Frontier {
+    // Once the incumbent reaches the floor, no lower interval follows.
+    pub fn drop_unused(&mut self, cut: Cut) {
+        if !cut.saves()
+            && let Some(lower) = &mut self.lower
+        {
+            lower.drop_bands();
+        }
+    }
+
+    pub fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+        if let Some(lower) = &mut self.lower {
+            lower.admit(lines, sources, ceiling);
+        }
+    }
+
     // All blocks of a layer use this snapshot, even if an earlier block
     // has already supplied a better incumbent.
     pub fn cut(&self, cap: u16, floor: u16) -> Cut {

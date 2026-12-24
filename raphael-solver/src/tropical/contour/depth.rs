@@ -36,21 +36,15 @@ impl SearchState {
         let cut = self
             .frontier
             .cut(settings.simulator_settings.max_quality, schedule.floor);
-        // Once the incumbent reaches the floor, no lower interval follows.
-        if !cut.saves()
-            && let Some(lower) = &mut self.frontier.lower
-        {
-            lower.drop_bands();
-        }
+        self.frontier.drop_unused(cut);
         let (queued, remaining) = self.frontier.pending.advance();
         self.frontier.pending = remaining;
         let mut sources = layers::gather([queued, self.saved.take(lines)], lines, cut);
         compact(&mut sources, solver.quality_bound.ceiling());
         // `compact` often removes more than half of the labels.
         sources.shrink_to_fit();
-        if let Some(lower) = &mut self.frontier.lower {
-            lower.admit(lines, &mut sources, solver.quality_bound.ceiling());
-        }
+        self.frontier
+            .admit(lines, &mut sources, solver.quality_bound.ceiling());
         if matches!(schedule.mode, SearchMode::Proposal) {
             policy::propose(&mut sources);
             if self.trace.len().saturating_add(sources.len()) > policy::PROPOSAL_LABELS {
