@@ -147,8 +147,7 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
 fn unsupported_settings_decline_before_any_tables_are_written() {
     let base = settings(&[Action::BasicSynthesis]);
     type Change = fn(&mut Settings);
-    let cases: [(&str, Change); 13] = [
-        ("above the initial quality", |s| s.max_quality = 0),
+    let cases: [(&str, Change); 12] = [
         ("65534", |s| s.max_quality = u16::MAX),
         ("needs progress", |s| s.max_progress = 0),
         ("job level", |s| s.job_level = 0),

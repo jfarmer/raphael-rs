@@ -104,7 +104,15 @@ fn both_passes_match_the_simulator_without_a_proposal() {
     // At level 13 the only repair is Master's Mend. Even unrestricted
     // enumeration of all legal actions is small at these CP budgets.
     for (cp, d) in [(0, 5), (18, 20), (43, 20), (95, 10)] {
-        for (p, q) in [(1, 1), (100, 100), (101, 1), (150, 250), (201, 1)] {
+        for (p, q) in [
+            (1, 0),
+            (1, 1),
+            (100, 100),
+            (101, 1),
+            (150, 250),
+            (201, 0),
+            (201, 1),
+        ] {
             for (backload_progress, adversarial) in
                 [(false, false), (false, true), (true, false), (true, true)]
             {
@@ -141,7 +149,7 @@ fn adversarial_search_matches_the_simulator() {
         StellarSteadyHand,
     ];
     for (max_cp, max_durability) in [(60, 30), (75, 40), (96, 40)] {
-        for max_quality in [450, 700, 1000, 5000] {
+        for max_quality in [0, 450, 700, 1000, 5000] {
             for base_quality in [100, 137] {
                 compare(Settings {
                     job_level: 100,

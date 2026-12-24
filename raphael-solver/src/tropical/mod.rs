@@ -58,7 +58,7 @@ impl<'a> TropicalSolver<'a> {
     /// exclude every finish. Resolve all other requests over all lengths.
     ///
     /// Requires job level 1..=100, base gains 1..=2000,
-    /// positive progress, quality 1..=65534, CP up to 2000 and durability in
+    /// positive progress, quality up to 65534, CP up to 2000 and durability in
     /// multiples of five from 5 to 100. Charges require Stellar Steady Hand.
     ///
     /// Returns [SolverException::UnsupportedSettings] for unsupported settings and

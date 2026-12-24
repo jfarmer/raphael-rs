@@ -118,27 +118,15 @@ impl<'a> Query<'a> {
     }
 }
 
-// Exercise the fixed-length kernel beyond the public solver's input contract.
-// Restrict construction of this out-of-domain query to the test itself.
 #[test]
-fn zero_target_matches_enumeration_but_is_outside_public_admission() {
+fn zero_target_matches_enumeration() {
     use super::horizon::tests::{check_enumeration, enumeration_settings};
     let stop = AtomicFlag::new();
     for backload in [false, true] {
         let mut settings = enumeration_settings();
         settings.simulator_settings.max_quality = 0;
         settings.simulator_settings.backload_progress = backload;
-        assert!(matches!(
-            Query::new(settings, &stop, &|_| {}),
-            Err(SolverException::UnsupportedSettings(_))
-        ));
-        let query = Query {
-            settings: CheckedSettings(settings),
-            stop: &stop,
-            progress: &|_| {},
-            quality_bound: OnceCell::new(),
-        };
-        check_enumeration(&query);
+        check_enumeration(&Query::new(settings, &stop, &|_| {}).unwrap());
     }
 }
 
@@ -166,9 +154,7 @@ pub(super) fn replay_valid(settings: CheckedSettings, candidate: &Candidate) -> 
 
 fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {
     let sim = &settings.simulator_settings;
-    let requirement = if sim.max_quality == 0 {
-        "a target quality above the initial quality"
-    } else if sim.max_quality == u16::MAX {
+    let requirement = if sim.max_quality == u16::MAX {
         "a target quality of at most 65534 above the initial quality"
     } else if sim.max_progress == 0 {
         "a recipe that needs progress"
