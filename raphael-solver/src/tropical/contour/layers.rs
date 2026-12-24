@@ -1,6 +1,6 @@
 //! A grouped action consumes one to three lines. After we take depth d,
 //! these vectors hold exactly the destinations d+1, d+2 and d+3.
-use super::{Label, expand::Cut};
+use super::{Label, expand::Cut, policy, quality_bound::Ceiling};
 
 pub(super) struct Pending {
     now: Vec<Label>,
@@ -79,6 +79,62 @@ impl LabelsByDepth {
     }
 }
 
+/// Labels already expanded since the last restart, by depth. Each row is sorted by `Label::key`.
+/// Their crossings are saved for every band that is still kept, so a label that one of them
+/// dominates cannot improve a later band. Labels past `policy::CACHE_PENDING` are not added,
+/// so a later band can expand labels that they dominate again.
+pub(super) struct Expanded {
+    rows: Vec<Vec<Label>>,
+    count: usize,
+}
+
+impl Expanded {
+    pub fn new() -> Self {
+        Self {
+            rows: Vec::new(),
+            count: 0,
+        }
+    }
+
+    /// Remove the sources that an expanded label dominates, then add the rest to the row
+    /// if they fit.
+    /// `sources` must be sorted by `Label::key`.
+    pub fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+        let depth = usize::from(lines);
+        if self.rows.len() <= depth {
+            self.rows.resize_with(depth + 1, Vec::new);
+        }
+        let old = &self.rows[depth];
+        let mut run = 0..0;
+        sources.retain(|label| {
+            let key = label.key();
+            if run.is_empty() || old[run.start].key() != key {
+                let start = run.end + old[run.end..].partition_point(|a| a.key() < key);
+                let end = start + old[start..].partition_point(|a| a.key() == key);
+                run = start..end;
+            }
+            !old[run.clone()]
+                .iter()
+                .any(|a| a.dominates(*label, ceiling))
+        });
+        if self.count + sources.len() > policy::CACHE_PENDING {
+            return;
+        }
+        self.count += sources.len();
+        let old = std::mem::take(&mut self.rows[depth]);
+        let mut merged = Vec::with_capacity(old.len() + sources.len());
+        let mut new = sources.iter().peekable();
+        for label in old {
+            while let Some(next) = new.next_if(|next| next.key() < label.key()) {
+                merged.push(*next);
+            }
+            merged.push(label);
+        }
+        merged.extend(new);
+        self.rows[depth] = merged;
+    }
+}
+
 pub(super) fn filter(labels: &mut Vec<Label>, lines: u16, cut: Cut) {
     let mut kept = 0;
     let mut i = 0;
@@ -98,4 +154,68 @@ impl LabelsByDepth {
     pub fn has_labels(&self) -> bool {
         self.rows.iter().any(|row| !row.is_empty())
     }
+}
+
+#[test]
+fn admit_removes_exactly_the_labels_that_an_expanded_label_dominates() {
+    use crate::tropical::tests::settings;
+    use rand::{Rng, SeedableRng};
+    use raphael_sim::{Action, SimulationState};
+
+    let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0);
+    let mut dropped = 0;
+    for ceiling in [Ceiling::from_root(10, 10), Ceiling::from_root(10, 5)] {
+        let mut expanded = Expanded::new();
+        let mut before: Vec<Label> = Vec::new();
+        for _ in 0..4 {
+            let mut sources: Vec<Label> = (0..200)
+                .map(|_| {
+                    let mut state = root;
+                    state.progress = rng.random_range(0..8);
+                    state.cp = rng.random_range(0..6);
+                    state.durability = rng.random_range(0..6);
+                    state.quality = rng.random_range(0..6);
+                    Label {
+                        state,
+                        duration: rng.random_range(0..6),
+                        action: super::ActionCombo::None,
+                        parent: 0,
+                        upper: 0,
+                    }
+                })
+                .collect();
+            sources.sort_by_key(Label::key);
+            let fields = |l: &Label| (l.state, l.duration);
+            let expected: Vec<_> = sources
+                .iter()
+                .filter(|l| {
+                    !before
+                        .iter()
+                        .any(|a| a.key() == l.key() && a.dominates(**l, ceiling))
+                })
+                .map(fields)
+                .collect();
+            let total = sources.len();
+            expanded.admit(3, &mut sources, ceiling);
+            assert_eq!(sources.iter().map(fields).collect::<Vec<_>>(), expected);
+            dropped += total - sources.len();
+            before.extend(&sources);
+            assert_eq!(expanded.rows[3].len(), before.len());
+            assert!(expanded.rows[3].is_sorted_by_key(Label::key));
+        }
+        assert_eq!(expanded.count, before.len());
+        // A full history still removes labels, but it does not grow.
+        expanded.count = policy::CACHE_PENDING;
+        let mut sources = before.clone();
+        sources.push(Label {
+            state: SimulationState { cp: 9, ..root },
+            ..before[0]
+        });
+        sources.sort_by_key(Label::key);
+        expanded.admit(3, &mut sources, ceiling);
+        assert!(sources.iter().map(|l| l.state.cp).eq([9]));
+        assert_eq!(expanded.rows[3].len(), before.len());
+    }
+    assert!(dropped > 0);
 }

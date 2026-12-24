@@ -184,7 +184,7 @@ impl<'a> ContourSolver<'a> {
     fn search_interval(
         &self,
         interval: QualityInterval,
-        lower: Option<u16>,
+        span: Option<NonZeroU16>,
         incumbent: Option<Candidate>,
         mode: SearchMode<'_>,
         stats: &mut Statistics,
@@ -198,7 +198,7 @@ impl<'a> ContourSolver<'a> {
             self.query.settings(),
             self.quality_bound.ceiling(),
             incumbent,
-            lower,
+            span,
         );
         state.exhaust(schedule, stats)
     }
@@ -248,7 +248,12 @@ fn capped(incumbent: Option<&Candidate>, cap: u16) -> u16 {
 
 enum Start {
     Root,
-    Resume { trace: Trace, labels: LabelsByDepth },
+    Resume {
+        trace: Trace,
+        labels: LabelsByDepth,
+        deferred: DeferredLabels,
+        expanded: Option<layers::Expanded>,
+    },
 }
 
 struct QualityInterval {
@@ -269,15 +274,20 @@ impl QualityInterval {
         settings: SolverSettings,
         ceiling: Ceiling,
         incumbent: Option<Candidate>,
-        lower: Option<u16>,
+        span: Option<NonZeroU16>,
     ) -> depth::SearchState {
         let mut pending = Pending::new();
-        let (trace, saved, deferred) = if ceiling.upper() < self.floor {
+        let (trace, saved, deferred, expanded) = if ceiling.upper() < self.floor {
             // A rejected root supplies no coverage for the next interval.
-            (Trace::new(), LabelsByDepth::new(), None)
+            (Trace::new(), LabelsByDepth::new(), None, None)
         } else {
             match self.start {
-                Start::Resume { trace, labels } => (trace, labels, None),
+                Start::Resume {
+                    trace,
+                    labels,
+                    deferred,
+                    expanded,
+                } => (trace, labels, Some(deferred), expanded),
                 Start::Root => {
                     pending.seed(Label {
                         state: SimulationState::new(&settings.simulator_settings),
@@ -289,7 +299,8 @@ impl QualityInterval {
                     (
                         Trace::new(),
                         LabelsByDepth::new(),
-                        lower.map(DeferredLabels::new),
+                        span.map(|span| DeferredLabels::new(self.floor, span)),
+                        span.map(|_| layers::Expanded::new()),
                     )
                 }
             }
@@ -301,6 +312,7 @@ impl QualityInterval {
                 deferred,
             },
             saved,
+            expanded,
             trace,
         }
     }
@@ -351,7 +363,7 @@ impl<'a> QualitySweep<'a> {
             .then(|| floor.saturating_sub(self.span.get()));
         let (state, status) = self.solver.search_interval(
             self.interval,
-            lower,
+            lower.map(|_| self.span),
             self.incumbent,
             SearchMode::Exhaustive(&self.breakpoints),
             stats,
@@ -362,7 +374,10 @@ impl<'a> QualitySweep<'a> {
             Status::Complete => {}
         }
         let depth::SearchState {
-            frontier, trace, ..
+            frontier,
+            trace,
+            expanded,
+            ..
         } = state;
         let incumbent = frontier.incumbent;
         let Some(lower) = lower else {
@@ -372,12 +387,14 @@ impl<'a> QualitySweep<'a> {
         if best >= floor {
             return Ok(Break(incumbent));
         }
-        // A failed pass has exhausted the portion above its floor. A complete set
-        // of first crossings covers one further interval, with its own parent trace.
-        let start = match frontier.deferred {
-            Some(deferred) => Start::Resume {
+        // A failed pass has exhausted the portion above its floor. The first crossings
+        // saved for the band below it are complete, and keep the parent trace.
+        let start = match frontier.deferred.and_then(DeferredLabels::next_band) {
+            Some((labels, deferred)) => Start::Resume {
                 trace,
-                labels: deferred.labels,
+                labels,
+                deferred,
+                expanded,
             },
             None => Start::Root,
         };
@@ -534,7 +551,7 @@ mod stellar {
     fn next_interval_recovers_exact_scores_and_parent_paths() {
         use Action::*;
         let stop = AtomicFlag::new();
-        let mut saved_paths = 0;
+        let (mut saved_paths, mut distant) = (0, 0);
         let actions = [
             BasicSynthesis,
             CarefulSynthesis,
@@ -582,7 +599,7 @@ mod stellar {
                     .expect("first floor is infeasible");
                 let winner = &next.incumbent;
                 assert!(winner.as_ref().is_none_or(|w| w.score.quality <= best.0));
-                if winner.is_none()
+                if winner.as_ref().is_none_or(|w| w.score.quality < best.0)
                     && matches!(&next.interval.start, Start::Resume { labels, .. } if labels.has_labels())
                 {
                     saved_paths += 1;
@@ -606,8 +623,24 @@ mod stellar {
                         .sum::<u16>(),
                     best.2.0
                 );
+                // Several bands must fail before the optimum is reached.
+                for gap in [2, 5, 40] {
+                    if bound.upper(SimulationState::new(sim)) < i32::from(best.0 + gap) {
+                        continue;
+                    }
+                    let solver = ContourSolver::new(&query, &mut stats).unwrap();
+                    let span = NonZeroU16::new(gap.div_ceil(4)).unwrap();
+                    let winner = QualitySweep::new(solver, span, best.0 + gap, None)
+                        .finish(&mut stats)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(winner.score.rank(sim.max_quality), best);
+                    let replay = SimulationState::from_macro(sim, &winner.actions).unwrap();
+                    assert!(replay.progress >= progress && replay.quality == best.3);
+                    distant += 1;
+                }
             }
         }
-        assert!(saved_paths > 0);
+        assert!(saved_paths > 0 && distant > 0);
     }
 }
