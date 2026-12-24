@@ -12,6 +12,7 @@ mod quality_bound;
 
 #[cfg(test)]
 use std::cmp::Reverse;
+use std::collections::TryReserveError;
 use std::num::NonZeroU16;
 use std::ops::ControlFlow::{self, Break, Continue};
 
@@ -28,14 +29,14 @@ use crate::{
     actions::ActionCombo,
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
-        label_list::LabelList,
+        label_list::{LabelList, append},
         layer::{EffectsKey, Layer, Pending, PendingLabel, PrunedLayer},
-        trace::{Entry, ROOT, Recorded, Trace},
+        trace::{Entry, Recorded, Trace},
     },
     utils::ScopedTimer,
 };
 use expand::SearchMode;
-use frontier::{BandPlan, Frontier, LowerBands, Status};
+use frontier::{BandPlan, Frontier, LowerBands};
 use layers::LabelsByDepth;
 use progress::Breakpoints;
 use quality_bound::Ceiling;
@@ -54,7 +55,17 @@ struct Label {
     unreliable_quality: u16,
     duration: u16,
     upper: u16,
-    action: ActionCombo,
+    /// `None` for the initial state, which has no parent.
+    action: Option<ActionCombo>,
+}
+
+/// The fields of a `Label` with the state as one value.
+struct LabelFields {
+    state: SimulationState,
+    duration: u16,
+    upper: u16,
+    parent: u32,
+    action: Option<ActionCombo>,
 }
 
 const _: () = assert!(size_of::<Label>() == 32);
@@ -68,25 +79,26 @@ impl PendingLabel for Label {
         self.effects
     }
 
-    fn action(&self) -> ActionCombo {
+    fn action(&self) -> Option<ActionCombo> {
         self.action
     }
 
     type Rule = Ceiling;
 
     fn prune(labels: &mut Vec<Self>, _depth: u16, ceiling: Ceiling) {
-        compact(labels, ceiling);
+        prune(labels, ceiling);
     }
 }
 
-impl Label {
-    fn new(
-        state: SimulationState,
-        duration: u16,
-        action: ActionCombo,
-        parent: u32,
-        upper: u16,
-    ) -> Self {
+impl From<LabelFields> for Label {
+    fn from(fields: LabelFields) -> Self {
+        let LabelFields {
+            state,
+            duration,
+            upper,
+            parent,
+            action,
+        } = fields;
         let SimulationState {
             cp,
             durability,
@@ -108,9 +120,11 @@ impl Label {
             action,
         }
     }
+}
 
+impl Label {
     fn entry(&self) -> Entry {
-        (self.parent, self.action)
+        self.action.map(|action| (self.parent, action))
     }
 
     fn state(&self) -> SimulationState {
@@ -146,7 +160,7 @@ impl Label {
 
 // Exact at fixed depth. Higher durability may
 // upgrade an underfunded last Groundwork but cannot shorten a live prefix.
-fn reduce(v: &mut [Label], ceiling: Ceiling) -> usize {
+fn remove_dominated(v: &mut [Label], ceiling: Ceiling) -> usize {
     use std::ops::Range;
 
     fn covered(v: &[Label], a: Label, ceiling: Ceiling) -> bool {
@@ -202,9 +216,9 @@ fn order_labels(v: &mut [Label]) {
     v.par_sort_unstable_by_key(Label::key);
 }
 
-fn compact(v: &mut Vec<Label>, ceiling: Ceiling) {
+fn prune(v: &mut Vec<Label>, ceiling: Ceiling) {
     order_labels(v);
-    let used = reduce(v, ceiling);
+    let used = remove_dominated(v, ceiling);
     v.truncate(used);
 }
 
@@ -270,8 +284,8 @@ impl<'a> ContourSolver<'a> {
         incumbent: Option<Candidate>,
         mode: SearchMode<'_>,
         stats: &mut Statistics,
-    ) -> (depth::SearchState, Status) {
-        let schedule = depth::Schedule {
+    ) -> Result<depth::SearchState, SolverException> {
+        let pass = depth::Pass {
             solver: self,
             mode,
             floor: interval.floor,
@@ -281,23 +295,19 @@ impl<'a> ContourSolver<'a> {
             self.quality_bound.ceiling(),
             incumbent,
             plan,
-        );
-        state.exhaust(schedule, stats)
+        )?;
+        state.exhaust(pass, stats)
     }
 
     fn propose(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-        let (state, status) = self.search_interval(
+        let state = self.search_interval(
             QualityInterval::root(0),
             None,
             None,
             SearchMode::Proposal,
             stats,
-        );
-        match status {
-            Status::Interrupted => Err(SolverException::Interrupted),
-            Status::TraceFull => Err(SolverException::SearchQueueCapacityExceeded),
-            Status::ProposalLimit | Status::Complete => Ok(state.frontier.incumbent),
-        }
+        )?;
+        Ok(state.frontier.incumbent)
     }
 
     /// A strict request exhausts just the cap. Without a pooled bound,
@@ -357,7 +367,7 @@ impl QualityInterval {
         ceiling: Ceiling,
         incumbent: Option<Candidate>,
         plan: Option<BandPlan>,
-    ) -> depth::SearchState {
+    ) -> Result<depth::SearchState, TryReserveError> {
         let mut pending = Pending::new();
         let (trace, saved, lower) = if ceiling.upper() < self.floor {
             // A rejected root supplies no coverage for the next interval.
@@ -370,13 +380,13 @@ impl QualityInterval {
                     lower,
                 } => (trace, labels, Some(lower)),
                 Start::Root => {
-                    pending.seed(Label::new(
-                        SimulationState::new(&settings.simulator_settings),
-                        0,
-                        ActionCombo::None,
-                        ROOT,
-                        ceiling.upper(),
-                    ));
+                    pending.push(Label::from(LabelFields {
+                        state: SimulationState::new(&settings.simulator_settings),
+                        duration: 0,
+                        upper: ceiling.upper(),
+                        parent: 0,
+                        action: None,
+                    }))?;
                     (
                         Trace::new(),
                         LabelsByDepth::new(),
@@ -385,7 +395,7 @@ impl QualityInterval {
                 }
             }
         };
-        depth::SearchState {
+        Ok(depth::SearchState {
             frontier: Frontier {
                 pending,
                 incumbent,
@@ -393,7 +403,7 @@ impl QualityInterval {
             },
             saved,
             trace,
-        }
+        })
     }
 }
 
@@ -419,7 +429,7 @@ impl<'a> QualitySweep<'a> {
             solver,
             plan: BandPlan {
                 span,
-                limit: policy::CACHE_PENDING,
+                limit: policy::KEPT_LABELS,
             },
             interval: QualityInterval::root(floor),
             incumbent,
@@ -443,22 +453,15 @@ impl<'a> QualitySweep<'a> {
         let settings = self.solver.query.settings();
         let lower = (floor > 0 && settings.allow_non_max_quality_solutions)
             .then(|| floor.saturating_sub(self.plan.span.get()));
-        let (state, status) = self.solver.search_interval(
+        let depth::SearchState {
+            frontier, trace, ..
+        } = self.solver.search_interval(
             self.interval,
             lower.is_some().then_some(self.plan),
             self.incumbent,
             SearchMode::Exhaustive(&self.breakpoints),
             stats,
-        );
-        match status {
-            Status::Interrupted => return Err(SolverException::Interrupted),
-            Status::TraceFull => return Err(SolverException::SearchQueueCapacityExceeded),
-            Status::ProposalLimit => unreachable!("only proposals can truncate an interval"),
-            Status::Complete => {}
-        }
-        let depth::SearchState {
-            frontier, trace, ..
-        } = state;
+        )?;
         let incumbent = frontier.incumbent;
         let Some(lower) = lower else {
             return Ok(Break(incumbent));
@@ -704,7 +707,7 @@ mod stellar {
                     }
                     let span = NonZeroU16::new(gap.div_ceil(4)).unwrap();
                     // Small limits drop bands, so that later bands restart at the root.
-                    for limit in [0, 3, 20, policy::CACHE_PENDING] {
+                    for limit in [0, 3, 20, policy::KEPT_LABELS] {
                         let solver = ContourSolver::new(&query, &mut stats).unwrap();
                         let mut sweep = QualitySweep::new(solver, span, best.0 + gap, None);
                         sweep.plan.limit = limit;

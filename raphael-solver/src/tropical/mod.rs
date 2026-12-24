@@ -8,6 +8,7 @@ mod label_list;
 mod layer;
 mod query;
 mod shared_action;
+mod state_block;
 mod trace;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
@@ -74,6 +75,7 @@ impl<'a> TropicalSolver<'a> {
     /// - [SolverException::Interrupted] for cancellation.
     /// - [SolverException::SearchQueueCapacityExceeded] if the search expands more labels
     ///   than a `u32` can index.
+    /// - [SolverException::OutOfMemory] if there is no memory left for the search.
     /// - [SolverException::InternalError] if the simulator rejects the macro that was found.
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = Statistics::default();
@@ -85,8 +87,8 @@ impl<'a> TropicalSolver<'a> {
         )?;
         let stats = &mut self.last_solve_runtime_stats;
         let winner = match HorizonSolver::solve(&query, stats)? {
-            horizon::Outcome::Solved(candidate) => candidate,
-            horizon::Outcome::Handoff => ContourSolver::solve(&query, stats)?,
+            horizon::HorizonResult::Solved(candidate) => candidate,
+            horizon::HorizonResult::Handoff => ContourSolver::solve(&query, stats)?,
         };
         let actions = query.replay(winner)?;
         (self.solution_callback)(&actions);

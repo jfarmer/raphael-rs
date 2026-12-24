@@ -4,13 +4,12 @@ use raphael_sim::Action;
 use rayon::prelude::*;
 
 use super::{Candidate, Score};
-use crate::actions::ActionCombo;
+use crate::{SolverException, actions::ActionCombo};
 
-/// The parent of the first label.
-pub(super) const ROOT: u32 = u32::MAX;
+/// The parent of a label and the action that led to it, or `None` for the initial state.
+pub(super) type Entry = Option<(u32, ActionCombo)>;
 
-/// The parent of a label and the action that led to it.
-pub(super) type Entry = (u32, ActionCombo);
+const _: () = assert!(size_of::<Entry>() == 8);
 
 struct TraceLayer {
     /// Index in the trace of `entries[0]`.
@@ -71,22 +70,25 @@ impl Trace {
             .map_or(0, |layer| layer.first + layer.entries.len())
     }
 
-    /// Add a layer. Return `None` without adding it if an index would reach `ROOT`.
+    /// Add a layer. Return an error without adding it if an index would not fit in
+    /// a `u32` or if there is no memory.
     pub fn record<'a, L>(
         &mut self,
         labels: &'a [L],
         entry: impl Fn(&L) -> Entry,
-    ) -> Option<Recorded<'a, L>> {
+    ) -> Result<Recorded<'a, L>, SolverException> {
         let first = self.len();
-        let end = first.checked_add(labels.len())?;
-        if end > ROOT as usize {
-            return None;
+        if labels.len() > u32::MAX as usize - first {
+            return Err(SolverException::SearchQueueCapacityExceeded);
         }
+        let mut entries = Vec::new();
+        entries.try_reserve_exact(labels.len())?;
+        entries.extend(labels.iter().map(entry));
         self.layers.push(TraceLayer {
             first,
-            entries: labels.iter().map(entry).collect(),
+            entries: entries.into_boxed_slice(),
         });
-        Some(Recorded {
+        Ok(Recorded {
             first: first as u32,
             labels,
         })
@@ -98,12 +100,11 @@ impl Trace {
         entries[index - first]
     }
 
-    fn backwards(&self, (mut parent, last): Entry) -> Vec<ActionCombo> {
-        let mut groups = vec![last];
-        while parent != ROOT {
-            let (next, action) = self.entry(parent as usize);
+    fn backwards(&self, mut end: Entry) -> Vec<ActionCombo> {
+        let mut groups = Vec::new();
+        while let Some((parent, action)) = end {
             groups.push(action);
-            parent = next;
+            end = self.entry(parent as usize);
         }
         groups
     }
@@ -161,7 +162,7 @@ fn every_entry_is_found_across_layers_and_empty_layers() {
     let mut count = 0;
     for size in [1, 0, 3, 0, 0, 2] {
         let layer: Vec<_> = (count..count + size)
-            .map(|i| (10 * i as u32, action))
+            .map(|i| Some((10 * i as u32, action)))
             .collect();
         let recorded = trace.record(&layer, |entry| *entry).unwrap();
         assert_eq!(recorded.first(), count as u32);
@@ -170,28 +171,34 @@ fn every_entry_is_found_across_layers_and_empty_layers() {
             .chain(recorded.par_chunks(2).collect::<Vec<_>>())
         {
             // Entry i of this trace has the parent 10 * i.
-            assert_eq!(chunk.labels()[0].0, 10 * chunk.first());
+            assert_eq!(chunk.labels()[0], Some((10 * chunk.first(), action)));
         }
         count += size;
     }
     assert_eq!(trace.len(), count);
-    let parents: Vec<u32> = (0..count).map(|i| trace.entry(i).0).collect();
-    assert_eq!(parents, [0, 10, 20, 30, 40, 50]);
+    let entries: Vec<_> = (0..count).map(|i| trace.entry(i)).collect();
+    assert_eq!(
+        entries,
+        [0, 10, 20, 30, 40, 50].map(|parent| Some((parent, action)))
+    );
 }
 
 #[test]
-fn a_layer_that_would_reach_the_root_index_is_refused() {
-    let entry = (ROOT, ActionCombo::Single(Action::BasicTouch));
+fn a_layer_that_would_exceed_the_index_type_is_refused() {
+    let entry = Some((0, ActionCombo::Single(Action::BasicTouch)));
     let mut trace = Trace {
         layers: vec![TraceLayer {
-            first: ROOT as usize - 2,
+            first: u32::MAX as usize - 2,
             entries: Box::new([]),
         }],
     };
-    assert!(trace.record(&[entry; 3], |entry| *entry).is_none());
-    assert_eq!(trace.len(), ROOT as usize - 2);
+    assert!(matches!(
+        trace.record(&[entry; 3], |entry| *entry),
+        Err(SolverException::SearchQueueCapacityExceeded)
+    ));
+    assert_eq!(trace.len(), u32::MAX as usize - 2);
     let first = trace
         .record(&[entry; 2], |entry| *entry)
         .map(|recorded| recorded.first());
-    assert_eq!(first, Some(ROOT - 2));
+    assert_eq!(first, Ok(u32::MAX - 2));
 }

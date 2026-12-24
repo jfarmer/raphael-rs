@@ -9,10 +9,13 @@ use crate::actions::ActionCombo;
 use crate::tropical::Query;
 use crate::tropical::algebra::{self, MaxPlus, Monomial};
 use crate::tropical::graph::{self, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase};
+use crate::tropical::shared_action::SharedAction;
+use crate::tropical::state_block::{StateBlock, durability_units};
 use crate::tropical::{CheckedSettings, Statistics};
 use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
 use rayon::prelude::*;
+use std::num::NonZeroUsize;
 use strip::Strip;
 
 const W: usize = 8;
@@ -149,27 +152,48 @@ impl Budget {
     fn phase(self, effects: Effects) -> i32 {
         policy::phase(self.num, effects.inner_quiet()).rem_euclid(self.grid.cp_step * self.den)
     }
-    fn demand(self, p: i32) -> usize {
-        (p.max(0) as usize * 1000).div_ceil((self.base * self.grid.progress_scale) as usize)
+    // Integer division is not vectorized. The numerators are below 2^53 here and below
+    // 2^24 in `layer`, so both functions are exact.
+    #[inline(always)]
+    fn demand(self, p: i32) -> i32 {
+        let column = self.base * self.grid.progress_scale;
+        (f64::from(p.max(0) * 1000 + column - 1) / f64::from(column)) as i32
     }
+
+    /// The part of `state` that depends on the effects.
+    fn account(self, effects: Effects, phase: i32) -> Account {
+        let units = i32::from(effects.manipulation())
+            + if effects.trained_perfection_available() || effects.trained_perfection_active() {
+                5
+            } else {
+                1
+            };
+        Account {
+            heart_cp: 20 * i32::from(effects.heart_and_soul_available()),
+            scaled: self.specialists.credit(effects) * self.den + units * self.num + phase,
+        }
+    }
+
+    #[inline(always)]
+    fn layer(self, cp: i32, durability: i32, account: Account) -> i32 {
+        let extra = (cp + account.heart_cp) * self.extra;
+        let extra = (extra as f32 / self.refund as f32) as i32;
+        let scaled =
+            cp * self.den + durability_units(durability) * self.num + extra + account.scaled;
+        (scaled as f32 / (self.grid.cp_step * self.den) as f32) as i32
+    }
+
     #[inline(always)]
     fn state(self, s: SimulationState, phase: i32) -> i32 {
-        // Equal to `div_ceil(5) + 1`, without a second operation in this hot lookup.
-        let d = i32::from((s.durability + 9) / 5)
-            + i32::from(s.effects.manipulation())
-            + if s.effects.trained_perfection_available() || s.effects.trained_perfection_active() {
-                4
-            } else {
-                0
-            };
-        let cp = i32::from(s.cp);
-        let all = cp + 20 * i32::from(s.effects.heart_and_soul_available());
-        self.cost(
-            cp + self.specialists.credit(s.effects),
-            d,
-            all * self.extra / self.refund + phase,
-        )
+        let account = self.account(s.effects, phase);
+        self.layer(i32::from(s.cp), i32::from(s.durability), account)
     }
+}
+
+#[derive(Clone, Copy)]
+struct Account {
+    heart_cp: i32,
+    scaled: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -928,7 +952,7 @@ impl BudgetSchedule {
 // stored cell is the maximum over those layers, so it is an upper bound
 // for all of them.
 struct Blocks {
-    layers: usize,
+    layers: NonZeroUsize,
     strips: Vec<Strip>,
     origins: Vec<usize>,
 }
@@ -943,7 +967,12 @@ impl Blocks {
     }
 
     fn index(&self, t: usize) -> usize {
-        t.div_ceil(self.layers)
+        t.div_ceil(self.layers.get())
+    }
+
+    // Whether the table stores the exact layers, so that `fill_all` can fill it in place.
+    fn store_each_layer(&self) -> bool {
+        self.layers == NonZeroUsize::MIN
     }
 }
 
@@ -981,7 +1010,7 @@ impl Layout {
         slots
     }
 
-    fn plan(rows: &[Row], strips: &[Strip], layers: usize) -> Option<Self> {
+    fn plan(rows: &[Row], strips: &[Strip], layers: NonZeroUsize) -> Option<Self> {
         let slots = Self::slots(rows);
         let mut states = 0usize;
         let mut live = Vec::with_capacity(strips.len());
@@ -1034,7 +1063,7 @@ impl Layout {
     // the layer being filled.
     fn fitting(&self) -> Option<FittingLayout<'_>> {
         let mut cells = self.stored();
-        if self.blocks.layers > 1 {
+        if !self.blocks.store_each_layer() {
             for &slot in &self.window {
                 cells = cells.saturating_add(slot);
             }
@@ -1133,11 +1162,11 @@ impl Graph {
         let strips = strips(
             &rows,
             h,
-            budget.demand(i32::from(sim.max_progress)),
+            budget.demand(i32::from(sim.max_progress)) as usize,
             grid.cp_step,
             stop,
         )?;
-        let Some(layout) = Layout::plan(&rows, &strips, 1) else {
+        let Some(layout) = Layout::plan(&rows, &strips, NonZeroUsize::MIN) else {
             return Ok(Err(Refusal::TableTooLarge));
         };
         Ok(Ok(Schedule {
@@ -1153,7 +1182,9 @@ impl Graph {
     #[cfg(test)]
     fn try_grid(&self, grid: Grid, layers: usize, stop: &AtomicFlag) -> Option<Table> {
         let schedule = self.schedule(grid, stop).ok()?.ok()?;
-        Table::build(schedule.with_blocks(layers)?, stop).ok()?.ok()
+        Table::build(schedule.with_blocks(layers.try_into().ok()?)?, stop)
+            .ok()?
+            .ok()
     }
 
     // Try single layers at every CP step before blocks. Blocks at 1 CP give a
@@ -1252,13 +1283,13 @@ fn parallel_chunks<T: Sync>(
         .for_each(|(part, row)| update.apply(part, row));
 }
 
-struct Layer<'a> {
+struct FillLayer<'a> {
     past: Past<'a>,
     t: usize,
     bias: u16,
 }
 
-impl ChunkUpdate<Row> for Layer<'_> {
+impl ChunkUpdate<Row> for FillLayer<'_> {
     fn apply(&self, dst: &mut [u16], row: &Row) {
         fill_row(dst, self.past, &row.arcs.single, self.t, self.bias);
         // This is empty in normal mode.
@@ -1296,6 +1327,9 @@ impl Schedule {
     ) -> Result<Result<Table, Refusal>, SolverException> {
         let largest = policy::BLOCK_CP / self.budget.grid.cp_step;
         for layers in 2..=largest as usize {
+            let Some(layers) = NonZeroUsize::new(layers) else {
+                continue;
+            };
             let Some(planned) = self.with_blocks(layers) else {
                 return Ok(Err(Refusal::TableTooLarge));
             };
@@ -1311,7 +1345,7 @@ impl Schedule {
     }
 
     // Divide the layers into blocks of `layers`.
-    fn with_blocks(mut self, layers: usize) -> Option<Self> {
+    fn with_blocks(mut self, layers: NonZeroUsize) -> Option<Self> {
         self.layout = Layout::plan(&self.rows, &self.strips, layers)?;
         Some(self)
     }
@@ -1325,7 +1359,7 @@ impl Schedule {
         };
         let bias = u16::MAX - self.target;
         let width = self.strips[t].width();
-        parallel_chunks(layer, width, &self.rows, Layer { past, t, bias });
+        parallel_chunks(layer, width, &self.rows, FillLayer { past, t, bias });
     }
 
     fn store(&self, blocks: &Blocks, values: &mut [u16], layer: &[u16], t: usize) {
@@ -1405,7 +1439,7 @@ impl Schedule {
         values.resize(len, 0u16);
         // A legal zero-gain finish has code bias. Unreachable entries start
         // lower. Their artificial values can only loosen the upper bound.
-        if self.layout.blocks.layers == 1 {
+        if self.layout.blocks.store_each_layer() {
             self.fill_all(stop, &mut values)?;
         } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
             return Ok(Err(reason));
@@ -1558,33 +1592,88 @@ impl Bound {
     #[inline]
     pub(super) fn upper_at(&self, place: Place, s: SimulationState, earned: u32) -> Option<u32> {
         let g = &self.graph;
-        let schedule = &self.table.schedule;
-        let Place { row, phase, offset } = place;
-        let t = (schedule.budget.state(s, phase) + offset) as usize;
-        if schedule.rows[usize::from(row)].limit < t {
-            return Some(u32::from(schedule.target));
-        }
+        let budget = self.table.schedule.budget;
+        let t = (budget.state(s, place.phase) + place.offset) as usize;
         let need = i32::from(g.settings.max_progress())
             - i32::from(s.progress)
             - i32::from(g.muscle_memory(s.effects));
         let cell = Lookup {
-            row,
-            demand: schedule.budget.demand(need),
+            row: place.row,
+            demand: budget.demand(need) as usize,
             earned,
         };
+        self.lookup(t, cell)
+    }
+
+    #[inline]
+    fn lookup(&self, t: usize, cell: Lookup) -> Option<u32> {
+        let schedule = &self.table.schedule;
+        if schedule.rows[usize::from(cell.row)].limit < t {
+            return Some(u32::from(schedule.target));
+        }
         self.table.read(t, cell)
+    }
+
+    /// Clear the bit of the action in `kept` for each state that cannot pay for the action, or
+    /// that the action does not finish and leaves with an upper bound below `min_upper`. Write
+    /// the upper bounds of the kept states that it does not finish to `uppers`.
+    pub(super) fn reject(
+        &self,
+        run: &mut [StateBlock],
+        shared: &SharedAction<Place>,
+        min_upper: u16,
+        uppers: &mut [[u16; StateBlock::LEN]],
+    ) {
+        let (Some(place), Some(change)) = (shared.place(), shared.change()) else {
+            return;
+        };
+        let g = &self.graph;
+        let budget = self.table.schedule.budget;
+        let account = budget.account(change.effects, place.phase);
+        let max_cp = i32::from(g.settings.max_cp());
+        let max_durability_after = i32::from(change.max_durability_after);
+        let (cp_change, durability_change) = (i32::from(change.cp), i32::from(change.durability));
+        let progress_left = i32::from(g.settings.max_progress()) - i32::from(change.progress);
+        let progress_needed = progress_left - i32::from(g.muscle_memory(change.effects));
+        for (block, uppers) in run.iter_mut().zip(uppers) {
+            let mut t = [0; StateBlock::LEN];
+            let mut demand = [0; StateBlock::LEN];
+            for i in 0..StateBlock::LEN {
+                let cp = (block.cp[i] + cp_change).clamp(0, max_cp);
+                let durability =
+                    (block.durability[i] + durability_change).clamp(0, max_durability_after);
+                t[i] = budget.layer(cp, durability, account) + place.offset;
+                demand[i] = budget.demand(progress_needed - block.progress[i]);
+            }
+            let mut upper = [-1; StateBlock::LEN];
+            for i in 0..StateBlock::LEN {
+                let cell = Lookup {
+                    row: place.row,
+                    demand: demand[i] as usize,
+                    earned: (block.quality[i] + i32::from(change.quality)) as u32,
+                };
+                if let Some(bound) = self.lookup(t[i] as usize, cell) {
+                    upper[i] = bound as i32;
+                }
+            }
+            *uppers = upper.map(|upper| upper.clamp(0, i32::from(u16::MAX)) as u16);
+            for (i, upper) in upper.into_iter().enumerate() {
+                let kept = (block.cp[i] + cp_change >= 0)
+                    & ((block.progress[i] >= progress_left) | (upper >= i32::from(min_upper)));
+                block.kept[i] &= !(u64::from(!kept) << shared.index());
+            }
+        }
     }
 
     #[cfg(test)]
     fn check(&self) {
         let Table { schedule, values } = &self.table;
-        let Blocks {
-            layers, origins, ..
-        } = &schedule.layout.blocks;
+        let blocks = &schedule.layout.blocks;
         // The recurrence can be read back only when each layer is stored.
-        if *layers != 1 {
+        if !blocks.store_each_layer() {
             return;
         }
+        let origins = &blocks.origins;
         let bias = u16::MAX - self.graph.settings.max_quality();
         let stride = values.len().div_ceil(200000).max(1);
         let g = &self.graph;
@@ -1609,7 +1698,7 @@ impl Bound {
                         return 0;
                     }
                     let next = (y - cost + schedule.vertices[child].offset) as usize;
-                    let r = schedule.budget.demand(e.progress);
+                    let r = schedule.budget.demand(e.progress) as usize;
                     let row = schedule.strips[next];
                     let idx = p.saturating_sub(r);
                     if idx < row.lo() {

@@ -1,4 +1,6 @@
 use super::CheckedSettings;
+use std::num::NonZeroU8;
+
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use raphael_sim::{Action, ActionError, Effects, SimulationState};
 
@@ -7,24 +9,74 @@ const MIN_SHARED_RUN: usize = 6;
 const PLENTY: u16 = 10_000;
 
 pub(super) struct SharedAction<P> {
-    pub action: ActionCombo,
-    pub steps: u8,
-    pub duration: u16,
-    pub place: Option<P>,
-    pub change: Option<StateChange>,
+    index: usize,
+    action: ActionCombo,
+    steps: NonZeroU8,
+    duration: u16,
+    change: Option<StateChange<P>>,
 }
 
-pub(super) struct StateChange {
+pub(super) struct StateChange<P> {
     pub cp: i16,
     pub durability: i16,
     pub progress: u16,
     pub quality: u16,
     pub effects: Effects,
+    /// The place of `effects` in the table of a bound.
+    pub place: Option<P>,
     min_durability_before: u16,
     pub max_durability_after: u16,
 }
 
-impl<P> SharedAction<P> {
+/// A state and, if it is known, the place of its effects in the table of a bound.
+#[derive(Clone, Copy)]
+pub(super) struct Located<P> {
+    state: SimulationState,
+    place: Option<P>,
+}
+
+impl<P: Copy> Located<P> {
+    pub fn state(&self) -> SimulationState {
+        self.state
+    }
+
+    pub fn place(&self) -> Option<P> {
+        self.place
+    }
+}
+
+impl<P> From<SimulationState> for Located<P> {
+    fn from(state: SimulationState) -> Self {
+        Self { state, place: None }
+    }
+}
+
+impl<P: Copy> SharedAction<P> {
+    /// Position in the iterator that `all` returns.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    pub fn action(&self) -> ActionCombo {
+        self.action
+    }
+
+    pub fn steps(&self) -> NonZeroU8 {
+        self.steps
+    }
+
+    pub fn duration(&self) -> u16 {
+        self.duration
+    }
+
+    pub fn change(&self) -> Option<&StateChange<P>> {
+        self.change.as_ref()
+    }
+
+    pub fn place(&self) -> Option<P> {
+        self.change()?.place
+    }
+
     pub fn all(
         settings: &CheckedSettings,
         effects: Effects,
@@ -33,28 +85,27 @@ impl<P> SharedAction<P> {
     ) -> impl Iterator<Item = Self> {
         let has_unreliable_quality = settings.simulator_settings.adversarial;
         let share = run >= MIN_SHARED_RUN && !has_unreliable_quality;
-        FULL_SEARCH_ACTIONS.into_iter().filter_map(move |action| {
+        let changes = FULL_SEARCH_ACTIONS.into_iter().filter_map(move |action| {
             let change = if share {
-                StateChange::find(settings, effects, action).ok()?
+                StateChange::find(settings, effects, action, &locate).ok()?
             } else {
                 None
             };
-            Some(Self {
+            Some((action, NonZeroU8::new(action.steps())?, change))
+        });
+        changes
+            .enumerate()
+            .map(|(index, (action, steps, change))| Self {
+                index,
                 action,
-                steps: action.steps(),
+                steps,
                 duration: u16::from(action.duration()),
-                place: change.as_ref().and_then(|change| locate(change.effects)),
                 change,
             })
-        })
     }
 
     #[inline]
-    pub fn apply(
-        &self,
-        settings: &CheckedSettings,
-        state: SimulationState,
-    ) -> Option<SimulationState> {
+    pub fn apply(&self, settings: &CheckedSettings, state: SimulationState) -> Option<Located<P>> {
         let sim = &settings.simulator_settings;
         if let Some(change) = &self.change {
             let cp = state.cp.checked_add_signed(change.cp)?;
@@ -70,18 +121,24 @@ impl<P> SharedAction<P> {
                     effects: change.effects,
                 };
                 debug_assert_eq!(use_action_combo(settings, state, self.action), Ok(result));
-                return Some(result);
+                return Some(Located {
+                    state: result,
+                    place: change.place,
+                });
             }
         }
-        use_action_combo(settings, state, self.action).ok()
+        use_action_combo(settings, state, self.action)
+            .ok()
+            .map(Located::from)
     }
 }
 
-impl StateChange {
+impl<P> StateChange<P> {
     fn find(
         settings: &CheckedSettings,
         effects: Effects,
         action: ActionCombo,
+        locate: impl Fn(Effects) -> Option<P>,
     ) -> Result<Option<Self>, ActionError> {
         let max_durability = settings.simulator_settings.max_durability;
         let mut roomy = **settings;
@@ -123,6 +180,7 @@ impl StateChange {
             progress: after.progress,
             quality: after.quality,
             effects: after.effects,
+            place: locate(after.effects),
             min_durability_before: durability_cost + 1,
             max_durability_after: after_full.durability,
         }))
@@ -214,7 +272,7 @@ mod tests {
                         .collect();
                     let result: Vec<_> = actions
                         .iter()
-                        .filter_map(|a| Some((a.action, a.apply(&settings, state)?)))
+                        .filter_map(|a| Some((a.action, a.apply(&settings, state)?.state())))
                         .collect();
                     assert_eq!(result, expected, "{sim:?} {state:?}");
                 }
