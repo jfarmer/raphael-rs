@@ -1,0 +1,17 @@
+name: Required quality probe
+on:
+  push:
+    branches: [experiment/required-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo test -p raphael-solver --lib probe_required_quality -- --nocapture

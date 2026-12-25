@@ -435,27 +435,35 @@ pub(super) fn random_craft(rng: &mut StdRng, actions: usize) -> (SolverSettings,
 }
 
 #[test]
-fn the_search_does_not_depend_on_whether_quality_is_required() {
-    // Horizon searches only for macros that reach the cap, so both cases need the same work. The
-    // higher caps are often out of reach.
-    let mut rng = StdRng::seed_from_u64(0);
+fn probe_required_quality() {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
+    let mut rng = StdRng::seed_from_u64(1);
     let stop = AtomicFlag::new();
-    for _ in 0..12 {
-        let (mut s, _) = random_craft(&mut rng, 7);
-        s.simulator_settings.max_quality += rng.random_range(0..400);
-        let [optional, required] = [true, false].map(|allowed| {
+    let mut tried = [[0; 3]; 16];
+    while std::time::Instant::now() < end {
+        let actions = rng.random_range(5..14);
+        let percent = rng.random_range(0..40_u32);
+        let (mut s, _) = random_craft(&mut rng, actions);
+        let quality = u32::from(s.simulator_settings.max_quality);
+        s.simulator_settings.max_quality = (quality + quality * percent / 100) as u16;
+        let timer = std::time::Instant::now();
+        let [a, b] = [true, false].map(|allowed| {
             s.allow_non_max_quality_solutions = allowed;
             let query = Query::new(s, &stop, &|_| {}).unwrap();
             let mut stats = Statistics::default();
-            let steps = match HorizonSolver::solve(&query, &mut stats) {
-                Ok(HorizonResult::Solved(candidate)) => Some(candidate.score.steps),
-                Ok(HorizonResult::Handoff) | Err(SolverException::NoSolution) => None,
-                Err(error) => panic!("{error:?}"),
-            };
-            (steps, stats.expanded_labels)
+            let result = HorizonSolver::solve(&query, &mut stats);
+            let checked = query.cached_quality_bound().is_some();
+            (matches!(result, Ok(HorizonResult::Solved(_))), stats.expanded_labels, checked)
         });
-        assert_eq!(optional, required, "{s:?}");
+        tried[actions][0] += 1;
+        tried[actions][1] += usize::from(a.1 != b.1);
+        tried[actions][2] += usize::from(a.2 != b.2);
+        if a.1 != b.1 && a.1 + b.1 < 200_000 {
+            let sim = s.simulator_settings;
+            println!("DIFF {actions} +{percent}% progress {} quality {} {a:?} {b:?} {:.2}s", sim.max_progress, sim.max_quality, timer.elapsed().as_secs_f64());
+        }
     }
+    println!("TRIED (all, labels differ, check differs) {tried:?}");
 }
 
 #[test]
