@@ -13,7 +13,7 @@ use super::{
     contour::PooledQualityBound,
     graph::{BoundError, NodeId},
     label_list::append,
-    layer::{Layer, Pending, PendingLabel},
+    layer::{Pending, PendingLabel, QueuedLayer},
     shared_action::SharedAction,
     trace::{Entry, Recorded, Trace},
 };
@@ -152,15 +152,17 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
 
 /// Prune the labels and split them into parts of at most `PART`. A part can hold several
 /// small groups, so that a small layer is still expanded in one step.
-fn into_parts(layer: Layer<Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
+fn into_parts(queued: QueuedLayer<Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
     let mut parts: Vec<Vec<Label>> = Vec::new();
-    for labels in layer.prune(())?.into_groups() {
+    let QueuedLayer { depth, layer } = queued;
+    for labels in layer.prune(depth, ())?.into_groups() {
         match parts.last_mut() {
             Some(part) if part.len() + labels.len() <= PART => append(part, &labels)?,
             _ => {
                 for chunk in labels.chunks(PART) {
                     let mut part = Vec::new();
                     append(&mut part, chunk)?;
+                    parts.try_reserve(1)?;
                     parts.push(part);
                 }
             }

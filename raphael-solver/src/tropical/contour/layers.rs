@@ -1,7 +1,9 @@
 //! The labels that Contour saves for lower quality intervals and the history of expanded ones.
 use std::collections::TryReserveError;
 
-use super::{Label, LabelList, Layer, PrunedLayer, append, expand::Cut, quality_bound::Ceiling};
+use super::{
+    Label, LabelList, PrunedLayer, QueuedLayer, append, expand::Cut, quality_bound::Ceiling,
+};
 
 /// Labels sorted by `Label::key`. Only `join` and `Expanded` create them.
 #[derive(Default)]
@@ -31,13 +33,23 @@ impl SortedLabels {
 
 /// Return the labels that `cut` allows and no other label dominates.
 pub(super) fn into_sources(
-    mut queued: Layer<Label>,
+    queued: QueuedLayer<Label>,
     cut: Cut,
     ceiling: Ceiling,
 ) -> Result<SortedLabels, TryReserveError> {
-    let depth = queued.depth();
-    queued.retain(|label| cut.eligible(label.upper, depth));
-    SortedLabels::join(queued.prune(ceiling)?)
+    let QueuedLayer { depth, mut layer } = queued;
+    layer.retain(|label| cut.eligible(label.upper, depth));
+    SortedLabels::join(layer.prune(depth, ceiling)?)
+}
+
+/// Add empty rows until `rows` has the index `row`.
+fn grow<T: Default>(rows: &mut Vec<T>, row: usize) -> Result<(), TryReserveError> {
+    rows.try_reserve((row + 1).saturating_sub(rows.len()))?;
+    // This loop makes formal verification easier than `resize_with` does.
+    while rows.len() <= row {
+        rows.push(T::default());
+    }
+    Ok(())
 }
 
 // A crossing is stored at its absolute depth. A resumed pass takes the
@@ -66,9 +78,7 @@ impl LabelsByDepth {
 
     pub fn save(&mut self, depth: u16, label: Label) -> Result<(), TryReserveError> {
         let row = usize::from(depth);
-        while self.rows.len() <= row {
-            self.rows.push(LabelList::default());
-        }
+        grow(&mut self.rows, row)?;
         self.rows[row].push(label)
     }
 
@@ -147,10 +157,7 @@ impl Expanded {
 
     pub fn add(&mut self, depth: u16, sources: &SortedLabels) -> Result<(), TryReserveError> {
         let row = usize::from(depth);
-        // This loop makes formal verification easier than `resize_with` does.
-        while self.rows.len() <= row {
-            self.rows.push(SortedLabels::default());
-        }
+        grow(&mut self.rows, row)?;
         self.rows[row] = Self::merge(&self.rows[row], sources)?;
         self.count += sources.len();
         Ok(())
@@ -188,8 +195,11 @@ fn a_queued_label_waits_for_its_depth() {
         pending.push(label).unwrap();
         for step in 1..=steps {
             assert!(pending.waiting());
-            let layer = pending.advance();
-            assert_eq!(layer.depth(), step - 1);
+            // Pruning keeps the depths of empty layers.
+            pending.prune(Ceiling::without_table(0)).unwrap();
+            assert_eq!(pending.next_depth(), step - 1);
+            let QueuedLayer { depth, layer } = pending.advance();
+            assert_eq!(depth, step - 1);
             assert_eq!(layer.count(), usize::from(step == steps));
         }
         assert!(!pending.waiting());
@@ -199,12 +209,13 @@ fn a_queued_label_waits_for_its_depth() {
 #[test]
 fn groups_give_the_same_sources_as_one_sort() {
     use super::LabelFields;
+    use crate::tropical::layer::Layer;
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
     let start = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let action = super::ActionCombo::Single(Action::BasicTouch);
-    let ceiling = Ceiling::from_root(1000, Some(1000));
+    let ceiling = Ceiling::without_table(1000);
     let parents = |labels: &[Label]| {
         let mut parents: Vec<u32> = labels.iter().map(|label| label.parent).collect();
         parents.sort_unstable();
@@ -212,7 +223,7 @@ fn groups_give_the_same_sources_as_one_sort() {
     };
     // `Layer` uses several threads only for the second count.
     for count in [20_000_u32, 100_000] {
-        let mut queued = Layer::new(1);
+        let mut layer = Layer::default();
         let mut expected = Vec::new();
         for i in 0..count {
             let mut state = start;
@@ -228,7 +239,7 @@ fn groups_give_the_same_sources_as_one_sort() {
                 parent: i,
                 action: Some(action),
             });
-            queued.push(label).unwrap();
+            layer.push(label).unwrap();
             if label.upper >= 4 {
                 expected.push(label);
             }
@@ -239,6 +250,7 @@ fn groups_give_the_same_sources_as_one_sort() {
             floor: 4,
             lowest: 4,
         });
+        let queued = QueuedLayer { depth: 1, layer };
         let sources = into_sources(queued, cut, ceiling).unwrap().into_vec();
         assert!(sources.is_sorted_by_key(Label::key));
         let eligible = expected.len();
@@ -259,12 +271,10 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
     let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     let mut dropped = 0;
-    for (ceiling, losses) in [
-        Ceiling::from_root(10, Some(10)),
-        Ceiling::from_root(10, Some(5)),
-    ]
-    .into_iter()
-    .flat_map(|ceiling| [1, 4].map(|losses| (ceiling, losses)))
+    for (ceiling, losses) in [10, 5]
+        .map(|root| Ceiling::from_root(10, Some(root)).unwrap())
+        .into_iter()
+        .flat_map(|ceiling| [1, 4].map(|losses| (ceiling, losses)))
     {
         let mut expanded = Expanded::new();
         let mut before: Vec<Label> = Vec::new();
