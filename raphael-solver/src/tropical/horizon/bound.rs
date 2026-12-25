@@ -397,7 +397,7 @@ impl PricePlan {
 
     // The number of prices whose tables all fit when they reach length `end`.
     fn price_limit(self, end: usize) -> usize {
-        MAXIMUM_PRICES.min(self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1))
+        (MAXIMUM_PRICES + 3).min(self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1))
     }
 
     // Keep every original price through the default horizon. Beyond it,
@@ -739,8 +739,8 @@ impl PriceTable {
 }
 pub(super) struct Bound {
     prices: PriceTables,
-    /// The tables at the end of `prices` that have a price for slow steps, and the most slow steps.
-    timed: (usize, i32),
+    /// The most slow steps of the macro.
+    slow: i32,
     pub(super) candidate_lengths: RangeInclusive<u8>,
 }
 
@@ -884,26 +884,22 @@ impl Bound {
         };
         Ok(Self {
             prices,
-            timed: (0, 0),
+            slow: 0,
             candidate_lengths: current as u8..=last_candidate_length,
         })
     }
 
-    /// Replace the timed tables with ones for macros of `steps` steps of which `slow` are slow.
-    pub(super) fn add_timed(
+    /// The least number of slow steps that a macro of `steps` steps needs, and up to `most` more
+    /// tables whose prices suit that number.
+    pub(super) fn least_slow(
         &mut self,
         steps: u8,
-        slow: i32,
-        most: usize,
+        mut most: usize,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<Vec<f64>, BoundError> {
+    ) -> Result<i32, BoundError> {
         let k = usize::from(steps);
         let prices = &mut self.prices;
-        let keep = prices.tables.len() - self.timed.0;
-        prices.tables.truncate(keep);
-        self.timed = (0, slow);
-        prices.plan.layers = usize::MAX / 2;
         let sim = prices.g.settings.simulator_settings;
         let domain = PriceDomain::new(&sim, prices.g.relaxation.exact_heart, true)
             .map_err(|Unsolved| BoundError::Unavailable)?;
@@ -911,15 +907,14 @@ impl Bound {
         let (demand, reward) =
             (prices.g.relaxation).project(i32::from(sim.max_progress), sim.max_quality.into());
         let p = demand as usize;
-        let mut slack = Vec::new();
         for table in &mut prices.tables {
             table.extend(&prices.g, k, stop, stats)?;
         }
-        while self.timed.0 < most {
+        let mut slow = 0;
+        loop {
             let mut cuts = Vec::new();
             for table in &prices.tables {
                 if let Some(term) = table.witness(&prices.g, root, k, p) {
-                    let term = term * S.powi(slow);
                     if root.effects.trained_perfection_available() {
                         cuts.extend(term * optional_perfection());
                     } else {
@@ -927,9 +922,23 @@ impl Bound {
                     }
                 }
             }
-            let Ok(lower) = domain.lower(&cuts) else {
+            let mut best = None;
+            while slow <= i32::from(steps) {
+                let cuts: Vec<_> = cuts.iter().map(|&cut| cut * S.powi(slow)).collect();
+                let Ok(lower) = domain.lower(&cuts) else {
+                    break;
+                };
+                if i128::from(lower.level) >= i128::from(reward) * i128::from(lower.denominator) {
+                    best = Some(lower);
+                    break;
+                }
+                slow += 1;
+            }
+            let Some(lower) = best else { break };
+            if most == 0 {
                 break;
-            };
+            }
+            most -= 1;
             let Some(next) = domain.prices(lower) else {
                 break;
             };
@@ -940,12 +949,20 @@ impl Bound {
                 break;
             };
             table.extend(&prices.g, k, stop, stats)?;
-            let upper = table.upper(root, k, NodeId(0), p) + next.slow * slow;
-            slack.push(f64::from(upper) / f64::from(UNIT) - f64::from(reward));
             prices.tables.push(table);
-            self.timed.0 += 1;
         }
-        Ok(slack)
+        // The value of the root at the prices of every table, which are rounded.
+        for table in &prices.tables {
+            let value = table.upper(root, k, NodeId(0), p);
+            while slow < i32::from(steps) && value + table.price.slow * slow < reward * UNIT {
+                slow += 1;
+            }
+        }
+        Ok(slow)
+    }
+
+    pub(super) fn limit_slow(&mut self, slow: i32) {
+        self.slow = slow;
     }
 
     pub(super) fn prepare(
@@ -1055,7 +1072,7 @@ impl<'a> BoundTable for LayerBound<'a> {
             bound: self.bound,
             node,
             price: table.price,
-            credit: table.credit(place.state(0, 0), k).0 + table.price.slow * self.bound.timed.1,
+            credit: table.credit(place.state(0, 0), k).0 + table.price.slow * self.bound.slow,
             progress_needed: i32::from(g.settings.max_progress())
                 - i32::from(g.muscle_memory(effects)),
             row: table.values.row(k, node),

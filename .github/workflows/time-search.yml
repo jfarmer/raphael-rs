@@ -1,8 +1,8 @@
-name: Time price
+name: Time search
 
 on:
   push:
-    branches: ["experiment/time-price"]
+    branches: ["experiment/time-search"]
 
 permissions:
   contents: read
@@ -18,9 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --release -p raphael-solver --example time
-      - run: awk 'NR % 6 == ${{ matrix.shard }}' time-crafts.txt > crafts.txt && target/release/examples/time crafts.txt | tee time.jsonl
+      - run: |
+          awk 'NR % 6 == ${{ matrix.shard }}' time-crafts.txt > crafts.txt
+          for fill in 1e9 3 1 0.3; do
+            FILL=$fill target/release/examples/time crafts.txt > "time-$fill.jsonl"
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: time-${{ matrix.shard }}
-          path: time.jsonl
+          path: time-*.jsonl
