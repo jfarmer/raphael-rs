@@ -5,7 +5,7 @@ solo.py report <results> <seed> <version>...: prints a Markdown report. The firs
 
 The hard and random crafts are the same in every run: the bellwethers from `crafts.csv`, some hard
 adversarial crafts, both of these with backloaded progress, and random crafts in normal and adversarial
-mode. The seed draws the fresh crafts, which are other random crafts, also with backloaded progress. Runners have different CPUs, so compare times only between versions of one
+mode. The impossible crafts are random crafts with 3 to 5 times the progress. The seed draws the fresh crafts, which are other random crafts, also with backloaded progress. Runners have different CPUs, so compare times only between versions of one
 run. Labels and memory of the hard and random crafts can be compared between runs.
 """
 import csv, http.server, json, os, random, statistics, sys, threading
@@ -45,6 +45,11 @@ def plan(seed):
     for group, drawn, modes in (("random", fixed, (0, 1)), ("fresh", fresh, (0, 1, 2))):
         for x in drawn:
             out += [(group, x["recipe"], x["craft"], mode) for mode in modes]
+    # Most of these need more progress than any macro can make.
+    for i, x in enumerate(fixed):
+        numbers = [int(v) for v in x["craft"].split(",")]
+        numbers[2] = min(65535, numbers[2] * (3 + i % 3))
+        out.append(("impossible", x["recipe"], ",".join(map(str, numbers)), i % 2))
     return out
 
 
@@ -73,7 +78,7 @@ def report(results, seed, versions):
     expected = {(g, m, c, r) for g, r, c, m in plan(seed)}
     print(f"# Tropical in Chrome\n\n{len(rows)} of {len(expected)} crafts have results. Times are medians in seconds. The seed of the fresh crafts is {seed}.\n")
     print("| Crafts | Version | Finished | Total time | Labels | Highest memory |\n|---|---|---|---|---|---|")
-    for group in ("hard", "random", "fresh"):
+    for group in ("hard", "random", "fresh", "impossible"):
         for mode, name in MODES.items():
             both = [r for k, r in rows.items() if k[:2] == (group, mode)]
             if not both:
