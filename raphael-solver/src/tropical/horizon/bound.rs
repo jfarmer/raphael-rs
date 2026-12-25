@@ -838,10 +838,10 @@ impl Bound {
             let den = i128::from(lower.denominator);
             let hi = i128::from(upper.max(0)) * den;
             let gap = hi - i128::from(lower.level) * i128::from(UNIT);
-            // In adversarial mode the value is not convex in the prices. The cuts still
-            // propose prices, but `lower` can exceed the bound.
+            // In adversarial mode the value is not convex in the prices, so `lower` can exceed the
+            // bound. The cuts still propose prices, so try the next price then.
             debug_assert!(gap >= 0 || sim.adversarial);
-            if gap <= i128::from(TOLERANCE) * den * i128::from(UNIT) {
+            if (0..=i128::from(TOLERANCE) * den * i128::from(UNIT)).contains(&gap) {
                 break;
             }
             let Some(next) = domain.prices(lower) else {
