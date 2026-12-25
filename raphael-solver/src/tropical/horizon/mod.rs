@@ -387,6 +387,14 @@ impl<'a> HorizonSolver<'a> {
             let Some(mut layers) = prepared else {
                 return Ok(HorizonResult::Handoff);
             };
+            crate::tropical::probe::LENGTHS
+                .lock()
+                .unwrap()
+                .push(crate::tropical::probe::Length {
+                    steps: horizon,
+                    threes: vec![0; 80],
+                });
+            let mut depth = 0u16;
             let mut pending = Pending::new();
             let mut trace = Trace::new();
             pending.push(initial)?;
@@ -398,6 +406,14 @@ impl<'a> HorizonSolver<'a> {
                     return Err(SolverException::Interrupted);
                 }
                 let current = into_parts(pending.advance())?;
+                {
+                    let mut lengths = crate::tropical::probe::LENGTHS.lock().unwrap();
+                    let threes = &mut lengths.last_mut().unwrap().threes;
+                    for label in current.iter().flatten() {
+                        threes[usize::from(label.duration - 2 * depth)] += 1;
+                    }
+                }
+                depth += 1;
                 let count = current.iter().map(Vec::len).sum::<usize>();
                 // The sum over all layers can exceed `usize` on the web.
                 written_bytes =

@@ -103,5 +103,17 @@ impl<'a> TropicalSolver<'a> {
     }
 }
 
+/// Counts for the experiment in `examples/lengths.rs`. Not for merging.
+pub mod probe {
+    use std::sync::Mutex;
+    /// One attempted length of Horizon. A step takes 2 or 3 seconds; `threes[n]` counts the
+    /// expanded labels with `n` steps of 3 seconds.
+    pub struct Length {
+        pub steps: u8,
+        pub threes: Vec<usize>,
+    }
+    pub static LENGTHS: Mutex<Vec<Length>> = Mutex::new(Vec::new());
+}
+
 #[cfg(test)]
 mod tests;
