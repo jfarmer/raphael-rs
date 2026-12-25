@@ -840,8 +840,7 @@ struct BudgetSchedule {
 
 // Row numbers, time coordinates and reachability limits belong to a
 // single build. Arc packing borrows them together.
-struct RowIndex<'a> {
-    graph: &'a Graph,
+struct RowIndex {
     budget_schedule: BudgetSchedule,
     hi: Vec<i32>,
     /// The nodes that have a row, in the order of the rows, and the limit of each row.
@@ -854,7 +853,7 @@ enum Packed {
     Active(Arc),
 }
 
-impl RowIndex<'_> {
+impl RowIndex {
     fn pack(&self, NodeId(i): NodeId, e: &Edge) -> Option<Packed> {
         let NodeId(child) = e.child;
         let budget_schedule = &self.budget_schedule;
@@ -912,15 +911,17 @@ impl RowIndex<'_> {
         Some(either)
     }
 
-    fn row(&self, node: NodeId, limit: u32) -> Option<Row> {
+    // Aeneas does not translate the loops of `singles` and `pairs` when `RowIndex` holds a
+    // borrow of the graph, so the graph is a parameter.
+    fn row(&self, graph: &Graph, node: NodeId, limit: u32) -> Option<Row> {
         let NodeId(i) = node;
-        let edges = &self.graph.edges[i];
+        let edges = &graph.edges[i];
         let arcs = self.singles(node, &edges.single)?;
         let either = self.pairs(node, &edges.either)?;
         let BudgetSchedule { offset, phase, .. } = &self.budget_schedule;
         Some(Row {
             limit,
-            group: reach::Group::new(self.graph.nodes()[i].effects, offset[i], phase[i]),
+            group: reach::Group::new(graph.nodes()[i].effects, offset[i], phase[i]),
             arcs: Moves {
                 single: arcs,
                 either,
@@ -928,10 +929,10 @@ impl RowIndex<'_> {
         })
     }
 
-    fn rows(&self) -> Option<Vec<Row>> {
+    fn rows(&self, graph: &Graph) -> Option<Vec<Row>> {
         self.active
             .par_iter()
-            .map(|&(node, limit)| self.row(node, limit))
+            .map(|&(node, limit)| self.row(graph, node, limit))
             .collect()
     }
 }
@@ -1141,7 +1142,7 @@ impl Graph {
         hi
     }
 
-    fn reindex(&self, grid: Grid) -> Option<RowIndex<'_>> {
+    fn reindex(&self, grid: Grid) -> Option<RowIndex> {
         let budget_schedule = self.budget_schedule(grid)?;
         let hi = self.limits(&budget_schedule);
         let active = BudgetSchedule::active(&hi);
@@ -1152,7 +1153,6 @@ impl Graph {
             Some(ActiveRow { id: RowId(0), .. })
         ));
         Some(RowIndex {
-            graph: self,
             budget_schedule,
             hi,
             active,
@@ -1171,7 +1171,7 @@ impl Graph {
         let Some(index) = self.reindex(grid) else {
             return Ok(Err(Refusal::Unrepresentable));
         };
-        let Some(rows) = index.rows() else {
+        let Some(rows) = index.rows(self) else {
             return Ok(Err(Refusal::Unrepresentable));
         };
         let RowIndex {
