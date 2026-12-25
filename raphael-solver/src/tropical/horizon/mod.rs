@@ -427,6 +427,9 @@ impl<'a> HorizonSolver<'a> {
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
             let mut deferred = Deferred::new();
+            let (join, gallop) = (bound::var("JOIN"), bound::var("GALLOP"));
+            let mut history: Vec<Vec<Label>> = vec![Vec::new(); 80];
+            let mut step = 1;
             let mut pass = (stats.expanded_labels, web_time::Instant::now());
             let mut written_bytes = 0;
             loop {
@@ -443,7 +446,8 @@ impl<'a> HorizonSolver<'a> {
                     let Some(limit) = next else {
                         break;
                     };
-                    most_slow = limit;
+                    most_slow = if gallop == 1 { limit.max(most_slow + step).min(horizon) } else { limit };
+                    step *= 2;
                     let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
                     let Some(again) = prepared else {
                         return Ok(HorizonResult::Handoff);
@@ -455,9 +459,27 @@ impl<'a> HorizonSolver<'a> {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
-                deferred.admit(most_slow, &mut pending)?;
+                deferred.admit(if join == 0 { most_slow } else { horizon }, &mut pending)?;
+                for &label in &history[usize::from(pending.next_depth())] {
+                    pending.push(Label { action: None, ..label })?;
+                }
                 let depth = pending.next_depth();
-                let current = into_parts(pending.advance())?;
+                let mut current = into_parts(pending.advance())?;
+                if join > 0 {
+                    for part in &mut current {
+                        for &label in part.iter().filter(|v| v.least_slow > most_slow) {
+                            deferred.push(depth, label)?;
+                        }
+                        part.retain(|v| v.least_slow <= most_slow && v.parent != u32::MAX);
+                        if join == 2 {
+                            history[usize::from(depth)].extend(part.iter().map(|&v| Label {
+                                parent: u32::MAX,
+                                ..v
+                            }));
+                        }
+                    }
+                    current.retain(|part| !part.is_empty());
+                }
                 let count = current.iter().map(Vec::len).sum::<usize>();
                 // The sum over all layers can exceed `usize` on the web.
                 written_bytes =

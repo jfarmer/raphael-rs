@@ -798,6 +798,10 @@ pub(super) struct Bound {
     pub(super) candidate_lengths: RangeInclusive<u8>,
 }
 
+pub(super) fn var(name: &str) -> usize {
+    std::env::var(name).map_or(0, |x| x.parse().unwrap())
+}
+
 pub(super) fn room() -> usize {
     std::env::var("ROOM").map_or(0, |x| x.parse().unwrap())
 }
@@ -973,7 +977,7 @@ impl Bound {
         for table in &prices.tables {
             cuts.extend(table.cuts(&prices.g, root, k, p));
         }
-        let mut build = !prices.price_slow_steps();
+        let mut missing = if prices.price_slow_steps() { 0 } else { SLOW_PRICES };
         let mut slow = 0;
         loop {
             // Find the least number of slow steps for which the cuts allow the reward.
@@ -991,13 +995,13 @@ impl Bound {
                 slow += 1;
             };
             let price = lower.and_then(|lower| domain.prices(lower));
-            let Some(price) = price.filter(|price| build && price.slow > 0) else {
+            let Some(price) = price.filter(|_| missing > 0) else {
                 break;
             };
             if prices.tables.iter().any(|table| table.price == price) {
                 break;
             }
-            if !prices.price_slow_steps() && room() == 0 {
+            if missing == SLOW_PRICES && room() == 0 {
                 prices.make_room(k);
             }
             if prices.full(k) {
@@ -1007,8 +1011,7 @@ impl Bound {
                 break;
             };
             cuts.extend(prices.tables[new].cuts(&prices.g, root, k, p));
-            let slow_prices = prices.tables.iter().filter(|table| table.price.slow > 0);
-            build = slow_prices.count() < SLOW_PRICES;
+            missing -= 1;
         }
         if room() == 1 && prices.price_slow_steps() {
             let mut others = prices.tables.iter().filter(|t| t.price.slow == 0).count();
