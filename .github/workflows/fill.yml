@@ -1,8 +1,8 @@
-name: Buy a finer table during the search
+name: Quality intervals with a coarse table
 
 on:
   push:
-    branches: ["experiment/buy-finer"]
+    branches: ["experiment/why-slower"]
 
 permissions:
   contents: read
@@ -20,8 +20,8 @@ jobs:
       - run: cargo build --release -p raphael-solver --example fill
       - run: |
           awk 'NR % 12 == ${{ matrix.shard }}' fill-crafts.txt | while read craft; do
-            for order in fine buy; do
+            for order in fine swap; do
               echo "RUN $order $craft"
-              ORDER=$order timeout 150 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "TABLE|BUY|TOTAL|panicked at" || true
+              ORDER=$order timeout 150 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "TABLE|SWEEP|TOTAL|panicked at" || true
             done
           done

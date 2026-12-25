@@ -192,7 +192,7 @@ impl Score {
 }
 
 pub(super) fn start_coarse() {
-    let buy = std::env::var("ORDER").unwrap() == "buy";
+    let buy = std::env::var("ORDER").unwrap() != "fine";
     bound::buy::COARSE.store(buy, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -215,7 +215,8 @@ impl<'a> ContourSolver<'a> {
     fn buy(&self, depth: u16, stats: &mut Statistics) -> Result<(), SolverException> {
         use std::sync::atomic::Ordering::Relaxed;
         let rent = bound::buy::RENT.load(Relaxed);
-        if !bound::buy::COARSE.load(Relaxed)
+        if std::env::var("ORDER").unwrap() != "buy"
+            || !bound::buy::COARSE.load(Relaxed)
             || rent == 0
             || (self.begin.elapsed().as_micros() as u64) < rent
         {
@@ -433,6 +434,11 @@ impl<'a> QualitySweep<'a> {
     ) -> Result<ControlFlow<Option<Candidate>, Self>, SolverException> {
         let floor = self.interval.floor;
         let settings = self.solver.query.settings();
+        let ceiling = self.solver.quality_bound.get().ceiling().upper();
+        let first = capped(self.incumbent.as_ref(), settings.max_quality());
+        let resumed = matches!(self.interval.start, Start::Resume { .. });
+        let labels = stats.expanded_labels;
+        let clock = web_time::Instant::now();
         let lower = (floor > 0 && settings.allow_non_max_quality_solutions)
             .then(|| floor.saturating_sub(self.plan.span.get()));
         let depth::SearchState {
@@ -445,6 +451,13 @@ impl<'a> QualitySweep<'a> {
             stats,
         )?;
         let incumbent = frontier.incumbent;
+        println!(
+            "SWEEP ceiling {ceiling} floor {floor} span {} incumbent {first} -> {} resumed {resumed} labels {} in {:.2} s (before {labels})",
+            self.plan.span,
+            capped(incumbent.as_ref(), settings.max_quality()),
+            stats.expanded_labels - labels,
+            clock.elapsed().as_secs_f64()
+        );
         let Some(lower) = lower else {
             return Ok(Break(incumbent));
         };
