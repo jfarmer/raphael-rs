@@ -6,7 +6,7 @@ use super::{
     state_block::{StateBlock, StatesAfter},
 };
 use raphael_sim::Effects;
-use std::num::NonZeroU8;
+use std::{collections::TryReserveError, num::NonZeroU8};
 use wide::{CmpLt, i32x8};
 
 pub(super) trait BoundTable: Copy {
@@ -46,7 +46,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     table: T,
     rule: Rule,
     child: impl Fn(&L, u32, &SharedAction<T::Frozen>, Option<i32>) -> Option<L>,
-) -> Vec<L> {
+) -> Result<Vec<L>, TryReserveError> {
     let mut out = Vec::new();
     let mut parent = first;
     let mut actions = Vec::new();
@@ -65,24 +65,43 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
                 check(settings, &mut blocks, index, change, table, uppers, rule);
             }
         }
-        for (n, label) in run.iter().enumerate() {
-            let mut kept = StateBlock::kept(&blocks, n);
-            // This loop makes formal verification easier than `extend` with a closure does.
-            while kept != 0 {
-                let i = kept.trailing_zeros() as usize;
-                kept &= kept - 1;
-                let shared = &actions[i];
-                let upper = shared.frozen().map(|_| {
-                    uppers[i * blocks.len() + n / StateBlock::LEN].as_array()[n % StateBlock::LEN]
-                });
-                if let Some(child) = child(label, parent, shared, upper) {
-                    out.push(child);
-                }
-            }
-            parent += 1;
-        }
+        parent = children(&mut out, parent, run, &actions, &blocks, &uppers, &child)?;
     }
-    out
+    Ok(out)
+}
+
+/// Append the children of the labels of `run` to `out`. `parent` is the index of the first label
+/// of `run`, and the result is the index after its last label. Aeneas does not translate a `?`
+/// inside a nested loop, so this loop is not part of `expand`.
+#[inline(always)]
+fn children<L, F>(
+    out: &mut Vec<L>,
+    mut parent: u32,
+    run: &[L],
+    actions: &[SharedAction<F>],
+    blocks: &[StateBlock],
+    uppers: &[i32x8],
+    child: &impl Fn(&L, u32, &SharedAction<F>, Option<i32>) -> Option<L>,
+) -> Result<u32, TryReserveError> {
+    for (n, label) in run.iter().enumerate() {
+        let mut kept = StateBlock::kept(blocks, n);
+        // An action has at most one child.
+        out.try_reserve(actions.len())?;
+        // This loop makes formal verification easier than `extend` with a closure does.
+        while kept != 0 {
+            let i = kept.trailing_zeros() as usize;
+            kept &= kept - 1;
+            let shared = &actions[i];
+            let upper = shared.frozen().map(|_| {
+                uppers[i * blocks.len() + n / StateBlock::LEN].as_array()[n % StateBlock::LEN]
+            });
+            if let Some(child) = child(label, parent, shared, upper) {
+                out.push(child);
+            }
+        }
+        parent += 1;
+    }
+    Ok(parent)
 }
 
 /// Clear the bit of the action in `kept` for each state that cannot pay for the action or that

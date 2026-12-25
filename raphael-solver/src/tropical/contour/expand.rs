@@ -1,6 +1,8 @@
 //! Expand one live label. The upper bound is queried before progress
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
+use std::collections::TryReserveError;
+
 use super::{
     CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded, SimulationState,
     bound::Frozen, progress::Breakpoints,
@@ -155,7 +157,7 @@ impl Expansion {
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
         sources: &Recorded<'_, Label>,
-    ) -> Vec<Label> {
+    ) -> Result<Vec<Label>, TryReserveError> {
         let rule = Rule {
             min_upper: self.cut.min_upper_to_keep.into(),
             finished: Finished::Keep,
@@ -177,7 +179,7 @@ impl Expansion {
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
         sources: &Recorded<'_, Label>,
-    ) -> Vec<Vec<Label>> {
+    ) -> Result<Vec<Vec<Label>>, TryReserveError> {
         use rayon::prelude::*;
 
         sources

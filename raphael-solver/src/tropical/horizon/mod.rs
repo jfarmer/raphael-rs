@@ -157,7 +157,7 @@ struct Checks<'a> {
 }
 
 impl Checks<'_> {
-    fn expand(&self, labels: &Recorded<'_, Label>) -> Vec<Label> {
+    fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
         // An unfinished child cannot finish if its bound is negative. A finished child is too
         // short.
         let rule = Rule {
@@ -389,7 +389,7 @@ impl<'a> HorizonSolver<'a> {
                     let siblings = input
                         .par_chunks(CHUNK)
                         .map(|chunk| checks.expand(&chunk))
-                        .collect::<Vec<_>>();
+                        .collect::<Result<Vec<_>, _>>()?;
                     stats.expanded_labels += input.labels().len();
                     for out in siblings {
                         stats.generated_labels += out.len();
