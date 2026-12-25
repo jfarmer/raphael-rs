@@ -1040,15 +1040,29 @@ impl Bound {
 
 impl Bound {
     /// Add a table with the best price for the root at length `steps`, by the cuts of the tables
-    /// that there are. It replaces the oldest table if there is no room.
+    /// that there are.
     pub(super) fn price_for_length(
         &mut self,
         steps: u8,
+        forecast: u64,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<(), BoundError> {
+        // Counted instructions: about 5,600 for an expanded label and 21 for a cell.
+        const CELLS_PER_LABEL: u64 = 270;
         let k = usize::from(steps);
+        let variant = crate::tropical::probe::variant();
         let prices = &mut self.prices;
+        let cells = prices
+            .g
+            .shape()
+            .size()
+            .map_or(u64::MAX, |size| (size * k) as u64);
+        if (variant != 1 && forecast.saturating_mul(CELLS_PER_LABEL) < cells)
+            || (variant != 3 && prices.full(k))
+        {
+            return Ok(());
+        }
         let sim = prices.g.settings.simulator_settings;
         let domain = PriceDomain::new(&sim, prices.g.relaxation.exact_heart, SlowPrice::Zero)
             .map_err(|Unsolved| BoundError::Unavailable)?;

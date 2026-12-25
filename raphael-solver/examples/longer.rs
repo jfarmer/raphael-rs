@@ -126,8 +126,8 @@ fn main() {
         let mut repeats = 1;
         let mut done = 0;
         while done < repeats {
-            for i in 0..2 {
-                let variant = (turn + done + i) % 2;
+            for i in 0..4 {
+                let variant = (turn + done + i) % 4;
                 let (answer, seconds, tables, work) = solve(craft, variant);
                 if seconds < 0.5 {
                     repeats = 3;

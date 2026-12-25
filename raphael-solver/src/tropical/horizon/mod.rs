@@ -227,12 +227,15 @@ impl Checks<'_> {
 // The alphabet cap limits an unstable forecast when a was tiny.
 // Neither the extrapolation nor its cap is a bound on live labels.
 fn forecast_large(attempts: &[Attempt]) -> bool {
+    forecast(attempts) > LARGE_LENGTH
+}
+
+fn forecast(attempts: &[Attempt]) -> u64 {
     let [.., older, recent] = attempts else {
-        return false;
+        return 0;
     };
     let n = recent.expanded as u64;
-    let predicted = (n * n / older.expanded as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
-    predicted > LARGE_LENGTH
+    (n * n / older.expanded as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64)
 }
 
 /// A length that has no solution.
@@ -404,8 +407,10 @@ impl<'a> HorizonSolver<'a> {
                     None => {}
                 }
             }
-            if !price_slow && !attempts.is_empty() && crate::tropical::probe::enabled() {
-                let added = self.bound.price_for_length(horizon, stop, stats);
+            if !price_slow && !attempts.is_empty() && crate::tropical::probe::variant() > 0 {
+                let added = self
+                    .bound
+                    .price_for_length(horizon, forecast(&attempts), stop, stats);
                 BoundError::optional(added)?;
             }
             crate::tropical::probe::add(0, 1);

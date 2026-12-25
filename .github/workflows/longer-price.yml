@@ -24,7 +24,7 @@ jobs:
           cargo build --release -p raphael-solver --example longer
       - run: |
           awk 'NR % 6 == ${{ matrix.shard }}' longer-crafts.txt > crafts.txt
-          target/release/examples/longer ${{ matrix.shard }} 600 crafts.txt | tee longer-${{ matrix.shard }}.jsonl
+          target/release/examples/longer 10${{ matrix.shard }} 900 crafts.txt | tee longer-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
