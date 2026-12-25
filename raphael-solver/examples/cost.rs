@@ -126,7 +126,7 @@ fn main() {
         let in_list = craft.is_some();
         let mut craft = craft.unwrap_or_else(|| random_craft(&mut rng));
         // Half of the random crafts require quality.
-        if in_list || turn % 2 == 0 {
+        if !in_list && turn % 2 == 0 {
             craft[10] = 1;
         }
         let name = craft.map(|x| x.to_string()).join(",");

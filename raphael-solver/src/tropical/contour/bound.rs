@@ -802,6 +802,24 @@ struct Plan {
     layout: Layout,
 }
 
+impl Plan {
+    /// Record the cells that filling the table computes, and the arcs that it follows for them.
+    fn record_work(&self) {
+        let mut arcs = vec![0usize];
+        for row in &self.rows {
+            arcs.push(arcs[arcs.len() - 1] + row.arcs.iter().count());
+        }
+        let (mut cells, mut reads) = (0, 0);
+        for (&live, strip) in self.layout.live.iter().zip(&self.schedule.strips) {
+            cells += live * strip.width();
+            reads += arcs[live] * strip.width();
+        }
+        let blocked = !self.layout.blocks.store_each_layer();
+        crate::tropical::probe::add("cells", f64::from(u8::from(blocked)), cells);
+        crate::tropical::probe::add("reads", f64::from(u8::from(blocked)), reads);
+    }
+}
+
 pub(super) struct Bound {
     graph: Graph,
     table: Table,
@@ -1266,6 +1284,9 @@ impl Graph {
                     continue;
                 }
             };
+            if plan.layout.fitting().is_some() {
+                plan.record_work();
+            }
             match crate::tropical::probe::time("fill", || Table::build(plan, stop))? {
                 Ok(table) => return Ok(Some(table)),
                 Err((reason, plan)) => {
@@ -1283,6 +1304,9 @@ impl Graph {
                     refusals.push(Refusal::TableTooLarge);
                     break;
                 };
+                if planned.layout.fitting().is_some() {
+                    planned.record_work();
+                }
                 match crate::tropical::probe::time("fill blocks", || Table::build(planned, stop))? {
                     Ok(table) => return Ok(Some(table)),
                     Err((reason, refused)) => {
