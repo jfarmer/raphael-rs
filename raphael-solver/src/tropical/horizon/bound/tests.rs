@@ -44,9 +44,9 @@ fn continue_after_every_initial_length_is_excluded() {
     let stop = AtomicFlag::new();
     for progress in [120, 3600] {
         s.simulator_settings.max_progress = progress;
-        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let checked = HorizonSettings::new(CheckedSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let bound = Bound::build(&query, Axis::Progress, &mut stats).unwrap();
+        let bound = Bound::build(checked, Axis::Progress, &stop, &mut stats).unwrap();
         if progress == 120 {
             assert_eq!(*bound.candidate_lengths.start(), 2);
         } else {
@@ -100,10 +100,10 @@ fn freed_lengths_do_not_change_the_bound() {
         s.simulator_settings.max_quality = 1000;
         s.simulator_settings.adversarial = adversarial;
         let sim = s.simulator_settings;
-        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let checked = HorizonSettings::new(CheckedSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let mut freed = Bound::build(&query, axis, &mut stats).unwrap();
-        let mut full = Bound::build(&query, axis, &mut stats).unwrap();
+        let mut freed = Bound::build(checked, axis, &stop, &mut stats).unwrap();
+        let mut full = Bound::build(checked, axis, &stop, &mut stats).unwrap();
         let (mut live, mut total) = (0, 0);
         for horizon in 14..=16 {
             let mut expected = full.prepare(horizon, &stop, &mut stats).unwrap();
@@ -319,6 +319,20 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
             }
         }
     }
+}
+
+#[test]
+fn prices_keep_the_largest_credit() {
+    let mut s = settings(&[]);
+    s.simulator_settings.max_cp = 15_000;
+    let domain = PriceDomain::new(&s.simulator_settings, false);
+    let largest = i64::from(LARGEST_CREDIT) / 15_000;
+    assert!(domain.prices([largest, 0, 0, 0], i64::from(UNIT)).is_some());
+    assert!(
+        domain
+            .prices([largest + 1, 0, 0, 0], i64::from(UNIT))
+            .is_none()
+    );
 }
 
 #[test]
