@@ -2,6 +2,7 @@ use raphael_sim::{Action, ActionMask, Settings};
 use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver};
 
 fn main() {
+    env_logger::builder().format_timestamp(None).init();
     let craft = std::env::args().nth(1).unwrap();
     let c: Vec<u16> = craft.split(',').map(|x| x.parse().unwrap()).collect();
     let mut allowed_actions = ActionMask::regular();

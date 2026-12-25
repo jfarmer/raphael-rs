@@ -1,8 +1,8 @@
-name: Cost of filling blocks
+name: Time of each phase
 
 on:
   push:
-    branches: ["experiment/fill-window"]
+    branches: ["experiment/phases"]
 
 permissions:
   contents: read
@@ -14,11 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --release -p raphael-solver --example fill
       - run: |
-          awk 'NR % 4 == ${{ matrix.shard }}' fill-crafts.txt | while read craft; do
-            timeout 100 target/release/examples/fill "$craft" || echo "STOPPED $craft"
+          awk 'NR % 6 == ${{ matrix.shard }}' fill-crafts.txt | while read craft; do
+            RUST_LOG=info timeout 100 target/release/examples/fill "$craft" 2>&1 || echo "STOPPED $craft"
           done
