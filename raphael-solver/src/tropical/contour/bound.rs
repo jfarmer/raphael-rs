@@ -1361,16 +1361,28 @@ impl Plan {
             return Ok(Err(Refusal::OutOfMemory));
         }
         window.resize(starts[slots.len()], Code::CANNOT_FINISH);
+        let (mut spent, mut cells) = ([0f64; 4], 0);
         for t in 0..strips.len() {
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
+            let mut clock = web_time::Instant::now();
+            let mut lap = |i: usize| {
+                spent[i] += clock.elapsed().as_secs_f64();
+                clock = web_time::Instant::now();
+            };
             layer.clear();
             layer.resize(layout.live[t] * strips[t].width(), Code::CANNOT_FINISH);
+            lap(0);
             self.fill_layer(&window, &origins, &mut layer, t);
+            lap(1);
             self.store(&layout.blocks, values, &layer, t);
+            lap(2);
             window[origins[t]..][..layer.len()].copy_from_slice(&layer);
+            lap(3);
+            cells += layer.len();
         }
+        println!("BLOCKS clear {:.3} fill {:.3} store {:.3} copy {:.3} s, {} M cells", spent[0], spent[1], spent[2], spent[3], cells / 1_000_000);
         Ok(Ok(()))
     }
 

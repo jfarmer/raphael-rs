@@ -1,0 +1,24 @@
+name: Cost of filling blocks
+
+on:
+  push:
+    branches: ["experiment/fill-window"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release -p raphael-solver --example fill
+      - run: |
+          awk 'NR % 4 == ${{ matrix.shard }}' fill-crafts.txt | while read craft; do
+            timeout 100 target/release/examples/fill "$craft" || echo "STOPPED $craft"
+          done
