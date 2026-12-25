@@ -1,8 +1,8 @@
-name: Early recipes
+name: Early stellar
 
 on:
   push:
-    branches: ["experiment/early-recipes"]
+    branches: ["experiment/early-stellar"]
 
 permissions:
   contents: read
