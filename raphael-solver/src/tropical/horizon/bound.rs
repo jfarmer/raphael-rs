@@ -33,7 +33,6 @@ use simplex::{Simplex, Solution, Unsolved};
 use std::{
     num::NonZeroU8,
     ops::{Range, RangeInclusive},
-    slice::from_ref,
 };
 use wide::i32x8;
 
@@ -148,6 +147,7 @@ impl Relaxation for Grid {
             cp: step.cp,
             dur: step.dur,
             limited: Limited::used_by(step.action),
+            slow: i32::from(step.action.duration()) - 2 * i32::from(step.action.steps()),
             reward,
         }
     }
@@ -163,6 +163,8 @@ struct Edge {
     dur: i32,
     limited: Option<Limited>,
     reward: i32,
+    /// The steps of this move that take 3 seconds. The others take 2.
+    slow: i32,
 }
 
 /// An action with a limited number of uses. No step uses two of them.
@@ -186,21 +188,22 @@ impl Limited {
 
 // Powers are signed balances of CP, five-point durability units, ticks and
 // uses of Heart and Soul.
-type Term = Monomial<4>;
+type Term = Monomial<5>;
 const C: Term = Term::variable(0);
 const D: Term = Term::variable(1);
 const T: Term = Term::variable(2);
 const H: Term = Term::variable(3);
+const S: Term = Term::variable(4);
 
 impl Edge {
     fn term(&self) -> Term {
         let heart = i32::from(self.limited == Some(Limited::HeartAndSoul));
-        Term::new(self.reward, [-self.cp, -self.dur, 0, -heart])
+        Term::new(self.reward, [-self.cp, -self.dur, 0, -heart, -self.slow])
     }
 }
 
-fn optional_perfection() -> Binomial<4> {
-    Term::ONE + D.powi(PERFECTION_UNITS) / T
+fn optional_perfection() -> Binomial<5> {
+    Term::ONE + D.powi(PERFECTION_UNITS) / (T * S)
 }
 
 fn perfection_index(effects: Effects) -> usize {
@@ -213,7 +216,7 @@ fn budget(state: SimulationState, k: usize) -> Term {
     let ticks = usize::from(state.effects.manipulation()).min(k.saturating_sub(1));
     let cap = durability_units(i32::from(state.durability)) + OVERDRAWN_UNITS + ticks as i32;
     let heart = i32::from(state.effects.heart_and_soul_available());
-    Term::new(0, [i32::from(state.cp), cap, 0, heart])
+    Term::new(0, [i32::from(state.cp), cap, 0, heart, 0])
 }
 
 type Graph = graph::Graph<Grid>;
@@ -237,6 +240,7 @@ impl Graph {
                 e.limited,
                 e.reward,
                 e.synthesis,
+                e.slow,
             )
         };
         for row in &mut graph.edges {
@@ -263,10 +267,11 @@ struct Prices {
     dur: i32,
     tick: i32,
     heart: i32,
+    slow: i32,
 }
 impl Prices {
-    fn coordinates(self) -> [i32; 4] {
-        [self.cp, self.dur, self.tick, self.heart]
+    fn coordinates(self) -> [i32; 5] {
+        [self.cp, self.dur, self.tick, self.heart, self.slow]
     }
 
     fn value(self, term: Term) -> MaxPlus<i32> {
@@ -284,27 +289,33 @@ impl Prices {
         }
     }
 }
+/// The steps of 3 seconds of `Repair::options`.
+const REPAIR_SLOW: [i32; 3] = [1, 0, 1];
 struct PriceDomain {
     /// The constraints that hold for the prices of every table.
-    constraints: Simplex<4>,
+    constraints: Simplex<5>,
+    timed: bool,
     repairs: [Option<Repair>; 3],
     /// The most CP and durability units that `PriceTable::credit` counts.
     largest_budget: [i64; 2],
 }
 impl PriceDomain {
-    fn new(sim: &Settings, exact_heart: bool) -> Result<Self, Unsolved> {
+    fn new(sim: &Settings, exact_heart: bool, timed: bool) -> Result<Self, Unsolved> {
         let repairs = Repair::options(sim);
         let mut constraints = Simplex::new();
         // A repair that restores at most m units for c CP requires
         // tick >= m * dur - c * cp. All prices are nonnegative.
-        for r in repairs.into_iter().flatten() {
-            constraints.forbid(D.powi(r.units) / (C.powi(r.cp) * T))?;
+        for (r, slow) in repairs.into_iter().zip(REPAIR_SLOW) {
+            let Some(r) = r else { continue };
+            let slow = if timed { slow } else { 0 };
+            constraints.forbid(D.powi(r.units) / (C.powi(r.cp) * T * S.powi(slow)))?;
         }
         if exact_heart {
             constraints.forbid(H)?;
         }
         Ok(Self {
             constraints,
+            timed,
             repairs,
             largest_budget: [
                 sim.max_cp.into(),
@@ -319,7 +330,7 @@ impl PriceDomain {
     }
 
     /// The prices of `solution`, rounded to `1 / UNIT`, or `None` if they are too large.
-    fn prices(&self, solution: Solution<4>) -> Option<Prices> {
+    fn prices(&self, solution: Solution<5>) -> Option<Prices> {
         let x = solution.prices;
         // `v * UNIT` always fits in `i128`, which makes formal verification easier.
         let den = i128::from(solution.denominator);
@@ -328,15 +339,22 @@ impl PriceDomain {
         let dur = round(x[1])?;
         let mut tick = round(x[2])?;
         let heart = round(x[3])?;
-        if cp > 100_000 || dur > 1_000_000 || heart > 9_000_000 {
+        let slow = round(x[4])?;
+        assert!(self.timed || slow == 0);
+        if cp > 100_000 || dur > 1_000_000 || heart > 9_000_000 || slow > 1_000_000 {
             return None;
         }
         let [max_cp, max_units] = self.largest_budget;
-        if i64::from(cp) * max_cp + i64::from(dur) * max_units > i64::from(LARGEST_CREDIT) {
+        if i64::from(cp) * max_cp + i64::from(dur) * max_units + 60 * i64::from(slow)
+            > i64::from(LARGEST_CREDIT)
+        {
             return None;
         }
-        for r in self.repairs.into_iter().flatten() {
-            let gain = i64::from(r.units) * i64::from(dur) - i64::from(r.cp) * i64::from(cp);
+        for (r, uses) in self.repairs.into_iter().zip(REPAIR_SLOW) {
+            let Some(r) = r else { continue };
+            let gain = i64::from(r.units) * i64::from(dur)
+                - i64::from(r.cp) * i64::from(cp)
+                - i64::from(uses) * i64::from(slow);
             tick = tick.max(i32::try_from(gain).ok()?);
         }
         if tick > 9_000_000 {
@@ -347,12 +365,13 @@ impl PriceDomain {
             dur,
             tick,
             heart,
+            slow,
         })
     }
 
     /// The least level that satisfies `constraints` and all `cuts`, and the prices that attain it.
     /// Outside adversarial mode, each cut is a lower bound on the reward.
-    fn lower(&self, cuts: &[Term]) -> Result<Solution<4>, Unsolved> {
+    fn lower(&self, cuts: &[Term]) -> Result<Solution<5>, Unsolved> {
         let mut simplex = self.constraints.clone();
         for &cut in cuts {
             simplex.bound(cut)?;
@@ -720,6 +739,8 @@ impl PriceTable {
 }
 pub(super) struct Bound {
     prices: PriceTables,
+    /// The tables at the end of `prices` that have a price for slow steps, and the most slow steps.
+    timed: (usize, i32),
     pub(super) candidate_lengths: RangeInclusive<u8>,
 }
 
@@ -762,7 +783,7 @@ impl Bound {
             .project(i32::from(sim.max_progress), sim.max_quality.into());
         let p = demand as usize;
         let mut horizon = usize::from(DEFAULT_HORIZON);
-        let domain = PriceDomain::new(sim, g.relaxation.exact_heart)
+        let domain = PriceDomain::new(sim, g.relaxation.exact_heart, false)
             .map_err(|Unsolved| BoundError::Unavailable)?;
         let root = SimulationState::new(sim);
         let target = reward * UNIT;
@@ -806,7 +827,8 @@ impl Bound {
             };
             // Preserve price order, including ties between supporting cuts.
             let mut cuts = Vec::new();
-            let mut insert = |cut: Term| {
+            let mut insert = |mut cut: Term| {
+                cut.powers[4] = 0;
                 if !cuts.contains(&cut) {
                     cuts.push(cut);
                 }
@@ -862,8 +884,68 @@ impl Bound {
         };
         Ok(Self {
             prices,
+            timed: (0, 0),
             candidate_lengths: current as u8..=last_candidate_length,
         })
+    }
+
+    /// Replace the timed tables with ones for macros of `steps` steps of which `slow` are slow.
+    pub(super) fn add_timed(
+        &mut self,
+        steps: u8,
+        slow: i32,
+        most: usize,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<Vec<f64>, BoundError> {
+        let k = usize::from(steps);
+        let prices = &mut self.prices;
+        let keep = prices.tables.len() - self.timed.0;
+        prices.tables.truncate(keep);
+        self.timed = (0, slow);
+        prices.plan.layers = usize::MAX / 2;
+        let sim = prices.g.settings.simulator_settings;
+        let domain = PriceDomain::new(&sim, prices.g.relaxation.exact_heart, true)
+            .map_err(|Unsolved| BoundError::Unavailable)?;
+        let root = SimulationState::new(&sim);
+        let (demand, reward) =
+            (prices.g.relaxation).project(i32::from(sim.max_progress), sim.max_quality.into());
+        let p = demand as usize;
+        let mut slack = Vec::new();
+        for table in &mut prices.tables {
+            table.extend(&prices.g, k, stop, stats)?;
+        }
+        while self.timed.0 < most {
+            let mut cuts = Vec::new();
+            for table in &prices.tables {
+                if let Some(term) = table.witness(&prices.g, root, k, p) {
+                    let term = term * S.powi(slow);
+                    if root.effects.trained_perfection_available() {
+                        cuts.extend(term * optional_perfection());
+                    } else {
+                        cuts.push(term);
+                    }
+                }
+            }
+            let Ok(lower) = domain.lower(&cuts) else {
+                break;
+            };
+            let Some(next) = domain.prices(lower) else {
+                break;
+            };
+            if prices.tables.iter().any(|table| table.price == next) {
+                break;
+            }
+            let Some(mut table) = PriceTable::new(&prices.g, k, next, stats) else {
+                break;
+            };
+            table.extend(&prices.g, k, stop, stats)?;
+            let upper = table.upper(root, k, NodeId(0), p) + next.slow * slow;
+            slack.push(f64::from(upper) / f64::from(UNIT) - f64::from(reward));
+            prices.tables.push(table);
+            self.timed.0 += 1;
+        }
+        Ok(slack)
     }
 
     pub(super) fn prepare(
@@ -973,7 +1055,7 @@ impl<'a> BoundTable for LayerBound<'a> {
             bound: self.bound,
             node,
             price: table.price,
-            credit: table.credit(place.state(0, 0), k).0,
+            credit: table.credit(place.state(0, 0), k).0 + table.price.slow * self.bound.timed.1,
             progress_needed: i32::from(g.settings.max_progress())
                 - i32::from(g.muscle_memory(effects)),
             row: table.values.row(k, node),
@@ -1017,16 +1099,12 @@ impl ChildBound<'_> {
 
     /// If `child` has frozen values, `bound_table::expand` has already checked the newest table.
     #[inline]
-    pub(super) fn may_finish_at_cap(self, child: Child<'_, Frozen<'_>>) -> bool {
+    pub(super) fn may_finish_at_cap(self, child: Child<'_, Frozen<'_>>, slow_left: i32) -> bool {
         let state = child.state();
         if let Some(&Frozen { node, .. }) = child.frozen() {
             debug_assert_eq!(state.unreliable_quality, 0);
             let earned = u32::from(state.quality);
-            let Some((newest, older)) = self.bound.prices.tables.split_last() else {
-                return true;
-            };
-            debug_assert!(self.may_reach(from_ref(newest), node, state, earned));
-            return older.is_empty() || self.may_reach(older, node, state, earned);
+            return self.may_reach(&self.bound.prices.tables, node, state, earned, slow_left);
         }
         let (normal, poor) = WorstCase::split(state);
         [Some(normal), poor].into_iter().flatten().all(|case| {
@@ -1035,7 +1113,13 @@ impl ChildBound<'_> {
                 .g
                 .find(case.node(state.effects))
                 .is_none_or(|node| {
-                    self.may_reach(&self.bound.prices.tables, node, state, case.earned())
+                    self.may_reach(
+                        &self.bound.prices.tables,
+                        node,
+                        state,
+                        case.earned(),
+                        slow_left,
+                    )
                 })
         })
     }
@@ -1047,6 +1131,7 @@ impl ChildBound<'_> {
         node: NodeId,
         state: SimulationState,
         earned: u32,
+        slow_left: i32,
     ) -> bool {
         let k = usize::from(self.steps_left);
         let g = &self.bound.prices.g;
@@ -1057,10 +1142,9 @@ impl ChildBound<'_> {
             u32::from(g.settings.max_quality()).saturating_sub(earned) as i32,
         );
         let target = reward * UNIT;
-        tables
-            .iter()
-            .rev()
-            .all(|table| table.upper(state, k, node, demand as usize) >= target)
+        tables.iter().rev().all(|table| {
+            table.upper(state, k, node, demand as usize) + table.price.slow * slow_left >= target
+        })
     }
 }
 

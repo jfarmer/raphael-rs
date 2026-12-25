@@ -183,6 +183,8 @@ struct Checks<'a> {
     bound: LayerBound<'a>,
     quality_bound: Option<&'a PooledQualityBound>,
     durability: Option<&'a durability::Table>,
+    /// The most steps of 3 seconds in the macro, and the steps of the macro.
+    slow: Option<(i32, u8)>,
 }
 
 impl Checks<'_> {
@@ -204,11 +206,18 @@ impl Checks<'_> {
         let bound = self.bound.after(shared.steps())?;
         let child = shared.apply(&self.settings, v.state)?;
         let state = child.state();
+        let slow_left = self.slow.map_or(0, |(slow, steps)| {
+            let used = i32::from(steps - bound.steps_left());
+            slow - (i32::from(v.duration + shared.duration()) - 2 * used)
+        });
+        if slow_left < i32::from(self.slow.is_some() && !bound.is_end()) {
+            return None;
+        }
         let keep = if state.is_final(sim) {
             bound.is_end() && state.progress >= sim.max_progress && state.quality >= sim.max_quality
         } else {
             !bound.is_end()
-                && bound.may_finish_at_cap(child)
+                && bound.may_finish_at_cap(child, slow_left)
                 && self
                     .durability
                     .is_none_or(|b| b.allows(state, bound.steps_left()))
@@ -366,7 +375,13 @@ impl<'a> HorizonSolver<'a> {
         let mut attempts: Vec<Attempt> = Vec::new();
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
-        for horizon in lengths {
+        let mut lengths = lengths;
+        let mut passes: Vec<(i32, usize)> = Vec::new();
+        let mut slow = None;
+        let mut answer = None;
+        let mut redo = None;
+        while let Some(horizon) = redo.take().or_else(|| lengths.next()) {
+            let started = std::time::Instant::now();
             let stalled = stalled(&attempts, self.optional_bounds());
             let untested =
                 query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
@@ -414,6 +429,7 @@ impl<'a> HorizonSolver<'a> {
                         bound,
                         quality_bound: query.cached_quality_bound(),
                         durability,
+                        slow,
                     };
                     let input = trace.record(&input, Label::entry)?;
                     let siblings = input
@@ -451,15 +467,50 @@ impl<'a> HorizonSolver<'a> {
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
-            if let Some(last) = best {
-                let candidate = Candidate {
+            let labels = stats.expanded_labels - before;
+            if slow.is_none() && best.is_none() {
+                crate::tropical::probe::note(format!("[\"fail\",{horizon},{labels}]"));
+            }
+            if let Some((limit, _)) = slow {
+                let found = best.map_or(0, |b| b.duration);
+                crate::tropical::probe::note(format!(
+                    "[\"pass\",{limit},{found},{labels},{:.3}]",
+                    started.elapsed().as_secs_f64()
+                ));
+            }
+            if answer.is_none()
+                && let Some(last) = best
+            {
+                let w = i32::from(last.duration) - 2 * i32::from(horizon);
+                crate::tropical::probe::note(format!(
+                    "[\"solved\",{horizon},{w},{labels},{:.3}]",
+                    started.elapsed().as_secs_f64()
+                ));
+                passes = vec![(w - 2, 3), (w - 1, 3), (w, 6), (w, 3), (w, 1)];
+                answer = Some(Candidate {
                     actions: trace.actions(last.entry()),
                     score: Score {
                         quality: last.state.quality,
                         steps: u16::from(horizon),
                         duration: last.duration,
                     },
-                };
+                });
+            }
+            if answer.is_some()
+                && let Some((limit, most)) = passes.pop()
+            {
+                let started = std::time::Instant::now();
+                let built = self.bound.add_timed(horizon, limit, most, stop, stats);
+                let slack = BoundError::optional(built)?.unwrap_or_default();
+                crate::tropical::probe::note(format!(
+                    "[\"tables\",{limit},{slack:?},{:.3}]",
+                    started.elapsed().as_secs_f64()
+                ));
+                slow = Some((limit, horizon));
+                redo = Some(horizon);
+                continue;
+            }
+            if let Some(candidate) = answer {
                 return Ok(HorizonResult::Solved(candidate));
             }
             attempts.push(Attempt {
