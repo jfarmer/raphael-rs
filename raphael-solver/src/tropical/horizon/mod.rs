@@ -12,7 +12,7 @@ use super::{
     contour::PooledQualityBound,
     graph::{BoundError, NodeId},
     label_list::append,
-    layer::{Pending, PendingLabel, QueuedLayer},
+    layer::{Layer, Pending, PendingLabel, QueuedLayer},
     shared_action::SharedAction,
     trace::{Entry, Recorded, Trace},
 };
@@ -388,7 +388,7 @@ impl<'a> HorizonSolver<'a> {
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
 
-        let price_time = std::env::var("TIME").is_ok();
+        let price_time = true;
         let mut timed = false;
         for horizon in lengths {
             let started = std::time::Instant::now();
@@ -420,7 +420,16 @@ impl<'a> HorizonSolver<'a> {
             let mut tables = 0.0;
             // The labels that a higher limit admits, by depth and by the least limit.
             let size = usize::from(horizon) + 1;
-            let mut deferred: Vec<Vec<Vec<Label>>> = vec![vec![Vec::new(); size]; size];
+            let mut deferred: Vec<Vec<Layer<Label>>> = Vec::new();
+            deferred.resize_with(size, || {
+                let mut layers = Vec::new();
+                layers.resize_with(size, Layer::default);
+                layers
+            });
+            let mut waiting = 0;
+            let mut prune_above = 1usize << 20;
+            // The best macro that the limit rejects.
+            let mut late: Option<Label> = None;
             let mut waves = Vec::new();
             let mut most_deferred = 0;
             if timed {
@@ -441,8 +450,12 @@ impl<'a> HorizonSolver<'a> {
                 let mut depth = 0usize;
                 while let Some(bound) = layers.next_layer(if timed { 0 } else { written_bytes }) {
                     for labels in &mut deferred[depth][..=limit as usize] {
-                        for v in std::mem::take(labels) {
-                            pending.push_next(v)?;
+                        let layer = std::mem::take(labels);
+                        waiting -= layer.count();
+                        for group in layer.prune(depth as u16, ())?.into_groups() {
+                            for v in group {
+                                pending.push_next(v)?;
+                            }
                         }
                     }
                     if stop.is_set() {
@@ -483,9 +496,18 @@ impl<'a> HorizonSolver<'a> {
                             stats.generated_labels += out.len();
                             for v in out {
                                 if i32::from(v.least_slow) > limit {
-                                    let steps = v.action.map_or(0, ActionCombo::steps);
-                                    deferred[depth + usize::from(steps)][usize::from(v.least_slow)]
-                                        .push(v);
+                                    let score = |v: Label| (v.duration, Reverse(v.state.quality));
+                                    if v.state.progress >= sim.max_progress {
+                                        if late.is_none_or(|b| score(v) < score(b)) {
+                                            late = Some(v);
+                                        }
+                                    } else if late.is_none_or(|b| v.least_slow <= b.least_slow) {
+                                        let steps = v.action.map_or(0, ActionCombo::steps);
+                                        deferred[depth + usize::from(steps)]
+                                            [usize::from(v.least_slow)]
+                                        .push(v)?;
+                                        waiting += 1;
+                                    }
                                     continue;
                                 }
                                 if v.state.progress >= sim.max_progress {
@@ -510,25 +532,41 @@ impl<'a> HorizonSolver<'a> {
                             pending.prune(())?;
                         }
                     }
+                    if waiting > prune_above {
+                        waiting = 0;
+                        for (depth, layers) in deferred.iter_mut().enumerate() {
+                            for (least, layer) in layers.iter_mut().enumerate() {
+                                if late.is_some_and(|b| least > usize::from(b.least_slow)) {
+                                    *layer = Layer::default();
+                                } else if layer.count() != 0 {
+                                    let pruned = std::mem::take(layer).prune(depth as u16, ())?;
+                                    *layer = pruned.reopen();
+                                }
+                                waiting += layer.count();
+                            }
+                        }
+                        prune_above = (2 * waiting).max(1 << 20);
+                    }
+                    most_deferred = most_deferred.max(waiting);
                     query.report(stats.expanded_labels);
                     depth += 1;
                 }
-                for v in deferred[usize::from(horizon)].iter().flatten() {
-                    if i32::from(v.least_slow) <= limit
-                        && best.is_none_or(|b| v.duration < b.duration)
-                    {
-                        best = Some(*v);
-                    }
-                }
                 waves.push((limit, stats.expanded_labels - wave));
-                let left = deferred.iter().flatten().map(Vec::len).sum();
-                most_deferred = most_deferred.max(left);
                 let next = (0..size)
-                    .find(|&least| deferred.iter().any(|d| !d[least].is_empty()))
+                    .find(|&least| deferred.iter().any(|d| d[least].count() != 0))
                     .map(|least| least as i32);
-                match next {
-                    Some(next) if best.is_none() => limit = next,
-                    _ => break,
+                if best.is_some() {
+                    break;
+                }
+                // No other macro is faster than `late` once the limit admits it, but one can tie.
+                limit = match (next, late) {
+                    (Some(next), Some(late)) => next.min(late.least_slow.into()),
+                    (Some(next), None) => next,
+                    (None, Some(late)) => late.least_slow.into(),
+                    (None, None) => break,
+                };
+                if late.is_some_and(|b| i32::from(b.least_slow) <= limit) {
+                    best = late;
                 }
                 pending = Pending::new();
             }

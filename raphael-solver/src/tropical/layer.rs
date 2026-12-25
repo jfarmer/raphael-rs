@@ -148,7 +148,7 @@ impl<L> PrunedLayer<L> {
     }
 
     /// Allow new labels again.
-    fn reopen(self) -> Layer<L> {
+    pub fn reopen(self) -> Layer<L> {
         Layer {
             groups: self.groups.map(LabelList::from),
         }

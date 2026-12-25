@@ -954,10 +954,8 @@ impl Bound {
             let last = prices.tables.len() - 1;
             prices.tables.insert(last, table);
         }
-        if let Some(keep) = std::env::var("KEEP")
-            .ok()
-            .and_then(|x| x.parse::<usize>().ok())
         {
+            let keep = 3;
             let mut others = prices.tables.iter().filter(|t| t.price.slow == 0).count();
             prices.tables.retain(|table| {
                 let keep = table.price.slow != 0 || others <= keep;
