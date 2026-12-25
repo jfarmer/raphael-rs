@@ -1164,7 +1164,7 @@ impl Graph {
                 let node = self.nodes()[i];
                 (i != 0, node.after_poor, u64::from(node.effects) >> bits)
             };
-            let mut highest = FxHashMap::default();
+            let mut highest = rustc_hash::FxHashMap::default();
             for &(node, limit) in &active {
                 let top = highest.entry(family(node)).or_insert(limit);
                 *top = limit.max(*top);
