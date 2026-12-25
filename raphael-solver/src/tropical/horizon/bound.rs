@@ -1038,6 +1038,68 @@ impl Bound {
     }
 }
 
+impl Bound {
+    /// Add a table with the best price for the root at length `steps`, by the cuts of the tables
+    /// that there are. It replaces the oldest table if there is no room.
+    pub(super) fn price_for_length(
+        &mut self,
+        steps: u8,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<(), BoundError> {
+        let k = usize::from(steps);
+        let prices = &mut self.prices;
+        let sim = prices.g.settings.simulator_settings;
+        let domain = PriceDomain::new(&sim, prices.g.relaxation.exact_heart, SlowPrice::Zero)
+            .map_err(|Unsolved| BoundError::Unavailable)?;
+        let root = SimulationState::new(&sim);
+        let (demand, _) = prices.g.relaxation.root(&sim);
+        let p = demand as usize;
+        prices.extend_to(k, stop, stats, |_| true)?;
+        let mut cuts = Vec::new();
+        for table in &prices.tables {
+            for mut cut in table.cuts(&prices.g, root, k, p) {
+                cut.powers[SLOW] = 0;
+                if !cuts.contains(&cut) {
+                    cuts.push(cut);
+                }
+            }
+        }
+        let upper = (prices.tables.iter())
+            .map(|table| table.upper(root, k, NodeId(0), p))
+            .min()
+            .unwrap_or(0);
+        let Ok(lower) = domain.lower(&cuts) else {
+            return Ok(());
+        };
+        let den = i128::from(lower.denominator);
+        let gap = i128::from(upper.max(0)) * den - i128::from(lower.level) * i128::from(UNIT);
+        if gap <= i128::from(TOLERANCE) * den * i128::from(UNIT) {
+            return Ok(());
+        }
+        let Some(price) = domain.prices(lower) else {
+            return Ok(());
+        };
+        if prices.tables.iter().any(|table| table.price == price) {
+            return Ok(());
+        }
+        if prices.full(k) {
+            if prices.tables.len() < 2 {
+                return Ok(());
+            }
+            prices.tables.remove(0);
+        }
+        let Some(mut table) = PriceTable::new(&prices.g, k, price, stats) else {
+            return Ok(());
+        };
+        table.extend(&prices.g, k, stop, stats)?;
+        crate::tropical::probe::add(1, 1);
+        crate::tropical::probe::add(3, table.values.count() * table.values.size());
+        prices.tables.push(table);
+        Ok(())
+    }
+}
+
 /// What the bound says about the slow steps of the macros of one length.
 pub(super) enum SlowLimit {
     /// No macro of this length reaches the cap.

@@ -7,6 +7,24 @@ mod graph;
 mod horizon;
 mod label_list;
 mod layer;
+/// Switch and counts for the experiment in `examples/longer.rs`. Not for merging.
+pub mod probe {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    /// 0: as before. 1: choose another price for each later length.
+    pub static VARIANT: AtomicUsize = AtomicUsize::new(1);
+    /// Lengths searched, tables added for a later length, labels expanded at later lengths, and
+    /// cells of the added tables.
+    pub static COUNTS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+    pub fn enabled() -> bool {
+        VARIANT.load(Relaxed) == 1
+    }
+    pub fn add(i: usize, n: usize) {
+        COUNTS[i].fetch_add(n, Relaxed);
+    }
+    pub fn take() -> [usize; 4] {
+        COUNTS.each_ref().map(|c| c.swap(0, Relaxed))
+    }
+}
 mod number;
 mod query;
 mod repair;

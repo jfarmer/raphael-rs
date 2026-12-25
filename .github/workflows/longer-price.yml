@@ -1,0 +1,42 @@
+name: Longer price
+
+on:
+  push:
+    branches: ["experiment/longer-price"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo build --release -p raphael-solver --example longer
+      - run: |
+          awk 'NR % 6 == ${{ matrix.shard }}' longer-crafts.txt > crafts.txt
+          target/release/examples/longer ${{ matrix.shard }} 600 crafts.txt | tee longer-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: longer-${{ matrix.shard }}
+          path: longer-${{ matrix.shard }}.jsonl
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo test -p raphael-solver --lib tropical

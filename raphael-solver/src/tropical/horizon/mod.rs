@@ -404,6 +404,12 @@ impl<'a> HorizonSolver<'a> {
                     None => {}
                 }
             }
+            if !price_slow && !attempts.is_empty() && crate::tropical::probe::enabled() {
+                let added = self.bound.price_for_length(horizon, stop, stats);
+                BoundError::optional(added)?;
+            }
+            crate::tropical::probe::add(0, 1);
+            let later = !attempts.is_empty();
             let bounds = self.optional_bounds();
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
             let Some(mut layers) = prepared else {
@@ -459,6 +465,9 @@ impl<'a> HorizonSolver<'a> {
                         .map(|chunk| checks.expand(&chunk))
                         .collect::<Result<Vec<_>, _>>()?;
                     stats.expanded_labels += input.labels().len();
+                    if later {
+                        crate::tropical::probe::add(2, input.labels().len());
+                    }
                     for out in siblings {
                         stats.generated_labels += out.len();
                         for v in out {
