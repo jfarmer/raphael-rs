@@ -1,8 +1,8 @@
-name: Parts of a plan
+name: Parts of a plan with 8-byte edge costs
 
 on:
   push:
-    branches: ["experiment/plan-parts"]
+    branches: ["experiment/edge-cost-parts"]
 
 permissions:
   contents: read
