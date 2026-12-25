@@ -1,0 +1,104 @@
+name: Tropical web benchmark
+
+on:
+  push:
+    branches: ["bench/solo"]
+
+permissions:
+  contents: read
+
+env:
+  WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
+  WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
+  BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      versions: ${{ steps.build.outputs.versions }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install wasm-bindgen and wasm-opt
+        run: |
+          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          curl -sSfL -o wasm-bindgen.tar.gz "$WASM_BINDGEN"
+          curl -sSfL -o binaryen.tar.gz "$BINARYEN"
+          echo "$WASM_BINDGEN_SHA256  wasm-bindgen.tar.gz" | sha256sum -c
+          echo "$BINARYEN_SHA256  binaryen.tar.gz" | sha256sum -c
+          for x in *.tar.gz; do tar -xzf "$x" --strip-components=1; done
+          echo "$PWD" >> "$GITHUB_PATH"
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: Build the commits
+        id: build
+        run: |
+          rustup toolchain install
+          versions=
+          for commit in $(grep -v '^#' web-bench/commits); do
+            if [ -z "$versions" ]; then name=new; else name=old; fi
+            if [ -d web-bench/source ]; then
+              git -C web-bench/source checkout "$commit"
+            else
+              git worktree add --detach web-bench/source "$commit"
+            fi
+            web-bench/build.sh tropical "$name"
+            echo "$name: $(git log -1 --format='%h %s' "$commit")" >> "$GITHUB_STEP_SUMMARY"
+            versions="$versions $name"
+          done
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: web-bench/site
+          retention-days: 7
+
+  solve:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: web-bench/site
+      - name: Solve
+        run: python3 web-bench/solo.py run ${{ matrix.shard }} results-${{ matrix.shard }}.jsonl ${{ needs.build.outputs.versions }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.shard }}
+          path: results-${{ matrix.shard }}.jsonl
+
+  report:
+    needs: [build, solve]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: results-*
+          merge-multiple: true
+      - run: |
+          cat results-*.jsonl > web-solo.jsonl
+          python3 web-bench/solo.py report web-solo.jsonl ${{ needs.build.outputs.versions }} | tee report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-solo
+          path: |
+            web-solo.jsonl
+            report.md

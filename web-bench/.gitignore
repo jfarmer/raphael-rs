@@ -1,5 +1,7 @@
 source
 site/stock
 site/tropical
+site/new
+site/old
 *.jsonl
 __pycache__/

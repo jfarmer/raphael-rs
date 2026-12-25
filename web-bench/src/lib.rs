@@ -15,6 +15,7 @@ static RESULT: Mutex<String> = Mutex::new(String::new());
 static INTERRUPT: OnceLock<AtomicFlag> = OnceLock::new();
 
 /// Starts a solve on the thread pool. `craft` is a value from the `craft` column of `crafts.csv`.
+/// An optional tenth number is 1 for adversarial mode.
 #[wasm_bindgen]
 pub fn start(craft: &str) {
     let values: Vec<u16> = craft.split(',').map(|x| x.parse().unwrap()).collect();
@@ -37,7 +38,7 @@ pub fn start(craft: &str) {
         base_quality: values[5],
         job_level: values[6] as u8,
         allowed_actions,
-        adversarial: false,
+        adversarial: values.get(9) == Some(&1),
         backload_progress: false,
         stellar_steady_hand_charges: values[7] as u8,
     };
@@ -49,14 +50,18 @@ pub fn start(craft: &str) {
     RESULT.lock().unwrap().clear();
     rayon::spawn(move || {
         let timer = Instant::now();
-        let result = Solver::new(
+        let mut solver = Solver::new(
             solver_settings,
             Box::new(|_| {}),
             Box::new(|_| {}),
             interrupt,
-        )
-        .solve();
+        );
+        let result = solver.solve();
         let seconds = timer.elapsed().as_secs_f64();
+        #[cfg(feature = "tropical")]
+        let labels = solver.runtime_stats().expanded_labels;
+        #[cfg(feature = "stock")]
+        let labels = 0;
         let answer = match result {
             Ok(actions) => {
                 let state = SimulationState::from_macro(&settings, &actions).unwrap();
@@ -67,11 +72,12 @@ pub fn start(craft: &str) {
             }
             Err(error) => format!("{error:?}").replace(' ', ""),
         };
-        *RESULT.lock().unwrap() = format!("{answer} {seconds}");
+        *RESULT.lock().unwrap() = format!("{answer} {seconds} {labels}");
     });
 }
 
-/// The answer (quality, steps and macro duration) and the solve time in seconds, or an empty string.
+/// The answer (quality, steps and macro duration), the solve time in seconds and the number of labels
+/// that Tropical expanded, or an empty string.
 #[wasm_bindgen]
 pub fn result() -> String {
     RESULT.try_lock().map(|x| x.clone()).unwrap_or_default()

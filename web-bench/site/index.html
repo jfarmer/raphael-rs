@@ -4,7 +4,7 @@
   const query = new URLSearchParams(location.search);
   const id = query.get("id"), craft = query.get("craft"), limit = 1000 * query.get("limit");
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-  const out = { answers: [], seconds: [], bytes: null, threads: null, end: "finished" };
+  const out = { answers: [], seconds: [], labels: null, bytes: null, threads: null, end: "finished" };
   try {
     const module = await import(`./${query.get("version")}/web_bench.js`);
     const { memory } = await module.default({});
@@ -31,7 +31,8 @@
       out.bytes ??= memory.buffer.byteLength;
       if (interrupted) out.end = "stopped";
       if (!result || out.end !== "finished") break;
-      const [answer, seconds] = result.split(" ");
+      const [answer, seconds, labels] = result.split(" ");
+      out.labels ??= Number(labels);
       out.answers.push(answer);
       out.seconds.push(Number(seconds));
     }
