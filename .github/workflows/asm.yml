@@ -1,0 +1,28 @@
+name: Vector instructions in Horizon's price tables
+
+on:
+  push:
+    branches: ["experiment/free-durability-asm"]
+
+permissions:
+  contents: read
+
+jobs:
+  asm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: ["origin/perf/tropical-solver", "HEAD"]
+        target: ["native", "wasm"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: |
+          cp count-vectors.py /tmp/
+          git checkout -q ${{ matrix.commit }}
+          if [ ${{ matrix.target }} = wasm ]; then config="--config ./.cargo/config_wasm.toml"; fi
+          cargo rustc --release $config -p raphael-solver --lib -- --emit asm
+          python3 /tmp/count-vectors.py ${{ matrix.target }} $(find target -name 'raphael_solver*.s') | sed "s|^|COUNT ${{ matrix.commit }} ${{ matrix.target }} |"
