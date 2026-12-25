@@ -289,6 +289,7 @@ impl<R: Relaxation> Graph<R> {
         let mm = crate::utils::maximum_muscle_memory_utilization(&sim.simulator_settings) + 1;
         let start = Node::initial(&sim.simulator_settings);
         sim.simulator_settings.max_cp = CP + 20;
+        sim.simulator_settings.max_durability = DUR;
         sim.simulator_settings.max_progress = u16::MAX;
         let mut graph = Self {
             relaxation,
@@ -316,11 +317,9 @@ impl<R: Relaxation> Graph<R> {
 
     /// The moves of every action out of `node`.
     fn row(&mut self, sim: &SolverSettings, node: Node) -> Moves<R::Edge> {
+        let tick = self.insert(node.tick_down());
         let mut row = Moves::new();
         for action in FULL_SEARCH_ACTIONS {
-            if covered_by_tick(action) {
-                continue;
-            }
             // Trained Eye reads accumulated quality. Its opener guard can
             // survive only Heart and Soul and Quick Innovation, both worth zero.
             let Ok(after) = use_action_combo(sim, node.state(CP, DUR), action) else {
@@ -333,6 +332,16 @@ impl<R: Relaxation> Graph<R> {
                 progress: i32::from(after.progress) + i32::from(self.muscle_memory(after.effects)),
                 synthesis: after.progress > 0,
             };
+            // A step without an action leads to the same node for free. Each bound pays for
+            // repairs and Trained Perfection separately.
+            if action.steps() == 1
+                && step.cp >= 0
+                && step.progress == 0
+                && let Outcomes::Single(Outcome { child, quality: 0 }) = Node::outcomes(after)
+                && self.find(child) == Some(tick)
+            {
+                continue;
+            }
             self.push(&mut row, step, after);
             // A final action may consume five durability beyond the
             // remaining budget. Underfunded Groundwork loses half its gain.
@@ -398,21 +407,6 @@ impl<R: Relaxation> Graph<R> {
             0
         }
     }
-}
-
-// A free tick covers these actions. Each bound pays for repairs and Trained
-// Perfection separately.
-fn covered_by_tick(action: ActionCombo) -> bool {
-    matches!(
-        action,
-        ActionCombo::Single(
-            Action::MasterMend
-                | Action::ImmaculateMend
-                | Action::Manipulation
-                | Action::TrainedPerfection
-                | Action::Observe
-        )
-    )
 }
 
 #[cfg(test)]

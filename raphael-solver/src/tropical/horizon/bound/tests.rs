@@ -16,6 +16,17 @@ fn graph(s: SolverSettings, axis: Axis, exact_heart: bool) -> Graph {
 }
 
 #[test]
+fn a_tick_covers_repairs_and_active_great_strides() {
+    let mut s = settings(&[Action::GreatStrides, Action::MasterMend]);
+    // Enough for Master's Mend to restore durability to more than a node starts with.
+    s.simulator_settings.max_durability = 1000;
+    let g = graph(s, Axis::Progress, false);
+    // The start, a node without effects and a node with Great Strides.
+    let moves: Vec<_> = g.edges.iter().map(|row| row.single.len()).collect();
+    assert_eq!(moves, [1, 1, 0]);
+}
+
+#[test]
 fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
     assert!(PricePlan::new(30).is_none());
     for (layers, prices, last) in [
