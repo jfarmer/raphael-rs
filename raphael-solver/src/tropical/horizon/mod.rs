@@ -391,7 +391,7 @@ impl<'a> HorizonSolver<'a> {
         let price_time = true;
         let mut timed = false;
         for horizon in lengths {
-            let started = std::time::Instant::now();
+            let started = web_time::Instant::now();
             let stalled = stalled(&attempts, self.optional_bounds());
             let untested =
                 query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
@@ -433,7 +433,7 @@ impl<'a> HorizonSolver<'a> {
             let mut waves = Vec::new();
             let mut most_deferred = 0;
             if timed {
-                let clock = std::time::Instant::now();
+                let clock = web_time::Instant::now();
                 let new = if self.has_timed { 0 } else { 3 };
                 self.has_timed = true;
                 let least = BoundError::optional(self.bound.least_slow(horizon, new, stop, stats))?;
