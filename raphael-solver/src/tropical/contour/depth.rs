@@ -44,15 +44,16 @@ impl SearchState {
             .frontier
             .cut(settings.simulator_settings.max_quality, pass.floor);
         self.frontier.drop_unused(cut);
-        let mut queued = self.frontier.pending.advance();
-        let depth = queued.depth();
-        // The longest action combo has 3 steps.
+        let depth = self.frontier.pending.next_depth();
+        // The longest action combo has 3 steps. Keep this check before `advance`. It makes formal
+        // verification easier, because the depth then cannot overflow in `advance`.
         if depth > MAX_STEPS - 3 {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
+        let mut queued = self.frontier.pending.advance();
         for chunk in self.saved.take(depth).chunks {
             for label in chunk {
-                queued.push(label)?;
+                queued.layer.push(label)?;
             }
         }
         let mut sources = layers::into_sources(queued, cut, solver.quality_bound.ceiling())?;

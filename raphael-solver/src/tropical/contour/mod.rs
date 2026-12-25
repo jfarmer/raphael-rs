@@ -30,7 +30,7 @@ use crate::{
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
         label_list::{LabelList, append},
-        layer::{EffectsKey, Layer, Pending, PendingLabel, PrunedLayer},
+        layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, QueuedLayer},
         trace::{Entry, Recorded, Trace},
     },
     utils::ScopedTimer,

@@ -60,29 +60,31 @@ impl EffectsKey {
 /// Labels with the same effects are in the same group. If each group is sorted by
 /// `EffectsKey`, the groups joined in order are sorted too.
 pub(super) struct Layer<L> {
-    depth: u16,
     groups: [LabelList<L>; GROUPS],
+}
+
+impl<L> Default for Layer<L> {
+    fn default() -> Self {
+        Self {
+            groups: Default::default(),
+        }
+    }
+}
+
+/// A layer that `Pending::advance` returned, and its depth. Keeping them together makes formal
+/// verification easier, because the depth must be the one of this layer.
+pub(super) struct QueuedLayer<L> {
+    pub depth: u16,
+    pub layer: Layer<L>,
 }
 
 /// A layer in which each group is sorted and has no dominated labels. A new label could break
 /// both, so labels can be added only after `reopen`.
 pub(super) struct PrunedLayer<L> {
-    depth: u16,
     groups: [Vec<L>; GROUPS],
 }
 
 impl<L: PendingLabel + Send> Layer<L> {
-    pub fn new(depth: u16) -> Self {
-        Self {
-            depth,
-            groups: Default::default(),
-        }
-    }
-
-    pub fn depth(&self) -> u16 {
-        self.depth
-    }
-
     pub fn push(&mut self, label: L) -> Result<(), TryReserveError> {
         self.groups[EffectsKey::new(label.effects()).group()].push(label)
     }
@@ -107,9 +109,8 @@ impl<L: PendingLabel + Send> Layer<L> {
         }
     }
 
-    pub fn prune(mut self, rule: L::Rule) -> Result<PrunedLayer<L>, TryReserveError> {
+    pub fn prune(mut self, depth: u16, rule: L::Rule) -> Result<PrunedLayer<L>, TryReserveError> {
         let small = self.count() <= SMALL_LAYER;
-        let depth = self.depth;
         let prune =
             |(group, pruned): (&mut LabelList<L>, &mut Vec<L>)| -> Result<(), TryReserveError> {
                 *pruned = std::mem::take(group).into_vec()?;
@@ -134,7 +135,7 @@ impl<L: PendingLabel + Send> Layer<L> {
                 from.par_iter_mut().zip(to).try_for_each(prune)?;
             }
         }
-        Ok(PrunedLayer { depth, groups })
+        Ok(PrunedLayer { groups })
     }
 }
 
@@ -146,7 +147,6 @@ impl<L> PrunedLayer<L> {
     /// Allow new labels again.
     fn reopen(self) -> Layer<L> {
         Layer {
-            depth: self.depth,
             groups: self.groups.map(LabelList::from),
         }
     }
@@ -155,6 +155,10 @@ impl<L> PrunedLayer<L> {
 /// The layers that wait for expansion. An action takes one to three steps. So after
 /// `advance` returns the layer of depth d, these are the layers of depths d+1, d+2 and d+3.
 pub(super) struct Pending<L> {
+    /// The depth of `layers[0]`. Each of the others is one deeper than the one before it.
+    /// Storing one depth makes formal verification easier than a depth in each layer does,
+    /// because nothing has to prove that the three depths stay consecutive.
+    next_depth: u16,
     layers: [Layer<L>; 3],
     /// The labels are pruned when there are more than this.
     limit: usize,
@@ -163,7 +167,8 @@ pub(super) struct Pending<L> {
 impl<L: PendingLabel + Send> Pending<L> {
     pub fn new() -> Self {
         Self {
-            layers: [0, 1, 2].map(Layer::new),
+            next_depth: 0,
+            layers: Default::default(),
             limit: LARGE_PENDING_LABELS,
         }
     }
@@ -186,14 +191,15 @@ impl<L: PendingLabel + Send> Pending<L> {
 
     /// The depth of the layer that `advance` returns next.
     pub fn next_depth(&self) -> u16 {
-        self.layers[0].depth
+        self.next_depth
     }
 
-    pub fn advance(&mut self) -> Layer<L> {
-        let last = Layer::new(self.next_depth() + 3);
-        let next = std::mem::replace(&mut self.layers[0], last);
+    pub fn advance(&mut self) -> QueuedLayer<L> {
+        let depth = self.next_depth;
+        let layer = std::mem::take(&mut self.layers[0]);
         self.layers.rotate_left(1);
-        next
+        self.next_depth = depth + 1;
+        QueuedLayer { depth, layer }
     }
 
     pub fn exceeds_limit(&self) -> bool {
@@ -209,9 +215,8 @@ impl<L: PendingLabel + Send> Pending<L> {
     /// The new limit is twice the number of labels that are left, so the total cost of pruning
     /// is in proportion to the number of labels that are added.
     pub fn prune(&mut self, rule: L::Rule) -> Result<(), TryReserveError> {
-        for layer in &mut self.layers {
-            let labels = std::mem::replace(layer, Layer::new(layer.depth));
-            *layer = labels.prune(rule)?.reopen();
+        for (layer, depth) in self.layers.iter_mut().zip(self.next_depth..) {
+            *layer = std::mem::take(layer).prune(depth, rule)?.reopen();
         }
         self.limit = LARGE_PENDING_LABELS.max(2 * self.count());
         Ok(())

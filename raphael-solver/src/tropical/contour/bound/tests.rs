@@ -193,12 +193,15 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
     for finishable in [0, 3, 8, 12, 16] {
         let mut src = row;
         src[finishable..].fill(0);
-        check_packed_updates(src);
+        // At the first target, the lowest code is 5, which is also the smallest one in `row`.
+        for target in [u16::MAX - 5, u16::MAX] {
+            check_packed_updates(src, target);
+        }
     }
 }
 
-fn check_packed_updates(src: [u16; 16]) {
-    let finish = Scale { target: 65530 }.finish();
+fn check_packed_updates(src: [u16; 16], target: u16) {
+    let finish = Scale { target }.finish();
     let start: [u16; 24] = std::array::from_fn(|i| if i % 3 == 0 { 7 } else { 0 });
     for (low, from) in [(0, 0), (8, 0), (8, 8), (16, 8)] {
         for gain in [0, 1, 3, 8, 11, 24] {
@@ -283,6 +286,13 @@ fn check_blocks(allowed_actions: ActionMask, adversarial: bool) {
     };
     let exact = graph.try_grid(grid, 1, &stop).unwrap();
     let origins = &exact.schedule.layout.blocks.origins;
+    for (t, strip) in exact.schedule.strips.iter().enumerate() {
+        for row in exact.values[origins[t]..origins[t + 1]].chunks(strip.width()) {
+            // The cells that can finish come first. Formal verification of the shortcut in
+            // `combine` needs this order.
+            assert!(row.is_sorted_by_key(|&code| code == Code::CANNOT_FINISH));
+        }
+    }
     for size in [2, 3, 6] {
         let table = graph.try_grid(grid, size, &stop).unwrap();
         let blocks = &table.schedule.layout.blocks;

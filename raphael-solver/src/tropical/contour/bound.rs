@@ -626,7 +626,8 @@ impl CodeBlock {
         Self(!cannot_finish & self.0.saturating_add(quality))
     }
 
-    /// The same as `before`, but requires that no code is `CANNOT_FINISH`.
+    /// The same as `before`, but requires that no code is `CANNOT_FINISH`. The assertion is
+    /// what formal verification must prove for the caller.
     #[inline(always)]
     fn before_if_all_finish(self, quality: Lanes) -> Self {
         debug_assert!(!self.store().contains(&Code::CANNOT_FINISH));
@@ -637,6 +638,9 @@ impl CodeBlock {
 /// The codes for a target quality. A finish without more quality is `u16::MAX - target`,
 /// so that the target is `u16::MAX`. If the target is `u16::MAX`, that finish is 1 instead,
 /// because 0 is taken. Every bound below the target is then one point too high.
+///
+/// Keeping `finish` and `quality` in one type makes formal verification easier, because both
+/// must use the same target.
 #[derive(Clone, Copy)]
 struct Scale {
     target: u16,
@@ -774,7 +778,8 @@ fn relax_strip(dst: &mut [Code], to: Strip, row: SourceRow<'_>, arc: &Arc, finis
 }
 
 // A row of a finished layer. The cells that can finish come first, because they need
-// less progress.
+// less progress. Formal verification of the shortcut in `combine` needs this order.
+// Keeping the strip with the cells makes it easier too, because they must match.
 #[derive(Clone, Copy)]
 struct SourceRow<'a> {
     strip: Strip,
