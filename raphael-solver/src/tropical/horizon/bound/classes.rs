@@ -1,6 +1,8 @@
 //! An upper bound on the reward over all lengths, from prices alone.
 //!
 //! States that differ only in the turns left of Waste Not, Innovation or Veneration form a class.
+//! In adversarial mode every touch counts as Normal. States after a Poor touch are then never
+//! reached, and states that differ only in whether Poor can hit are in the same class.
 //! The monomial of a state counts the resources that it still holds. The term of a move is the
 //! monomial after it divided by the monomial before it. A class has the moves of all its states,
 //! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
@@ -50,8 +52,12 @@ struct Key {
 
 impl Key {
     fn new(node: Node) -> Self {
-        let e = node.effects;
+        let mut e = node.effects;
         let bit = |turns, i| u8::from(turns > 0) << i;
+        // The guard only decides whether Poor can hit.
+        if e.quality_actions_allowed() {
+            e.set_special_quality_state(SpecialQualityState::Normal);
+        }
         Self {
             rest: e.with_waste_not(0).with_innovation(0).with_veneration(0),
             active: bit(e.waste_not(), 0) | bit(e.innovation(), 1) | bit(e.veneration(), 2),
@@ -71,18 +77,20 @@ impl Key {
     }
 }
 
-struct Partition {
+struct Partition<'a> {
+    g: &'a Graph,
     ids: FxHashMap<Key, usize>,
     keys: Vec<Key>,
     /// The class of each node, and its turns.
     nodes: Vec<(usize, Holdings)>,
 }
 
-impl Partition {
-    fn new(nodes: &[Node]) -> Self {
+impl<'a> Partition<'a> {
+    fn new(g: &'a Graph) -> Self {
         let mut ids = FxHashMap::default();
         let mut keys = Vec::new();
-        let nodes = nodes
+        let nodes = g
+            .nodes()
             .iter()
             .map(|&node| {
                 let key = Key::new(node);
@@ -97,20 +105,32 @@ impl Partition {
                 (class, turns)
             })
             .collect();
-        Self { ids, keys, nodes }
+        Self {
+            g,
+            ids,
+            keys,
+            nodes,
+        }
     }
 
     /// The moves of all nodes, each with its class.
-    fn moves(&self, g: &Graph) -> impl Iterator<Item = (usize, Move)> {
+    ///
+    /// A touch that Poor can hit is worth the smaller of its two outcomes. The move for Normal alone
+    /// therefore gives an upper bound. Only Poor leads to the nodes with `after_poor`, so their
+    /// moves are left out.
+    fn moves(&self) -> impl Iterator<Item = (usize, Move)> {
+        let g = self.g;
         let rows = self.nodes.iter().zip(&g.edges).zip(&g.tick);
-        rows.flat_map(move |((&(class, before), row), &tick)| {
+        let rows = rows.zip(g.nodes()).filter(|(_, node)| !node.after_poor);
+        rows.flat_map(move |(((&(class, before), row), &tick), _)| {
             let before = before.powi(-1);
             let to = move |NodeId(id): NodeId, term: Holdings| {
                 let (child, after) = self.nodes[id];
                 let term = term * before * after;
                 (class, Move { child, term })
             };
-            let moves = row.single.iter().map(move |e| {
+            let normal = row.either.iter().map(|[normal, _]| normal);
+            let moves = row.single.iter().chain(normal).map(move |e| {
                 let uses = |limited| i32::from(e.limited == Some(limited));
                 let powers = [
                     -e.cp,
@@ -172,18 +192,24 @@ fn join(walk: Holdings, term: Holdings) -> Result<Holdings, Unsolved> {
     walk.checked_mul(term).ok_or(Unsolved)
 }
 
+/// What prices show about the progress and the quality cap of a craft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CapCheck {
+    /// No macro of any length reaches both.
+    Excluded,
+    /// No prices exclude the cap. It can still be out of reach.
+    Unknown,
+    Interrupted,
+}
+
 pub(super) struct Classes<'a> {
-    sim: &'a Settings,
+    g: &'a Graph,
     moves: Vec<Vec<Move>>,
 }
 
 impl<'a> Classes<'a> {
-    /// Return `None` if a touch can have two outcomes.
-    pub(super) fn new(g: &'a Graph) -> Option<Self> {
-        if g.edges.iter().any(|row| !row.either.is_empty()) {
-            return None;
-        }
-        let partition = Partition::new(g.nodes());
+    pub(super) fn new(g: &'a Graph) -> Self {
+        let partition = Partition::new(g);
         let keys = &partition.keys;
         let free = |child| Move {
             child,
@@ -196,7 +222,7 @@ impl<'a> Classes<'a> {
         // The nodes of a class have similar moves in the same order, so continue each search after
         // the move that the previous one found.
         let mut next = vec![0; keys.len()];
-        for (class, m) in partition.moves(g) {
+        for (class, m) in partition.moves() {
             // Staying in the class or a step that only drops buffs covers this move.
             if covers(&free(class), &m) {
                 continue;
@@ -223,31 +249,33 @@ impl<'a> Classes<'a> {
             let weaker = key.weaker().filter_map(|key| partition.ids.get(&key));
             moves.extend(weaker.map(|&child| free(child)));
         }
-        Some(Self {
-            sim: &g.settings.simulator_settings,
-            moves,
-        })
+        Self { g, moves }
     }
 
-    /// Whether some prices show that no macro covers `demand` and gains `reward`.
+    /// Look for prices that show that no macro reaches the progress and the quality cap.
     ///
     /// This holds for the settings of the graph. `HorizonSettings` can have less CP and durability
     /// than the craft, so longer macros can still reach the reward.
-    pub(super) fn exclude(&self, demand: i32, reward: i32, stop: &AtomicFlag) -> bool {
+    pub(super) fn check_cap(&self, stop: &AtomicFlag) -> CapCheck {
         // An error means that no prices satisfy the cuts or that a number does not fit. Neither
-        // excludes the reward.
-        self.search(demand, reward, stop).unwrap_or(false)
+        // excludes the cap.
+        self.search(stop).unwrap_or(CapCheck::Unknown)
     }
 
-    fn search(&self, demand: i32, reward: i32, stop: &AtomicFlag) -> Result<bool, Unsolved> {
+    fn search(&self, stop: &AtomicFlag) -> Result<CapCheck, Unsolved> {
+        let sim = &self.g.settings.simulator_settings;
+        let (demand, reward) = self
+            .g
+            .relaxation
+            .project(sim.max_progress.into(), sim.max_quality.into());
         let mut cuts = Simplex::new();
         // The graph has no moves for repairs, so `value` is an upper bound only if no repair gains
         // anything at the prices.
-        for repair in Repair::options(self.sim).into_iter().flatten() {
+        for repair in Repair::options(sim).into_iter().flatten() {
             cuts.forbid(DURABILITY.powi(repair.units) / CP.powi(repair.cp))?;
         }
-        let start = start(self.sim) / GAIN.powi(demand);
-        // The cuts only propose prices. Only a result of `value` can exclude the reward.
+        let start = start(sim) / GAIN.powi(demand);
+        // The cuts only propose prices. Only a result of `value` can exclude the cap.
         while !stop.is_set() {
             let Solution {
                 level,
@@ -259,12 +287,12 @@ impl<'a> Classes<'a> {
             let target = i64::from(reward) * i64::from(prices.denominator);
             // No prices give less than this level.
             if level / common >= target {
-                return Ok(false);
+                return Ok(CapCheck::Unknown);
             }
             match self.value(&prices)? {
                 Value::Finite(value, walk) => {
                     if add(value, prices.value(start)?)? < target {
-                        return Ok(true);
+                        return Ok(CapCheck::Excluded);
                     }
                     cuts.bound(join(start, walk)?)?;
                 }
@@ -272,7 +300,7 @@ impl<'a> Classes<'a> {
                 Value::Unbounded(walk) => cuts.forbid(walk)?,
             }
         }
-        Ok(false)
+        Ok(CapCheck::Interrupted)
     }
 
     /// The most that a walk from the first class can gain.
