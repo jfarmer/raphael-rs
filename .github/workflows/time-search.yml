@@ -21,7 +21,9 @@ jobs:
       - run: |
           awk 'NR % 6 == ${{ matrix.shard }}' time-crafts.txt > crafts.txt
           target/release/examples/time crafts.txt > time-old.jsonl
-          TIME=1 target/release/examples/time crafts.txt > time-new.jsonl
+          for keep in 99 3 1; do
+            TIME=1 KEEP=$keep target/release/examples/time crafts.txt > "time-$keep.jsonl"
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:

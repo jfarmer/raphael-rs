@@ -418,8 +418,9 @@ impl<'a> HorizonSolver<'a> {
             timed |= price_time
                 && (stats.expanded_labels > self.bound_layer || forecast_large(&attempts));
             let mut tables = 0.0;
-            // The labels that a higher limit admits, by depth.
-            let mut deferred: Vec<Vec<Label>> = vec![Vec::new(); usize::from(horizon) + 1];
+            // The labels that a higher limit admits, by depth and by the least limit.
+            let size = usize::from(horizon) + 1;
+            let mut deferred: Vec<Vec<Vec<Label>>> = vec![vec![Vec::new(); size]; size];
             let mut waves = Vec::new();
             let mut most_deferred = 0;
             if timed {
@@ -439,12 +440,10 @@ impl<'a> HorizonSolver<'a> {
                 let wave = stats.expanded_labels;
                 let mut depth = 0usize;
                 while let Some(bound) = layers.next_layer(if timed { 0 } else { written_bytes }) {
-                    let (admitted, kept) = std::mem::take(&mut deferred[depth])
-                        .into_iter()
-                        .partition(|v: &Label| i32::from(v.least_slow) <= limit);
-                    deferred[depth] = kept;
-                    for v in admitted {
-                        pending.push_next(v)?;
+                    for labels in &mut deferred[depth][..=limit as usize] {
+                        for v in std::mem::take(labels) {
+                            pending.push_next(v)?;
+                        }
                     }
                     if stop.is_set() {
                         return Err(SolverException::Interrupted);
@@ -485,7 +484,8 @@ impl<'a> HorizonSolver<'a> {
                             for v in out {
                                 if i32::from(v.least_slow) > limit {
                                     let steps = v.action.map_or(0, ActionCombo::steps);
-                                    deferred[depth + usize::from(steps)].push(v);
+                                    deferred[depth + usize::from(steps)][usize::from(v.least_slow)]
+                                        .push(v);
                                     continue;
                                 }
                                 if v.state.progress >= sim.max_progress {
@@ -513,7 +513,7 @@ impl<'a> HorizonSolver<'a> {
                     query.report(stats.expanded_labels);
                     depth += 1;
                 }
-                for v in &deferred[usize::from(horizon)] {
+                for v in deferred[usize::from(horizon)].iter().flatten() {
                     if i32::from(v.least_slow) <= limit
                         && best.is_none_or(|b| v.duration < b.duration)
                     {
@@ -521,12 +521,11 @@ impl<'a> HorizonSolver<'a> {
                     }
                 }
                 waves.push((limit, stats.expanded_labels - wave));
-                most_deferred = most_deferred.max(deferred.iter().map(Vec::len).sum());
-                let next = deferred
-                    .iter()
-                    .flatten()
-                    .map(|v| i32::from(v.least_slow))
-                    .min();
+                let left = deferred.iter().flatten().map(Vec::len).sum();
+                most_deferred = most_deferred.max(left);
+                let next = (0..size)
+                    .find(|&least| deferred.iter().any(|d| !d[least].is_empty()))
+                    .map(|least| least as i32);
                 match next {
                     Some(next) if best.is_none() => limit = next,
                     _ => break,
