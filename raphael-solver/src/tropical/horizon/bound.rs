@@ -263,7 +263,65 @@ impl Graph {
                 .sort_unstable_by_key(|pair| pair.each_ref().map(key));
             row.either.dedup();
         }
+        *CLASSES.lock().unwrap() = graph.classes();
         Ok(graph)
+    }
+
+    /// The class of each node for each length. Nodes in one class have equal rows at any price.
+    fn classes(&self) -> Vec<Vec<u32>> {
+        use std::collections::HashMap;
+        let n = self.edges.len();
+        let clock = web_time::Instant::now();
+        let mut classes = vec![vec![0_u32; n]];
+        for k in 1..=80 {
+            let mut index = HashMap::new();
+            let mut row_classes = Vec::with_capacity(n);
+            for (id, row) in self.edges.iter().enumerate() {
+                let tick = if k > 1 {
+                    classes[k - 1][self.tick[id].0]
+                } else {
+                    0
+                };
+                let key = |e: &Edge| {
+                    if k < e.steps || (k == e.steps && !e.synthesis) {
+                        return None;
+                    }
+                    Some((
+                        classes[k - e.steps][e.child.0],
+                        e.steps,
+                        e.gain,
+                        e.cp,
+                        e.dur,
+                        e.limited == Some(Limited::HeartAndSoul),
+                        e.slow,
+                        e.reward,
+                    ))
+                };
+                let mut single: Vec<_> = row.single.iter().filter_map(key).collect();
+                single.sort_unstable();
+                single.dedup();
+                let mut either: Vec<_> = (row.either.iter())
+                    .map(|pair| pair.each_ref().map(key))
+                    .collect();
+                either.sort_unstable();
+                either.dedup();
+                let next = index.len() as u32;
+                row_classes.push(*index.entry((tick, single, either)).or_insert(next));
+            }
+            let count = index.len();
+            classes.push(row_classes);
+            // Classes only split. An action has at most 3 steps, so once three lengths have as
+            // many classes, no later length splits one.
+            let sizes: Vec<_> = (classes.iter().rev().take(4))
+                .map(|c| c.iter().max().unwrap() + 1)
+                .collect();
+            println!("CLASSES {k} {count} {n}");
+            if count == n || (sizes.len() == 4 && sizes.iter().all(|&s| s == sizes[0])) {
+                break;
+            }
+        }
+        println!("CLASSTIME {:.4}", clock.elapsed().as_secs_f64());
+        classes
     }
     fn shape(&self) -> Shape {
         Shape {
@@ -272,6 +330,8 @@ impl Graph {
         }
     }
 }
+
+static CLASSES: std::sync::Mutex<Vec<Vec<u32>>> = std::sync::Mutex::new(Vec::new());
 
 // Prices in units of 1/UNIT reward points. All pruning uses integers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -706,9 +766,38 @@ impl PriceTable {
                     relax_either(dst, past, k, &edges.either, &weights.either);
                 }
             };
+            let clock = web_time::Instant::now();
             self.values
                 .add(MaxPlus(NEG), fill)
                 .map_err(|_| BoundError::Unavailable)?;
+            let seconds = clock.elapsed().as_secs_f64();
+            let classes = CLASSES.lock().unwrap();
+            let classes = &classes[k.min(classes.len() - 1)];
+            let mut seen = std::collections::HashMap::new();
+            let mut rows = std::collections::HashSet::new();
+            let (mut work, mut first_work, mut wrong) = (0, 0, 0);
+            for (id, edges) in g.edges.iter().enumerate() {
+                let moves = (edges.iter())
+                    .filter(|e| k > e.steps || (k == e.steps && e.synthesis))
+                    .count()
+                    + 1;
+                work += moves;
+                let row: Vec<i32> = (self.values.row(k, NodeId(id)).iter()).map(|v| v.0).collect();
+                if let Some(&first) = seen.get(&classes[id]) {
+                    let first = self.values.row(k, NodeId(first));
+                    wrong += usize::from(first != self.values.row(k, NodeId(id)));
+                } else {
+                    seen.insert(classes[id], id);
+                    first_work += moves;
+                }
+                rows.insert(row);
+            }
+            println!(
+                "LAYER {k} {seconds:.6} {} {} {} {work} {first_work} {wrong}",
+                g.edges.len(),
+                seen.len(),
+                rows.len()
+            );
             stats.bound_states += g.edges.len();
             stats.bound_values += self.values.size();
         }

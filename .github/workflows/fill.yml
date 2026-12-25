@@ -1,0 +1,25 @@
+name: Equal rows in the price tables
+
+on:
+  push:
+    branches: ["experiment/equal-rows"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release -p raphael-solver --example fill
+      - run: |
+          awk 'NR % 12 == ${{ matrix.shard }}' fill-crafts.txt | while read craft; do
+            echo "RUN $craft"
+            timeout 100 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "CLASS|LAYER|TOTAL|panicked at" || true
+          done
