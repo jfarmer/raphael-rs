@@ -1223,7 +1223,12 @@ impl Graph {
     ) -> Result<Result<Table, Refusal>, SolverException> {
         let mut refusal = Refusal::TableTooLarge;
         let mut plans = Vec::with_capacity(policy::QUANTA.len());
-        for cp_step in policy::QUANTA {
+        let order = std::env::var("ORDER").unwrap();
+        let mut quanta = policy::QUANTA;
+        if order == "coarse" {
+            quanta.reverse();
+        }
+        for cp_step in quanta {
             let grid = Grid {
                 cp_step,
                 progress_scale,
@@ -1236,7 +1241,10 @@ impl Graph {
                 }
             };
             match Table::build(plan, stop)? {
-                Ok(table) => return Ok(Ok(table)),
+                Ok(table) => {
+                    println!("TABLE {cp_step}x1 width {progress_scale}");
+                    return Ok(Ok(table));
+                }
                 Err((reason, plan)) => {
                     refusal = reason;
                     plans.push(plan);
@@ -1244,7 +1252,7 @@ impl Graph {
             }
         }
         println!("BLOCKS");
-        if std::env::var_os("SWAP").is_some() {
+        if order == "swap" {
             plans.reverse();
         }
         for mut plan in plans {
@@ -1257,7 +1265,7 @@ impl Graph {
                 let cp = planned.schedule.budget.grid.cp_step;
                 match Table::build(planned, stop)? {
                     Ok(table) => {
-                        println!("TABLE {cp} CP x {layers} layers, {} states", table.states);
+                        println!("TABLE {cp}x{layers} width {progress_scale}");
                         return Ok(Ok(table));
                     }
                     Err((reason, refused)) => {

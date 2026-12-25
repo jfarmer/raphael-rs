@@ -1,8 +1,8 @@
-name: Block order on random crafts
+name: Table orders on tight and long crafts
 
 on:
   push:
-    branches: ["experiment/block-order-random"]
+    branches: ["experiment/order-tight"]
 
 permissions:
   contents: read
@@ -10,7 +10,7 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -20,9 +20,10 @@ jobs:
       - run: cargo build --release -p raphael-solver --example fill
       - run: |
           awk 'NR % 12 == ${{ matrix.shard }}' fill-crafts.txt | while read craft; do
-            timeout 45 target/release/examples/fill "$craft" < /dev/null > old.txt 2>/dev/null || echo "STOPPED" >> old.txt
-            grep -q BLOCKS old.txt || continue
-            SWAP=1 timeout 45 target/release/examples/fill "$craft" < /dev/null > new.txt 2>/dev/null || echo "STOPPED" >> new.txt
+            ORDER=fine timeout 150 target/release/examples/fill "$craft" < /dev/null > fine.txt 2>/dev/null || echo "STOPPED" >> fine.txt
+            grep -E "width (625|1250)|STOPPED| ([8-9]|[0-9]{2,})[.][0-9]+ seconds" fine.txt > /dev/null || continue
+            ORDER=swap timeout 150 target/release/examples/fill "$craft" < /dev/null > swap.txt 2>/dev/null || echo "STOPPED" >> swap.txt
+            ORDER=coarse timeout 150 target/release/examples/fill "$craft" < /dev/null > coarse.txt 2>/dev/null || echo "STOPPED" >> coarse.txt
             echo "CRAFT $craft"
-            sed 's/^/OLD /' old.txt; sed 's/^/NEW /' new.txt
+            for f in fine swap coarse; do sed "s/^/$f /" $f.txt; done
           done
