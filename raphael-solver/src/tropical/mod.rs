@@ -2,6 +2,7 @@
 //! query with Contour's all-length search.
 mod algebra;
 mod bound_table;
+pub use bound_table::COUNTS;
 mod contour;
 mod graph;
 mod horizon;

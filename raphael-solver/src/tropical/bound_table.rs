@@ -10,6 +10,13 @@ use raphael_sim::Effects;
 use std::{collections::TryReserveError, num::NonZeroU8};
 use wide::{CmpLt, i32x8};
 
+/// For Contour, then for Horizon: states, unpaid states, blocks, blocks without a paid state, runs
+/// with an action, such runs without a paid state, blocks whose unpaid states are a prefix or
+/// suffix, nanoseconds in `check`, nanoseconds in `expand`, nanoseconds of the
+/// counting itself.
+pub static COUNTS: [[std::sync::atomic::AtomicU64; 10]; 2] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 10] }; 2];
+
 pub(super) trait BoundTable: Copy {
     type Frozen: FrozenBound;
 
@@ -49,6 +56,8 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     min_upper: i32,
     child: impl Fn(&L, u32, &SharedAction<T::Frozen>, Option<i32>) -> Option<L>,
 ) -> Result<Vec<L>, TryReserveError> {
+    let begin = std::time::Instant::now();
+    let table_index = usize::from(T::Frozen::FINISHED == Finished::Drop);
     let mut out = Vec::new();
     let mut parent = labels.first();
     let mut actions = Vec::new();
@@ -61,6 +70,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
         actions.extend(SharedAction::all(settings, effects, run.len(), table));
         StateBlock::fill(&mut blocks, run, L::state, &actions);
         uppers.resize(actions.len() * blocks.len(), i32x8::ZERO);
+        let checking = std::time::Instant::now();
         for (index, (shared, uppers)) in (actions.iter())
             .zip(uppers.chunks_mut(blocks.len()))
             .enumerate()
@@ -79,6 +89,32 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
                 );
             }
         }
+        let nanos = checking.elapsed().as_nanos() as u64;
+        COUNTS[table_index][7].fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
+        for change in actions.iter().filter_map(|shared| shared.change()) {
+            if change.frozen.is_none() {
+                continue;
+            }
+            let mut count = [run.len() as u64, 0, blocks.len() as u64, 0, 1, 0, 0];
+            for (labels, block) in run.chunks(StateBlock::LEN).zip(&blocks) {
+                let after = block.after(change, settings.max_cp().into());
+                let unpaid: Vec<bool> = after.cp.to_array()[..labels.len()]
+                    .iter()
+                    .map(|&cp| cp < 0)
+                    .collect();
+                let unpaid_states = unpaid.iter().filter(|&&x| x).count();
+                count[1] += unpaid_states as u64;
+                count[3] += u64::from(unpaid_states == labels.len());
+                count[6] += u64::from(unpaid.is_sorted() || unpaid.iter().rev().is_sorted());
+            }
+            count[5] = u64::from(count[1] == count[0]);
+            for (total, n) in COUNTS[table_index].iter().zip(count) {
+                total.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let counting = checking.elapsed().as_nanos() as u64 - nanos;
+        COUNTS[table_index][8].fetch_sub(counting, std::sync::atomic::Ordering::Relaxed);
+        COUNTS[table_index][9].fetch_add(counting, std::sync::atomic::Ordering::Relaxed);
         for (n, (label, kept)) in (run.iter())
             .zip(StateBlock::kept_actions(&blocks))
             .enumerate()
@@ -98,6 +134,10 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
             parent += 1;
         }
     }
+    COUNTS[table_index][8].fetch_add(
+        begin.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     Ok(out)
 }
 
