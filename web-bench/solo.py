@@ -5,7 +5,8 @@ solo.py report <results> <seed> <version>...: prints a Markdown report. The firs
 
 The hard and random crafts are the same in every run: the bellwethers from `crafts.csv`, some hard
 adversarial crafts, both of these with backloaded progress, and random crafts in normal and adversarial
-mode. `weak_crafts.csv` has level 100 crafters in old gear: some cannot finish the recipe, and some cannot reach the quality that they require. The seed draws the fresh crafts, which are other random crafts, also with backloaded progress. Runners have different CPUs, so compare times only between versions of one
+mode. `weak_crafts.csv` has level 100 crafters in old gear: some cannot finish the recipe, and some cannot reach the quality that they require.
+`required_crafts.csv` has random crafts that require full quality, where Horizon needs over four lengths or a large search. The seed draws the fresh crafts, which are other random crafts, also with backloaded progress. Runners have different CPUs, so compare times only between versions of one
 run. Labels and memory of the hard and random crafts can be compared between runs.
 """
 import csv, http.server, json, os, random, statistics, sys, threading
@@ -26,7 +27,8 @@ BACKLOAD_ADVERSARIAL = [
 ]
 # A mode is a sum of these.
 ADVERSARIAL_MODE, BACKLOAD_MODE, REQUIRED_MODE = 1, 2, 4
-MODES = {0: "normal", 1: "adversarial", 2: "backload", 3: "adversarial, backload", 4: "quality required", 5: "adversarial, quality required"}
+MODES = {0: "normal", 1: "adversarial", 2: "backload", 3: "adversarial, backload", 4: "quality required", 5: "adversarial, quality required",
+         6: "backload, quality required", 7: "adversarial, backload, quality required"}
 
 
 def argument(craft, mode):
@@ -48,6 +50,8 @@ def plan(seed):
     for i, x in enumerate(csv.DictReader(open(bench.HERE / "weak_crafts.csv"))):
         required = REQUIRED_MODE if x["group"] == "cannot reach quality" else 0
         out.append((x["group"], x["crafter"], x["craft"], required + i % 2))
+    for x in csv.DictReader(open(bench.HERE / "required_crafts.csv")):
+        out.append((f"required, {x['answer']}", "", x["craft"], int(x["mode"])))
     return out
 
 
@@ -76,7 +80,7 @@ def report(results, seed, versions):
     expected = {(g, m, c, r) for g, r, c, m in plan(seed)}
     print(f"# Tropical in Chrome\n\n{len(rows)} of {len(expected)} crafts have results. Times are medians in seconds. The seed of the fresh crafts is {seed}.\n")
     print("| Crafts | Version | Finished | Total time | Labels | Highest memory |\n|---|---|---|---|---|---|")
-    for group in ("hard", "random", "fresh", "cannot finish", "cannot reach quality"):
+    for group in ("hard", "random", "fresh", "cannot finish", "cannot reach quality", "required, no solution", "required, solution"):
         for mode, name in MODES.items():
             both = [r for k, r in rows.items() if k[:2] == (group, mode)]
             if not both:
