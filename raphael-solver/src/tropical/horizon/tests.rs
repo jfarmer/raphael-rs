@@ -435,6 +435,30 @@ pub(super) fn random_craft(rng: &mut StdRng, actions: usize) -> (SolverSettings,
 }
 
 #[test]
+fn the_search_does_not_depend_on_whether_quality_is_required() {
+    // Horizon searches only for macros that reach the cap, so both cases need the same work. The
+    // higher caps are often out of reach.
+    let mut rng = StdRng::seed_from_u64(0);
+    let stop = AtomicFlag::new();
+    for _ in 0..12 {
+        let (mut s, _) = random_craft(&mut rng, 7);
+        s.simulator_settings.max_quality += rng.random_range(0..400);
+        let [optional, required] = [true, false].map(|allowed| {
+            s.allow_non_max_quality_solutions = allowed;
+            let query = Query::new(s, &stop, &|_| {}).unwrap();
+            let mut stats = Statistics::default();
+            let steps = match HorizonSolver::solve(&query, &mut stats) {
+                Ok(HorizonResult::Solved(candidate)) => Some(candidate.score.steps),
+                Ok(HorizonResult::Handoff) | Err(SolverException::NoSolution) => None,
+                Err(error) => panic!("{error:?}"),
+            };
+            (steps, stats.expanded_labels)
+        });
+        assert_eq!(optional, required, "{s:?}");
+    }
+}
+
+#[test]
 fn horizon_and_contour_agree_on_random_crafts() {
     let mut rng = StdRng::seed_from_u64(0);
     let stop = AtomicFlag::new();
