@@ -1,8 +1,8 @@
-name: Cost of plans
+name: Parts of a plan
 
 on:
   push:
-    branches: ["experiment/plan-cost"]
+    branches: ["experiment/plan-parts"]
 
 permissions:
   contents: read

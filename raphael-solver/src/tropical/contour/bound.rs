@@ -1106,10 +1106,16 @@ impl Graph {
     }
 
     fn reindex(&self, grid: Grid) -> Option<RowIndex<'_>> {
+        let clock = web_time::Instant::now();
         let budget_schedule = self.budget_schedule(grid)?;
+        let offsets = clock.elapsed().as_secs_f64();
         let hi = self.limits(&budget_schedule);
+        let limits = clock.elapsed().as_secs_f64();
         let active = BudgetSchedule::active(&hi);
         let vertices = budget_schedule.vertices(&active)?;
+        let order = clock.elapsed().as_secs_f64();
+        let edges: usize = self.edges.iter().map(|e| e.iter().count()).sum();
+        println!("INDEX offsets {:.4} limits {:.4} order {:.4} s, {} nodes {} edges step {} scale {}", offsets, limits - offsets, order - limits, self.edges.len(), edges, grid.cp_step, grid.progress_scale);
         // All delays are positive, so the root is the unique maximal row.
         debug_assert!(matches!(
             vertices[0].row,
