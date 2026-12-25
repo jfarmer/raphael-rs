@@ -3,7 +3,7 @@
 use super::{CheckedSettings, best_quality};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
-use raphael_sim::{Action, Combo, Effects, Settings, SimulationState};
+use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rustc_hash::FxHashMap;
 
 const CP: u16 = 2000;
@@ -68,6 +68,23 @@ impl Node {
         Self {
             effects: self.effects.tick_down().with_combo(Combo::None),
             after_poor: self.after_poor && self.effects.adversarial_guard_active(),
+        }
+    }
+
+    /// Merge the two kinds of nodes in which the next touch cannot be Poor: with an active guard,
+    /// and after Poor without a guard. Every action has the same outcomes from both: a touch
+    /// gains its full quality and sets the guard, any other step leaves neither, and an action
+    /// that takes no step keeps both kinds.
+    #[inline]
+    fn merge_certain(self) -> Self {
+        if self.after_poor && self.effects.special_quality_state() == SpecialQualityState::Normal {
+            Self {
+                effects: (self.effects)
+                    .with_special_quality_state(SpecialQualityState::AdversarialGuard),
+                after_poor: false,
+            }
+        } else {
+            self
         }
     }
 
@@ -391,6 +408,7 @@ impl<R: Relaxation> Graph<R> {
             effects: self.relaxation.key(effects),
             ..node
         }
+        .merge_certain()
     }
 
     pub(super) fn nodes(&self) -> &[Node] {
@@ -411,6 +429,8 @@ impl<R: Relaxation> Graph<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use raphael_sim::ActionMask;
 
     #[test]
     fn nodes_are_numbered_by_first_discovery() {
@@ -422,5 +442,53 @@ mod tests {
         let ids = [root, other, root, other].map(|node| nodes.get_or_insert(node));
         assert_eq!(ids, [0, 1, 0, 1].map(NodeId));
         assert_eq!(nodes.by_id, [root, other]);
+    }
+
+    #[test]
+    fn merged_nodes_have_the_same_outcomes() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut touches = 0;
+        for _ in 0..2000 {
+            let mut settings = crate::tropical::tests::settings(&[]);
+            let sim = &mut settings.simulator_settings;
+            sim.allowed_actions = ActionMask::all();
+            sim.adversarial = true;
+            sim.backload_progress = rng.random();
+            (sim.max_cp, sim.max_durability, sim.max_progress) = (CP, DUR, u16::MAX);
+            let node = Node {
+                effects: Effects::new()
+                    .with_special_quality_state(SpecialQualityState::Normal)
+                    .with_inner_quiet(rng.random_range(0..=10))
+                    .with_waste_not(rng.random_range(0..=8))
+                    .with_innovation(rng.random_range(0..=4))
+                    .with_veneration(rng.random_range(0..=4))
+                    .with_great_strides(rng.random_range(0..=3))
+                    .with_heart_and_soul_available(rng.random())
+                    .with_heart_and_soul_active(rng.random())
+                    .with_quick_innovation_available(rng.random())
+                    .with_combo(if rng.random() {
+                        Combo::None
+                    } else {
+                        Combo::StandardTouch
+                    }),
+                after_poor: true,
+            };
+            let merged = node.merge_certain();
+            assert!(!merged.after_poor && merged.effects.adversarial_guard_active());
+            assert_eq!(node.tick_down(), merged.tick_down());
+            for action in FULL_SEARCH_ACTIONS {
+                let [a, b] = [node, merged].map(|node| {
+                    let after = use_action_combo(&settings, node.state(CP, DUR), action).ok()?;
+                    let outcomes = Node::outcomes(after).map(|outcome| Outcome {
+                        child: outcome.child.merge_certain(),
+                        ..outcome
+                    });
+                    touches += usize::from(after.quality > 0);
+                    Some((after.cp, after.durability, after.progress, outcomes))
+                });
+                assert_eq!(a, b, "{action:?} from {node:?}");
+            }
+        }
+        assert!(touches > 0);
     }
 }
