@@ -101,6 +101,10 @@ impl Partition {
     }
 
     /// The moves of all nodes, each with its class.
+    ///
+    /// A touch that Poor can hit has only the move for Normal. In adversarial mode the reward of a
+    /// macro is the least over all outcomes, so it is at most the reward if every touch hits
+    /// Normal.
     fn moves(&self, g: &Graph) -> impl Iterator<Item = (usize, Move)> {
         let rows = self.nodes.iter().zip(&g.edges).zip(&g.tick);
         rows.flat_map(move |((&(class, before), row), &tick)| {
@@ -110,7 +114,8 @@ impl Partition {
                 let term = term * before * after;
                 (class, Move { child, term })
             };
-            let moves = row.single.iter().map(move |e| {
+            let normal = row.either.iter().map(|[normal, _]| normal);
+            let moves = row.single.iter().chain(normal).map(move |e| {
                 let uses = |limited| i32::from(e.limited == Some(limited));
                 let powers = [
                     -e.cp,
@@ -178,11 +183,7 @@ pub(super) struct Classes<'a> {
 }
 
 impl<'a> Classes<'a> {
-    /// Return `None` if a touch can have two outcomes.
-    pub(super) fn new(g: &'a Graph) -> Option<Self> {
-        if g.edges.iter().any(|row| !row.either.is_empty()) {
-            return None;
-        }
+    pub(super) fn new(g: &'a Graph) -> Self {
         let partition = Partition::new(g.nodes());
         let keys = &partition.keys;
         let free = |child| Move {
@@ -223,10 +224,10 @@ impl<'a> Classes<'a> {
             let weaker = key.weaker().filter_map(|key| partition.ids.get(&key));
             moves.extend(weaker.map(|&child| free(child)));
         }
-        Some(Self {
+        Self {
             sim: &g.settings.simulator_settings,
             moves,
-        })
+        }
     }
 
     /// Whether some prices show that no macro covers `demand` and gains `reward`.
