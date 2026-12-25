@@ -120,18 +120,18 @@ fn main() {
         }
         let craft = listed.pop();
         let in_list = craft.is_some();
-        let craft = craft.unwrap_or_else(|| random_craft(&mut rng));
+        let mut craft = craft.unwrap_or_else(|| random_craft(&mut rng));
+        // Quality is required.
+        craft[10] = 1;
         let name = craft.map(|x| x.to_string()).join(",");
         // Repeat short solves, and change the order so that no variant always runs first.
         let mut repeats = 1;
         let mut done = 0;
         while done < repeats {
-            for i in 0..2 {
-                // Variant 2 runs first. Skip the craft if it adds no table.
-                let variant = 2 * ((done + i + 1) % 2);
+            for variant in if done % 2 == 0 { [1, 0, 3] } else { [3, 0, 1] } {
                 let (answer, seconds, tables, work) = solve(craft, variant);
-                if done == 0 && variant == 2 {
-                    if tables[1] == 0 {
+                if done == 0 && variant == 1 {
+                    if tables[3] == 0 {
                         break;
                     }
                     repeats = if seconds < 1.0 { 4 } else { 2 };

@@ -23,8 +23,8 @@ jobs:
           rustup toolchain install
           cargo build --release -p raphael-solver --example longer
       - run: |
-          awk 'NR % 6 == ${{ matrix.shard }}' /dev/null > crafts.txt
-          target/release/examples/longer 20${{ matrix.shard }} 1200 crafts.txt | tee longer-${{ matrix.shard }}.jsonl
+          awk 'NR % 6 == ${{ matrix.shard }}' longer-crafts.txt > crafts.txt
+          target/release/examples/longer 30${{ matrix.shard }} 1200 crafts.txt | tee longer-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:

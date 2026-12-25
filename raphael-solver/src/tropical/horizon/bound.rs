@@ -1051,7 +1051,7 @@ impl Bound {
         // Counted instructions: about 5,600 for an expanded label and 21 for a cell.
         const CELLS_PER_LABEL: u64 = 270;
         let k = usize::from(steps);
-        let variant = crate::tropical::probe::variant();
+        let variant = 2;
         let prices = &mut self.prices;
         let cells = prices
             .g
@@ -1108,7 +1108,6 @@ impl Bound {
         };
         table.extend(&prices.g, k, stop, stats)?;
         crate::tropical::probe::add(1, 1);
-        crate::tropical::probe::add(3, table.values.count() * table.values.size());
         prices.tables.push(table);
         Ok(())
     }

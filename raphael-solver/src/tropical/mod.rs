@@ -10,12 +10,11 @@ mod layer;
 /// Switch and counts for the experiment in `examples/longer.rs`. Not for merging.
 pub mod probe {
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-    /// 0: as before. Otherwise choose another price for later lengths. 1: always, but only with
-    /// room. 2: with room, and if the forecast costs more than the table. 3: as 2, but replace the
-    /// oldest table without room.
+    /// 0: as before. 1: also ask Contour's bound if quality is required. 3: as 1, with the price
+    /// for later lengths.
     pub static VARIANT: AtomicUsize = AtomicUsize::new(1);
     /// Lengths searched, tables added for a later length, labels expanded at later lengths, and
-    /// cells of the added tables.
+    /// checks with Contour's bound if quality is required.
     pub static COUNTS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
     pub fn variant() -> usize {
         VARIANT.load(Relaxed)

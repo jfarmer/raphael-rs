@@ -382,14 +382,18 @@ impl<'a> HorizonSolver<'a> {
         let mut price_slow = cfg!(test);
         for horizon in lengths {
             let stalled = stalled(&attempts, self.optional_bounds());
-            let untested =
-                query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
+            let variant = crate::tropical::probe::variant();
+            let untested = query.cached_quality_bound().is_none()
+                && (settings.allow_non_max_quality_solutions || variant > 0);
             if stalled && !untested {
                 return Ok(HorizonResult::Handoff);
             }
             let large =
                 stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
             let probe = untested && (stalled || horizon - first >= MISSES || large);
+            if probe && !settings.allow_non_max_quality_solutions {
+                crate::tropical::probe::add(3, 1);
+            }
             if probe && !query.quality_bound(stats)?.root_may_reach_cap() {
                 return Ok(HorizonResult::Handoff);
             }
@@ -407,7 +411,7 @@ impl<'a> HorizonSolver<'a> {
                     None => {}
                 }
             }
-            if !price_slow && !attempts.is_empty() && crate::tropical::probe::variant() > 0 {
+            if !price_slow && !attempts.is_empty() && variant == 3 {
                 let added = self
                     .bound
                     .price_for_length(horizon, forecast(&attempts), stop, stats);
