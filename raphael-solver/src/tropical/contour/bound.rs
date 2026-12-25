@@ -19,7 +19,6 @@ use raphael_sim::*;
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::num::NonZeroUsize;
-use std::ops::Range;
 use strip::Strip;
 use wide::i32x8;
 
@@ -633,6 +632,7 @@ impl Scale {
 
 // A strip reads one shifted interval. Values before it receive
 // `prefix_code`. Values beyond it stay untouched.
+#[derive(Clone, Copy)]
 struct Window {
     head: usize,
     start: usize,
@@ -757,6 +757,7 @@ fn relax_strip(dst: &mut [Code], to: Strip, row: SourceRow<'_>, arc: &Arc, finis
 /// One outcome of a touch, for the row that `fill_either` raises. `block` reads it from the
 /// earlier row. This allocates nothing, so formal verification does not have to handle a failed
 /// allocation.
+#[derive(Clone, Copy)]
 struct OutcomeRow<'a> {
     window: Window,
     /// The code of the columns before the window.
@@ -777,7 +778,7 @@ impl<'a> OutcomeRow<'a> {
 
     /// The codes of the columns of block `i`.
     #[inline(always)]
-    fn block(&self, i: usize) -> CodeBlock {
+    fn block(self, i: usize) -> CodeBlock {
         let at = i * W;
         let Window { head, start, size } = self.window;
         let mut codes = [Code::CANNOT_FINISH; W];
@@ -786,52 +787,60 @@ impl<'a> OutcomeRow<'a> {
             codes.copy_from_slice(&self.cells[start..start + W]);
             return CodeBlock::load(codes).before(Lanes::splat(self.quality));
         }
-        for (column, code) in (at..).zip(&mut codes) {
+        // The Lean translator does not read `(at..).zip(&mut codes)`, so this loop takes the
+        // columns by their index in the block.
+        for k in 0..W {
+            let column = at + k;
             if column < head {
-                *code = self.prefix;
+                codes[k] = self.prefix;
             } else if column < head + size {
-                *code = self.cells[start + column - head].before(self.quality);
+                codes[k] = self.cells[start + column - head].before(self.quality);
             }
         }
         CodeBlock::load(codes)
     }
 
-    /// The same as `block` for the blocks in `range`. All of them must be in the window.
+    /// The same as `block` for a block that lies in the window. The Lean translator does not
+    /// read the iterator that the solver's `blocks` returns, so `raise_to_smaller` calls this
+    /// for one block at a time.
     #[inline(always)]
-    fn blocks(&self, range: Range<usize>) -> impl Iterator<Item = CodeBlock> {
+    fn whole(self, i: usize) -> CodeBlock {
         let Window { head, start, size } = self.window;
         let window = &self.cells[start..start + size];
-        let (blocks, _) = window[range.start * W - head..range.end * W - head].as_chunks();
-        let quality = Lanes::splat(self.quality);
-        blocks
-            .iter()
-            .map(move |codes| CodeBlock::load(*codes).before(quality))
+        let at = i * W - head;
+        let mut codes = [Code::CANNOT_FINISH; W];
+        codes.copy_from_slice(&window[at..at + W]);
+        CodeBlock::load(codes).before(Lanes::splat(self.quality))
     }
+}
+
+/// Raise the codes to the smaller of the two blocks.
+#[inline(always)]
+fn raise_block(codes: &mut [Code; W], a: CodeBlock, b: CodeBlock) {
+    *codes = CodeBlock::load(*codes).max(a.min(b)).store();
 }
 
 /// Raise each code to the smaller of the two outcomes.
 #[inline(always)]
-fn raise_to_smaller(dst: &mut [[Code; W]], a: &OutcomeRow<'_>, b: &OutcomeRow<'_>) {
-    let end = |outcome: &OutcomeRow<'_>| outcome.window.head + outcome.window.size;
+fn raise_to_smaller(dst: &mut [[Code; W]], a: OutcomeRow<'_>, b: OutcomeRow<'_>) {
     // One of the outcomes cannot finish from this column on.
-    let end = end(a).min(end(b));
+    let end = (a.window.head + a.window.size).min(b.window.head + b.window.size);
     let count = end.div_ceil(W).min(dst.len());
     // The blocks from `first` to `last` lie in both windows and need no checks of the columns.
     let first = a.window.head.max(b.window.head).div_ceil(W).min(count);
     let last = (end / W).max(first);
-    let raise = |codes: &mut [Code; W], a: CodeBlock, b: CodeBlock| {
-        *codes = CodeBlock::load(*codes).max(a.min(b)).store();
-    };
-    for i in (0..first).chain(last..count) {
-        raise(&mut dst[i], a.block(i), b.block(i));
+    for i in 0..first {
+        raise_block(&mut dst[i], a.block(i), b.block(i));
     }
-    // If the range is empty, `first * W` can be less than `head`, and `blocks` would underflow.
+    for i in last..count {
+        raise_block(&mut dst[i], a.block(i), b.block(i));
+    }
+    // If the range is empty, `first * W` can be less than `head`, and `whole` would underflow.
     if first == last {
         return;
     }
-    let earlier = a.blocks(first..last).zip(b.blocks(first..last));
-    for (codes, (a, b)) in dst[first..last].iter_mut().zip(earlier) {
-        raise(codes, a, b);
+    for i in first..last {
+        raise_block(&mut dst[i], a.whole(i), b.whole(i));
     }
 }
 
@@ -1445,9 +1454,10 @@ impl FillLayer<'_> {
                 return;
             }
             let [a, b] = touch;
-            let normal = OutcomeRow::new(to, past.row(t - usize::from(a.delay), a.child), a, finish);
+            let normal =
+                OutcomeRow::new(to, past.row(t - usize::from(a.delay), a.child), a, finish);
             let poor = OutcomeRow::new(to, past.row(t - usize::from(b.delay), b.child), b, finish);
-            raise_to_smaller(blocks, &normal, &poor);
+            raise_to_smaller(blocks, normal, poor);
         }
     }
 }

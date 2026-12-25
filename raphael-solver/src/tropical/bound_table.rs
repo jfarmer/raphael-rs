@@ -62,7 +62,15 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
         for index in 0..actions.len() {
             if let Some(change) = actions[index].change() {
                 let uppers = &mut uppers[index * width..(index + 1) * width];
-                check(settings, &mut blocks, index, change, table, uppers, min_upper);
+                check(
+                    settings,
+                    &mut blocks,
+                    index,
+                    change,
+                    table,
+                    uppers,
+                    min_upper,
+                );
             }
         }
         parent = children(&mut out, parent, run, &actions, &blocks, &uppers, &child)?;

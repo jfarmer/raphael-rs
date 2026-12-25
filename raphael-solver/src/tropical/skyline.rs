@@ -4,8 +4,10 @@ use std::ops::Range;
 /// An item that `remove_covered` can compare. `same_run` must be an equivalence relation, and
 /// `covers` must be transitive within a run.
 pub(super) trait Skyline: Copy {
-    /// What `covers` needs besides the two items.
-    type Context: Copy;
+    /// What `covers` needs besides the two items. The functions below require it to be `Copy`.
+    /// With that bound here, the Lean translator gives the two `Copy` bounds of the trait the
+    /// same field name.
+    type Context;
 
     fn same_run(self, other: Self) -> bool;
 
@@ -19,7 +21,10 @@ pub(super) trait Skyline: Copy {
 ///
 /// Contour uses this for labels and for arcs, so formal verification needs only one proof. The
 /// `while` loops are easier to verify than iterators.
-pub(super) fn remove_covered<T: Skyline>(v: &mut [T], context: T::Context) -> usize {
+pub(super) fn remove_covered<T: Skyline>(v: &mut [T], context: T::Context) -> usize
+where
+    T::Context: Copy,
+{
     let mut run = 0..0;
     let mut i = 0;
     while i < v.len() {
@@ -30,7 +35,10 @@ pub(super) fn remove_covered<T: Skyline>(v: &mut [T], context: T::Context) -> us
     run.end
 }
 
-fn step<T: Skyline>(v: &mut [T], run: Range<usize>, a: T, context: T::Context) -> Range<usize> {
+fn step<T: Skyline>(v: &mut [T], run: Range<usize>, a: T, context: T::Context) -> Range<usize>
+where
+    T::Context: Copy,
+{
     let start = if run.start < run.end && !v[run.start].same_run(a) {
         run.end
     } else {
@@ -43,7 +51,10 @@ fn step<T: Skyline>(v: &mut [T], run: Range<usize>, a: T, context: T::Context) -
     }
 }
 
-fn covered<T: Skyline>(v: &[T], a: T, context: T::Context) -> bool {
+fn covered<T: Skyline>(v: &[T], a: T, context: T::Context) -> bool
+where
+    T::Context: Copy,
+{
     let mut k = 0;
     while k < v.len() {
         if v[k].covers(a, context) {
@@ -54,7 +65,10 @@ fn covered<T: Skyline>(v: &[T], a: T, context: T::Context) -> bool {
     false
 }
 
-fn insert<T: Skyline>(v: &mut [T], run: Range<usize>, a: T, context: T::Context) -> usize {
+fn insert<T: Skyline>(v: &mut [T], run: Range<usize>, a: T, context: T::Context) -> usize
+where
+    T::Context: Copy,
+{
     let mut j = run.start;
     let mut used = run.end;
     while j < used {

@@ -265,7 +265,7 @@ fn check_packed_updates(src: [u16; 16], target: u16) {
                         other,
                         finish,
                     );
-                    raise_to_smaller(raised.as_chunks_mut().0, &a, &b);
+                    raise_to_smaller(raised.as_chunks_mut().0, a, b);
                     let smaller = std::array::from_fn(|i| Code(expected[i].min(cells[i])));
                     assert_eq!(
                         raised, smaller,
