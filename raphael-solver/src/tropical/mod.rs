@@ -7,6 +7,33 @@ mod graph;
 mod horizon;
 mod label_list;
 mod layer;
+/// Switch and times for the experiment in `examples/cost.rs`. Not for merging.
+pub mod probe {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    };
+    use std::time::Instant;
+    /// 0: Horizon never checks Contour's bound between lengths. 1: as in the commit.
+    pub static VARIANT: AtomicUsize = AtomicUsize::new(1);
+    /// The name of a step, its seconds and a count.
+    static STEPS: Mutex<Vec<(&'static str, f64, usize)>> = Mutex::new(Vec::new());
+    pub fn check() -> bool {
+        VARIANT.load(Relaxed) == 1
+    }
+    pub fn add(name: &'static str, seconds: f64, count: usize) {
+        STEPS.lock().unwrap().push((name, seconds, count));
+    }
+    pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let out = f();
+        add(name, start.elapsed().as_secs_f64(), 0);
+        out
+    }
+    pub fn take() -> Vec<(&'static str, f64, usize)> {
+        std::mem::take(&mut *STEPS.lock().unwrap())
+    }
+}
 mod number;
 mod query;
 mod repair;

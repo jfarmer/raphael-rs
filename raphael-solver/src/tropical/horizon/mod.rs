@@ -281,7 +281,9 @@ impl<'a> HorizonSolver<'a> {
         let sim = &settings.simulator_settings;
         let axis = Axis::select(sim);
         let timer = ScopedTimer::new("Tropical / Horizon / Envelope");
-        let bound = BoundError::optional(Bound::build(horizon_settings, axis, stop, stats))?;
+        let bound = crate::tropical::probe::time("horizon tables", || {
+            BoundError::optional(Bound::build(horizon_settings, axis, stop, stats))
+        })?;
         drop(timer);
         let cap_required = settings.required_quality() == sim.max_quality;
         let bound = match bound {
@@ -384,7 +386,12 @@ impl<'a> HorizonSolver<'a> {
             }
             let large =
                 stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
-            let probe = stalled || horizon - first >= MISSES || large;
+            let probe =
+                crate::tropical::probe::check() && (stalled || horizon - first >= MISSES || large);
+            if stalled || horizon - first >= MISSES || large {
+                crate::tropical::probe::add("trigger", 0.0, usize::from(horizon - first));
+            }
+            let started = std::time::Instant::now();
             if probe && !query.quality_bound(stats)?.root_may_reach_cap() {
                 return Ok(HorizonResult::Handoff);
             }
@@ -500,6 +507,11 @@ impl<'a> HorizonSolver<'a> {
                 };
                 return Ok(HorizonResult::Solved(candidate));
             }
+            crate::tropical::probe::add(
+                "length",
+                started.elapsed().as_secs_f64(),
+                stats.expanded_labels - before,
+            );
             attempts.push(Attempt {
                 expanded: stats.expanded_labels - before,
                 bounds,

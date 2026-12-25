@@ -1259,14 +1259,14 @@ impl Graph {
                 cp_step,
                 progress_scale,
             };
-            let plan = match self.plan(grid, stop)? {
+            let plan = match crate::tropical::probe::time("plan", || self.plan(grid, stop))? {
                 Ok(plan) => plan,
                 Err(reason) => {
                     refusals.push(reason);
                     continue;
                 }
             };
-            match Table::build(plan, stop)? {
+            match crate::tropical::probe::time("fill", || Table::build(plan, stop))? {
                 Ok(table) => return Ok(Some(table)),
                 Err((reason, plan)) => {
                     refusals.push(reason);
@@ -1277,11 +1277,13 @@ impl Graph {
         for mut plan in plans {
             let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
             for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
-                let Some(planned) = plan.with_blocks(layers) else {
+                let planned =
+                    crate::tropical::probe::time("with blocks", || plan.with_blocks(layers));
+                let Some(planned) = planned else {
                     refusals.push(Refusal::TableTooLarge);
                     break;
                 };
-                match Table::build(planned, stop)? {
+                match crate::tropical::probe::time("fill blocks", || Table::build(planned, stop))? {
                     Ok(table) => return Ok(Some(table)),
                     Err((reason, refused)) => {
                         refusals.push(reason);
@@ -1606,7 +1608,11 @@ impl Bound {
         stats: &mut Statistics,
     ) -> Result<(Option<Self>, Vec<Refusal>), SolverException> {
         let priced = Specialists::priced(&settings.simulator_settings)
-            .map(|priced| Graph::compile(settings, stop, priced, policy::GRAPH_LIMIT))
+            .map(|priced| {
+                crate::tropical::probe::time("compile priced", || {
+                    Graph::compile(settings, stop, priced, policy::GRAPH_LIMIT)
+                })
+            })
             .transpose()?;
         // In measurements, wider columns cost more labels than pricing did.
         let exact_widths = if priced.is_some() {
@@ -1615,10 +1621,14 @@ impl Bound {
             policy::WIDTHS.len()
         };
         let node_limit = match &priced {
-            Some(Ok(graph)) => graph.exact_node_limit(policy::WIDTHS[exact_widths - 1], stop)?,
+            Some(Ok(graph)) => crate::tropical::probe::time("node limit", || {
+                graph.exact_node_limit(policy::WIDTHS[exact_widths - 1], stop)
+            })?,
             _ => policy::GRAPH_LIMIT,
         };
-        let exact = Graph::compile(settings, stop, Specialists::Exact, node_limit)?;
+        let exact = crate::tropical::probe::time("compile exact", || {
+            Graph::compile(settings, stop, Specialists::Exact, node_limit)
+        })?;
         let choices = [
             (Some(exact), &policy::WIDTHS[..exact_widths]),
             (priced, &policy::WIDTHS[..]),

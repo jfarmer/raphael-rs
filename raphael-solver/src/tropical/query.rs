@@ -120,7 +120,13 @@ impl<'a> Query<'a> {
         let quality_bound = match self.quality_bound.get() {
             Some(quality_bound) => quality_bound,
             None => {
-                let built = PooledQualityBound::build(self, stats)?;
+                let started = std::time::Instant::now();
+                let cells = stats.bound_values;
+                let built = PooledQualityBound::build(self, stats);
+                let seconds = started.elapsed().as_secs_f64();
+                super::probe::add("build", seconds, stats.bound_values - cells);
+                let built = built?;
+                super::probe::add("may reach", 0.0, built.root_may_reach_cap().into());
                 self.quality_bound.get_or_init(|| built)
             }
         };

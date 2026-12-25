@@ -1,0 +1,32 @@
+name: Check cost
+
+on:
+  push:
+    branches: ["experiment/check-cost"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo build --release -p raphael-solver --example cost
+      - run: |
+          awk 'NR % 6 == ${{ matrix.shard }}' cost-crafts.txt > crafts.txt
+          target/release/examples/cost 40${{ matrix.shard }} 1200 crafts.txt | tee cost-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cost-${{ matrix.shard }}
+          path: cost-${{ matrix.shard }}.jsonl
