@@ -1,8 +1,8 @@
-name: Parts of a plan
+name: Passes of the offsets
 
 on:
   push:
-    branches: ["experiment/plan-parts"]
+    branches: ["experiment/sweeps"]
 
 permissions:
   contents: read

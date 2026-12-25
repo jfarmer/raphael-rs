@@ -352,8 +352,29 @@ impl Graph {
         let mut offset = vec![0; self.edges.len()];
         // Every edge needs a positive delay. A sweep with no changes
         // certifies all edges at once, including free ticks and refunds.
-        for _ in 0..policy::MAX_RELAXATIONS {
-            if !self.sweep(budget, phase, &mut offset) {
+        for round in 0..policy::MAX_RELAXATIONS {
+            let before = offset.clone();
+            let clock = web_time::Instant::now();
+            let go = self.sweep(budget, phase, &mut offset);
+            let seconds = clock.elapsed().as_secs_f64();
+            let changed = before.iter().zip(&offset).filter(|(a, b)| a != b).count();
+            println!("SWEEP {round}: {changed} of {} changed, {seconds:.4} s", offset.len());
+            if !go {
+                let most = *offset.iter().max().unwrap();
+                let positive = offset.iter().filter(|&&x| x > 0).count();
+                let mut below = [0usize; 4];
+                let mut into_positive = 0;
+                for (i, edges) in self.edges.iter().enumerate() {
+                    for e in edges.iter() {
+                        let lag = budget.cost(e.cp, e.dur, phase[i] - phase[e.child.0]);
+                        below[0] += usize::from(lag <= 0);
+                        below[1] += usize::from(lag <= 1);
+                        below[2] += usize::from(lag <= most);
+                        below[3] += 1;
+                        into_positive += usize::from(offset[e.child.0] > 0 && lag <= offset[e.child.0]);
+                    }
+                }
+                println!("EDGES lag <= 0: {}, <= 1: {}, <= most {most}: {}, all {}; nodes above 0: {positive}; edges that can bind {into_positive}", below[0], below[1], below[2], below[3]);
                 return Some(offset);
             }
         }
@@ -1116,6 +1137,10 @@ impl Graph {
         let order = clock.elapsed().as_secs_f64();
         let edges: usize = self.edges.iter().map(|e| e.iter().count()).sum();
         println!("INDEX offsets {:.4} limits {:.4} order {:.4} s, {} nodes {} edges step {} scale {}", offsets, limits - offsets, order - limits, self.edges.len(), edges, grid.cp_step, grid.progress_scale);
+        static PLANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if PLANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+            std::process::exit(0);
+        }
         // All delays are positive, so the root is the unique maximal row.
         debug_assert!(matches!(
             vertices[0].row,
