@@ -1158,7 +1158,26 @@ impl Graph {
             3 => Some(64),
             _ => Some(u32::MAX),
         };
-        if let Some(step) = step {
+        if *ORDER > 4 {
+            let bits = [4, 8, 11][*ORDER as usize - 5];
+            let family = |NodeId(i): NodeId| {
+                let node = self.nodes()[i];
+                (i != 0, node.after_poor, u64::from(node.effects) >> bits)
+            };
+            let mut highest = FxHashMap::default();
+            for &(node, limit) in &active {
+                let top = highest.entry(family(node)).or_insert(limit);
+                *top = limit.max(*top);
+            }
+            active.sort_by_key(|&(node, _)| {
+                let family = family(node);
+                (
+                    Reverse(highest[&family]),
+                    family,
+                    self.nodes()[node.0].effects,
+                )
+            });
+        } else if let Some(step) = step {
             // The root stays first.
             active.sort_by_key(|&(NodeId(i), limit)| {
                 let node = self.nodes()[i];
