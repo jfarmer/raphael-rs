@@ -233,7 +233,6 @@ pub(super) struct Step {
 /// The differences between the graphs of the two bounds.
 pub(super) trait Relaxation: Copy {
     type Edge;
-    const NODE_LIMIT: usize;
 
     /// Merge effects that the bound does not distinguish.
     fn key(self, effects: Effects) -> Effects;
@@ -244,7 +243,7 @@ pub(super) trait Relaxation: Copy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GraphError {
     Interrupted,
-    /// More than `Relaxation::NODE_LIMIT` nodes.
+    /// More nodes than the limit.
     TooLarge,
 }
 
@@ -292,6 +291,7 @@ impl<R: Relaxation> Graph<R> {
     pub(super) fn build(
         relaxation: R,
         settings: CheckedSettings,
+        node_limit: usize,
         stop: &AtomicFlag,
     ) -> Result<Self, GraphError> {
         let mut sim = *settings;
@@ -313,7 +313,7 @@ impl<R: Relaxation> Graph<R> {
             if stop.is_set() {
                 return Err(GraphError::Interrupted);
             }
-            if graph.nodes().len() > R::NODE_LIMIT {
+            if graph.nodes().len() > node_limit {
                 return Err(GraphError::TooLarge);
             }
             let row = graph.row(&sim, node);
