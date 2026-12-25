@@ -4,8 +4,8 @@ solo.py run <shard> <seed> <output> <version>...: solves the shard's crafts with
 solo.py report <results> <seed> <version>...: prints a Markdown report. The first version is the new one.
 
 The hard and random crafts are the same in every run: the bellwethers from `crafts.csv`, some hard
-adversarial crafts, and random crafts in both modes. The seed draws the fresh crafts, which are other
-random crafts in both modes. Runners have different CPUs, so compare times only between versions of one
+adversarial crafts, both of these with backloaded progress, and random crafts in normal and adversarial
+mode. The seed draws the fresh crafts, which are other random crafts, also with backloaded progress. Runners have different CPUs, so compare times only between versions of one
 run. Labels and memory of the hard and random crafts can be compared between runs.
 """
 import csv, http.server, json, os, random, statistics, sys, threading
@@ -19,17 +19,32 @@ ADVERSARIAL = [
     "501,70,6000,11000,250,300,100,0,3", "649,70,7000,14000,250,300,100,0,3", "301,40,3000,4000,250,300,100,0,3",
     "378,60,890,1363,45,33,100,3,3", "354,20,62955,26138,2372,284,100,3,3", "372,35,15950,9611,275,275,100,0,7",
 ]
+# These take several seconds with backloaded progress, or most of their labels can gain no more quality.
+BACKLOAD_ADVERSARIAL = [
+    "677,40,12013,17612,321,307,100,3,3", "579,80,3154,18247,148,318,100,3,1", "274,60,7265,5426,265,208,100,3,3",
+    "585,80,8655,26151,310,314,100,0,3", "390,40,9770,11212,220,138,100,1,3",
+]
+# A mode is a sum of these.
+ADVERSARIAL_MODE, BACKLOAD_MODE = 1, 2
+MODES = {0: "normal", 1: "adversarial", 2: "backload", 3: "adversarial, backload"}
+
+
+def argument(craft, mode):
+    return f"{craft},{mode & 1},{mode >> 1}"
 
 
 def plan(seed):
     crafts = list(csv.DictReader(open(bench.HERE / "crafts.csv")))
     out = [("hard", x["recipe"], x["craft"], 0) for x in crafts if x["bellwether"]]
-    out += [("hard", "", craft, 1) for craft in ADVERSARIAL]
+    out += [("hard", "", craft, ADVERSARIAL_MODE) for craft in ADVERSARIAL]
+    out += [(group, recipe, craft, mode + BACKLOAD_MODE) for group, recipe, craft, mode in out]
+    out += [("hard", "", craft, ADVERSARIAL_MODE + BACKLOAD_MODE) for craft in BACKLOAD_ADVERSARIAL]
     fixed = random.Random(0).sample(crafts, RANDOM_CRAFTS)
     others = [x for x in crafts if x not in fixed and not x["bellwether"]]
-    for group, drawn in (("random", fixed), ("fresh", random.Random(seed).sample(others, FRESH_CRAFTS))):
+    fresh = random.Random(seed).sample(others, FRESH_CRAFTS)
+    for group, drawn, modes in (("random", fixed, (0, 1)), ("fresh", fresh, (0, 1, 2))):
         for x in drawn:
-            out += [(group, x["recipe"], x["craft"], mode) for mode in (0, 1)]
+            out += [(group, x["recipe"], x["craft"], mode) for mode in modes]
     return out
 
 
@@ -42,11 +57,11 @@ def run(shard, seed, output, versions):
     with open(output, "w") as out:
         for i, (group, recipe, craft, mode) in enumerate(mine):
             for version in versions if i % 2 else versions[::-1]:
-                reply = bench.solve(server.server_port, version, f"{craft},{mode}")
-                row = dict(group=group, recipe=recipe, craft=craft, adversarial=mode, version=version, **reply, cpu=bench.cpu(), cpus=os.cpu_count())
+                reply = bench.solve(server.server_port, version, argument(craft, mode))
+                row = dict(group=group, recipe=recipe, craft=craft, mode=mode, version=version, **reply, cpu=bench.cpu(), cpus=os.cpu_count())
                 out.write(json.dumps(row) + "\n")
                 out.flush()
-                print(f"{i + 1}/{len(mine)} {version} {craft},{mode}: {reply['end']} {[round(s, 3) for s in reply['seconds']]}", flush=True)
+                print(f"{i + 1}/{len(mine)} {version} {argument(craft, mode)}: {reply['end']} {[round(s, 3) for s in reply['seconds']]}", flush=True)
 
 
 def report(results, seed, versions):
@@ -54,13 +69,15 @@ def report(results, seed, versions):
     for line in open(results):
         x = json.loads(line)
         x["time"] = statistics.median(x["seconds"]) if x["seconds"] else None
-        rows.setdefault((x["group"], x["adversarial"], x["craft"], x["recipe"]), {})[x["version"]] = x
+        rows.setdefault((x["group"], x["mode"], x["craft"], x["recipe"]), {})[x["version"]] = x
     expected = {(g, m, c, r) for g, r, c, m in plan(seed)}
     print(f"# Tropical in Chrome\n\n{len(rows)} of {len(expected)} crafts have results. Times are medians in seconds. The seed of the fresh crafts is {seed}.\n")
     print("| Crafts | Version | Finished | Total time | Labels | Highest memory |\n|---|---|---|---|---|---|")
     for group in ("hard", "random", "fresh"):
-        for mode, name in ((0, "normal"), (1, "adversarial")):
+        for mode, name in MODES.items():
             both = [r for k, r in rows.items() if k[:2] == (group, mode)]
+            if not both:
+                continue
             # Totals count only the crafts that every version finished.
             done = [r for r in both if all(v in r and r[v]["end"] == "finished" for v in versions)]
             for v in versions:
@@ -72,18 +89,18 @@ def report(results, seed, versions):
         new, old = versions
         pairs = [(k, r[new], r[old]) for k, r in rows.items() if new in r and old in r]
         wrong = [k for k, a, b in pairs if a["answers"][:1] != b["answers"][:1]]
-        print(f"\nAnswers that differ: {len(wrong)}" + "".join(f"\n- `{k[2]},{k[1]}`" for k in wrong))
+        print(f"\nAnswers that differ: {len(wrong)}" + "".join(f"\n- `{argument(k[2], k[1])}`" for k in wrong))
         timed = sorted(((a["time"] - b["time"], k, a, b) for k, a, b in pairs if a["time"] and b["time"]), key=lambda x: x[0])
         print("\n## Largest changes\n\n| Craft | Old | New | Labels | Memory |\n|---|---|---|---|---|")
         for _, k, a, b in timed[:8] + timed[-8:]:
-            print(f"| `{k[2]},{k[1]}` {k[3]} | {b['time']:.3f} | {a['time']:.3f} | {b['labels']:,} → {a['labels']:,} | {b['bytes'] / 2**30:.2f} → {a['bytes'] / 2**30:.2f} GiB |")
+            print(f"| `{argument(k[2], k[1])}` {k[3]} | {b['time']:.3f} | {a['time']:.3f} | {b['labels']:,} → {a['labels']:,} | {b['bytes'] / 2**30:.2f} → {a['bytes'] / 2**30:.2f} GiB |")
     print("\n## Hard crafts\n\n| Craft | Version | Answer | Time | Labels | Memory | End |\n|---|---|---|---|---|---|---|")
     for k, r in rows.items():
         for v in versions:
             if k[0] == "hard" and v in r:
                 x = r[v]
                 time = "" if x["time"] is None else f"{x['time']:.2f}"
-                print(f"| `{k[2]},{k[1]}` {k[3]} | {v} | {(x['answers'] or [''])[0]} | {time} | {x['labels'] or 0:,} | {(x['bytes'] or 0) / 2**30:.2f} GiB | {x['end'][:60]} |")
+                print(f"| `{argument(k[2], k[1])}` {k[3]} | {v} | {(x['answers'] or [''])[0]} | {time} | {x['labels'] or 0:,} | {(x['bytes'] or 0) / 2**30:.2f} GiB | {x['end'][:60]} |")
 
 
 if __name__ == "__main__":
