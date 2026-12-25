@@ -1,4 +1,4 @@
-//! due <name> <craft>: solves one craft and prints the answer, time, work and peak memory.
+//! due <name> <file>: solves each craft of a file and prints the answer, time, work and peak memory.
 use raphael_sim::{Action, ActionMask, Settings, SimulationState};
 use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver};
 use std::{
@@ -86,13 +86,17 @@ fn solve(c: Craft) -> (String, f64, [usize; 3]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let craft: Vec<u16> = args[2].split(',').map(|x| x.parse().unwrap()).collect();
-    let (answer, seconds, work) = solve(craft.try_into().unwrap());
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
-    let kib = peak.map_or("0", |x| x.trim().trim_end_matches(" kB"));
-    println!(
-        r#"{{"craft":"{}","version":"{}","answer":"{answer}","seconds":{seconds:.4},"work":{work:?},"kib":{kib}}}"#,
-        args[2], args[1]
-    );
+    for name in std::fs::read_to_string(&args[2]).unwrap().lines() {
+        let craft: Vec<u16> = name.split(',').map(|x| x.parse().unwrap()).collect();
+        // Reset the peak memory of the process.
+        let _ = std::fs::write("/proc/self/clear_refs", "5");
+        let (answer, seconds, work) = solve(craft.try_into().unwrap());
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+        let kib = peak.map_or("0", |x| x.trim().trim_end_matches(" kB"));
+        println!(
+            r#"{{"craft":"{name}","version":"{}","answer":"{answer}","seconds":{seconds:.4},"work":{work:?},"kib":{kib}}}"#,
+            args[1]
+        );
+    }
 }
