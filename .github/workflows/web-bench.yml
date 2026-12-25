@@ -1,0 +1,87 @@
+name: Web benchmark
+
+on:
+  push:
+    branches: ["bench/web"]
+
+permissions:
+  contents: read
+
+env:
+  STOCK: 9311b0d262259bd8db727fbec2dfd08ff453b87b
+  TROPICAL: b5e044a2d56d4cde5a203dcb89ef8a1feadeb446
+  WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
+  WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
+  BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install wasm-bindgen and wasm-opt
+        run: |
+          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          curl -sSfL -o wasm-bindgen.tar.gz "$WASM_BINDGEN"
+          curl -sSfL -o binaryen.tar.gz "$BINARYEN"
+          echo "$WASM_BINDGEN_SHA256  wasm-bindgen.tar.gz" | sha256sum -c
+          echo "$BINARYEN_SHA256  binaryen.tar.gz" | sha256sum -c
+          for x in *.tar.gz; do tar -xzf "$x" --strip-components=1; done
+          echo "$PWD" >> "$GITHUB_PATH"
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: Build both versions
+        run: |
+          rustup toolchain install
+          git worktree add web-bench/source "$STOCK"
+          web-bench/build.sh stock
+          git -C web-bench/source checkout "$TROPICAL"
+          web-bench/build.sh tropical
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: web-bench/site
+          retention-days: 7
+
+  solve:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        crafter: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: web-bench/site
+      - name: Solve
+        run: python3 web-bench/bench.py ${{ matrix.crafter }} ${{ github.run_id }} results-${{ matrix.crafter }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.crafter }}
+          path: results-${{ matrix.crafter }}.jsonl
+
+  collect:
+    needs: solve
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: results-*
+          merge-multiple: true
+      - run: cat results-*.jsonl > web-bench.jsonl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-bench
+          path: web-bench.jsonl
