@@ -397,7 +397,7 @@ impl PricePlan {
 
     // The number of prices whose tables all fit when they reach length `end`.
     fn price_limit(self, end: usize) -> usize {
-        (MAXIMUM_PRICES + 3).min(self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1))
+        MAXIMUM_PRICES.min(self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1))
     }
 
     // Keep every original price through the default horizon. Beyond it,
@@ -949,7 +949,10 @@ impl Bound {
                 break;
             };
             table.extend(&prices.g, k, stop, stats)?;
-            prices.tables.push(table);
+            // `PriceTables::extend_to` drops the first tables if there is no room. `Frozen` checks
+            // the last one without the slow steps, so that one stays last.
+            let last = prices.tables.len() - 1;
+            prices.tables.insert(last, table);
         }
         // The value of the root at the prices of every table, which are rounded.
         for table in &prices.tables {
@@ -1114,42 +1117,33 @@ impl ChildBound<'_> {
         self.steps_left == 0
     }
 
-    /// If `child` has frozen values, `bound_table::expand` has already checked the newest table.
-    #[inline]
-    pub(super) fn may_finish_at_cap(self, child: Child<'_, Frozen<'_>>, slow_left: i32) -> bool {
+    /// The least number of slow steps in a macro through `child` that can reach the cap, or `None`
+    /// if none can. `used` is the number of slow steps up to `child`.
+    #[inline(always)]
+    pub(super) fn least_slow(self, child: Child<'_, Frozen<'_>>, used: i32) -> Option<i32> {
         let state = child.state();
         if let Some(&Frozen { node, .. }) = child.frozen() {
             debug_assert_eq!(state.unreliable_quality, 0);
-            let earned = u32::from(state.quality);
-            return self.may_reach(&self.bound.prices.tables, node, state, earned, slow_left);
+            return self.slow_after(node, state, u32::from(state.quality), used);
         }
         let (normal, poor) = WorstCase::split(state);
-        [Some(normal), poor].into_iter().flatten().all(|case| {
-            self.bound
-                .prices
-                .g
-                .find(case.node(state.effects))
-                .is_none_or(|node| {
-                    self.may_reach(
-                        &self.bound.prices.tables,
-                        node,
-                        state,
-                        case.earned(),
-                        slow_left,
-                    )
-                })
-        })
+        let mut least = used + 1;
+        for case in [Some(normal), poor].into_iter().flatten() {
+            if let Some(node) = self.bound.prices.g.find(case.node(state.effects)) {
+                least = least.max(self.slow_after(node, state, case.earned(), used)?);
+            }
+        }
+        Some(least)
     }
 
     #[inline(always)]
-    fn may_reach(
+    fn slow_after(
         self,
-        tables: &[PriceTable],
         node: NodeId,
         state: SimulationState,
         earned: u32,
-        slow_left: i32,
-    ) -> bool {
+        used: i32,
+    ) -> Option<i32> {
         let k = usize::from(self.steps_left);
         let g = &self.bound.prices.g;
         let p = (g.settings.max_progress() - state.progress)
@@ -1159,9 +1153,19 @@ impl ChildBound<'_> {
             u32::from(g.settings.max_quality()).saturating_sub(earned) as i32,
         );
         let target = reward * UNIT;
-        tables.iter().rev().all(|table| {
-            table.upper(state, k, node, demand as usize) + table.price.slow * slow_left >= target
-        })
+        // The last step is a synthesis, which is slow.
+        let mut left = 1;
+        for table in self.bound.prices.tables.iter().rev() {
+            let value = table.upper(state, k, node, demand as usize);
+            let price = table.price.slow;
+            if value + price * i32::from(self.steps_left) < target {
+                return None;
+            }
+            if value + price * left < target {
+                left = (target - value + price - 1) / price;
+            }
+        }
+        Some(used + left)
     }
 }
 

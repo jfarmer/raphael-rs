@@ -1,8 +1,8 @@
-name: Time search
+name: Time defer
 
 on:
   push:
-    branches: ["experiment/time-search"]
+    branches: ["experiment/time-defer"]
 
 permissions:
   contents: read
@@ -20,9 +20,8 @@ jobs:
       - run: cargo build --release -p raphael-solver --example time
       - run: |
           awk 'NR % 6 == ${{ matrix.shard }}' time-crafts.txt > crafts.txt
-          for fill in 1e9 3 1 0.3; do
-            FILL=$fill target/release/examples/time crafts.txt > "time-$fill.jsonl"
-          done
+          target/release/examples/time crafts.txt > time-old.jsonl
+          TIME=1 target/release/examples/time crafts.txt > time-new.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:

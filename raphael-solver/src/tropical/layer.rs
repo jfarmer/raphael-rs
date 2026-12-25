@@ -182,6 +182,11 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.layers[usize::from(steps) - 1].push(label)
     }
 
+    /// Add a label to the layer that `advance` returns next.
+    pub fn push_next(&mut self, label: L) -> Result<(), TryReserveError> {
+        self.layers[0].push(label)
+    }
+
     // The closure makes formal verification easier than a method path does.
     #[expect(clippy::redundant_closure_for_method_calls)]
     pub fn count(&self) -> usize {
