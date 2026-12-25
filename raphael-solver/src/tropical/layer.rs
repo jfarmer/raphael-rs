@@ -41,6 +41,9 @@ pub(super) trait PendingLabel: Copy {
         Self: Sized;
 }
 
+const KEY_FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
+const _: () = assert!(KEY_FACTOR % 2 == 1);
+
 /// Different effects have different keys, because the factor is odd. The high bits depend on
 /// all effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,7 +51,7 @@ pub(super) struct EffectsKey(u64);
 
 impl EffectsKey {
     pub fn new(effects: Effects) -> Self {
-        Self(effects.into_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        Self(effects.into_bits().wrapping_mul(KEY_FACTOR))
     }
 
     /// The highest bits of the key.

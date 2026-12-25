@@ -77,7 +77,7 @@ impl SearchState {
             quality_bound: solver.quality_bound,
             stop: solver.query.stop(),
         };
-        layer.run(sources, &self.trace, &mut self.frontier, stats)
+        layer.run(&sources, &self.trace, &mut self.frontier, stats)
     }
 
     pub fn exhaust(
@@ -89,8 +89,18 @@ impl SearchState {
             if pass.solver.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
-            if self.step(pass, stats)?.is_break() {
-                break;
+            match self.step(pass, stats) {
+                // A proposal only looks for an incumbent, so keep the one found so far.
+                Err(
+                    SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded,
+                ) if matches!(pass.mode, SearchMode::Proposal) => {
+                    break;
+                }
+                result => {
+                    if result?.is_break() {
+                        break;
+                    }
+                }
             }
             pass.solver.query.report(stats.expanded_labels);
         }

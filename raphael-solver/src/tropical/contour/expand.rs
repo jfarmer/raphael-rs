@@ -4,14 +4,10 @@
 use std::collections::TryReserveError;
 
 use super::{
-    CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded, SimulationState,
-    bound::Frozen, progress::Breakpoints,
+    CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded, bound::Frozen,
+    progress::Breakpoints,
 };
-use crate::tropical::{
-    bound_table::{self, Finished, Rule},
-    layer::PendingLabel,
-    shared_action::SharedAction,
-};
+use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
 
 /// Labels that one task expands.
 const BATCH: usize = 128;
@@ -86,17 +82,6 @@ pub(super) struct Expansion {
     pub cut: Cut,
 }
 
-/// The Lean translator cannot join the branches of a function while the `Child` that `apply`
-/// returns is alive, so `Expansion::child` calls `apply` here.
-#[inline(always)]
-fn state_after(
-    settings: &CheckedSettings,
-    shared: &SharedAction<Frozen>,
-    state: SimulationState,
-) -> Option<SimulationState> {
-    Some(shared.apply(settings, state)?.state())
-}
-
 impl Expansion {
     #[inline]
     fn child(
@@ -105,11 +90,11 @@ impl Expansion {
         mode: SearchMode<'_>,
         source: &Label,
         parent: u32,
-        shared: &SharedAction<Frozen>,
+        shared: &SharedAction<Frozen<'_>>,
         upper: Option<i32>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
-        let mut state = state_after(&self.settings, shared, source.state())?;
+        let mut state = shared.apply(&self.settings, source.state())?.state();
         let upper = if state.is_final(sim) {
             if state.progress < sim.max_progress {
                 return None;
@@ -158,17 +143,12 @@ impl Expansion {
         mode: SearchMode<'_>,
         sources: &Recorded<'_, Label>,
     ) -> Result<Vec<Label>, TryReserveError> {
-        let rule = Rule {
-            min_upper: self.cut.min_upper_to_keep.into(),
-            finished: Finished::Keep,
-        };
         bound_table::expand(
             &self.settings,
-            sources.first(),
-            sources.labels(),
+            sources,
             quality_bound,
-            rule,
-            move |source, parent, shared, upper| {
+            self.cut.min_upper_to_keep.into(),
+            |source, parent, shared, upper| {
                 self.child(quality_bound, mode, source, parent, shared, upper)
             },
         )

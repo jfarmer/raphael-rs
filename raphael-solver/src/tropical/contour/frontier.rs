@@ -156,10 +156,7 @@ impl Frontier {
             }
             None => (0, u16::MAX),
         };
-        let lowest = match &self.lower {
-            Some(lower) => lower.floor(),
-            None => floor,
-        };
+        let lowest = self.lower.as_ref().map_or(floor, LowerBands::floor);
         Cut::new(Limits {
             incumbent: current,
             best_steps,
@@ -194,36 +191,27 @@ impl Frontier {
         Ok(())
     }
 
-    /// The Lean translator does not read a `?` inside a loop that is nested in another loop, so
-    /// `collect` calls the inner loop here.
-    fn accept_all(
-        &mut self,
-        expansion: Expansion,
-        trace: &Trace,
-        batch: &[Label],
-    ) -> Result<(), TryReserveError> {
-        for child in batch {
-            self.accept(expansion, trace, *child)?;
-        }
-        Ok(())
-    }
-
     pub fn collect(
         &mut self,
         expansion: Expansion,
         trace: &Trace,
         batches: &[Vec<Label>],
         stats: &mut Statistics,
-    ) -> Result<usize, TryReserveError> {
+    ) -> Result<(), TryReserveError> {
         for batch in batches {
             stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
-            self.accept_all(expansion, trace, batch)?;
+            for child in batch {
+                self.accept(expansion, trace, *child)?;
+            }
         }
-        let live = self.pending.count();
+        Ok(())
+    }
+
+    /// Drop the lowest bands until the pending and saved labels fit in the limit.
+    fn shrink_lower(&mut self) {
         if let Some(lower) = &mut self.lower {
-            lower.shrink(live);
+            lower.shrink(self.pending.count());
         }
-        Ok(live)
     }
 }
 
@@ -239,18 +227,12 @@ pub(super) struct LayerExpansion<'a> {
 impl LayerExpansion<'_> {
     pub fn run(
         self,
-        sources: Recorded<'_, Label>,
+        sources: &Recorded<'_, Label>,
         trace: &Trace,
         frontier: &mut Frontier,
         stats: &mut Statistics,
     ) -> Result<ControlFlow<()>, SolverException> {
-        // The Lean translator does not read the iterator that `Recorded::chunks` returns, so
-        // this loop takes the blocks by their first index.
-        let (first, labels) = sources.into_parts();
-        let mut start = 0;
-        while start < labels.len() {
-            let block = Recorded::block(first, labels, start, BLOCK);
-            start += block.labels().len();
+        for block in sources.chunks(BLOCK) {
             if self.stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
@@ -258,8 +240,10 @@ impl LayerExpansion<'_> {
                 .expansion
                 .block(self.quality_bound, self.mode, &block)?;
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
-            let live = frontier.collect(self.expansion, trace, &batches, stats)?;
-            if matches!(self.mode, SearchMode::Proposal) && live > policy::PROPOSAL_PENDING {
+            frontier.collect(self.expansion, trace, &batches, stats)?;
+            if matches!(self.mode, SearchMode::Proposal)
+                && frontier.pending.count() > policy::PROPOSAL_PENDING
+            {
                 return Ok(Break(()));
             }
             if frontier.pending.exceeds_limit() {
@@ -267,6 +251,8 @@ impl LayerExpansion<'_> {
                 // that dominates it, so it does not have to wait until its layer is taken.
                 frontier.pending.prune(self.quality_bound.ceiling())?;
             }
+            // Do this after `prune`, so that the labels that it removed do not count.
+            frontier.shrink_lower();
         }
         Ok(Continue(()))
     }

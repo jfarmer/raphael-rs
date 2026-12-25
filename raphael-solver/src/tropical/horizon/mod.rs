@@ -8,8 +8,7 @@ mod durability;
 mod length_table;
 
 use super::{
-    Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
-    bound_table::{self, Finished, Rule},
+    Candidate, CheckedSettings, Query, Score, Statistics, best_quality, bound_table,
     contour::PooledQualityBound,
     graph::{BoundError, NodeId},
     label_list::append,
@@ -109,6 +108,13 @@ impl Label {
 // At equal CP, a shorter duration wins first, then greater quality.
 // No later label can strictly dominate an earlier one.
 fn prune(labels: &mut Vec<Label>, depth: u16) {
+    if labels.is_empty() {
+        return;
+    }
+    // `Pending::prune` also passes layers deeper than `MAX_HORIZON`, which are always empty.
+    // Without them `depth` is at most `MAX_HORIZON`, so every index of `best` is in range. This
+    // makes formal verification easier.
+    debug_assert!(depth <= MAX_HORIZON.into());
     labels.par_sort_unstable_by_key(|x| {
         (
             x.key(),
@@ -181,18 +187,13 @@ struct Checks<'a> {
 
 impl Checks<'_> {
     fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
-        // An unfinished child cannot finish if its bound is negative. A finished child is too
-        // short.
-        let rule = Rule {
-            min_upper: 0,
-            finished: Finished::Drop,
-        };
+        // An unfinished child cannot finish if its bound is negative.
+        let min_upper = 0;
         bound_table::expand(
             &self.settings,
-            labels.first(),
-            labels.labels(),
+            labels,
             self.bound,
-            rule,
+            min_upper,
             |v, parent, shared, _| self.child(v, parent, shared),
         )
     }
@@ -398,7 +399,9 @@ impl<'a> HorizonSolver<'a> {
                 }
                 let current = into_parts(pending.advance())?;
                 let count = current.iter().map(Vec::len).sum::<usize>();
-                written_bytes += count * size_of::<Label>();
+                // The sum over all layers can exceed `usize` on the web.
+                written_bytes =
+                    written_bytes.saturating_add(count.saturating_mul(size_of::<Label>()));
                 let durability =
                     Self::durability_bound(settings, stop, bound, &self.durability, count, stats)?;
                 // Bound transient storage even when one layer fans out widely.

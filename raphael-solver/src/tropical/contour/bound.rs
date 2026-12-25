@@ -8,14 +8,19 @@ use crate::actions::ActionCombo;
 #[cfg(test)]
 use crate::tropical::Query;
 use crate::tropical::algebra::{self, MaxPlus, Monomial};
+use crate::tropical::bound_table::{Finished, FrozenBound};
 use crate::tropical::graph::{self, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase};
 use crate::tropical::number::{Number, durability_units};
+use crate::tropical::repair::Repair;
+use crate::tropical::skyline::{self, Skyline};
 use crate::tropical::state_block::{StateBlock, StatesAfter};
 use crate::tropical::{CheckedSettings, Statistics};
 use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
 use rayon::prelude::*;
+use std::cmp::Reverse;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use strip::Strip;
 use wide::i32x8;
 
@@ -42,12 +47,6 @@ struct Grid {
 }
 
 #[derive(Clone, Copy)]
-struct Repair {
-    cp: i32,
-    units: i32,
-}
-
-#[derive(Clone, Copy)]
 struct Budget {
     // Units are five durability points. Extra credit offsets repair overpricing.
     // A state rounds its durability up. Every cost is a multiple of 5, so this keeps
@@ -61,25 +60,6 @@ struct Budget {
     refund: i32,
 }
 impl Repair {
-    fn options(sim: &Settings) -> [Option<Self>; 3] {
-        let units = i32::from(sim.max_durability.div_ceil(5)) - 1;
-        // Price and overpayment credit must use the same repair capacities.
-        [
-            sim.is_action_allowed::<MasterMend>().then_some(Self {
-                cp: i32::from(const { MasterMend::CP_COST }),
-                units: units.min(6),
-            }),
-            sim.is_action_allowed::<Manipulation>().then_some(Self {
-                cp: i32::from(const { Manipulation::CP_COST }),
-                units: 8,
-            }),
-            sim.is_action_allowed::<ImmaculateMend>().then_some(Self {
-                cp: i32::from(const { ImmaculateMend::CP_COST }),
-                units,
-            }),
-        ]
-    }
-
     fn cheaper(self, other: Option<Self>) -> Self {
         if let Some(r) = other
             && r.units > 0
@@ -168,7 +148,12 @@ impl Budget {
                 1
             };
         Account {
-            heart_cp: 20 * i32::from(effects.heart_and_soul_available()),
+            // Tricks of the Trade restores 20 CP and needs an active Heart and Soul. The search
+            // never reads the bound of a state where it is active, but counting it here makes
+            // formal verification easier, because the bound is then correct for every state that
+            // the simulator can reach.
+            heart_cp: 20
+                * i32::from(effects.heart_and_soul_available() || effects.heart_and_soul_active()),
             scaled: self.specialists.credit(effects) * self.den + units * self.num + phase,
         }
     }
@@ -313,10 +298,9 @@ impl Graph {
         };
         // A tick is a free edge here.
         let ticks = std::mem::take(&mut graph.tick);
-        for i in 0..ticks.len() {
-            let child = ticks[i];
+        for (i, (row, child)) in graph.edges.iter_mut().zip(ticks).enumerate() {
             if child != NodeId(i) {
-                graph.edges[i].single.push(Edge {
+                row.single.push(Edge {
                     child,
                     ..Edge::default()
                 });
@@ -337,9 +321,7 @@ impl Graph {
         // Compute one maximum against a fixed row input. A self-edge
         // can only increase it if no positive-delay schedule exists.
         let mut best = offset[i];
-        let edges = &self.edges[i];
-        for k in 0..edges.len() {
-            let e = edges.get(k);
+        for e in self.edges[i].iter() {
             let NodeId(child) = e.child;
             let lag = budget.cost(e.cp, e.dur, phase[i] - phase[child]);
             best = best.max(offset[child] + 1 - lag);
@@ -381,13 +363,6 @@ struct Arc {
 }
 
 impl Arc {
-    fn covers(self, b: Self) -> bool {
-        self.delay <= b.delay
-            && self.start <= b.start
-            && self.gain >= b.gain
-            && self.quality >= b.quality
-    }
-
     // X counts elapsed ticks. At X = -rate this contributes 8 * gain - rate * delay.
     fn progress_term(&self) -> Monomial<1> {
         Monomial::new(8 * i32::from(self.gain), [i32::from(self.delay)])
@@ -397,65 +372,27 @@ impl Arc {
 // Every budget layer scans these arcs. Keep all five fields packed.
 const _: () = assert!(size_of::<Arc>() == size_of::<RowId>() + 4 * size_of::<u16>());
 
-// In this relaxation more budget and less remaining demand can only
-// increase the best suffix value. A larger positive gain also preserves
-// the terminal option. The real search must still try the original edges.
-fn frontier(v: &mut [Arc]) -> usize {
-    // Each run has one destination. Keep the skyline within each run,
-    // including exact ties only once.
-    use std::ops::Range;
+impl Skyline for Arc {
+    type Context = ();
 
-    fn covered(v: &[Arc], a: Arc) -> bool {
-        let mut k = 0;
-        while k < v.len() {
-            if v[k].covers(a) {
-                return true;
-            }
-            k += 1;
-        }
-        false
+    // Each run has one destination.
+    fn same_run(self, other: Self) -> bool {
+        self.child == other.child
     }
 
-    fn insert(v: &mut [Arc], run: Range<usize>, a: Arc) -> usize {
-        let mut j = run.start;
-        let mut used = run.end;
-        while j < used {
-            if a.covers(v[j]) {
-                used -= 1;
-                v[j] = v[used];
-            } else {
-                j += 1;
-            }
-        }
-        v[used] = a;
-        used + 1
+    // In this relaxation more budget and less remaining demand can only
+    // increase the best suffix value. A larger positive gain also preserves
+    // the terminal option. The real search must still try the original edges.
+    fn covers(self, b: Self, (): ()) -> bool {
+        self.delay <= b.delay
+            && self.start <= b.start
+            && self.gain >= b.gain
+            && self.quality >= b.quality
     }
-
-    fn step(v: &mut [Arc], run: Range<usize>, a: Arc) -> Range<usize> {
-        let start = if run.start < run.end && v[run.start].child != a.child {
-            run.end
-        } else {
-            run.start
-        };
-        if covered(&v[start..run.end], a) {
-            start..run.end
-        } else {
-            start..insert(v, start..run.end, a)
-        }
-    }
-
-    let mut run = 0..0;
-    let mut i = 0;
-    while i < v.len() {
-        let a = v[i];
-        run = step(v, run, a);
-        i += 1;
-    }
-    run.end
 }
 
 fn covers_pair(a: &[Arc; 2], b: &[Arc; 2]) -> bool {
-    a[0].child == b[0].child && a[0].covers(b[0]) && a[1].child == b[1].child && a[1].covers(b[1])
+    (a.iter().zip(b)).all(|(a, b)| a.same_run(*b) && a.covers(*b, ()))
 }
 
 /// Keep `new` unless a kept pair covers it, and drop the kept pairs that it covers.
@@ -467,27 +404,16 @@ fn insert_pair(either: &mut Vec<[Arc; 2]>, new: [Arc; 2]) {
 }
 
 struct Row {
-    #[cfg(test)]
-    original: NodeId,
-    limit: usize,
+    limit: u32,
     arcs: Moves<Arc>,
 }
 // Nonnegative potentials give a progress bound on EVERY walk, including
 // a prefix stopped before a finish.
 impl Row {
-    fn longest_delay(&self) -> usize {
-        let mut longest = 0;
-        for k in 0..self.arcs.len() {
-            longest = longest.max(usize::from(self.arcs.get(k).delay));
-        }
-        longest
-    }
-
     fn required_credit(&self, credit: &[i64], slope: i64, current: i64) -> i64 {
         let tick_price = [-slope];
         let mut best = MaxPlus(current);
-        for k in 0..self.arcs.len() {
-            let e = self.arcs.get(k);
+        for e in self.arcs.iter() {
             let gain = e.progress_term().eval(tick_price, 1);
             best = algebra::relax(best, MaxPlus(credit[usize::from(e.child)]), gain);
         }
@@ -525,28 +451,6 @@ impl ProgressBound {
         best
     }
 
-    fn at_rate(
-        rows: &[Row],
-        credit: &mut [i64],
-        rate: i64,
-        stop: &AtomicFlag,
-    ) -> Result<Option<Self>, SolverException> {
-        for _ in 0..policy::MAX_RELAXATIONS {
-            if stop.is_set() {
-                return Err(SolverException::Interrupted);
-            }
-            if !Self::sweep(rows, credit, rate) {
-                // Every arc satisfies 8*gain <= rate*delay + credit[i] - credit[j].
-                return Ok(Some(Self {
-                    rate,
-                    root: credit[0],
-                    max: Self::largest(credit),
-                }));
-            }
-        }
-        Ok(None)
-    }
-
     fn certify(rows: &[Row], step: i32, stop: &AtomicFlag) -> Result<Self, SolverException> {
         let mut rate = policy::PROGRESS_RATE * i64::from(step);
         assert!(rate >= 0);
@@ -556,8 +460,18 @@ impl ProgressBound {
         // Every delay is positive, so 8 * u16::MAX covers every arc alone.
         let mut increment = 1;
         loop {
-            if let Some(bound) = Self::at_rate(rows, &mut credit, rate, stop)? {
-                return Ok(bound);
+            for _ in 0..policy::MAX_RELAXATIONS {
+                if stop.is_set() {
+                    return Err(SolverException::Interrupted);
+                }
+                if !Self::sweep(rows, &mut credit, rate) {
+                    // Every arc satisfies 8*gain <= rate*delay + credit[i] - credit[j].
+                    return Ok(Self {
+                        rate,
+                        root: credit[0],
+                        max: Self::largest(&credit),
+                    });
+                }
             }
             rate += increment;
             increment *= 2;
@@ -608,7 +522,7 @@ impl Code {
         Self(self.0.max(other.0))
     }
 
-    #[inline(always)]
+    #[cfg(test)]
     fn min(self, other: Self) -> Self {
         Self(self.0.min(other.0))
     }
@@ -640,6 +554,11 @@ impl CodeBlock {
     #[inline(always)]
     fn max(self, other: Self) -> Self {
         Self(self.0.max(other.0))
+    }
+
+    #[inline(always)]
+    fn min(self, other: Self) -> Self {
+        Self(self.0.min(other.0))
     }
 
     /// `Code::before` for each code.
@@ -746,42 +665,30 @@ fn combine(dst: &mut [Code], src: &[Code], quality: u16) {
     }
 }
 
-// Raise each cell of `to` to `change` of the matching cell of `from`.
-#[inline(always)]
-fn raise(to: [Code; W], from: [Code; W], change: &impl Fn(CodeBlock) -> CodeBlock) -> [Code; W] {
-    CodeBlock::load(to)
-        .max(change(CodeBlock::load(from)))
-        .store()
-}
-
-// The block loop of `merge`. Aeneas does not translate this loop inside `merge`.
-#[inline(always)]
-fn raise_each(
-    blocks: &mut [[Code; W]],
-    parts: &[[Code; W]],
-    change: &impl Fn(CodeBlock) -> CodeBlock,
-) {
-    let mut k = 0;
-    while k < blocks.len() {
-        blocks[k] = raise(blocks[k], parts[k], change);
-        k += 1;
-    }
-}
-
 // Raise each cell of `dst` to `change` of the matching cell of `src`.
 #[inline(always)]
 fn merge(dst: &mut [Code], src: &[Code], change: impl Fn(CodeBlock) -> CodeBlock) {
     // Otherwise the last cells would be skipped or mismatched, and the bound too low.
     debug_assert!(dst.len() == src.len() && src.len() >= W);
+    let raise = |to: &mut [Code; W], from: &[Code; W]| {
+        *to = CodeBlock::load(*to)
+            .max(change(CodeBlock::load(*from)))
+            .store();
+    };
     let (blocks, tail) = dst.as_chunks_mut::<W>();
     let (parts, _) = src.as_chunks::<W>();
-    raise_each(&mut blocks[..parts.len()], parts, &change);
+    let blocks = &mut blocks[..parts.len()];
+    let mut k = 0;
+    while k < blocks.len() {
+        raise(&mut blocks[k], &parts[k]);
+        k += 1;
+    }
     if tail.is_empty() {
         return;
     }
     // The last block overlaps the one before it. Raising a cell twice changes nothing.
     if let (Some(to), Some(from)) = (dst.last_chunk_mut(), src.last_chunk()) {
-        *to = raise(*to, *from, &change);
+        raise(to, from);
     }
 }
 
@@ -810,6 +717,87 @@ fn relax_strip(dst: &mut [Code], to: Strip, row: SourceRow<'_>, arc: &Arc, finis
         &src[start..start + size],
         quality,
     );
+}
+
+/// One outcome of a touch, for the row that `fill_either` raises. `block` reads it from the
+/// earlier row. This allocates nothing, so formal verification does not have to handle a failed
+/// allocation.
+struct OutcomeRow<'a> {
+    window: Window,
+    /// The code of the columns before the window.
+    prefix: Code,
+    cells: &'a [Code],
+    quality: u16,
+}
+
+impl<'a> OutcomeRow<'a> {
+    fn new(to: Strip, row: SourceRow<'a>, arc: &Arc, finish: Code) -> Self {
+        Self {
+            window: window(to, row.strip, arc.gain),
+            prefix: prefix_code(row, arc.quality, finish),
+            cells: row.cells,
+            quality: arc.quality,
+        }
+    }
+
+    /// The codes of the columns of block `i`.
+    #[inline(always)]
+    fn block(&self, i: usize) -> CodeBlock {
+        let at = i * W;
+        let Window { head, start, size } = self.window;
+        let mut codes = [Code::CANNOT_FINISH; W];
+        if at >= head && at + W <= head + size {
+            let start = start + at - head;
+            codes.copy_from_slice(&self.cells[start..start + W]);
+            return CodeBlock::load(codes).before(Lanes::splat(self.quality));
+        }
+        for (column, code) in (at..).zip(&mut codes) {
+            if column < head {
+                *code = self.prefix;
+            } else if column < head + size {
+                *code = self.cells[start + column - head].before(self.quality);
+            }
+        }
+        CodeBlock::load(codes)
+    }
+
+    /// The same as `block` for the blocks in `range`. All of them must be in the window.
+    #[inline(always)]
+    fn blocks(&self, range: Range<usize>) -> impl Iterator<Item = CodeBlock> {
+        let Window { head, start, size } = self.window;
+        let window = &self.cells[start..start + size];
+        let (blocks, _) = window[range.start * W - head..range.end * W - head].as_chunks();
+        let quality = Lanes::splat(self.quality);
+        blocks
+            .iter()
+            .map(move |codes| CodeBlock::load(*codes).before(quality))
+    }
+}
+
+/// Raise each code to the smaller of the two outcomes.
+#[inline(always)]
+fn raise_to_smaller(dst: &mut [[Code; W]], a: &OutcomeRow<'_>, b: &OutcomeRow<'_>) {
+    let end = |outcome: &OutcomeRow<'_>| outcome.window.head + outcome.window.size;
+    // One of the outcomes cannot finish from this column on.
+    let end = end(a).min(end(b));
+    let count = end.div_ceil(W).min(dst.len());
+    // The blocks from `first` to `last` lie in both windows and need no checks of the columns.
+    let first = a.window.head.max(b.window.head).div_ceil(W).min(count);
+    let last = (end / W).max(first);
+    let raise = |codes: &mut [Code; W], a: CodeBlock, b: CodeBlock| {
+        *codes = CodeBlock::load(*codes).max(a.min(b)).store();
+    };
+    for i in (0..first).chain(last..count) {
+        raise(&mut dst[i], a.block(i), b.block(i));
+    }
+    // If the range is empty, `first * W` can be less than `head`, and `blocks` would underflow.
+    if first == last {
+        return;
+    }
+    let earlier = a.blocks(first..last).zip(b.blocks(first..last));
+    for (codes, (a, b)) in dst[first..last].iter_mut().zip(earlier) {
+        raise(codes, a, b);
+    }
 }
 
 // A row of a finished layer. The cells that can finish come first, because they need
@@ -849,15 +837,30 @@ impl<'a> Past<'a> {
 struct Vertex {
     phase: i32,
     offset: i32,
-    row: Option<RowId>,
+    row: Option<ActiveRow>,
+}
+
+/// A row and its limit. Keeping them together makes formal verification easier, because the limit
+/// always belongs to this row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActiveRow {
+    id: RowId,
+    /// The highest layer that has this row.
+    limit: u32,
 }
 
 struct Schedule {
     scale: Scale,
     budget: Budget,
     vertices: Vec<Vertex>,
-    rows: Vec<Row>,
     strips: Vec<Strip>,
+}
+
+/// Everything that filling a table needs. The table keeps only the parts that lookups read. This
+/// makes formal verification easier, because a table without its rows cannot be filled again.
+struct Plan {
+    schedule: Schedule,
+    rows: Vec<Row>,
     layout: Layout,
 }
 
@@ -867,7 +870,7 @@ pub(super) struct Bound {
 }
 
 struct Lookup {
-    row: RowId,
+    row: ActiveRow,
     demand: usize,
     earned: u32,
 }
@@ -893,7 +896,7 @@ fn read_cell(
     if demand - lo >= width {
         return None;
     }
-    let code = values[origin + usize::from(row) * width + (demand - lo)];
+    let code = values[origin + usize::from(row.id) * width + (demand - lo)];
     Some(earned + scale.quality(code)?)
 }
 
@@ -909,7 +912,8 @@ struct BudgetSchedule {
 struct RowIndex {
     budget_schedule: BudgetSchedule,
     hi: Vec<i32>,
-    active: Vec<NodeId>,
+    /// The nodes that have a row, in the order of the rows, and the limit of each row.
+    active: Vec<(NodeId, u32)>,
     vertices: Vec<Vertex>,
 }
 
@@ -940,7 +944,7 @@ impl RowIndex {
         Some(Packed::Active(Arc {
             start: u16::try_from(start).ok()?,
             delay: u16::try_from(delay).ok()?,
-            child: self.vertices[child].row?,
+            child: self.vertices[child].row?.id,
             gain: u16::try_from(budget_schedule.budget.demand(e.progress)).ok()?,
             quality: u16::try_from(e.quality).ok()?,
         }))
@@ -955,7 +959,7 @@ impl RowIndex {
         }
         // Group the smaller, packed arcs after removing inactive edges.
         arcs.sort_unstable_by_key(|e| e.child);
-        let kept = frontier(&mut arcs);
+        let kept = skyline::remove_covered(&mut arcs, ());
         arcs.truncate(kept);
         arcs.sort_unstable_by_key(|e| e.start);
         Some(arcs)
@@ -976,13 +980,11 @@ impl RowIndex {
         Some(either)
     }
 
-    fn row(&self, node: NodeId, edges: &Moves<Edge>) -> Option<Row> {
+    fn row(&self, node: NodeId, limit: u32, edges: &Moves<Edge>) -> Option<Row> {
         let arcs = self.singles(node, &edges.single)?;
         let either = self.pairs(node, &edges.either)?;
         Some(Row {
-            #[cfg(test)]
-            original: node,
-            limit: self.hi[node.0] as usize,
+            limit,
             arcs: Moves {
                 single: arcs,
                 either,
@@ -993,25 +995,26 @@ impl RowIndex {
     fn rows(&self, edges: &[Moves<Edge>]) -> Option<Vec<Row>> {
         self.active
             .par_iter()
-            .map(|&node| self.row(node, &edges[node.0]))
+            .map(|&(node, limit)| self.row(node, limit, &edges[node.0]))
             .collect()
     }
 }
 
 impl BudgetSchedule {
-    fn active(hi: &[i32]) -> Vec<NodeId> {
+    fn active(hi: &[i32]) -> Vec<(NodeId, u32)> {
         let mut active = Vec::new();
         for (i, &ceiling) in hi.iter().enumerate() {
-            if ceiling >= 0 {
-                active.push(NodeId(i));
+            // The limit of a node without a row is negative.
+            if let Ok(limit) = u32::try_from(ceiling) {
+                active.push((NodeId(i), limit));
             }
         }
         // Break ties by discovery ID so equal budgets have a unique layout.
-        active.sort_unstable_by_key(|&node| (-hi[node.0], node));
+        active.sort_unstable_by_key(|&(node, limit)| (Reverse(limit), node));
         active
     }
 
-    fn vertices(&self, active: &[NodeId]) -> Option<Vec<Vertex>> {
+    fn vertices(&self, active: &[(NodeId, u32)]) -> Option<Vec<Vertex>> {
         let mut vertices = Vec::with_capacity(self.phase.len());
         for i in 0..self.phase.len() {
             vertices.push(Vertex {
@@ -1020,8 +1023,11 @@ impl BudgetSchedule {
                 row: None,
             });
         }
-        for (j, &node) in active.iter().enumerate() {
-            vertices[node.0].row = Some(RowId(u32::try_from(j).ok()?));
+        for (j, &(node, limit)) in active.iter().enumerate() {
+            vertices[node.0].row = Some(ActiveRow {
+                id: RowId(u32::try_from(j).ok()?),
+                limit,
+            });
         }
         Some(vertices)
     }
@@ -1037,14 +1043,6 @@ struct Blocks {
 }
 
 impl Blocks {
-    fn set_origins(&mut self, rows: &[usize]) -> Option<()> {
-        for (i, &count) in rows.iter().enumerate() {
-            let total = count.checked_mul(self.strips[i].width())?;
-            self.origins.push(self.origins[i].checked_add(total)?);
-        }
-        Some(())
-    }
-
     fn index(&self, t: usize) -> usize {
         t.div_ceil(self.layers.get())
     }
@@ -1075,22 +1073,18 @@ impl Layout {
     // At larger budgets the prefix of live rows can only shrink. Each
     // discarded row is inspected once across the whole table.
     fn live(rows: &[Row], t: usize, mut count: usize) -> usize {
-        while count != 0 && rows[count - 1].limit < t {
+        while count != 0 && (rows[count - 1].limit as usize) < t {
             count -= 1;
         }
         count
     }
 
-    fn slots(rows: &[Row]) -> usize {
-        let mut slots = 1;
-        for row in rows {
-            slots = slots.max(row.longest_delay());
-        }
-        slots
-    }
-
     fn plan(rows: &[Row], strips: &[Strip], layers: NonZeroUsize) -> Option<Self> {
-        let slots = Self::slots(rows);
+        let delays = rows
+            .iter()
+            .flat_map(|row| row.arcs.iter())
+            .map(|arc| arc.delay);
+        let slots = usize::from(delays.max().unwrap_or(1));
         let mut states = 0usize;
         let mut live = Vec::with_capacity(strips.len());
         let mut window = vec![0usize; slots];
@@ -1116,7 +1110,11 @@ impl Layout {
                 *block = block.union(strip);
             }
         }
-        blocks.set_origins(&block_rows)?;
+        for (strip, count) in blocks.strips.iter().zip(block_rows) {
+            let origin = *blocks.origins.last()?;
+            let total = count.checked_mul(strip.width())?;
+            blocks.origins.push(origin.checked_add(total)?);
+        }
         Some(Self {
             states,
             live,
@@ -1131,11 +1129,7 @@ impl Layout {
 
     // Cells of the largest layer slot.
     fn widest(&self) -> usize {
-        let mut widest = 0;
-        for &cells in &self.window {
-            widest = widest.max(cells);
-        }
-        widest
+        self.window.iter().copied().max().unwrap_or(0)
     }
 
     // Blocks of several layers are allocated together with the window and
@@ -1143,10 +1137,12 @@ impl Layout {
     fn fitting(&self) -> Option<FittingLayout<'_>> {
         let mut cells = self.stored();
         if !self.blocks.store_each_layer() {
-            for &slot in &self.window {
-                cells = cells.saturating_add(slot);
-            }
-            cells = cells.saturating_add(self.widest());
+            cells = self
+                .window
+                .iter()
+                .copied()
+                .fold(cells, usize::saturating_add)
+                .saturating_add(self.widest());
         }
         (cells <= policy::TABLE_CELLS).then_some(FittingLayout(self))
     }
@@ -1183,9 +1179,7 @@ impl Graph {
             if t != hi[i] || t < offset[i] + budget.cost(0, 2, phase[i]) {
                 continue;
             }
-            let edges = &self.edges[i];
-            for k in 0..edges.len() {
-                let e = edges.get(k);
+            for e in self.edges[i].iter() {
                 let NodeId(child) = e.child;
                 let y = t - offset[i] - budget.cost(e.cp, e.dur, phase[i] - phase[child]);
                 let next = y + offset[child];
@@ -1205,7 +1199,10 @@ impl Graph {
         let active = BudgetSchedule::active(&hi);
         let vertices = budget_schedule.vertices(&active)?;
         // All delays are positive, so the root is the unique maximal row.
-        debug_assert!(matches!(vertices[0].row, Some(RowId(0))));
+        debug_assert!(matches!(
+            vertices[0].row,
+            Some(ActiveRow { id: RowId(0), .. })
+        ));
         Some(RowIndex {
             budget_schedule,
             hi,
@@ -1216,11 +1213,11 @@ impl Graph {
 
     // All grids reuse the same effects and simulator transitions. Each grid
     // must establish positive delays and fresh storage bounds before filling.
-    fn schedule(
+    fn plan(
         &self,
         grid: Grid,
         stop: &AtomicFlag,
-    ) -> Result<Result<Schedule, Refusal>, SolverException> {
+    ) -> Result<Result<Plan, Refusal>, SolverException> {
         let sim = &self.settings.simulator_settings;
         let Some(index) = self.reindex(grid) else {
             return Ok(Err(Refusal::Unrepresentable));
@@ -1248,22 +1245,24 @@ impl Graph {
         let Some(layout) = Layout::plan(&rows, &strips, NonZeroUsize::MIN) else {
             return Ok(Err(Refusal::TableTooLarge));
         };
-        Ok(Ok(Schedule {
-            scale: Scale {
-                target: sim.max_quality,
+        Ok(Ok(Plan {
+            schedule: Schedule {
+                scale: Scale {
+                    target: sim.max_quality,
+                },
+                budget,
+                vertices,
+                strips,
             },
-            budget,
-            vertices,
             rows,
-            strips,
             layout,
         }))
     }
 
     #[cfg(test)]
     fn try_grid(&self, grid: Grid, layers: usize, stop: &AtomicFlag) -> Option<Table> {
-        let schedule = self.schedule(grid, stop).ok()?.ok()?;
-        Table::build(schedule.with_blocks(layers.try_into().ok()?)?, stop)
+        let plan = self.plan(grid, stop).ok()?.ok()?;
+        Table::build(plan.with_blocks(layers.try_into().ok()?)?, stop)
             .ok()?
             .ok()
     }
@@ -1279,71 +1278,54 @@ impl Graph {
         stop: &AtomicFlag,
     ) -> Result<Result<Table, Refusal>, SolverException> {
         let mut refusal = Refusal::TableTooLarge;
-        let mut schedules = Vec::with_capacity(policy::QUANTA.len());
+        let mut plans = Vec::with_capacity(policy::QUANTA.len());
         for cp_step in policy::QUANTA {
             let grid = Grid {
                 cp_step,
                 progress_scale,
             };
-            let schedule = match self.schedule(grid, stop)? {
-                Ok(schedule) => schedule,
+            let plan = match self.plan(grid, stop)? {
+                Ok(plan) => plan,
                 Err(reason) => {
                     refusal = reason;
                     continue;
                 }
             };
-            match Table::build(schedule, stop)? {
+            match Table::build(plan, stop)? {
                 Ok(table) => return Ok(Ok(table)),
-                Err((reason, schedule)) => {
+                Err((reason, plan)) => {
                     refusal = reason;
-                    schedules.push(schedule);
+                    plans.push(plan);
                 }
             }
         }
-        Self::choose_blocks(schedules, stop, refusal)
-    }
-
-    fn choose_blocks(
-        schedules: Vec<Schedule>,
-        stop: &AtomicFlag,
-        mut refusal: Refusal,
-    ) -> Result<Result<Table, Refusal>, SolverException> {
-        for schedule in schedules {
-            match schedule.try_blocks(stop, refusal)? {
-                Ok(table) => return Ok(Ok(table)),
-                Err(reason) => refusal = reason,
-            }
-        }
-        Ok(Err(refusal))
-    }
-
-    fn choose_width(
-        &self,
-        widths: &[i32],
-        stop: &AtomicFlag,
-        mut refusal: Refusal,
-    ) -> Result<Result<Table, Refusal>, SolverException> {
-        for &width in widths {
-            match self.choose(width, stop)? {
-                Ok(table) => return Ok(Ok(table)),
-                Err(reason) => refusal = reason,
+        for mut plan in plans {
+            let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
+            for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
+                let Some(planned) = plan.with_blocks(layers) else {
+                    refusal = Refusal::TableTooLarge;
+                    break;
+                };
+                match Table::build(planned, stop)? {
+                    Ok(table) => return Ok(Ok(table)),
+                    Err((reason, refused)) => {
+                        refusal = reason;
+                        plan = refused;
+                    }
+                }
             }
         }
         Ok(Err(refusal))
     }
 
     fn finish(self, table: Table, stats: &mut Statistics) -> Bound {
-        let states = table.schedule.layout.states;
-        stats.bound_states = stats.bound_states.saturating_add(states);
+        stats.bound_states = stats.bound_states.saturating_add(table.states);
         stats.bound_values = stats.bound_values.saturating_add(table.values.len());
         let mut bound = Bound { graph: self, table };
         #[cfg(test)]
         bound.check();
         // Lookups do not follow transitions. Free them before the search.
         bound.graph.edges = Vec::new();
-        for row in &mut bound.table.schedule.rows {
-            row.arcs = Moves::new();
-        }
         bound
     }
 }
@@ -1394,19 +1376,19 @@ impl FillLayer<'_> {
     #[cold]
     #[inline(never)]
     fn fill_either(self, dst: &mut [Code], touches: &[[Arc; 2]]) {
-        let mut normal = vec![Code::CANNOT_FINISH; dst.len()];
-        let mut poor = vec![Code::CANNOT_FINISH; dst.len()];
-        for [a, b] in touches {
-            if usize::from(a.start) > self.t {
+        let Self { past, t, finish } = self;
+        let to = past.strips[t];
+        let (blocks, tail) = dst.as_chunks_mut::<W>();
+        debug_assert!(tail.is_empty() && blocks.len() * W == to.width());
+        for touch in touches {
+            if usize::from(touch[0].start) > t {
                 return;
             }
-            normal.fill(Code::CANNOT_FINISH);
-            poor.fill(Code::CANNOT_FINISH);
-            self.fill_row(&mut normal, std::slice::from_ref(a));
-            self.fill_row(&mut poor, std::slice::from_ref(b));
-            for i in 0..dst.len() {
-                dst[i] = dst[i].max(normal[i].min(poor[i]));
-            }
+            let [normal, poor] = touch.each_ref().map(|arc| {
+                let row = past.row(t - usize::from(arc.delay), arc.child);
+                OutcomeRow::new(to, row, arc, finish)
+            });
+            raise_to_smaller(blocks, &normal, &poor);
         }
     }
 }
@@ -1421,61 +1403,23 @@ impl ChunkUpdate<Row> for FillLayer<'_> {
     }
 }
 
-#[inline(always)]
-fn store_row(dst: &mut [Code], src: &[Code], skip: usize) {
-    combine(&mut dst[skip..], src, 0);
-}
-
-// A block can have more rows than the layer, since rows expire as
-// the budget increases. Only the shared prefix receives an update.
-fn parallel_store(block: &mut [Code], width: usize, layer: &[Code], stride: usize, skip: usize) {
-    block
-        .par_chunks_mut(width)
-        .zip(layer.par_chunks(stride))
-        .with_min_len(policy::ROW_GRAIN)
-        .for_each(|(dst, src)| store_row(dst, src, skip));
-}
-
-impl Schedule {
-    fn try_blocks(
-        mut self,
-        stop: &AtomicFlag,
-        mut refusal: Refusal,
-    ) -> Result<Result<Table, Refusal>, SolverException> {
-        let largest = policy::BLOCK_CP / self.budget.grid.cp_step;
-        for layers in 2..=largest as usize {
-            let Some(layers) = NonZeroUsize::new(layers) else {
-                continue;
-            };
-            let Some(planned) = self.with_blocks(layers) else {
-                return Ok(Err(Refusal::TableTooLarge));
-            };
-            match Table::build(planned, stop)? {
-                Ok(table) => return Ok(Ok(table)),
-                Err((reason, refused)) => {
-                    refusal = reason;
-                    self = refused;
-                }
-            }
-        }
-        Ok(Err(refusal))
-    }
-
+impl Plan {
     // Divide the layers into blocks of `layers`.
     fn with_blocks(mut self, layers: NonZeroUsize) -> Option<Self> {
-        self.layout = Layout::plan(&self.rows, &self.strips, layers)?;
+        self.layout = Layout::plan(&self.rows, &self.schedule.strips, layers)?;
         Some(self)
     }
 
     // Fill layer t from `cells`, in which each layer starts at its origin.
     fn fill_layer(&self, cells: &[Code], origins: &[usize], layer: &mut [Code], t: usize) {
+        let Schedule { strips, scale, .. } = &self.schedule;
         let past = Past {
             cells,
             origins,
-            strips: &self.strips,
+            strips,
         };
-        let finish = self.scale.finish();
-        let width = self.strips[t].width();
+        let finish = scale.finish();
+        let width = strips[t].width();
         parallel_chunks(layer, width, &self.rows, FillLayer { past, t, finish });
     }
 
@@ -1484,10 +1428,16 @@ impl Schedule {
             strips, origins, ..
         } = blocks;
         let b = blocks.index(t);
-        let strip = self.strips[t];
+        let strip = self.schedule.strips[t];
         let skip = strip.lo() - strips[b].lo();
         let block = &mut values[origins[b]..origins[b + 1]];
-        parallel_store(block, strips[b].width(), layer, strip.width(), skip);
+        block
+            .par_chunks_mut(strips[b].width())
+            .zip(layer.par_chunks(strip.width()))
+            .with_min_len(policy::ROW_GRAIN)
+            .for_each(|(dst, src)| {
+                combine(&mut dst[skip..], src, 0);
+            });
     }
 
     // Keep recent layers in a window, and store each finished layer in its
@@ -1498,15 +1448,13 @@ impl Schedule {
         stop: &AtomicFlag,
         values: &mut [Code],
     ) -> Result<Result<(), Refusal>, SolverException> {
+        let strips = &self.schedule.strips;
         let slots = &layout.window;
         let mut starts = vec![0usize];
         for &cells in slots {
             starts.push(starts[starts.len() - 1] + cells);
         }
-        let mut origins = Vec::with_capacity(self.strips.len());
-        for t in 0..self.strips.len() {
-            origins.push(starts[t % slots.len()]);
-        }
+        let origins: Vec<usize> = (0..strips.len()).map(|t| starts[t % slots.len()]).collect();
         let mut window = Vec::new();
         let mut layer = Vec::new();
         if window.try_reserve_exact(starts[slots.len()]).is_err()
@@ -1515,12 +1463,12 @@ impl Schedule {
             return Ok(Err(Refusal::OutOfMemory));
         }
         window.resize(starts[slots.len()], Code::CANNOT_FINISH);
-        for t in 0..self.strips.len() {
+        for t in 0..strips.len() {
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
             layer.clear();
-            layer.resize(layout.live[t] * self.strips[t].width(), Code::CANNOT_FINISH);
+            layer.resize(layout.live[t] * strips[t].width(), Code::CANNOT_FINISH);
             self.fill_layer(&window, &origins, &mut layer, t);
             self.store(&layout.blocks, values, &layer, t);
             window[origins[t]..][..layer.len()].copy_from_slice(&layer);
@@ -1530,7 +1478,7 @@ impl Schedule {
 
     fn fill_all(&self, stop: &AtomicFlag, values: &mut [Code]) -> Result<(), SolverException> {
         let origins = &self.layout.blocks.origins;
-        for t in 0..self.strips.len() {
+        for t in 0..self.schedule.strips.len() {
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
@@ -1567,26 +1515,34 @@ impl Schedule {
 // of the schedule.
 struct Table {
     schedule: Schedule,
+    states: usize,
+    blocks: Blocks,
     values: Vec<Code>,
 }
 
 impl Table {
-    // Return the schedule with the reason if it is refused, so that the caller
+    // Return the plan with the reason if it is refused, so that the caller
     // can try another layout.
     fn build(
-        schedule: Schedule,
+        plan: Plan,
         stop: &AtomicFlag,
-    ) -> Result<Result<Self, (Refusal, Schedule)>, SolverException> {
-        Ok(match schedule.fill(stop)? {
-            Ok(values) => Ok(Self { schedule, values }),
-            Err(reason) => Err((reason, schedule)),
+    ) -> Result<Result<Self, (Refusal, Plan)>, SolverException> {
+        Ok(match plan.fill(stop)? {
+            Ok(values) => Ok(Self {
+                schedule: plan.schedule,
+                states: plan.layout.states,
+                blocks: plan.layout.blocks,
+                values,
+            }),
+            Err(reason) => Err((reason, plan)),
         })
     }
 
     #[inline]
     fn read(&self, t: usize, cell: Lookup) -> Option<u32> {
-        let schedule = &self.schedule;
-        let blocks = &schedule.layout.blocks;
+        let Self {
+            schedule, blocks, ..
+        } = self;
         let b = blocks.index(t);
         // Outside its own strip a layer has a known answer. Another layer
         // of the block may hold a value there that does not cover this one.
@@ -1601,13 +1557,14 @@ impl Table {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Place {
-    row: RowId,
+    row: ActiveRow,
     phase: i32,
     offset: i32,
 }
 
 /// What the table needs besides the states after an action.
-pub(in crate::tropical) struct Frozen {
+pub(in crate::tropical) struct Frozen<'a> {
+    bound: &'a Bound,
     place: Place,
     account: Account,
     /// The progress that a state without progress needs besides the bonus of Muscle Memory.
@@ -1616,36 +1573,41 @@ pub(in crate::tropical) struct Frozen {
 
 impl Bound {
     /// Return `None` if the table has no row for `effects`.
-    pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen> {
+    pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
         let g = &self.graph;
         let place = self.locate(Node {
             effects,
             after_poor: false,
         })?;
         Some(Frozen {
+            bound: self,
             place,
             account: self.table.schedule.budget.account(effects, place.phase),
             progress_needed: i32::from(g.settings.max_progress())
                 - i32::from(g.muscle_memory(effects)),
         })
     }
+}
+
+impl FrozenBound for Frozen<'_> {
+    const FINISHED: Finished = Finished::Keep;
 
     /// The unit is one point of quality. This is -1 if a state cannot finish.
     #[inline(always)]
-    pub(super) fn uppers(&self, frozen: &Frozen, states: StatesAfter) -> i32x8 {
-        let budget = self.table.schedule.budget;
-        let t = budget.layer(states.cp.at_least(0), states.durability, frozen.account)
-            + frozen.place.offset;
-        let demand = budget.demand(i32x8::splat(frozen.progress_needed) - states.progress);
+    fn upper(&self, states: StatesAfter) -> i32x8 {
+        let budget = self.bound.table.schedule.budget;
+        let t = budget.layer(states.cp.at_least(0), states.durability, self.account)
+            + self.place.offset;
+        let demand = budget.demand(i32x8::splat(self.progress_needed) - states.progress);
         let (t, demand) = (t.to_array(), demand.to_array());
         let mut upper = [-1; StateBlock::LEN];
         for (i, earned) in states.quality.to_array().into_iter().enumerate() {
             let cell = Lookup {
-                row: frozen.place.row,
+                row: self.place.row,
                 demand: demand[i] as usize,
                 earned: earned as u32,
             };
-            if let Some(value) = self.lookup(t[i] as usize, cell) {
+            if let Some(value) = self.bound.lookup(t[i] as usize, cell) {
                 upper[i] = value as i32;
             }
         }
@@ -1689,9 +1651,11 @@ impl Bound {
                     continue;
                 }
             };
-            match graph.choose_width(widths, stop, refusal)? {
-                Ok(table) => return Ok(Ok(graph.finish(table, stats))),
-                Err(reason) => refusal = reason,
+            for &width in widths {
+                match graph.choose(width, stop)? {
+                    Ok(table) => return Ok(Ok(graph.finish(table, stats))),
+                    Err(reason) => refusal = reason,
+                }
             }
         }
         Ok(Err(refusal))
@@ -1764,7 +1728,7 @@ impl Bound {
     #[inline]
     fn lookup(&self, t: usize, cell: Lookup) -> Option<u32> {
         let schedule = &self.table.schedule;
-        if schedule.rows[usize::from(cell.row)].limit < t {
+        if (cell.row.limit as usize) < t {
             return Some(u32::from(schedule.scale.target));
         }
         self.table.read(t, cell)
@@ -1772,8 +1736,12 @@ impl Bound {
 
     #[cfg(test)]
     fn check(&self) {
-        let Table { schedule, values } = &self.table;
-        let blocks = &schedule.layout.blocks;
+        let Table {
+            schedule,
+            blocks,
+            values,
+            ..
+        } = &self.table;
         // The recurrence can be read back only when each layer is stored.
         if !blocks.store_each_layer() {
             return;
@@ -1782,13 +1750,20 @@ impl Bound {
         let finish = schedule.scale.finish();
         let stride = values.len().div_ceil(200000).max(1);
         let g = &self.graph;
+        // The node of each row.
+        let mut nodes = vec![0; schedule.vertices.len()];
+        for (i, vertex) in schedule.vertices.iter().enumerate() {
+            if let Some(row) = vertex.row {
+                nodes[usize::from(row.id)] = i;
+            }
+        }
         for slot in (0..values.len()).step_by(stride) {
             let t = origins.partition_point(|&v| v <= slot) - 1;
             let k = slot - origins[t];
             let row = schedule.strips[t];
             let j = k / row.width();
             let p = k % row.width() + row.lo();
-            let NodeId(i) = schedule.rows[j].original;
+            let i = nodes[j];
             let v = schedule.vertices[i];
             let y = t as i32 - v.offset;
             let mut best = Code::CANNOT_FINISH;
@@ -1813,7 +1788,7 @@ impl Bound {
                         return Code::CANNOT_FINISH;
                     }
                     let pos = origins[next]
-                        + usize::from(schedule.vertices[child].row.unwrap()) * row.width()
+                        + usize::from(schedule.vertices[child].row.unwrap().id) * row.width()
                         + idx
                         - row.lo();
                     assert!(next < t && pos < origins[next + 1]);

@@ -41,7 +41,7 @@ impl StateBlock {
         actions: &[SharedAction<P>],
     ) {
         blocks.clear();
-        for labels in run.chunks(Self::LEN) {
+        blocks.extend(run.chunks(Self::LEN).map(|labels| {
             let mut block = Self {
                 cp: i32x8::ZERO,
                 durability: i32x8::ZERO,
@@ -49,15 +49,14 @@ impl StateBlock {
                 quality: i32x8::ZERO,
                 kept: [(1 << actions.len()) - 1; Self::LEN],
             };
-            for (i, label) in labels.iter().enumerate() {
-                let state = state(label);
+            for (i, state) in labels.iter().map(&state).enumerate() {
                 block.cp.as_mut_array()[i] = i32::from(state.cp);
                 block.durability.as_mut_array()[i] = i32::from(state.durability);
                 block.progress.as_mut_array()[i] = i32::from(state.progress);
                 block.quality.as_mut_array()[i] = i32::from(state.quality);
             }
-            blocks.push(block);
-        }
+            block
+        }));
     }
 
     #[inline(always)]
@@ -72,8 +71,14 @@ impl StateBlock {
         }
     }
 
-    /// The kept actions of state `n`, one bit for each action.
-    pub fn kept(blocks: &[Self], n: usize) -> u64 {
-        blocks[n / Self::LEN].kept[n % Self::LEN]
+    /// The indices of the kept actions for each state.
+    pub fn kept_actions(blocks: &[Self]) -> impl Iterator<Item = impl Iterator<Item = usize>> {
+        blocks.iter().flat_map(|block| block.kept).map(|mut kept| {
+            std::iter::from_fn(move || {
+                let action = (kept != 0).then(|| kept.trailing_zeros() as usize)?;
+                kept &= kept - 1;
+                Some(action)
+            })
+        })
     }
 }

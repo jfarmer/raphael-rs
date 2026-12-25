@@ -1,4 +1,5 @@
 //! The labels that Contour saves for lower quality intervals and the history of expanded ones.
+use crate::tropical::skyline::Skyline;
 use std::collections::TryReserveError;
 
 use super::{
@@ -69,11 +70,7 @@ impl LabelsByDepth {
     }
 
     pub fn count(&self) -> usize {
-        let mut count = 0;
-        for row in &self.rows {
-            count += row.count();
-        }
-        count
+        self.rows.iter().map(LabelList::count).sum()
     }
 
     pub fn save(&mut self, depth: u16, label: Label) -> Result<(), TryReserveError> {
@@ -83,10 +80,10 @@ impl LabelsByDepth {
     }
 
     pub fn take(&mut self, depth: u16) -> LabelList<Label> {
-        match self.rows.get_mut(usize::from(depth)) {
-            Some(row) => std::mem::take(row),
-            None => LabelList::default(),
-        }
+        self.rows
+            .get_mut(usize::from(depth))
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 }
 
@@ -142,9 +139,7 @@ impl Expanded {
                 let end = start + old[start..].partition_point(|a| a.key() == key);
                 run = start..end;
             }
-            !old[run.clone()]
-                .iter()
-                .any(|a| a.dominates(*label, ceiling))
+            !old[run.clone()].iter().any(|a| a.covers(*label, ceiling))
         });
     }
 
@@ -156,6 +151,10 @@ impl Expanded {
     }
 
     pub fn add(&mut self, depth: u16, sources: &SortedLabels) -> Result<(), TryReserveError> {
+        // `merge` would only copy the row.
+        if sources.len() == 0 {
+            return Ok(());
+        }
         let row = usize::from(depth);
         grow(&mut self.rows, row)?;
         self.rows[row] = Self::merge(&self.rows[row], sources)?;
@@ -303,7 +302,7 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
                 .filter(|l| {
                     !before
                         .iter()
-                        .any(|a| a.key() == l.key() && a.dominates(**l, ceiling))
+                        .any(|a| a.key() == l.key() && a.covers(**l, ceiling))
                 })
                 .map(fields)
                 .collect();
