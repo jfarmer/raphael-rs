@@ -756,11 +756,23 @@ struct Past<'a> {
     strips: &'a [Strip],
 }
 
+/// Read every source row from the first rows of `SMALL`.
+static HOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SMALL: std::sync::LazyLock<Vec<Code>> =
+    std::sync::LazyLock::new(|| vec![Code(30000); 16 * 65536]);
+
 impl<'a> Past<'a> {
     #[inline(always)]
     fn row(self, t: usize, row: RowId) -> SourceRow<'a> {
         let strip = self.strips[t];
         let width = strip.width();
+        if HOT.load(std::sync::atomic::Ordering::Relaxed) {
+            let start = usize::from(row) % 16 * width;
+            return SourceRow {
+                strip,
+                cells: &SMALL[start..start + width],
+            };
+        }
         let start = self.origins[t] + usize::from(row) * width;
         SourceRow {
             strip,
@@ -1478,6 +1490,61 @@ impl Plan {
         }
         // Use all threads, because this is the first write to up to 1 GiB of memory.
         values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
+        let mut times = [0; 3];
+        for (time, hot) in times.iter_mut().zip([true, false, true]) {
+            HOT.store(hot, std::sync::atomic::Ordering::Relaxed);
+            values
+                .par_iter_mut()
+                .for_each(|code| *code = Code::CANNOT_FINISH);
+            let timer = std::time::Instant::now();
+            if self.layout.blocks.store_each_layer() {
+                self.fill_all(stop, &mut values)?;
+            } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
+                return Ok(Err(reason));
+            }
+            *time = timer.elapsed().as_micros();
+        }
+        HOT.store(false, std::sync::atomic::Ordering::Relaxed);
+        values
+            .par_iter_mut()
+            .for_each(|code| *code = Code::CANNOT_FINISH);
+        let strips = &self.schedule.strips;
+        let median = |mut v: Vec<usize>| {
+            v.sort_unstable();
+            v.get(v.len() / 2).copied().unwrap_or(0)
+        };
+        let delays = |row: &Row| {
+            (row.arcs.single.iter())
+                .chain(row.arcs.either.iter().flatten())
+                .map(|arc| usize::from(arc.delay.get()))
+                .collect::<Vec<_>>()
+        };
+        println!(
+            "FILL small {} usual {} small {} us | each layer {} layers {} rows {} arcs {} pairs {} columns {} cells {} longest delay {} median shortest delay {}",
+            times[0],
+            times[1],
+            times[2],
+            self.layout.blocks.store_each_layer(),
+            strips.len(),
+            self.rows.len(),
+            self.rows
+                .iter()
+                .map(|row| row.arcs.single.len())
+                .sum::<usize>(),
+            self.rows
+                .iter()
+                .map(|row| row.arcs.either.len())
+                .sum::<usize>(),
+            median(strips.iter().map(|strip| strip.width()).collect()),
+            len,
+            self.rows.iter().flat_map(delays).max().unwrap_or(0),
+            median(
+                self.rows
+                    .iter()
+                    .filter_map(|row| delays(row).into_iter().min())
+                    .collect()
+            ),
+        );
         if self.layout.blocks.store_each_layer() {
             self.fill_all(stop, &mut values)?;
         } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
