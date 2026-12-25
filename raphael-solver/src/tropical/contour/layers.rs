@@ -79,6 +79,16 @@ impl LabelsByDepth {
         self.rows[row].push(label)
     }
 
+    pub fn prune(&mut self, ceiling: Ceiling) -> Result<(), TryReserveError> {
+        for row in &mut self.rows {
+            let mut labels = std::mem::take(row).into_vec()?;
+            super::prune(&mut labels, ceiling);
+            labels.shrink_to_fit();
+            *row = LabelList::from(labels);
+        }
+        Ok(())
+    }
+
     pub fn take(&mut self, depth: u16) -> LabelList<Label> {
         self.rows
             .get_mut(usize::from(depth))

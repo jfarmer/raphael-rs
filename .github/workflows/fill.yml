@@ -1,8 +1,8 @@
-name: Quality intervals with a coarse table
+name: Prune the saved bands before one is dropped
 
 on:
   push:
-    branches: ["experiment/why-slower"]
+    branches: ["experiment/prune-saved"]
 
 permissions:
   contents: read
@@ -20,8 +20,8 @@ jobs:
       - run: cargo build --release -p raphael-solver --example fill
       - run: |
           awk 'NR % 12 == ${{ matrix.shard }}' fill-crafts.txt | while read craft; do
-            for order in fine swap; do
-              echo "RUN $order $craft"
-              ORDER=$order timeout 150 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "TABLE|SWEEP|TOTAL|panicked at" || true
+            for run in fine-no fine-yes swap-no swap-yes; do
+              echo "RUN $run $craft"
+              ORDER=${run%-*} PRUNE=${run#*-} timeout 150 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "TABLE|SWEEP|PRUNE|DROP|TOTAL|panicked at" || true
             done
           done

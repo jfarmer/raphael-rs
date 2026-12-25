@@ -39,6 +39,7 @@ pub(super) struct LowerBands {
     plan: BandPlan,
     bands: VecDeque<LabelsByDepth>,
     saved: usize,
+    prune_at: usize,
     expanded: Expanded,
 }
 
@@ -50,6 +51,7 @@ impl LowerBands {
             plan,
             bands: (0..bands).map(|_| LabelsByDepth::new()).collect(),
             saved: 0,
+            prune_at: 0,
             expanded: Expanded::new(),
         }
     }
@@ -73,12 +75,42 @@ impl LowerBands {
     }
 
     /// Drop the lowest bands until the saved and the `live` labels fit in the limit.
-    fn shrink(&mut self, live: usize) {
+    fn shrink(&mut self, live: usize, ceiling: Ceiling) -> Result<(), TryReserveError> {
+        if self.saved + live > self.plan.limit
+            && self.saved >= self.prune_at
+            && std::env::var("PRUNE").unwrap() == "yes"
+        {
+            let clock = web_time::Instant::now();
+            let before = self.saved;
+            let mut counts = Vec::new();
+            for band in &mut self.bands {
+                let old = band.count();
+                band.prune(ceiling)?;
+                counts.push((old, band.count()));
+            }
+            self.saved = counts.iter().map(|x| x.1).sum();
+            self.prune_at = 2 * self.saved;
+            counts.truncate(4);
+            println!(
+                "PRUNE top {} live {live} saved {before} -> {} in {:.2} s, first bands {counts:?}",
+                self.top,
+                self.saved,
+                clock.elapsed().as_secs_f64()
+            );
+        }
         while self.saved + live > self.plan.limit
             && let Some(labels) = self.bands.pop_back()
         {
             self.saved -= labels.count();
+            println!(
+                "DROP top {} live {live} dropped {} left {} in {} bands",
+                self.top,
+                labels.count(),
+                self.saved,
+                self.bands.len()
+            );
         }
+        Ok(())
     }
 
     fn drop_bands(&mut self) {
@@ -208,10 +240,11 @@ impl Frontier {
     }
 
     /// Drop the lowest bands until the pending and saved labels fit in the limit.
-    fn shrink_lower(&mut self) {
+    fn shrink_lower(&mut self, ceiling: Ceiling) -> Result<(), TryReserveError> {
         if let Some(lower) = &mut self.lower {
-            lower.shrink(self.pending.count());
+            lower.shrink(self.pending.count(), ceiling)?;
         }
+        Ok(())
     }
 }
 
@@ -252,7 +285,7 @@ impl LayerExpansion<'_> {
                 frontier.pending.prune(self.quality_bound.ceiling())?;
             }
             // Do this after `prune`, so that the labels that it removed do not count.
-            frontier.shrink_lower();
+            frontier.shrink_lower(self.quality_bound.ceiling())?;
         }
         Ok(Continue(()))
     }
