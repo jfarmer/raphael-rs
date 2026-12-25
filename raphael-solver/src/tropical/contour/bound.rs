@@ -282,6 +282,27 @@ struct Edge {
     quality: i32,
 }
 
+/// The budget layers that an edge uses, before the offsets of its two nodes.
+#[derive(Clone, Copy)]
+struct EdgeCost {
+    child: NodeId,
+    layers: i32,
+}
+
+/// The costs of the edges of each node.
+struct EdgeCosts {
+    costs: Vec<EdgeCost>,
+    /// The costs of node `i` end at `ends[i]`.
+    ends: Vec<usize>,
+}
+
+impl EdgeCosts {
+    fn of(&self, NodeId(i): NodeId) -> &[EdgeCost] {
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.costs[start..self.ends[i]]
+    }
+}
+
 type Graph = graph::Graph<Specialists>;
 
 struct CompileClock(web_time::Instant);
@@ -324,22 +345,47 @@ impl Graph {
         phase
     }
 
-    fn required_offset(&self, budget: Budget, phase: &[i32], offset: &[i32], i: usize) -> i32 {
+    fn edge_costs(&self, budget: Budget, phase: &[i32]) -> EdgeCosts {
+        let ends = self
+            .edges
+            .iter()
+            .scan(0, |end, edges| {
+                *end += edges.iter().count();
+                Some(*end)
+            })
+            .collect();
+        let costs = self
+            .edges
+            .par_iter()
+            .zip(phase)
+            .flat_map_iter(|(edges, &from)| {
+                edges.iter().map(move |e| {
+                    let NodeId(child) = e.child;
+                    EdgeCost {
+                        child: e.child,
+                        layers: budget.cost(e.cp, e.dur, from - phase[child]),
+                    }
+                })
+            })
+            .collect();
+        EdgeCosts { costs, ends }
+    }
+
+    fn required_offset(costs: &EdgeCosts, offset: &[i32], i: usize) -> i32 {
         // Compute one maximum against a fixed row input. A self-edge
         // can only increase it if no positive-delay schedule exists.
         let mut best = offset[i];
-        for e in self.edges[i].iter() {
+        for e in costs.of(NodeId(i)) {
             let NodeId(child) = e.child;
-            let lag = budget.cost(e.cp, e.dur, phase[i] - phase[child]);
-            best = best.max(offset[child] + 1 - lag);
+            best = best.max(offset[child] + 1 - e.layers);
         }
         best
     }
 
-    fn sweep(&self, budget: Budget, phase: &[i32], offset: &mut [i32]) -> bool {
+    fn sweep(costs: &EdgeCosts, offset: &mut [i32]) -> bool {
         let mut changed = false;
-        for i in (0..self.edges.len()).rev() {
-            let best = self.required_offset(budget, phase, offset, i);
+        for i in (0..offset.len()).rev() {
+            let best = Self::required_offset(costs, offset, i);
             if best > offset[i] {
                 offset[i] = best;
                 changed = true;
@@ -348,12 +394,12 @@ impl Graph {
         changed
     }
 
-    fn offsets(&self, budget: Budget, phase: &[i32]) -> Option<Vec<i32>> {
+    fn offsets(&self, costs: &EdgeCosts) -> Option<Vec<i32>> {
         let mut offset = vec![0; self.edges.len()];
         // Every edge needs a positive delay. A sweep with no changes
         // certifies all edges at once, including free ticks and refunds.
         for _ in 0..policy::MAX_RELAXATIONS {
-            if !self.sweep(budget, phase, &mut offset) {
+            if !Self::sweep(costs, &mut offset) {
                 return Some(offset);
             }
         }
@@ -812,6 +858,7 @@ struct BudgetSchedule {
     phase: Vec<i32>,
     offset: Vec<i32>,
     root_budget: usize,
+    costs: EdgeCosts,
 }
 
 // Row numbers, time coordinates and reachability limits belong to a
@@ -1066,13 +1113,15 @@ impl Graph {
         let budget = Budget::new(sim, grid, self.relaxation);
         let phase = self.phases(budget);
         let capacity = budget.state(SimulationState::new(sim), phase[0]);
-        let offset = self.offsets(budget, &phase)?;
+        let costs = self.edge_costs(budget, &phase);
+        let offset = self.offsets(&costs)?;
         let root_budget = usize::try_from(capacity + offset[0]).ok()?;
         Some(BudgetSchedule {
             budget,
             phase,
             offset,
             root_budget,
+            costs,
         })
     }
 
@@ -1091,9 +1140,9 @@ impl Graph {
             if t != hi[i] || t < offset[i] + budget.cost(0, 2, phase[i]) {
                 continue;
             }
-            for e in self.edges[i].iter() {
+            for e in budget_schedule.costs.of(NodeId(i)) {
                 let NodeId(child) = e.child;
-                let y = t - offset[i] - budget.cost(e.cp, e.dur, phase[i] - phase[child]);
+                let y = t - offset[i] - e.layers;
                 let next = y + offset[child];
                 if y >= 0 && next > hi[child] {
                     debug_assert!(next < t);
