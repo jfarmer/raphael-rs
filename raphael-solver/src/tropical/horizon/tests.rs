@@ -434,36 +434,70 @@ pub(super) fn random_craft(rng: &mut StdRng, actions: usize) -> (SolverSettings,
     }
 }
 
-#[test]
-fn probe_required_quality() {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
-    let mut rng = StdRng::seed_from_u64(1);
+fn probe_craft(mut s: SolverSettings) -> [(bool, usize, bool); 2] {
     let stop = AtomicFlag::new();
+    [true, false].map(|allowed| {
+        s.allow_non_max_quality_solutions = allowed;
+        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let mut stats = Statistics::default();
+        let result = HorizonSolver::solve(&query, &mut stats);
+        let checked = query.cached_quality_bound().is_some();
+        (matches!(result, Ok(HorizonResult::Solved(_))), stats.expanded_labels, checked)
+    })
+}
+
+#[test]
+fn probe_random() {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    let mut rng = StdRng::seed_from_u64(2);
     let mut tried = [[0; 3]; 16];
     while std::time::Instant::now() < end {
         let actions = rng.random_range(5..14);
-        let percent = rng.random_range(0..40_u32);
-        let (mut s, _) = random_craft(&mut rng, actions);
-        let quality = u32::from(s.simulator_settings.max_quality);
-        s.simulator_settings.max_quality = (quality + quality * percent / 100) as u16;
-        let timer = std::time::Instant::now();
-        let [a, b] = [true, false].map(|allowed| {
-            s.allow_non_max_quality_solutions = allowed;
-            let query = Query::new(s, &stop, &|_| {}).unwrap();
-            let mut stats = Statistics::default();
-            let result = HorizonSolver::solve(&query, &mut stats);
-            let checked = query.cached_quality_bound().is_some();
-            (matches!(result, Ok(HorizonResult::Solved(_))), stats.expanded_labels, checked)
+        let percent = rng.random_range(1..30_u32);
+        let (mut s, taken) = random_craft(&mut rng, actions);
+        let sim = &mut s.simulator_settings;
+        let state = taken.iter().fold(SimulationState::new(sim), |state, &action| {
+            let settings = SolverSettings { simulator_settings: *sim, allow_non_max_quality_solutions: true };
+            use_action_combo(&settings, state, action).unwrap_or(state)
         });
+        sim.max_cp -= state.cp;
+        let quality = u32::from(sim.max_quality);
+        sim.max_quality = (quality + quality * percent / 100) as u16;
+        let timer = std::time::Instant::now();
+        let [a, b] = probe_craft(s);
         tried[actions][0] += 1;
         tried[actions][1] += usize::from(a.1 != b.1);
         tried[actions][2] += usize::from(a.2 != b.2);
-        if a.1 != b.1 && a.1 + b.1 < 200_000 {
+        if a.1 != b.1 {
             let sim = s.simulator_settings;
-            println!("DIFF {actions} +{percent}% progress {} quality {} {a:?} {b:?} {:.2}s", sim.max_progress, sim.max_quality, timer.elapsed().as_secs_f64());
+            println!("DIFF {actions} +{percent}% cp {} progress {} quality {} {a:?} {b:?} {:.2}s", sim.max_cp, sim.max_progress, sim.max_quality, timer.elapsed().as_secs_f64());
         }
     }
     println!("TRIED (all, labels differ, check differs) {tried:?}");
+}
+
+#[test]
+fn probe_known() {
+    for text in ["633,35,5533,6570,272,152,90,0,1,1,1,0", "476,20,3759,8622,171,292,100,0,1,0,1,0", "540,60,9500,6062,240,235,90,0,3,1,1,0", "731,40,3966,14547,196,238,90,1,1,1,1,1", "592,60,8537,6381,190,251,100,0,0,0,1,1", "428,40,3943,5646,233,174,100,0,3,1,1,1", "700,30,6516,10802,287,175,90,3,1,1,1,1", "573,20,4359,7549,195,187,100,0,3,1,1,0", "662,40,4793,13176,176,220,90,3,0,0,1,1", "518,70,9183,12198,305,308,100,0,3,1,1,1"] {
+        let c: Vec<u16> = text.split(',').map(|x| x.parse().unwrap()).collect();
+        let mut allowed_actions = ActionMask::all();
+        for (bit, action) in [(1, Action::HeartAndSoul), (2, Action::QuickInnovation), (4, Action::TrainedEye)] {
+            if c[8] & bit == 0 {
+                allowed_actions = allowed_actions.remove(action);
+            }
+        }
+        if c[7] == 0 {
+            allowed_actions = allowed_actions.remove(Action::StellarSteadyHand);
+        }
+        let mut s = settings(&[]);
+        s.simulator_settings = Settings {
+            max_cp: c[0], max_durability: c[1], max_progress: c[2], max_quality: c[3],
+            base_progress: c[4], base_quality: c[5], job_level: c[6] as u8, allowed_actions,
+            adversarial: c[9] == 1, backload_progress: c[11] == 1, stellar_steady_hand_charges: c[7] as u8,
+        };
+        let timer = std::time::Instant::now();
+        println!("KNOWN {text} {:?} {:.2}s", probe_craft(s), timer.elapsed().as_secs_f64());
+    }
 }
 
 #[test]

@@ -14,4 +14,4 @@ jobs:
           persist-credentials: false
       - run: |
           rustup toolchain install
-          cargo test -p raphael-solver --lib probe_required_quality -- --nocapture
+          cargo test -p raphael-solver --lib probe_ -- --nocapture
