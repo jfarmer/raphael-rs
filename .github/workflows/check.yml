@@ -27,8 +27,12 @@ jobs:
         commit: ${{ fromJSON(needs.commits.outputs.commits) }}
         task:
           - cargo test -p raphael-solver --lib
-          - cargo test -p raphael-solver --test '*'
-          - cargo fmt --check && cargo clippy -p raphael-solver --all-targets && cargo check --config .cargo/config_wasm.toml -p raphael-solver
+          - cargo test -p raphael-solver --test 00_edge_cases
+          - cargo test -p raphael-solver --test 01_progress_backload_exhaustive
+          - cargo test -p raphael-solver --test 02_exhaustive
+          - cargo test -p raphael-solver --test 03_adversarial_exhaustive
+          - cargo test -p raphael-solver --doc
+          - rustup component add rustfmt && cargo fmt --check && cargo clippy -p raphael-solver --all-targets && cargo check --config .cargo/config_wasm.toml -p raphael-solver
     steps:
       - uses: actions/checkout@v7
         with:
