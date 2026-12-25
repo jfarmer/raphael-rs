@@ -187,6 +187,7 @@ struct Checks<'a> {
     durability: Option<&'a durability::Table>,
     /// The most steps of 3 seconds in the macro, and the steps of the macro.
     steps: u8,
+    joint: Option<&'a durability::Joint>,
 }
 
 impl Checks<'_> {
@@ -223,6 +224,9 @@ impl Checks<'_> {
             if !(self
                 .durability
                 .is_none_or(|b| b.allows(state, bound.steps_left()))
+                && self
+                    .joint
+                    .is_none_or(|b| b.allows(state, bound.steps_left()))
                 && self.quality_bound.is_none_or(|b| b.may_reach_cap(state)))
             {
                 return None;
@@ -286,6 +290,7 @@ pub(super) struct HorizonSolver<'a> {
     durability: OnceCell<Option<durability::Table>>,
     bound_layer: usize,
     has_timed: bool,
+    joint: Option<durability::Joint>,
 }
 
 impl<'a> HorizonSolver<'a> {
@@ -318,6 +323,11 @@ impl<'a> HorizonSolver<'a> {
         let Some(bound) = bound else {
             return Ok(HorizonResult::Handoff);
         };
+        let keep = std::env::var("KEEP")
+            .ok()
+            .map(|x| [0, 2].map(|i| x[i..=i].parse().unwrap()));
+        let (text, joint) = durability::joint(settings, true, keep);
+        crate::tropical::probe::note(text);
         let mut solver = Self {
             query,
             settings: horizon_settings,
@@ -325,6 +335,7 @@ impl<'a> HorizonSolver<'a> {
             has_timed: false,
             bound,
             durability: OnceCell::new(),
+            joint,
         };
         match solver.search(stats) {
             // Contour can still solve the query once this search has freed its memory.
@@ -490,6 +501,7 @@ impl<'a> HorizonSolver<'a> {
                             quality_bound: query.cached_quality_bound(),
                             durability,
                             steps: horizon,
+                            joint: self.joint.as_ref(),
                         };
                         let input = trace.record(&input, Label::entry)?;
                         let siblings = input

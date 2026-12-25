@@ -279,6 +279,182 @@ impl Table {
     }
 }
 
+/// Measurement only. The least length that a table with exact durability and rounded quality
+/// allows, for several prices of CP. `track` is false to drop the quality.
+pub(super) struct Joint {
+    index: FxHashMap<Key, usize>,
+    /// One layer for each number of steps, for each price.
+    layers: Vec<Vec<[i32; 2]>>,
+    prices: [i32; 2],
+    w: usize,
+    unit: i32,
+    target: i32,
+    cap: u16,
+}
+impl Joint {
+    pub(super) fn allows(&self, s: SimulationState, k: u8) -> bool {
+        let key = (
+            s.durability,
+            s.effects
+                .with_special_quality_state(SpecialQualityState::Normal),
+        );
+        let Some(&node) = self.index.get(&key) else {
+            return true;
+        };
+        let missing = i32::from(self.cap.saturating_sub(s.quality));
+        let q = ((missing * 20 + self.unit - 1) / self.unit) as usize;
+        let row = self.layers[usize::from(k)][node * self.w + q];
+        (0..2).all(|i| {
+            row[i] + self.prices[i] * i32::from(s.cp) >= (self.target - i32::from(s.progress)) * 64
+        })
+    }
+}
+pub(super) fn joint(
+    settings: CheckedSettings,
+    track: bool,
+    keep: Option<[usize; 2]>,
+) -> (String, Option<Joint>) {
+    use wide::i32x8;
+    const CP: u16 = 2000;
+    const NEG: i32 = -1_000_000_000;
+    let clock = web_time::Instant::now();
+    let sim = settings.simulator_settings;
+    let unit = 3 * i32::from(sim.base_quality);
+    let column = |q: i32| (q * 20 + unit - 1) / unit;
+    let need = if track {
+        column(sim.max_quality.into()) as usize
+    } else {
+        0
+    };
+    let clean = |s: SimulationState| {
+        let e = if track {
+            s.effects
+        } else {
+            s.effects.strip_quality_effects()
+        };
+        (
+            s.durability,
+            e.with_special_quality_state(SpecialQualityState::Normal),
+        )
+    };
+    let mut open = *settings;
+    open.simulator_settings.max_progress = u16::MAX;
+    open.simulator_settings.max_quality = u16::MAX;
+    open.simulator_settings.max_cp = CP + 20;
+    let mut todo = vec![clean(SimulationState::new(&sim))];
+    let mut index = FxHashMap::default();
+    index.insert(todo[0], 0usize);
+    // steps, child, progress, quality columns, CP
+    let mut rows: Vec<Vec<(usize, Option<usize>, i32, usize, i32)>> = vec![];
+    while rows.len() < todo.len() {
+        let (durability, effects) = todo[rows.len()];
+        let s = SimulationState {
+            cp: CP,
+            durability,
+            progress: 0,
+            quality: 0,
+            unreliable_quality: 0,
+            effects: if track {
+                effects
+            } else {
+                effects.with_inner_quiet(10)
+            },
+        };
+        let mut edges = vec![];
+        for via in FULL_SEARCH_ACTIONS {
+            for expedience in [false, true] {
+                let mut s = s;
+                if !track {
+                    s.effects.set_expedience(expedience);
+                } else if expedience {
+                    continue;
+                }
+                let Ok(after) = use_action_combo(&open, s, via) else {
+                    continue;
+                };
+                let child = (after.durability != 0).then(|| {
+                    *index.entry(clean(after)).or_insert_with(|| {
+                        todo.push(clean(after));
+                        todo.len() - 1
+                    })
+                });
+                let gain = if track {
+                    column(after.quality.into()) as usize
+                } else {
+                    0
+                };
+                edges.push((
+                    usize::from(via.steps()),
+                    child,
+                    i32::from(after.progress),
+                    gain,
+                    i32::from(CP) - i32::from(after.cp),
+                ));
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        rows.push(edges);
+    }
+    // Units of 1/64 progress.
+    let base = i32::from(sim.base_progress);
+    let numerators = [6, 8, 10, 12, 14, 16, 18, 22];
+    let price = i32x8::new(numerators.map(|x| base * x / 4));
+    let mut kept: Vec<Vec<[i32; 2]>> = Vec::new();
+    let (n, w) = (rows.len(), need + 1);
+    let mut layers: std::collections::VecDeque<Vec<i32x8>> = Default::default();
+    let mut out = Vec::new();
+    for k in 0..=30usize {
+        let mut next = vec![i32x8::splat(NEG); n * w];
+        next.par_chunks_mut(w).zip(&rows).for_each(|(dst, edges)| {
+            dst[0] = i32x8::splat(0);
+            for &(steps, child, progress, quality, cp) in edges {
+                if steps > k {
+                    continue;
+                }
+                let v = i32x8::splat(progress * 64) - price * i32x8::splat(cp);
+                for q in 0..w {
+                    let left = q.saturating_sub(quality);
+                    let rest = match child {
+                        Some(child) => layers[layers.len() - steps][child * w + left],
+                        None if left == 0 => i32x8::splat(0),
+                        None => continue,
+                    };
+                    dst[q] = dst[q].max(rest + v);
+                }
+            }
+        });
+        let root = (next[need] + price * i32x8::splat(i32::from(sim.max_cp))).to_array();
+        let least = root.map(|v| v / 64);
+        if let Some(keep) = keep {
+            kept.push(next.iter().map(|v| keep.map(|i| v.to_array()[i])).collect());
+        }
+        if k >= 19 {
+            out.push(format!("[{k},{least:?}]"));
+        }
+        layers.push_back(next);
+        if layers.len() > 3 {
+            layers.pop_front();
+        }
+    }
+    let text = format!(
+        "{{\"quality\":{track},\"nodes\":{n},\"columns\":{w},\"need\":{},\"seconds\":{:.2},\"most\":[{}]}}",
+        sim.max_progress,
+        clock.elapsed().as_secs_f64(),
+        out.join(",")
+    );
+    let joint = keep.map(|keep| Joint {
+        index,
+        layers: kept,
+        prices: keep.map(|i| price.to_array()[i]),
+        w,
+        unit,
+        target: sim.max_progress.into(),
+        cap: sim.max_quality,
+    });
+    (text, joint)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
