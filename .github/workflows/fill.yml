@@ -1,8 +1,8 @@
-name: Equal rows in the price tables
+name: Equal rows at the prices of a table
 
 on:
   push:
-    branches: ["experiment/equal-rows"]
+    branches: ["experiment/equal-priced-rows"]
 
 permissions:
   contents: read

@@ -263,7 +263,6 @@ impl Graph {
                 .sort_unstable_by_key(|pair| pair.each_ref().map(key));
             row.either.dedup();
         }
-        *CLASSES.lock().unwrap() = graph.classes();
         Ok(graph)
     }
 
@@ -674,6 +673,7 @@ struct PriceTable {
     weights: Vec<Moves<MaxPlus<i32>>>,
     radius: i32,
     values: LengthTable<MaxPlus<i32>>,
+    classes: Vec<Vec<u32>>,
 }
 impl PriceTable {
     // Every walk has at most horizon edges. Even after adding
@@ -716,6 +716,7 @@ impl PriceTable {
             weights,
             radius,
             values,
+            classes: vec![vec![0; g.edges.len()]],
         })
     }
 
@@ -771,8 +772,12 @@ impl PriceTable {
                 .add(MaxPlus(NEG), fill)
                 .map_err(|_| BoundError::Unavailable)?;
             let seconds = clock.elapsed().as_secs_f64();
-            let classes = CLASSES.lock().unwrap();
-            let classes = &classes[k.min(classes.len() - 1)];
+            self.classes.truncate(k);
+            let clock = web_time::Instant::now();
+            let next = self.priced_classes(g, k);
+            let class_seconds = clock.elapsed().as_secs_f64();
+            self.classes.push(next);
+            let classes = &self.classes[k];
             let mut seen = std::collections::HashMap::new();
             let mut rows = std::collections::HashSet::new();
             let (mut work, mut first_work, mut wrong) = (0, 0, 0);
@@ -793,15 +798,67 @@ impl PriceTable {
                 rows.insert(row);
             }
             println!(
-                "LAYER {k} {seconds:.6} {} {} {} {work} {first_work} {wrong}",
+                "LAYER {k} {seconds:.6} {} {} {} {work} {first_work} {wrong} {class_seconds:.6} {} {} {} {} {}",
                 g.edges.len(),
                 seen.len(),
-                rows.len()
+                rows.len(),
+                self.price.cp,
+                self.price.dur,
+                self.price.tick,
+                self.price.heart,
+                self.price.slow
             );
             stats.bound_states += g.edges.len();
             stats.bound_values += self.values.size();
         }
         Ok(())
+    }
+
+    /// Nodes in one class have equal rows for `k` steps, because their best moves are the same at
+    /// the prices of this table.
+    fn priced_classes(&self, g: &Graph, k: usize) -> Vec<u32> {
+        type Entry = (usize, u32, usize, i32);
+        let mut index = std::collections::HashMap::new();
+        (0..g.edges.len())
+            .map(|id| {
+                let (edges, weights) = (&g.edges[id], &self.weights[id]);
+                let entry = |e: &Edge, weight: MaxPlus<i32>| -> Option<Entry> {
+                    if k < e.steps || (k == e.steps && !e.synthesis) {
+                        return None;
+                    }
+                    let class = self.classes[k - e.steps][e.child.0];
+                    Some((e.steps, class, e.gain, weight.0))
+                };
+                let mut single: Vec<Entry> = (edges.single.iter().zip(&weights.single))
+                    .filter_map(|(e, &weight)| entry(e, weight))
+                    .collect();
+                if k > 1 {
+                    let class = self.classes[k - 1][g.tick[id].0];
+                    single.push((1, class, 0, self.price.tick));
+                }
+                let mut either = Vec::new();
+                for (pair, weight) in edges.either.iter().zip(&weights.either) {
+                    let mut pair = [entry(&pair[0], weight[0]), entry(&pair[1], weight[1])];
+                    pair.sort_unstable();
+                    match pair {
+                        [Some(a), Some(b)] if a == b => single.push(a),
+                        _ => either.push(pair),
+                    }
+                }
+                single.sort_unstable();
+                single.dedup();
+                let all = single.clone();
+                single.retain(|a| {
+                    !(all.iter()).any(|b| {
+                        a != b && (a.0, a.1) == (b.0, b.1) && b.2 >= a.2 && b.3 >= a.3
+                    })
+                });
+                either.sort_unstable();
+                either.dedup();
+                let next = index.len() as u32;
+                *index.entry((single, either)).or_insert(next)
+            })
+            .collect()
     }
 
     fn credit(&self, state: SimulationState, k: usize) -> MaxPlus<i32> {
