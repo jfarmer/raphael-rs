@@ -2,10 +2,14 @@
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
 use super::{
-    CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded, bound::Place,
+    CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded, bound::Frozen,
     progress::Breakpoints,
 };
-use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
+use crate::tropical::{
+    bound_table::{self, Finished, Rule},
+    layer::PendingLabel,
+    shared_action::SharedAction,
+};
 
 /// Labels that one task expands.
 const BATCH: usize = 128;
@@ -88,8 +92,8 @@ impl Expansion {
         mode: SearchMode<'_>,
         source: &Label,
         parent: u32,
-        shared: &SharedAction<Place>,
-        upper: Option<u16>,
+        shared: &SharedAction<Frozen<'_>>,
+        upper: Option<i32>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
         let mut state = shared.apply(&self.settings, source.state())?.state();
@@ -103,15 +107,18 @@ impl Expansion {
             }
             upper
         } else {
-            let upper = if let Some(upper) = upper {
-                debug_assert_eq!(
-                    quality_bound.upper(state).map(|v| v.min(u16::MAX.into())),
-                    Some(upper.into())
-                );
-                upper.min(source.upper)
-            } else {
-                quality_bound.upper(state)?.min(source.upper.into()) as u16
-            };
+            let bound = upper.map_or_else(
+                || quality_bound.upper(state),
+                |upper| u32::try_from(upper).ok(),
+            );
+            // Two bounds above the target can differ, because only `state` saturates.
+            debug_assert_eq!(
+                bound.map(|bound| bound.min(source.upper.into())),
+                quality_bound
+                    .upper(state)
+                    .map(|bound| bound.min(source.upper.into()))
+            );
+            let upper = bound?.min(source.upper.into()) as u16;
             let depth = self.depth + u16::from(shared.steps().get());
             if !self.cut.retain(upper, depth) {
                 return None;
@@ -136,46 +143,21 @@ impl Expansion {
         self,
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
-        first: u32,
-        labels: &[Label],
+        sources: &Recorded<'_, Label>,
     ) -> Vec<Label> {
-        let mut out = Vec::new();
-        let mut parent = first;
-        let mut actions = Vec::new();
-        let mut blocks = Vec::new();
-        // The upper bounds of all blocks for the first action, then for the second, ...
-        let mut uppers = Vec::new();
-        for run in labels.chunk_by(|a, b| a.effects == b.effects) {
-            SharedAction::fill(&mut actions, &self.settings, run[0].effects, run.len(), |e| {
-                quality_bound.locate(e)
-            });
-            StateBlock::fill(&mut blocks, run, |label| label.state(), &actions);
-            uppers.resize(actions.len() * blocks.len(), [0; StateBlock::LEN]);
-            let width = blocks.len();
-            for i in 0..actions.len() {
-                let uppers = &mut uppers[i * width..(i + 1) * width];
-                quality_bound.reject(&mut blocks, &actions[i], self.cut.min_upper_to_keep, uppers);
-            }
-            for (n, source) in run.iter().enumerate() {
-                let mut kept = StateBlock::kept(&blocks, n);
-                // This loop makes formal verification easier than `extend` with a closure does.
-                while kept != 0 {
-                    let i = kept.trailing_zeros() as usize;
-                    kept &= kept - 1;
-                    let shared = &actions[i];
-                    let upper = shared.place().map(|_| {
-                        uppers[i * blocks.len() + n / StateBlock::LEN][n % StateBlock::LEN]
-                    });
-                    if let Some(child) =
-                        self.child(quality_bound, mode, source, parent, shared, upper)
-                    {
-                        out.push(child);
-                    }
-                }
-                parent += 1;
-            }
-        }
-        out
+        let rule = Rule {
+            min_upper: self.cut.min_upper_to_keep.into(),
+            finished: Finished::Keep,
+        };
+        bound_table::expand(
+            &self.settings,
+            sources,
+            quality_bound,
+            rule,
+            |source, parent, shared, upper| {
+                self.child(quality_bound, mode, source, parent, shared, upper)
+            },
+        )
     }
 
     pub fn block(
@@ -188,7 +170,7 @@ impl Expansion {
 
         sources
             .par_chunks(BATCH)
-            .map(|batch| self.batch(quality_bound, mode, batch.first(), batch.labels()))
+            .map(|batch| self.batch(quality_bound, mode, &batch))
             .collect()
     }
 }
