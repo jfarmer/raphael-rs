@@ -191,18 +191,45 @@ impl Score {
     }
 }
 
+pub(super) fn start_coarse() {
+    let buy = std::env::var("ORDER").unwrap() == "buy";
+    bound::buy::COARSE.store(buy, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Start from the original state, even if Horizon has already built the bound.
 pub(super) struct ContourSolver<'a> {
     query: &'a Query<'a>,
-    quality_bound: &'a PooledQualityBound,
+    quality_bound: std::cell::Cell<&'a PooledQualityBound>,
+    begin: web_time::Instant,
 }
 
 impl<'a> ContourSolver<'a> {
     fn new(query: &'a Query<'a>, stats: &mut Statistics) -> Result<Self, SolverException> {
         Ok(Self {
             query,
-            quality_bound: query.quality_bound(stats)?,
+            quality_bound: std::cell::Cell::new(query.quality_bound(stats)?),
+            begin: web_time::Instant::now(),
         })
+    }
+
+    fn buy(&self, depth: u16, stats: &mut Statistics) -> Result<(), SolverException> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let rent = bound::buy::RENT.load(Relaxed);
+        if !bound::buy::COARSE.load(Relaxed)
+            || rent == 0
+            || (self.begin.elapsed().as_micros() as u64) < rent
+        {
+            return Ok(());
+        }
+        println!(
+            "BUY at depth {depth}, {} labels, after {:.2} s of search",
+            stats.expanded_labels,
+            self.begin.elapsed().as_secs_f64()
+        );
+        bound::buy::COARSE.store(false, Relaxed);
+        let finer = PooledQualityBound::build(self.query, stats)?;
+        self.quality_bound.set(Box::leak(Box::new(finer)));
+        Ok(())
     }
 
     pub(super) fn solve(
@@ -214,7 +241,7 @@ impl<'a> ContourSolver<'a> {
         // From here, only an exhaustive pass can issue a conclusion. The proposal is a
         // separate call whose only useful output is a legal incumbent.
         let incumbent = if query.settings().allow_non_max_quality_solutions
-            && solver.quality_bound.has_table()
+            && solver.quality_bound.get().has_table()
         {
             let _timer = ScopedTimer::new("Tropical / Contour / Proposal");
             solver.propose(stats)?
@@ -246,7 +273,7 @@ impl<'a> ContourSolver<'a> {
         };
         let state = interval.begin(
             self.query.settings(),
-            self.quality_bound.ceiling(),
+            self.quality_bound.get().ceiling(),
             incumbent,
             plan,
         )?;
@@ -273,10 +300,11 @@ impl<'a> ContourSolver<'a> {
         let cap = settings.max_quality();
         let floor = if settings.required_quality() == cap {
             cap
-        } else if !self.quality_bound.has_table() {
+        } else if !self.quality_bound.get().has_table() {
             0
         } else {
             self.quality_bound
+                .get()
                 .ceiling()
                 .upper()
                 .saturating_sub(span.get() - 1)

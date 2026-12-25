@@ -298,6 +298,20 @@ struct EdgeCosts {
 
 type Graph = graph::Graph<Specialists>;
 
+pub(super) mod buy {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    pub static COARSE: AtomicBool = AtomicBool::new(false);
+    /// Microseconds of search after which the finer table is filled. 0 if there is none.
+    pub static RENT: AtomicU64 = AtomicU64::new(0);
+
+    pub fn filled(cp_step: i32, layers: usize, width: i32, clock: web_time::Instant) {
+        let micros = clock.elapsed().as_micros() as u64;
+        println!("TABLE {cp_step}x{layers} w{width} {:.2} s", micros as f64 / 1e6);
+        // A table at 1 CP per layer fills twice as many layers.
+        RENT.store(if cp_step == 2 { 2 * micros } else { 0 }, Relaxed);
+    }
+}
+
 impl Graph {
     fn compile(
         settings: CheckedSettings,
@@ -1254,7 +1268,11 @@ impl Graph {
     ) -> Result<Result<Table, Refusal>, SolverException> {
         let mut refusal = Refusal::TableTooLarge;
         let mut plans = Vec::with_capacity(policy::QUANTA.len());
-        for cp_step in policy::QUANTA {
+        let mut quanta = policy::QUANTA;
+        if buy::COARSE.load(std::sync::atomic::Ordering::Relaxed) {
+            quanta.reverse();
+        }
+        for cp_step in quanta {
             let grid = Grid {
                 cp_step,
                 progress_scale,
@@ -1266,8 +1284,12 @@ impl Graph {
                     continue;
                 }
             };
+            let clock = web_time::Instant::now();
             match Table::build(plan, stop)? {
-                Ok(table) => return Ok(Ok(table)),
+                Ok(table) => {
+                    buy::filled(cp_step, 1, progress_scale, clock);
+                    return Ok(Ok(table));
+                }
                 Err((reason, plan)) => {
                     refusal = reason;
                     plans.push(plan);
@@ -1281,8 +1303,13 @@ impl Graph {
                     refusal = Refusal::TableTooLarge;
                     break;
                 };
+                let cp_step = planned.schedule.budget.grid.cp_step;
+                let clock = web_time::Instant::now();
                 match Table::build(planned, stop)? {
-                    Ok(table) => return Ok(Ok(table)),
+                    Ok(table) => {
+                        buy::filled(cp_step, layers.get(), progress_scale, clock);
+                        return Ok(Ok(table));
+                    }
                     Err((reason, refused)) => {
                         refusal = reason;
                         plan = refused;

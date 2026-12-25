@@ -116,6 +116,9 @@ impl<'a> Query<'a> {
         &self,
         stats: &mut Statistics,
     ) -> Result<&PooledQualityBound, SolverException> {
+        if self.quality_bound.get().is_none() {
+            super::contour::start_coarse();
+        }
         let quality_bound = match self.quality_bound.get() {
             Some(quality_bound) => quality_bound,
             None => {

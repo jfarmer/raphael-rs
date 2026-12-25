@@ -14,8 +14,8 @@ use std::ops::ControlFlow::{self, Break};
 const MAX_STEPS: u16 = u16::MAX / 3;
 
 #[derive(Clone, Copy)]
-pub(super) struct Pass<'a> {
-    pub solver: &'a ContourSolver<'a>,
+pub(super) struct Pass<'a, 'q> {
+    pub solver: &'a ContourSolver<'q>,
     pub mode: SearchMode<'a>,
     pub floor: u16,
 }
@@ -35,7 +35,7 @@ impl SearchState {
     /// Expand the next layer. `Break` ends a proposal that reached its work limit.
     fn step(
         &mut self,
-        pass: Pass<'_>,
+        pass: Pass<'_, '_>,
         stats: &mut Statistics,
     ) -> Result<ControlFlow<()>, SolverException> {
         let solver = pass.solver;
@@ -56,9 +56,9 @@ impl SearchState {
                 queued.layer.push(label)?;
             }
         }
-        let mut sources = layers::into_sources(queued, cut, solver.quality_bound.ceiling())?;
+        let mut sources = layers::into_sources(queued, cut, solver.quality_bound.get().ceiling())?;
         self.frontier
-            .admit(depth, &mut sources, solver.quality_bound.ceiling())?;
+            .admit(depth, &mut sources, solver.quality_bound.get().ceiling())?;
         let mut sources = sources.into_vec();
         if matches!(pass.mode, SearchMode::Proposal) {
             policy::propose(&mut sources);
@@ -74,7 +74,7 @@ impl SearchState {
                 cut,
             },
             mode: pass.mode,
-            quality_bound: solver.quality_bound,
+            quality_bound: solver.quality_bound.get(),
             stop: solver.query.stop(),
         };
         layer.run(&sources, &self.trace, &mut self.frontier, stats)
@@ -82,12 +82,15 @@ impl SearchState {
 
     pub fn exhaust(
         mut self,
-        pass: Pass<'_>,
+        pass: Pass<'_, '_>,
         stats: &mut Statistics,
     ) -> Result<Self, SolverException> {
         while self.waiting() {
             if pass.solver.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
+            }
+            if matches!(pass.mode, SearchMode::Exhaustive(_)) {
+                pass.solver.buy(self.frontier.pending.next_depth(), stats)?;
             }
             match self.step(pass, stats) {
                 // A proposal only looks for an incumbent, so keep the one found so far.
