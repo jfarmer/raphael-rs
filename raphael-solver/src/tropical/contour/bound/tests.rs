@@ -129,6 +129,10 @@ fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
         budget: Budget::new(&sim, grid, Specialists::Exact),
         phase: vec![0; nodes.len()],
         offset: vec![0; nodes.len()],
+        costs: EdgeCosts {
+            costs: Vec::new(),
+            origins: vec![0],
+        },
         root_budget: 0,
     };
     let id = |vertices: &[Vertex], i: usize| vertices[i].row.map(|row| row.id);
