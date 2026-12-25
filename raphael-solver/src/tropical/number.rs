@@ -39,7 +39,8 @@ impl Number for i32x8 {
     // relative error of at most 2^-24, so the estimate is off by at most 1.
     #[inline(always)]
     fn quotient(self, divisor: i32) -> Self {
-        let estimate = (f32x8::from_i32x8(self) / f32x8::splat(divisor as f32)).fast_trunc_int();
+        let estimate =
+            (f32x8::from_i32x8(self) * f32x8::splat(1.0 / divisor as f32)).fast_trunc_int();
         let rest = self - estimate * divisor;
         // A true comparison is -1.
         estimate - rest.simd_gt(Self::splat(divisor - 1)) + rest.simd_lt(Self::splat(0))
