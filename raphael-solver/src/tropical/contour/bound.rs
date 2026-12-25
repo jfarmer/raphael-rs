@@ -493,15 +493,23 @@ fn strips(
     h: usize,
     target: usize,
     step: i32,
+    keys: &[(raphael_sim::Effects, i32, i32)],
     stop: &AtomicFlag,
 ) -> Result<Vec<Strip>, SolverException> {
     let bound = ProgressBound::certify(rows, step, stop)?;
-    probe_widths(rows, h, target, step, bound);
+    probe_widths(rows, h, target, step, bound, keys);
     Ok((0..=h).map(|t| bound.band(h, t, target)).collect())
 }
 
 /// Prints the cells of the table with other limits of the progress. Not for merging.
-fn probe_widths(rows: &[Row], h: usize, target: usize, step: i32, now: ProgressBound) {
+fn probe_widths(
+    rows: &[Row],
+    h: usize,
+    target: usize,
+    step: i32,
+    now: ProgressBound,
+    keys: &[(raphael_sim::Effects, i32, i32)],
+) {
     let cells = |strips: &[Strip]| {
         Layout::plan(rows, strips, NonZeroUsize::MIN).map_or(usize::MAX, |layout| layout.stored())
     };
@@ -574,16 +582,164 @@ fn probe_widths(rows: &[Row], h: usize, target: usize, step: i32, now: ProgressB
             .collect()
     };
     let arcs: usize = rows.iter().map(|row| row.arcs.iter().count()).sum();
+    let line = |credit: i64, t: usize| now.reach(credit, t, target);
+    let half = |exact_past: bool| {
+        let strips: Vec<_> = (0..=h)
+            .map(|t| {
+                let past = if exact_past {
+                    root[h - t].min(target)
+                } else {
+                    line(now.root, h - t)
+                };
+                let future = if exact_past {
+                    line(now.max, t)
+                } else {
+                    most_with_start[t]
+                };
+                Strip::covering(target - past, future)
+            })
+            .collect();
+        cells(&strips)
+    };
+    let timer = std::time::Instant::now();
+    let merged = Merged::new(rows, keys);
+    let build = timer.elapsed().as_secs_f64();
+    let timer = std::time::Instant::now();
+    // The minimum budget of an action limits only the progress that is still possible. An
+    // action before the state had more budget than `h - t`.
+    let (merged_root, _) = merged.reach(h, false);
+    let (_, merged_most) = merged.reach(h, true);
+    let merged_seconds = timer.elapsed().as_secs_f64();
+    let clamp = |v: Vec<u16>| {
+        v.into_iter()
+            .map(|x| usize::from(x).min(target))
+            .collect::<Vec<_>>()
+    };
+    let (merged_root, merged_most) = (clamp(merged_root), clamp(merged_most));
+    assert!(std::iter::zip(&merged_root, &root).all(|(a, b)| a >= b));
+    assert!(std::iter::zip(&merged_most, &most_with_start).all(|(a, b)| a >= b));
+    let merged_strips: Vec<_> = (0..=h)
+        .map(|t| Strip::covering(target - merged_root[h - t], merged_most[t]))
+        .collect();
     println!(
-        r#"{{"step":{step},"h":{h},"target":{target},"rows":{},"arcs":{arcs},"rate":{},"least_rate":{least},"best_rate":{},"now":{},"best":{},"exact":{},"exact_start":{},"seconds":{seconds:.4}}}"#,
+        r#"{{"step":{step},"h":{h},"target":{target},"rows":{},"arcs":{arcs},"rate":{},"least_rate":{least},"best_rate":{},"now":{},"best":{},"exact":{},"exact_start":{},"seconds":{seconds:.4},"past":{},"future":{},"merged":{},"classes":{},"merged_arcs":{},"block":{},"build":{build:.5},"pass":{merged_seconds:.5}}}"#,
         rows.len(),
         now.rate,
         best.1,
         linear(now),
         best.0,
         cells(&strips(&most)),
-        cells(&strips(&most_with_start))
+        cells(&strips(&most_with_start)),
+        half(true),
+        half(false),
+        cells(&merged_strips),
+        merged.arcs.len(),
+        merged.arcs.iter().map(Vec::len).sum::<usize>(),
+        merged.block
     );
+}
+
+/// Progress moves between classes of rows that differ only in effects on quality.
+struct Merged {
+    /// Child, gain, delay and the budget that the action needs.
+    arcs: Vec<Vec<(usize, u16, usize, usize)>>,
+    /// Classes in an order in which every arc with a delay below `block` leads to an earlier one.
+    order: Vec<usize>,
+    block: usize,
+}
+
+impl Merged {
+    fn new(rows: &[Row], keys: &[(raphael_sim::Effects, i32, i32)]) -> Self {
+        let mut ids = rustc_hash::FxHashMap::default();
+        let class: Vec<usize> = keys
+            .iter()
+            .map(|key| {
+                let next = ids.len();
+                *ids.entry(*key).or_insert(next)
+            })
+            .collect();
+        let mut sets = vec![rustc_hash::FxHashSet::default(); ids.len()];
+        for (row, &i) in rows.iter().zip(&class) {
+            for arc in row.arcs.iter() {
+                let child = class[usize::from(arc.child)];
+                if arc.gain != 0 || child != i {
+                    let delay = usize::from(arc.delay);
+                    sets[i].insert((child, arc.gain, delay, delay.max(arc.start.into())));
+                }
+            }
+        }
+        let arcs: Vec<Vec<_>> = sets
+            .into_iter()
+            .map(|set| {
+                let all: Vec<_> = set.into_iter().collect();
+                let covers = |a: &(usize, u16, usize, usize), b: &(usize, u16, usize, usize)| {
+                    a != b && a.0 == b.0 && a.1 >= b.1 && a.2 <= b.2 && a.3 <= b.3
+                };
+                all.iter()
+                    .filter(|b| !all.iter().any(|a| covers(a, b)))
+                    .copied()
+                    .collect()
+            })
+            .collect();
+        for block in [16, 8, 4, 2, 1] {
+            if let Some(order) = Self::order(&arcs, block) {
+                return Self { arcs, order, block };
+            }
+        }
+        unreachable!("every delay is positive")
+    }
+
+    fn order(arcs: &[Vec<(usize, u16, usize, usize)>], block: usize) -> Option<Vec<usize>> {
+        let mut parents = vec![Vec::new(); arcs.len()];
+        let mut degree = vec![0; arcs.len()];
+        for (i, arcs) in arcs.iter().enumerate() {
+            for &(child, _, delay, _) in arcs {
+                if delay < block {
+                    parents[child].push(i);
+                    degree[i] += 1;
+                }
+            }
+        }
+        let mut order: Vec<usize> = (0..arcs.len()).filter(|&i| degree[i] == 0).collect();
+        for t in 0..arcs.len() {
+            for &i in &parents[*order.get(t)?] {
+                degree[i] -= 1;
+                if degree[i] == 0 {
+                    order.push(i);
+                }
+            }
+        }
+        Some(order)
+    }
+
+    /// The most progress within each budget up to `h`, from the first class and from any class.
+    fn reach(&self, h: usize, use_start: bool) -> (Vec<u16>, Vec<u16>) {
+        let stride = (h + 1).next_multiple_of(16);
+        let mut values = vec![0u16; stride * self.arcs.len()];
+        let mut most = vec![0u16; stride];
+        for t in (0..=h).step_by(self.block) {
+            for &i in &self.order {
+                let mut best = [0u16; 16];
+                let best = &mut best[..self.block];
+                for &(child, gain, delay, need) in &self.arcs[i] {
+                    let need = if use_start { need } else { delay };
+                    let skip = need.saturating_sub(t);
+                    if skip < self.block {
+                        let from = child * stride + t + skip - delay;
+                        let source = &values[from..from + self.block - skip];
+                        for (v, &after) in best[skip..].iter_mut().zip(source) {
+                            *v = (*v).max(after.saturating_add(gain));
+                        }
+                    }
+                }
+                values[i * stride + t..][..self.block].copy_from_slice(best);
+                for (m, &v) in most[t..].iter_mut().zip(best.iter()) {
+                    *m = (*m).max(v);
+                }
+            }
+        }
+        (values[..=h].to_vec(), most[..=h].to_vec())
+    }
 }
 
 use wide::u16x8 as Lanes;
@@ -1307,6 +1463,21 @@ impl Graph {
         let Some(rows) = index.rows(&self.edges) else {
             return Ok(Err(Refusal::Unrepresentable));
         };
+        let keys: Vec<_> = (index.active.iter())
+            .map(|&(NodeId(i), _)| {
+                use raphael_sim::{Combo, SpecialQualityState};
+                let effects = self.nodes()[i].effects.strip_quality_effects();
+                let combo = match effects.combo() {
+                    Combo::SynthesisBegin => Combo::SynthesisBegin,
+                    _ => Combo::None,
+                };
+                let effects = effects
+                    .with_combo(combo)
+                    .with_special_quality_state(SpecialQualityState::Normal);
+                let schedule = &index.budget_schedule;
+                (effects, schedule.offset[i], schedule.phase[i])
+            })
+            .collect();
         let RowIndex {
             budget_schedule:
                 BudgetSchedule {
@@ -1322,6 +1493,7 @@ impl Graph {
             h,
             budget.demand(i32::from(sim.max_progress)) as usize,
             grid.cp_step,
+            &keys,
             stop,
         )?;
         let Some(layout) = Layout::plan(&rows, &strips, NonZeroUsize::MIN) else {

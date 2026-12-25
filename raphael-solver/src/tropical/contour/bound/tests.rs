@@ -32,7 +32,7 @@ fn a_faster_cycle_can_still_certify_a_progress_band() {
 fn cancellation_abandons_strip_construction() {
     let stop = AtomicFlag::new();
     stop.set();
-    assert!(strips(&[], 419, 112, 2, &stop).is_err());
+    assert!(strips(&[], 419, 112, 2, &[], &stop).is_err());
 }
 
 #[test]
