@@ -239,9 +239,12 @@ impl Reach {
         };
         merged.fill(Walk::ToState, &mut table, stop)?;
         let start = table.position(0, 0);
-        let from_root = (table.values[start..=start + h].iter())
-            .map(|&value| Most(value))
-            .collect();
+        // Aeneas fails on an iterator over `table.values` here, because `fill` borrows the table
+        // mutably afterwards. This loop copies the values instead.
+        let mut from_root = Vec::with_capacity(h + 1);
+        for t in 0..h + 1 {
+            from_root.push(Most(table.values[start + t]));
+        }
         merged.fill(Walk::FromState, &mut table, stop)?;
         let of_macro = Most(table.values[start + h]);
         let mut from_any = vec![0; h + 1];
