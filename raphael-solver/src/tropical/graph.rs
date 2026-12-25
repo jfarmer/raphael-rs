@@ -222,8 +222,6 @@ pub(super) enum GraphError {
     Interrupted,
     /// More than `Relaxation::NODE_LIMIT` nodes.
     TooLarge,
-    /// The progress of an action does not fit.
-    Unrepresentable,
 }
 
 /// Why a search has no bound of some kind.
@@ -250,7 +248,7 @@ impl From<GraphError> for BoundError {
     fn from(error: GraphError) -> Self {
         match error {
             GraphError::Interrupted => Self::Interrupted,
-            GraphError::TooLarge | GraphError::Unrepresentable => Self::Unavailable,
+            GraphError::TooLarge => Self::Unavailable,
         }
     }
 }
@@ -295,14 +293,14 @@ impl<R: Relaxation> Graph<R> {
             }
             let tick = graph.insert(node.tick_down());
             graph.tick.push(tick);
-            let row = graph.row(&sim, node)?;
+            let row = graph.row(&sim, node);
             graph.edges.push(row);
         }
         Ok(graph)
     }
 
     /// The moves of every action out of `node`.
-    fn row(&mut self, sim: &SolverSettings, node: Node) -> Result<Moves<R::Edge>, GraphError> {
+    fn row(&mut self, sim: &SolverSettings, node: Node) -> Moves<R::Edge> {
         let mut row = Moves::new();
         for action in FULL_SEARCH_ACTIONS {
             if covered_by_tick(action) {
@@ -313,9 +311,6 @@ impl<R: Relaxation> Graph<R> {
             let Ok(after) = use_action_combo(sim, node.state(CP, DUR), action) else {
                 continue;
             };
-            if after.progress == u16::MAX {
-                return Err(GraphError::Unrepresentable);
-            }
             let step = Step {
                 action,
                 cp: i32::from(CP) - i32::from(after.cp),
@@ -329,13 +324,18 @@ impl<R: Relaxation> Graph<R> {
             if action == ActionCombo::Single(Action::Groundwork) && node.effects.waste_not() == 0 {
                 let short = Step {
                     dur: 2,
-                    progress: step.progress / 2,
+                    // A saturated gain completes every craft, but its half may be too low.
+                    progress: if after.progress == u16::MAX {
+                        step.progress
+                    } else {
+                        step.progress / 2
+                    },
                     ..step
                 };
                 self.push(&mut row, short, after);
             }
         }
-        Ok(row)
+        row
     }
 
     /// Add the outcomes of the action that led to `after` to `row`.
