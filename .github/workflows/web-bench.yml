@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  STOCK: 9311b0d262259bd8db727fbec2dfd08ff453b87b
+  STOCK: 06291ade3ab187ffd68980e81fa1bc3f78940638
   TROPICAL: b5e044a2d56d4cde5a203dcb89ef8a1feadeb446
   WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
   WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
@@ -64,7 +64,7 @@ jobs:
           name: site
           path: web-bench/site
       - name: Solve
-        run: python3 web-bench/bench.py ${{ matrix.crafter }} ${{ github.run_id }} results-${{ matrix.crafter }}.jsonl
+        run: python3 web-bench/bench.py ${{ matrix.crafter }} 51790718534 results-${{ matrix.crafter }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
