@@ -1113,6 +1113,59 @@ impl Graph {
         let budget = Budget::new(sim, grid, self.relaxation);
         let phase = self.phases(budget);
         let capacity = budget.state(SimulationState::new(sim), phase[0]);
+        for _ in 0..2 {
+            let time = |clock: web_time::Instant| clock.elapsed().as_secs_f64() * 1000.0;
+            let clock = web_time::Instant::now();
+            let costs = self.edge_costs(budget, &phase);
+            let built = time(clock);
+            let expected = self.offsets(&costs)?;
+            println!("LAYOUT flat-16-bytes build {built:.1} sweep {:.1} ms", time(clock) - built);
+
+            let clock = web_time::Instant::now();
+            let small: Vec<(u32, i32)> = self.edges.par_iter().zip(&phase).flat_map_iter(|(edges, &from)| {
+                let phase = &phase;
+                edges.iter().map(move |e| (e.child.0 as u32, budget.cost(e.cp, e.dur, from - phase[e.child.0])))
+            }).collect();
+            let built = time(clock);
+            let mut offset = vec![0i32; self.edges.len()];
+            loop {
+                let mut changed = false;
+                for i in (0..offset.len()).rev() {
+                    let start = if i == 0 { 0 } else { costs.ends[i - 1] };
+                    let best = small[start..costs.ends[i]].iter().fold(offset[i], |best, &(child, layers)| best.max(offset[child as usize] + 1 - layers));
+                    if best > offset[i] { offset[i] = best; changed = true; }
+                }
+                if !changed { break; }
+            }
+            assert_eq!(offset, expected);
+            println!("LAYOUT flat-8-bytes build {built:.1} sweep {:.1} ms", time(clock) - built);
+            drop(small);
+
+            let clock = web_time::Instant::now();
+            let mut exact: Vec<(u32, i32)> = Vec::with_capacity(*costs.ends.last()?);
+            for (edges, &from) in self.edges.iter().zip(&phase) {
+                exact.extend(edges.iter().map(|e| (e.child.0 as u32, budget.cost(e.cp, e.dur, from - phase[e.child.0]))));
+            }
+            println!("LAYOUT flat-8-one-thread build {:.1} sweep 0.0 ms", time(clock));
+            drop(exact);
+
+            let clock = web_time::Instant::now();
+            let moves: Vec<Moves<EdgeCost>> = self.edges.par_iter().zip(&phase).map(|(edges, &from)| {
+                edges.map(|e| EdgeCost { child: e.child, layers: budget.cost(e.cp, e.dur, from - phase[e.child.0]) })
+            }).collect();
+            let built = time(clock);
+            let mut offset = vec![0i32; self.edges.len()];
+            loop {
+                let mut changed = false;
+                for i in (0..offset.len()).rev() {
+                    let best = moves[i].iter().fold(offset[i], |best, e| best.max(offset[e.child.0] + 1 - e.layers));
+                    if best > offset[i] { offset[i] = best; changed = true; }
+                }
+                if !changed { break; }
+            }
+            assert_eq!(offset, expected);
+            println!("LAYOUT moves build {built:.1} sweep {:.1} ms", time(clock) - built);
+        }
         let costs = self.edge_costs(budget, &phase);
         let offset = self.offsets(&costs)?;
         let root_budget = usize::try_from(capacity + offset[0]).ok()?;
@@ -1165,6 +1218,10 @@ impl Graph {
         let order = clock.elapsed().as_secs_f64();
         let edges: usize = self.edges.iter().map(|e| e.iter().count()).sum();
         println!("INDEX offsets {:.4} limits {:.4} order {:.4} s, {} nodes {} edges step {} scale {}", offsets, limits - offsets, order - limits, self.edges.len(), edges, grid.cp_step, grid.progress_scale);
+        static PLANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if PLANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+            std::process::exit(0);
+        }
         // All delays are positive, so the root is the unique maximal row.
         debug_assert!(matches!(
             vertices[0].row,

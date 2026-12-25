@@ -1,8 +1,8 @@
-name: Parts of a plan with edge costs
+name: Layouts of the edge costs
 
 on:
   push:
-    branches: ["experiment/edge-cost-parts"]
+    branches: ["experiment/cost-layouts"]
 
 permissions:
   contents: read
