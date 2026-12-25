@@ -742,6 +742,7 @@ impl Bound {
         // The best three prices are where up to four cuts meet, and each table
         // supplies one cut. Without room for four, merge the states that differ
         // only in Heart and Soul and charge a price for its use instead.
+        let clock = std::time::Instant::now();
         let exact = match Graph::compile(*settings, axis, true, stop) {
             Err(GraphError::Interrupted) => return Err(BoundError::Interrupted),
             graph => graph.ok().and_then(|g| {
@@ -749,6 +750,16 @@ impl Bound {
                 (plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4).then_some((g, plan))
             }),
         };
+        crate::tropical::probe::note(format!(
+            "[\"{}\",{:.4}]",
+            if exact.is_some() {
+                "horizon graph"
+            } else {
+                "horizon graph discarded"
+            },
+            clock.elapsed().as_secs_f64()
+        ));
+        let clock = std::time::Instant::now();
         let (g, plan) = match exact {
             Some(exact) => exact,
             None => {

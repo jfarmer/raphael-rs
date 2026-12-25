@@ -1279,6 +1279,7 @@ impl Graph {
                 cp_step,
                 progress_scale,
             };
+            let clock = std::time::Instant::now();
             let plan = match self.plan(grid, stop)? {
                 Ok(plan) => plan,
                 Err(reason) => {
@@ -1286,9 +1287,27 @@ impl Graph {
                     continue;
                 }
             };
+            crate::tropical::probe::note(format!(
+                "[\"{}\",{:.4}]",
+                "contour plan",
+                clock.elapsed().as_secs_f64()
+            ));
+            let clock = std::time::Instant::now();
             match Table::build(plan, stop)? {
-                Ok(table) => return Ok(Ok(table)),
+                Ok(table) => {
+                    crate::tropical::probe::note(format!(
+                        "[\"{}\",{:.4}]",
+                        "contour fill",
+                        clock.elapsed().as_secs_f64()
+                    ));
+                    return Ok(Ok(table));
+                }
                 Err((reason, plan)) => {
+                    crate::tropical::probe::note(format!(
+                        "[\"{}\",{:.4}]",
+                        "contour plan refused",
+                        clock.elapsed().as_secs_f64()
+                    ));
                     refusal = reason;
                     plans.push(plan);
                 }
@@ -1639,6 +1658,7 @@ impl Bound {
             let Some(specialists) = specialists else {
                 continue;
             };
+            let clock = std::time::Instant::now();
             let graph = match Graph::compile(settings, stop, specialists)? {
                 Ok(graph) => graph,
                 Err(reason) => {
@@ -1646,12 +1666,22 @@ impl Bound {
                     continue;
                 }
             };
+            crate::tropical::probe::note(format!(
+                "[\"{}\",{:.4}]",
+                "contour graph",
+                clock.elapsed().as_secs_f64()
+            ));
             for &width in widths {
                 match graph.choose(width, stop)? {
                     Ok(table) => return Ok(Ok(graph.finish(table, stats))),
                     Err(reason) => refusal = reason,
                 }
             }
+            crate::tropical::probe::note(format!(
+                "[\"{}\",{:.4}]",
+                "contour graph discarded, with its plans",
+                clock.elapsed().as_secs_f64()
+            ));
         }
         Ok(Err(refusal))
     }

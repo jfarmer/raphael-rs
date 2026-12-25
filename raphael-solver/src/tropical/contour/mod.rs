@@ -221,6 +221,10 @@ impl<'a> ContourSolver<'a> {
         } else {
             None
         };
+        crate::tropical::probe::note(format!(
+            "[\"labels before the proof\",{}]",
+            stats.expanded_labels
+        ));
         let best = {
             let _timer = ScopedTimer::new("Tropical / Contour / Proof");
             solver.exhaustive(incumbent).finish(stats)?

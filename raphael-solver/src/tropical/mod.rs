@@ -103,5 +103,13 @@ impl<'a> TropicalSolver<'a> {
     }
 }
 
+pub mod probe {
+    use std::sync::Mutex;
+    pub static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    pub fn note(note: String) {
+        NOTES.lock().unwrap().push(note);
+    }
+}
+
 #[cfg(test)]
 mod tests;

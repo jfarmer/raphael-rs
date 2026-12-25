@@ -1,0 +1,55 @@
+//! time <crafts>: prints the time of each phase and of repeated work.
+use raphael_sim::{Action, ActionMask, Settings};
+use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver, probe};
+use std::time::Instant;
+
+fn main() {
+    let path = std::env::args().nth(1).unwrap();
+    for line in std::fs::read_to_string(path).unwrap().lines() {
+        let c: Vec<u16> = line.split(',').map(|x| x.parse().unwrap()).collect();
+        let mut allowed_actions = ActionMask::regular();
+        let extra = [
+            (1, Action::HeartAndSoul),
+            (2, Action::QuickInnovation),
+            (4, Action::TrainedEye),
+        ];
+        for (bit, action) in extra {
+            if c[8] & bit != 0 {
+                allowed_actions = allowed_actions.add(action);
+            }
+        }
+        let settings = SolverSettings {
+            simulator_settings: Settings {
+                max_cp: c[0],
+                max_durability: c[1],
+                max_progress: c[2],
+                max_quality: c[3],
+                base_progress: c[4],
+                base_quality: c[5],
+                job_level: c[6] as u8,
+                allowed_actions,
+                adversarial: c.get(9) == Some(&1),
+                backload_progress: false,
+                stellar_steady_hand_charges: c[7] as u8,
+            },
+            allow_non_max_quality_solutions: true,
+        };
+        let timer = Instant::now();
+        let mut solver = TropicalSolver::new(
+            settings,
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            AtomicFlag::new(),
+        );
+        let actions = solver.solve().unwrap_or_default();
+        let seconds = timer.elapsed().as_secs_f64();
+        let duration: u32 = actions.iter().map(|x| u32::from(x.time_cost())).sum();
+        let notes = std::mem::take(&mut *probe::NOTES.lock().unwrap());
+        println!(
+            r#"{{"craft":"{line}","steps":{},"duration":{duration},"seconds":{seconds:.3},"expanded":{},"notes":[{}]}}"#,
+            actions.len(),
+            solver.runtime_stats().expanded_labels,
+            notes.join(",")
+        );
+    }
+}

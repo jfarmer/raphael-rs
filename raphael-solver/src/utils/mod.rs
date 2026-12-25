@@ -26,6 +26,11 @@ impl ScopedTimer {
 
 impl Drop for ScopedTimer {
     fn drop(&mut self) {
+        crate::tropical::probe::note(format!(
+            "[\"{}\",{:.4}]",
+            self.name,
+            self.timer.elapsed().as_secs_f64()
+        ));
         log::info!(
             "Timer \"{}\" elapsed: {} seconds",
             self.name,

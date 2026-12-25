@@ -1,0 +1,31 @@
+name: Time defer
+
+on:
+  push:
+    branches: ["experiment/time-defer"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release -p raphael-solver --example time
+      - run: |
+          awk 'NR % 6 == ${{ matrix.shard }}' time-crafts.txt > crafts.txt
+          target/release/examples/time crafts.txt > time-old.jsonl
+          for keep in 99 3 1; do
+            TIME=1 KEEP=$keep target/release/examples/time crafts.txt > "time-$keep.jsonl"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: time-${{ matrix.shard }}
+          path: time-*.jsonl
