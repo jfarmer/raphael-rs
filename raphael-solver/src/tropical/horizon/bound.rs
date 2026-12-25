@@ -569,6 +569,7 @@ fn relax_either(
     k: usize,
     touches: &[[Edge; 2]],
     weights: &[[MaxPlus<i32>; 2]],
+    of: &[NodeId],
 ) {
     let (blocks, tail) = dst.as_chunks_mut::<W>();
     debug_assert!(tail.is_empty());
@@ -581,7 +582,7 @@ fn relax_either(
         let [normal, poor] = std::array::from_fn(|i| {
             let e = &touch[i];
             OutcomeRow {
-                src: past.row(k - e.steps, e.child),
+                src: past.row(k - e.steps, of[e.child.0]),
                 gain: e.gain,
                 weight: weights[i].splat(),
             }
@@ -614,8 +615,50 @@ struct PriceTable {
     weights: Vec<Moves<MaxPlus<i32>>>,
     radius: i32,
     values: LengthTable<MaxPlus<i32>>,
+    rows: Rows,
 }
+
+/// Which nodes have a row, and the row of each node.
+struct Rows {
+    nodes: Vec<NodeId>,
+    of: Vec<NodeId>,
+}
+
+impl Rows {
+    /// Without Waste Not, a state has the same moves and more, and they differ only in durability.
+    /// If that is free, its row is an upper bound for the states that differ only in Waste Not.
+    fn new(g: &Graph, price: Prices) -> Self {
+        let merge = price.dur == 0 && std::env::var("MERGE").is_ok_and(|v| v == "yes");
+        let mut rows = Self {
+            nodes: Vec::new(),
+            of: vec![NodeId(usize::MAX); g.nodes().len()],
+        };
+        let without = |id: usize| {
+            let mut node = g.nodes()[id];
+            node.effects.set_waste_not(0);
+            g.find(node).map_or(id, |NodeId(id)| id)
+        };
+        let leaders: Vec<usize> = (0..g.nodes().len())
+            .map(|id| if merge { without(id) } else { id })
+            .collect();
+        for (id, &leader) in leaders.iter().enumerate() {
+            if leader == id {
+                rows.of[id] = NodeId(rows.nodes.len());
+                rows.nodes.push(NodeId(id));
+            }
+        }
+        for (id, &leader) in leaders.iter().enumerate() {
+            rows.of[id] = rows.of[leader];
+        }
+        rows
+    }
+}
+
 impl PriceTable {
+    fn row(&self, length: usize, NodeId(id): NodeId) -> &[MaxPlus<i32>] {
+        self.values.row(length, self.rows.of[id])
+    }
+
     // Every walk has at most horizon edges. Even after adding
     // positive rewards, an impossible cell stays below NEG / 2.
     fn safe_length(radius: i32, horizon: usize) -> bool {
@@ -637,7 +680,11 @@ impl PriceTable {
         if !Self::safe_length(radius, horizon) {
             return None;
         }
-        let mut values = LengthTable::new(g.shape())?;
+        let rows = Rows::new(g, price);
+        let mut values = LengthTable::new(Shape {
+            nodes: rows.nodes.len(),
+            ..g.shape()
+        })?;
         values
             .add(MaxPlus(NEG), |_, _, row| row[0] = MaxPlus(0))
             .ok()?;
@@ -656,6 +703,7 @@ impl PriceTable {
             weights,
             radius,
             values,
+            rows,
         })
     }
 
@@ -686,9 +734,11 @@ impl PriceTable {
             if stop.is_set() {
                 return Err(BoundError::Interrupted);
             }
-            let fill = |past: &LengthTable<_>, NodeId(id), dst: &mut [_]| {
+            let of = &self.rows.of;
+            let fill = |past: &LengthTable<_>, NodeId(row), dst: &mut [_]| {
+                let NodeId(id) = self.rows.nodes[row];
                 if k > 1 {
-                    let src = past.row(k - 1, g.tick[id]);
+                    let src = past.row(k - 1, of[g.tick[id].0]);
                     for (v, u) in dst.iter_mut().zip(src) {
                         *v = *u * MaxPlus(self.price.tick);
                     }
@@ -699,11 +749,11 @@ impl PriceTable {
                     if k < e.steps || (k == e.steps && !e.synthesis) {
                         continue;
                     }
-                    relax_row(dst, past.row(k - e.steps, e.child), e.gain, weight);
+                    relax_row(dst, past.row(k - e.steps, of[e.child.0]), e.gain, weight);
                 }
                 // This is empty in normal mode.
                 if !edges.either.is_empty() {
-                    relax_either(dst, past, k, &edges.either, &weights.either);
+                    relax_either(dst, past, k, &edges.either, &weights.either, of);
                 }
             };
             self.values
@@ -721,7 +771,7 @@ impl PriceTable {
     }
 
     fn upper(&self, s: SimulationState, k: usize, node: NodeId, p: usize) -> i32 {
-        let v = self.values.row(k, node)[p];
+        let v = self.row(k, node)[p];
         if v.0 < NEG / 2 {
             return NEG;
         }
@@ -749,9 +799,9 @@ impl PriceTable {
         let mut id = 0;
         let mut left = k;
         while left > 0 {
-            let val = self.values.row(left, NodeId(id))[p];
+            let val = self.row(left, NodeId(id))[p];
             if left > 1
-                && val == self.values.row(left - 1, g.tick[id])[p] * MaxPlus(self.price.tick)
+                && val == self.row(left - 1, g.tick[id])[p] * MaxPlus(self.price.tick)
             {
                 NodeId(id) = g.tick[id];
                 left -= 1;
@@ -762,7 +812,7 @@ impl PriceTable {
                 if e.steps > left || (e.steps == left && !e.synthesis) {
                     return None;
                 }
-                let row = self.values.row(left - e.steps, e.child);
+                let row = self.row(left - e.steps, e.child);
                 Some(row[p.saturating_sub(e.gain)] * weight)
             };
             let (edges, weights) = (&g.edges[id], &self.weights[id]);
@@ -1147,7 +1197,7 @@ impl<'a> BoundTable for LayerBound<'a> {
             credit: table.credit(place.state(0, 0), k).0 + table.price.slow * k as i32,
             progress_needed: i32::from(g.settings.max_progress())
                 - i32::from(g.muscle_memory(effects)),
-            row: table.values.row(k, node),
+            row: table.row(k, node),
         })
     }
 }

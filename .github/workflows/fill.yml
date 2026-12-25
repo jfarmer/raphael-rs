@@ -1,0 +1,25 @@
+name: No rows for Waste Not where durability is free
+
+on:
+  push:
+    branches: ["experiment/free-durability"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release -p raphael-solver --example fill
+      - run: |
+          awk 'NR % 12 == ${{ matrix.shard }}' fill-crafts.txt | while read craft; do
+            echo "RUN $craft"
+            timeout 300 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "^ONE|panicked at|FILL" || true
+          done
