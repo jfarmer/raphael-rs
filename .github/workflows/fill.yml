@@ -1,0 +1,27 @@
+name: Fixed tables on random and hard crafts
+
+on:
+  push:
+    branches: ["experiment/table-choice"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release -p raphael-solver --example fill
+      - run: |
+          awk 'NR % 12 == ${{ matrix.shard }}' fill-crafts.txt | while read kind craft; do
+            for table in 1x1 2x1 1x4 2x2 2x3; do
+              echo "RUN $kind $craft $table"
+              TABLE=$table RUST_LOG=info timeout 45 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "TABLE|NOFIT|TOTAL|Tropical / Horizon\"|Tropical / Contour\"|panicked" || echo STOPPED
+            done
+          done

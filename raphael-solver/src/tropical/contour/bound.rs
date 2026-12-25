@@ -1221,6 +1221,24 @@ impl Graph {
         progress_scale: i32,
         stop: &AtomicFlag,
     ) -> Result<Result<Table, Refusal>, SolverException> {
+        let table = std::env::var("TABLE").unwrap();
+        let (cp_step, layers) = table.split_once('x').unwrap();
+        let (cp_step, layers): (i32, usize) = (cp_step.parse().unwrap(), layers.parse().unwrap());
+        let grid = Grid { cp_step, progress_scale };
+        let clock = web_time::Instant::now();
+        if let Ok(plan) = self.plan(grid, stop)?
+            && let Some(plan) = plan.with_blocks(NonZeroUsize::new(layers).unwrap())
+        {
+            let planned = clock.elapsed().as_secs_f64();
+            if let Ok(table) = Table::build(plan, stop)? {
+                println!("TABLE nodes {} width {progress_scale} plan {planned:.3} fill {:.3} s", self.nodes().len(), clock.elapsed().as_secs_f64() - planned);
+                return Ok(Ok(table));
+            }
+        }
+        if self.relaxation != Specialists::Exact || Specialists::priced(&self.settings.simulator_settings).is_none() {
+            println!("NOFIT");
+            std::process::exit(0);
+        }
         let mut refusal = Refusal::TableTooLarge;
         let mut plans = Vec::with_capacity(policy::QUANTA.len());
         for cp_step in policy::QUANTA {
