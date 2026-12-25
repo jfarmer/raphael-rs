@@ -1,4 +1,7 @@
-use std::{cell::OnceCell, ops::Deref};
+use std::{
+    cell::{Cell, OnceCell},
+    ops::Deref,
+};
 
 use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
@@ -67,6 +70,8 @@ pub(super) struct Query<'a> {
     settings: CheckedSettings,
     stop: &'a AtomicFlag,
     progress: &'a dyn Fn(usize),
+    /// The plan of the bound, from `quality_bound_work` until the bound is built.
+    planned: Cell<Option<PlannedBound>>,
     quality_bound: OnceCell<PooledQualityBound>,
 }
 
@@ -95,6 +100,7 @@ impl<'a> Query<'a> {
             settings: CheckedSettings::new(settings)?,
             stop,
             progress,
+            planned: Cell::new(None),
             quality_bound: OnceCell::new(),
         })
     }
@@ -115,6 +121,21 @@ impl<'a> Query<'a> {
         self.quality_bound.get()
     }
 
+    fn take_plan(&self) -> Result<PlannedBound, SolverException> {
+        match self.planned.take() {
+            Some(planned) => Ok(planned),
+            None => PlannedBound::new(self.settings, self.stop),
+        }
+    }
+
+    /// See `PlannedBound::work`.
+    pub(super) fn quality_bound_work(&self) -> Result<u64, SolverException> {
+        let planned = self.take_plan()?;
+        let work = planned.work();
+        self.planned.set(Some(planned));
+        Ok(work)
+    }
+
     // A cache hit must not charge construction work to the second search.
     pub(super) fn quality_bound(
         &self,
@@ -123,7 +144,7 @@ impl<'a> Query<'a> {
         let quality_bound = match self.quality_bound.get() {
             Some(quality_bound) => quality_bound,
             None => {
-                let planned = PlannedBound::new(self.settings, self.stop)?;
+                let planned = self.take_plan()?;
                 let built = PooledQualityBound::build(planned, self.stop, stats)?;
                 self.quality_bound.get_or_init(|| built)
             }

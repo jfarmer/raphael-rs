@@ -40,6 +40,9 @@ const MAXIMUM_TABLE_BYTES: usize = 1300 << 20;
 const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
+/// The number of arcs that filling Contour's table follows in the time in which Horizon expands one
+/// label. This is the median of 476 crafts.
+const ARCS_PER_LABEL: u64 = if cfg!(test) { 1 << 28 } else { 3_900 };
 
 const PART: usize = CHUNK * 512;
 
@@ -235,6 +238,22 @@ fn forecast_large(attempts: &[Attempt]) -> bool {
     predicted > LARGE_LENGTH
 }
 
+/// Whether the search has cost as much as building Contour's bound. The bound is built only then,
+/// so that a craft that Horizon solves quickly does not pay for it. If `ARCS_PER_LABEL` is exact then
+/// the search before the bound and the bound together cost at most about twice as much as the bound.
+fn bound_is_due(
+    query: &Query<'_>,
+    layer_size: usize,
+    expanded: usize,
+) -> Result<bool, SolverException> {
+    // Planning the bound also takes time, so do not plan it for a small search.
+    let small = !cfg!(test) && expanded <= layer_size;
+    if small || query.cached_quality_bound().is_some() {
+        return Ok(false);
+    }
+    Ok((expanded as u64).saturating_mul(ARCS_PER_LABEL) >= query.quality_bound_work()?)
+}
+
 /// A length that has no solution.
 #[derive(Clone, Copy)]
 struct Attempt {
@@ -369,27 +388,18 @@ impl<'a> HorizonSolver<'a> {
             parent: 0,
             action: None,
         };
-        // Both budgets are empirical. Only work at shorter, exhausted
-        // lengths counts. Rejections require the actual bound.
-        const MISSES: u8 = 4;
         let mut attempts: Vec<Attempt> = Vec::new();
         let lengths = self.bound.candidate_lengths.clone();
-        let first = *lengths.start();
+        let layer_size = self.bound.layer_size();
         // Tests start with a limit of zero. Every macro has a slow step, so the limit has to rise.
         let mut price_slow = cfg!(test);
         for horizon in lengths {
-            let stalled = stalled(&attempts, self.optional_bounds());
-            let untested =
-                query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
-            if stalled && !untested {
+            // Without Contour's bound the search continues until `bound_is_due`.
+            if stalled(&attempts, self.optional_bounds()) && query.cached_quality_bound().is_some()
+            {
                 return Ok(HorizonResult::Handoff);
             }
-            let large =
-                stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
-            let probe = untested && (stalled || horizon - first >= MISSES || large);
-            if probe && !query.quality_bound(stats)?.root_may_reach_cap() {
-                return Ok(HorizonResult::Handoff);
-            }
+            let large = stats.expanded_labels > layer_size || forecast_large(&attempts);
             let before = stats.expanded_labels;
             // Policy only. Tables with a price for slow steps pay off only in a large search.
             price_slow |= large;
@@ -474,7 +484,8 @@ impl<'a> HorizonSolver<'a> {
                             }
                         }
                     }
-                    if pending.exceeds_limit() {
+                    let due = bound_is_due(query, layer_size, stats.expanded_labels)?;
+                    if due || pending.exceeds_limit() {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(HorizonResult::Handoff);

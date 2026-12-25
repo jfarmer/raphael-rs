@@ -802,6 +802,20 @@ struct Plan {
     layout: Layout,
 }
 
+impl Plan {
+    /// The number of arcs that filling the table follows, once for each cell of a row.
+    fn work(&self) -> u64 {
+        let mut arcs = Vec::with_capacity(self.rows.len() + 1);
+        arcs.push(0);
+        for row in &self.rows {
+            arcs.push(arcs[arcs.len() - 1] + row.arcs.iter().count() as u64);
+        }
+        (self.layout.live.iter().zip(&self.schedule.strips))
+            .map(|(&live, strip)| arcs[live] * strip.width() as u64)
+            .sum()
+    }
+}
+
 /// The first graph and plan that were accepted, with what was made from the plan.
 struct Selection<T> {
     accepted: Option<(Graph, T)>,
@@ -813,6 +827,7 @@ struct Selection<T> {
 pub(in crate::tropical) struct PlannedBound {
     settings: CheckedSettings,
     first: Selection<Plan>,
+    work: u64,
 }
 
 impl PlannedBound {
@@ -827,11 +842,21 @@ impl PlannedBound {
                 Err((Refusal::TableTooLarge, plan))
             })
         })?;
-        Ok(Self { settings, first })
+        let work = (first.accepted.as_ref()).map_or(0, |(_, plan)| plan.work());
+        Ok(Self {
+            settings,
+            first,
+            work,
+        })
     }
 
     pub(super) fn settings(&self) -> CheckedSettings {
         self.settings
+    }
+
+    /// The number of arcs that filling the table follows. It is zero if no table fits.
+    pub(in crate::tropical) fn work(&self) -> u64 {
+        self.work
     }
 
     /// Also return the reason for each graph and table that was refused before this one.

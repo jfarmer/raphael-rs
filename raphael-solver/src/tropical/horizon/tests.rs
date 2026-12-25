@@ -435,6 +435,31 @@ pub(super) fn random_craft(rng: &mut StdRng, actions: usize) -> (SolverSettings,
 }
 
 #[test]
+fn the_search_does_not_depend_on_whether_quality_is_required() {
+    // Horizon searches only for macros that reach the cap, so it needs the same work in both
+    // cases. No macro reaches this cap. `Classes` does not show it, but Contour's bound does.
+    let mut s = settings(&[]);
+    let sim = &mut s.simulator_settings;
+    sim.allowed_actions = ActionMask::regular();
+    (sim.max_cp, sim.max_durability) = (592, 60);
+    (sim.base_progress, sim.max_progress) = (190, 8537);
+    (sim.base_quality, sim.max_quality) = (251, 6381);
+    sim.backload_progress = true;
+    let stop = AtomicFlag::new();
+    let [optional, required] = [true, false].map(|allowed| {
+        s.allow_non_max_quality_solutions = allowed;
+        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let mut stats = Statistics::default();
+        let result = HorizonSolver::solve(&query, &mut stats);
+        assert!(matches!(result, Ok(HorizonResult::Handoff)));
+        assert!(!query.cached_quality_bound().unwrap().root_may_reach_cap());
+        assert!(stats.expanded_labels > 0);
+        (stats.expanded_labels, stats.bound_values)
+    });
+    assert_eq!(optional, required);
+}
+
+#[test]
 fn horizon_and_contour_agree_on_random_crafts() {
     let mut rng = StdRng::seed_from_u64(0);
     let stop = AtomicFlag::new();
