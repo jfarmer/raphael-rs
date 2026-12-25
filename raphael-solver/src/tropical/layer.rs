@@ -148,7 +148,7 @@ impl<L> PrunedLayer<L> {
     }
 
     /// Allow new labels again.
-    fn reopen(self) -> Layer<L> {
+    pub fn reopen(self) -> Layer<L> {
         Layer {
             groups: self.groups.map(LabelList::from),
         }
@@ -180,6 +180,11 @@ impl<L: PendingLabel + Send> Pending<L> {
     pub fn push(&mut self, label: L) -> Result<(), TryReserveError> {
         let steps = label.action().map_or(1, ActionCombo::steps);
         self.layers[usize::from(steps) - 1].push(label)
+    }
+
+    /// Add a label to the layer that `advance` returns next.
+    pub fn push_next(&mut self, label: L) -> Result<(), TryReserveError> {
+        self.layers[0].push(label)
     }
 
     // The closure makes formal verification easier than a method path does.

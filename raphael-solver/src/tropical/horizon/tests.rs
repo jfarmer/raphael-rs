@@ -62,6 +62,7 @@ fn early_pruning_preserves_each_pending_frontier() {
                 ..SimulationState::new(&s.simulator_settings)
             },
             duration: 2 * d + extra,
+            least_slow: 0,
             parent: 0,
             action: Some(action),
         };
@@ -167,6 +168,7 @@ fn cp_sweep_matches_pairwise_dominance() {
                 Label {
                     state,
                     duration: u16::from(depth) * 2 + (i % (usize::from(depth) + 1)) as u16,
+                    least_slow: 0,
                     action: None,
                     parent: i as u32,
                 }
@@ -205,6 +207,7 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
             let label = Label {
                 state,
                 duration: 20 + (i % 7) as u16,
+                least_slow: 0,
                 parent: i,
                 action: None,
             };
@@ -277,6 +280,7 @@ fn expansion_matches_the_simulator() {
                             ..state
                         },
                         duration: 0,
+                        least_slow: 0,
                         parent: 0,
                         action: None,
                     }));
@@ -286,6 +290,7 @@ fn expansion_matches_the_simulator() {
                     bound,
                     quality_bound: None,
                     durability: None,
+                    steps: remaining,
                 };
                 let mut expected = Vec::new();
                 for (i, label) in labels.iter().enumerate() {
@@ -299,7 +304,7 @@ fn expansion_matches_the_simulator() {
                         let keep = if after.is_end() {
                             state.progress >= max_progress && state.quality >= max_quality
                         } else {
-                            !state.is_final(&sim) && after.may_finish_at_cap(state.into())
+                            !state.is_final(&sim) && after.least_slow(state.into(), 0).is_some()
                         };
                         if keep {
                             finished += usize::from(after.is_end());
