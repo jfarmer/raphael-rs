@@ -22,7 +22,9 @@ jobs:
           fetch-depth: 0
       - run: |
           cp count-vectors.py /tmp/
+          cargo install rustfilt --version 0.2.1 --locked --root /tmp/rustfilt
+          export PATH=/tmp/rustfilt/bin:$PATH
           git checkout -q ${{ matrix.commit }}
           if [ ${{ matrix.target }} = wasm ]; then config="--config ./.cargo/config_wasm.toml"; fi
           cargo rustc --release $config -p raphael-solver --lib -- --emit asm
-          python3 /tmp/count-vectors.py ${{ matrix.target }} $(find target -name 'raphael_solver*.s') | sed "s|^|COUNT ${{ matrix.commit }} ${{ matrix.target }} |"
+          python3 /tmp/count-vectors.py ${{ matrix.target }} $(find target -name 'raphael_solver*.s') | rustfilt | sed "s|^|COUNT ${{ matrix.commit }} ${{ matrix.target }} |"

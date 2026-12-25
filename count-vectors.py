@@ -18,6 +18,6 @@ total = [0, 0, 0]
 for name, r in sorted(rows.items()):
     if "horizon" in name and ("bound" in name or "length_table" in name):
         total = [a + b for a, b in zip(total, r)]
-        if r[2]:
-            print("all %6d vector %5d packed %4d %s" % (*r, re.sub(r"17h[0-9a-f]{16}E$", "", name)[-150:]))
+        if r[1]:
+            print("FN %d %d %d %s" % (*r, name))
 print("SUM all %d vector %d packed %d" % tuple(total))
