@@ -5,7 +5,7 @@ solo.py report <results> <seed> <version>...: prints a Markdown report. The firs
 
 The hard and random crafts are the same in every run: the bellwethers from `crafts.csv`, some hard
 adversarial crafts, both of these with backloaded progress, and random crafts in normal and adversarial
-mode. The impossible crafts are random crafts that need 100 to 160 times their base progress. The seed draws the fresh crafts, which are other random crafts, also with backloaded progress. Runners have different CPUs, so compare times only between versions of one
+mode. `weak_crafts.csv` has level 100 crafters in old gear: some cannot finish the recipe, and some cannot reach the quality that they require. The seed draws the fresh crafts, which are other random crafts, also with backloaded progress. Runners have different CPUs, so compare times only between versions of one
 run. Labels and memory of the hard and random crafts can be compared between runs.
 """
 import csv, http.server, json, os, random, statistics, sys, threading
@@ -25,12 +25,12 @@ BACKLOAD_ADVERSARIAL = [
     "585,80,8655,26151,310,314,100,0,3", "390,40,9770,11212,220,138,100,1,3",
 ]
 # A mode is a sum of these.
-ADVERSARIAL_MODE, BACKLOAD_MODE = 1, 2
-MODES = {0: "normal", 1: "adversarial", 2: "backload", 3: "adversarial, backload"}
+ADVERSARIAL_MODE, BACKLOAD_MODE, REQUIRED_MODE = 1, 2, 4
+MODES = {0: "normal", 1: "adversarial", 2: "backload", 3: "adversarial, backload", 4: "quality required", 5: "adversarial, quality required"}
 
 
 def argument(craft, mode):
-    return f"{craft},{mode & 1},{mode >> 1}"
+    return f"{craft},{mode & 1},{mode >> 1 & 1},{mode >> 2}"
 
 
 def plan(seed):
@@ -45,11 +45,9 @@ def plan(seed):
     for group, drawn, modes in (("random", fixed, (0, 1)), ("fresh", fresh, (0, 1, 2))):
         for x in drawn:
             out += [(group, x["recipe"], x["craft"], mode) for mode in modes]
-    # Few macros make more than 100 times the base progress.
-    for i, x in enumerate(fixed):
-        numbers = [int(v) for v in x["craft"].split(",")]
-        numbers[2] = min(65535, numbers[4] * (100 + 30 * (i % 3)))
-        out.append(("impossible", x["recipe"], ",".join(map(str, numbers)), i % 2))
+    for i, x in enumerate(csv.DictReader(open(bench.HERE / "weak_crafts.csv"))):
+        required = REQUIRED_MODE if x["group"] == "cannot reach quality" else 0
+        out.append((x["group"], x["crafter"], x["craft"], required + i % 2))
     return out
 
 
@@ -78,7 +76,7 @@ def report(results, seed, versions):
     expected = {(g, m, c, r) for g, r, c, m in plan(seed)}
     print(f"# Tropical in Chrome\n\n{len(rows)} of {len(expected)} crafts have results. Times are medians in seconds. The seed of the fresh crafts is {seed}.\n")
     print("| Crafts | Version | Finished | Total time | Labels | Highest memory |\n|---|---|---|---|---|---|")
-    for group in ("hard", "random", "fresh", "impossible"):
+    for group in ("hard", "random", "fresh", "cannot finish", "cannot reach quality"):
         for mode, name in MODES.items():
             both = [r for k, r in rows.items() if k[:2] == (group, mode)]
             if not both:

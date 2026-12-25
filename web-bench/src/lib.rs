@@ -15,7 +15,8 @@ static RESULT: Mutex<String> = Mutex::new(String::new());
 static INTERRUPT: OnceLock<AtomicFlag> = OnceLock::new();
 
 /// Starts a solve on the thread pool. `craft` is a value from the `craft` column of `crafts.csv`.
-/// An optional tenth number is 1 for adversarial mode, and an optional eleventh is 1 to backload progress.
+/// An optional tenth number is 1 for adversarial mode, an optional eleventh is 1 to backload progress,
+/// and an optional twelfth is 1 to refuse solutions below the target quality.
 #[wasm_bindgen]
 pub fn start(craft: &str) {
     let values: Vec<u16> = craft.split(',').map(|x| x.parse().unwrap()).collect();
@@ -44,7 +45,7 @@ pub fn start(craft: &str) {
     };
     let solver_settings = SolverSettings {
         simulator_settings: settings,
-        allow_non_max_quality_solutions: true,
+        allow_non_max_quality_solutions: values.get(11) != Some(&1),
     };
     let interrupt = INTERRUPT.get_or_init(AtomicFlag::new).clone();
     RESULT.lock().unwrap().clear();
