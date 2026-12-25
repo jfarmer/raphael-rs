@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        commit: ["origin/perf/tropical-solver", "HEAD"]
+        commit: ["origin/perf/tropical-solver", "14bc431"]
         target: ["native", "wasm"]
     steps:
       - uses: actions/checkout@v7
