@@ -1,0 +1,51 @@
+name: Due timing
+
+on:
+  push:
+    branches: ["experiment/due-timing"]
+
+permissions:
+  contents: read
+
+jobs:
+  time:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          rustup toolchain install
+          for pair in base:7630230bcb797edefd7a3660fb55e059e8fa1474 early:2f17c9ddd9c03172956c660b93a17f5582e512e6 due:bb0c40e03cc02d38b3bab0cb8b3bfee360ee0236; do
+            name=${pair%%:*}
+            git worktree add -q --detach "../$name" "${pair#*:}"
+            mkdir -p "../$name/raphael-solver/examples"
+            cp raphael-solver/examples/due.rs "../$name/raphael-solver/examples/due.rs"
+            (cd "../$name" && cargo build --release -p raphael-solver --example due)
+            cp "../$name/target/release/examples/due" "solve-$name"
+          done
+      - run: |
+          awk 'NR % 18 == ${{ matrix.shard }}' cost-crafts.txt > crafts.txt
+          turn=0
+          while read -r craft; do
+            case $((turn % 3)) in
+              0) order="base early due" ;;
+              1) order="early due base" ;;
+              *) order="due base early" ;;
+            esac
+            for name in $order; do
+              "./solve-$name" "$name" "$craft" < /dev/null || echo "{\"craft\":\"$craft\",\"version\":\"$name\",\"failed\":true}"
+            done
+            turn=$((turn + 1))
+          done < crafts.txt | tee due-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: due-${{ matrix.shard }}
+          path: due-${{ matrix.shard }}.jsonl
