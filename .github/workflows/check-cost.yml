@@ -24,7 +24,7 @@ jobs:
           cargo build --release -p raphael-solver --example cost
       - run: |
           awk 'NR % 18 == ${{ matrix.shard }}' cost-crafts.txt > crafts.txt
-          target/release/examples/cost 40${{ matrix.shard }} 600 crafts.txt | tee cost-${{ matrix.shard }}.jsonl
+          target/release/examples/cost 40${{ matrix.shard }} 900 crafts.txt | tee cost-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:

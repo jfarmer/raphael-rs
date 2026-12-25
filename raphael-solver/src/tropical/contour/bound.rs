@@ -814,6 +814,7 @@ impl Plan {
             cells += live * strip.width();
             reads += arcs[live] * strip.width();
         }
+        crate::tropical::probe::PLANNED.store(reads, std::sync::atomic::Ordering::Relaxed);
         let blocked = !self.layout.blocks.store_each_layer();
         crate::tropical::probe::add("cells", f64::from(u8::from(blocked)), cells);
         crate::tropical::probe::add("reads", f64::from(u8::from(blocked)), reads);
@@ -1529,6 +1530,11 @@ impl Table {
         plan: Plan,
         stop: &AtomicFlag,
     ) -> Result<Result<Self, (Refusal, Plan)>, SolverException> {
+        if crate::tropical::probe::PLAN_ONLY.load(std::sync::atomic::Ordering::Relaxed) == 1
+            && plan.layout.fitting().is_some()
+        {
+            return Err(SolverException::Interrupted);
+        }
         Ok(match plan.fill(stop)? {
             Ok(values) => Ok(Self {
                 schedule: plan.schedule,

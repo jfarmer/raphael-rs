@@ -227,12 +227,15 @@ impl Checks<'_> {
 // The alphabet cap limits an unstable forecast when a was tiny.
 // Neither the extrapolation nor its cap is a bound on live labels.
 fn forecast_large(attempts: &[Attempt]) -> bool {
+    forecast(attempts) > LARGE_LENGTH
+}
+
+fn forecast(attempts: &[Attempt]) -> u64 {
     let [.., older, recent] = attempts else {
-        return false;
+        return 0;
     };
     let n = recent.expanded as u64;
-    let predicted = (n * n / older.expanded as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
-    predicted > LARGE_LENGTH
+    (n * n / older.expanded as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64)
 }
 
 /// A length that has no solution.
@@ -375,6 +378,7 @@ impl<'a> HorizonSolver<'a> {
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
         let mut attempts: Vec<Attempt> = Vec::new();
+        let mut planned: Option<u64> = None;
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
         // Tests start with a limit of zero. Every macro has a slow step, so the limit has to rise.
@@ -386,8 +390,24 @@ impl<'a> HorizonSolver<'a> {
             }
             let large =
                 stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
-            let probe =
+            let mut probe =
                 crate::tropical::probe::check() && (stalled || horizon - first >= MISSES || large);
+            if probe
+                && !stalled
+                && crate::tropical::probe::wait()
+                && query.cached_quality_bound().is_none()
+            {
+                // Measured: filling follows about 3,900 arcs in the time of one label.
+                const ARCS_PER_LABEL: u64 = 3900;
+                let work = match planned {
+                    Some(work) => work,
+                    None => *planned.insert(crate::tropical::probe::time("plan only", || {
+                        query.planned_work()
+                    })),
+                };
+                let labels = stats.expanded_labels as u64 + forecast(&attempts);
+                probe = labels.saturating_mul(ARCS_PER_LABEL) >= work;
+            }
             if stalled || horizon - first >= MISSES || large {
                 crate::tropical::probe::add("trigger", 0.0, usize::from(horizon - first));
             }

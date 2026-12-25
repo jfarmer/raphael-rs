@@ -19,8 +19,15 @@ pub mod probe {
     /// The name of a step, its seconds and a count.
     static STEPS: Mutex<Vec<(&'static str, f64, usize)>> = Mutex::new(Vec::new());
     pub fn check() -> bool {
-        VARIANT.load(Relaxed) == 1
+        VARIANT.load(Relaxed) > 0
     }
+    /// 2: check only when the search costs as much as the bound.
+    pub fn wait() -> bool {
+        VARIANT.load(Relaxed) == 2
+    }
+    /// While this is set, filling a table stores its work here and stops.
+    pub static PLAN_ONLY: AtomicUsize = AtomicUsize::new(0);
+    pub static PLANNED: AtomicUsize = AtomicUsize::new(0);
     pub fn add(name: &'static str, seconds: f64, count: usize) {
         STEPS.lock().unwrap().push((name, seconds, count));
     }

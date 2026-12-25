@@ -136,6 +136,17 @@ impl<'a> Query<'a> {
         Ok(quality_bound)
     }
 
+    /// The arcs that filling the table will follow. For the experiment only: it plans twice.
+    pub(super) fn planned_work(&self) -> u64 {
+        use super::probe::{PLAN_ONLY, PLANNED};
+        use std::sync::atomic::Ordering::Relaxed;
+        PLANNED.store(0, Relaxed);
+        PLAN_ONLY.store(1, Relaxed);
+        let _ = PooledQualityBound::build(self, &mut Statistics::default());
+        PLAN_ONLY.store(0, Relaxed);
+        PLANNED.load(Relaxed) as u64
+    }
+
     /// Drop the bound if it ran out of memory, so that `quality_bound` builds it again. Call this
     /// once Horizon has freed its tables.
     pub(super) fn drop_bound_without_memory(&mut self) {

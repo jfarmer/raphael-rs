@@ -120,7 +120,7 @@ fn main() {
         }
         let craft = listed.pop();
         // Without seconds left for random crafts, stop at the end of the list.
-        if craft.is_none() && args[2] == "600" {
+        if craft.is_none() && args[2] == "900" {
             break;
         }
         let in_list = craft.is_some();
@@ -134,7 +134,7 @@ fn main() {
         let repeats = 1;
         let mut done = 0;
         while done < repeats {
-            for variant in [1, 0] {
+            for variant in [1, 2, 0] {
                 let (answer, seconds, tables, work) = solve(craft, variant);
                 // Keep only crafts where the check runs.
                 if variant == 1 && !tables.iter().any(|x| x.0 == "trigger") {
