@@ -340,10 +340,16 @@ impl<R: Relaxation> Graph<R> {
                 progress: i32::from(after.progress) + i32::from(self.muscle_memory(after.effects)),
                 synthesis: after.progress > 0,
             };
-            let outcomes = Node::outcomes(after).map(|outcome| Outcome {
-                child: self.insert(outcome.child),
-                quality: outcome.quality,
-            });
+            // `Outcomes::map` is not used here, because Aeneas does not translate a closure
+            // that mutates `self` and is passed to a generic function.
+            let outcomes = match Node::outcomes(after) {
+                Outcomes::Single(outcome) => Outcomes::Single(self.child(outcome)),
+                Outcomes::Either([normal, poor]) => {
+                    let normal = self.child(normal);
+                    let poor = self.child(poor);
+                    Outcomes::Either([normal, poor])
+                }
+            };
             // A step without an action leads to the same node for free. Each bound pays for
             // repairs and Trained Perfection separately.
             if action.steps() == 1
@@ -382,6 +388,14 @@ impl<R: Relaxation> Graph<R> {
 
     fn insert(&mut self, node: Node) -> NodeId {
         self.nodes.get_or_insert(self.key(node))
+    }
+
+    /// Insert the child of `outcome` and return the outcome with the id of the child.
+    fn child(&mut self, outcome: Outcome<Node>) -> Outcome<NodeId> {
+        Outcome {
+            child: self.insert(outcome.child),
+            quality: outcome.quality,
+        }
     }
 
     #[inline]
