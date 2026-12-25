@@ -1710,3 +1710,52 @@ impl Bound {
 
 #[cfg(test)]
 mod tests;
+
+/// For each graph: nodes, classes, rows, classes of rows, cells and cells of merged rows. The cells
+/// ignore that merged rows can have different offsets.
+#[cfg(test)]
+pub(in crate::tropical) fn merge_count(
+    settings: CheckedSettings,
+    stop: &AtomicFlag,
+) -> Vec<[usize; 6]> {
+    use crate::tropical::merge_count::{Move, classes, distinct};
+    let priced = Specialists::priced(&settings.simulator_settings);
+    let mut counts = Vec::new();
+    for specialists in [Some(Specialists::Exact), priced].into_iter().flatten() {
+        let Ok(graph) = Graph::compile(settings, stop, specialists).unwrap() else {
+            counts.push([0; 6]);
+            continue;
+        };
+        let to_move = |e: &Edge| Move {
+            child: e.child.0,
+            same: [0; 6],
+            cost: [e.cp, e.dur, -e.progress, -e.quality],
+        };
+        let moves: Vec<_> = graph.edges.iter().map(|row| row.map(to_move)).collect();
+        let class = classes(&moves);
+        let mut count = [class.len(), distinct(&class), 0, 0, 0, 0];
+        let grid = Grid {
+            cp_step: policy::QUANTA[0],
+            progress_scale: policy::WIDTHS[0],
+        };
+        if let Ok(Ok(plan)) = graph.plan(grid, stop) {
+            let mut limit = vec![None; class.len()];
+            for (vertex, &class) in plan.schedule.vertices.iter().zip(&class) {
+                let Some(row) = vertex.row else { continue };
+                count[2] += 1;
+                limit[class] = limit[class].max(Some(row.limit));
+                count[4] += (plan.schedule.strips.iter().take(row.limit as usize + 1))
+                    .map(|strip| strip.width())
+                    .sum::<usize>();
+            }
+            for limit in limit.into_iter().flatten() {
+                count[3] += 1;
+                count[5] += (plan.schedule.strips.iter().take(limit as usize + 1))
+                    .map(|strip| strip.width())
+                    .sum::<usize>();
+            }
+        }
+        counts.push(count);
+    }
+    counts
+}

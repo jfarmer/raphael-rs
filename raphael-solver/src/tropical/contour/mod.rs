@@ -688,3 +688,6 @@ mod stellar {
         assert!(saved_paths > 0 && restarts > 0 && resumes > 0);
     }
 }
+
+#[cfg(test)]
+pub(super) use bound::merge_count;

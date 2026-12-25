@@ -513,3 +513,16 @@ impl<'a> HorizonSolver<'a> {
 
 #[cfg(test)]
 pub(super) mod tests;
+
+/// The nodes and classes of each graph for the bound and of the graph for the durability.
+#[cfg(test)]
+pub(super) fn merge_count(
+    settings: CheckedSettings,
+    stop: &AtomicFlag,
+) -> (Vec<[usize; 2]>, [usize; 2]) {
+    let settings = *HorizonSettings::new(settings);
+    (
+        bound::merge_count(settings, stop),
+        durability::merge_count(settings, stop),
+    )
+}

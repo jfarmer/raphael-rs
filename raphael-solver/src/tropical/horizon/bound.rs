@@ -1257,3 +1257,42 @@ impl ChildBound<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn merge_count(settings: CheckedSettings, stop: &AtomicFlag) -> Vec<[usize; 2]> {
+    use crate::tropical::merge_count::{Move, classes, distinct};
+    let axis = Axis::select(&settings.simulator_settings);
+    let mut counts = Vec::new();
+    for exact_heart in [true, false] {
+        let Ok(g) = Graph::compile(settings, axis, exact_heart, stop) else {
+            counts.push([0; 2]);
+            continue;
+        };
+        let to_move = |e: &Edge| Move {
+            child: e.child.0,
+            same: [
+                e.steps as i32,
+                e.gain as i32,
+                e.synthesis.into(),
+                e.limited.map_or(-1, |limited| limited as i32),
+                0,
+                0,
+            ],
+            cost: [e.cp, e.dur, e.slow, -e.reward],
+        };
+        let moves: Vec<_> = (g.edges.iter().zip(&g.tick))
+            .map(|(row, tick)| {
+                let mut row = row.map(to_move);
+                // `same[4]` separates a step without an action from every action.
+                row.single.push(Move {
+                    child: tick.0,
+                    same: [0, 0, 0, 0, 1, 0],
+                    cost: [0; 4],
+                });
+                row
+            })
+            .collect();
+        counts.push([moves.len(), distinct(&classes(&moves))]);
+    }
+    counts
+}
