@@ -240,6 +240,7 @@ impl LayerExpansion<'_> {
                 .expansion
                 .block(self.quality_bound, self.mode, &block)?;
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
+            crate::tropical::probe::count(1, block.labels().iter().map(|l| (l.quality, l.effects)));
             frontier.collect(self.expansion, trace, &batches, stats)?;
             if matches!(self.mode, SearchMode::Proposal)
                 && frontier.pending.count() > policy::PROPOSAL_PENDING

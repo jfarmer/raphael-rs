@@ -8,6 +8,33 @@ mod horizon;
 mod label_list;
 mod layer;
 mod number;
+/// Counts for the experiment in `examples/finish.rs`. Not for merging.
+pub mod probe {
+    use raphael_sim::{Effects, SpecialQualityState};
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering::Relaxed};
+    /// The quality cap of the craft.
+    pub static CAP: AtomicU16 = AtomicU16::new(0);
+    /// Expanded labels in Horizon and Contour: all, at the cap, and below it with no more touches.
+    pub static COUNTS: [[AtomicUsize; 3]; 2] = [const { [const { AtomicUsize::new(0) }; 3] }; 2];
+    pub fn count(solver: usize, labels: impl Iterator<Item = (u16, Effects)>) {
+        let cap = CAP.load(Relaxed);
+        let mut sums = [0; 3];
+        for (quality, effects) in labels {
+            let forbidden = effects.special_quality_state() == SpecialQualityState::Forbidden;
+            sums[0] += 1;
+            sums[1] += usize::from(quality >= cap);
+            sums[2] += usize::from(quality < cap && forbidden);
+        }
+        for (total, sum) in COUNTS[solver].iter().zip(sums) {
+            total.fetch_add(sum, Relaxed);
+        }
+    }
+    pub fn take() -> [[usize; 3]; 2] {
+        COUNTS
+            .each_ref()
+            .map(|row| row.each_ref().map(|c| c.swap(0, Relaxed)))
+    }
+}
 mod query;
 mod repair;
 mod shared_action;

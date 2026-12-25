@@ -421,6 +421,11 @@ impl<'a> HorizonSolver<'a> {
                         .map(|chunk| checks.expand(&chunk))
                         .collect::<Result<Vec<_>, _>>()?;
                     stats.expanded_labels += input.labels().len();
+                    let states = input
+                        .labels()
+                        .iter()
+                        .map(|l| (l.state.quality, l.state.effects));
+                    crate::tropical::probe::count(0, states);
                     for out in siblings {
                         stats.generated_labels += out.len();
                         for v in out {
