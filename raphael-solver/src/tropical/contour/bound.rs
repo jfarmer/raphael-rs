@@ -746,16 +746,24 @@ fn combine(dst: &mut [Code], src: &[Code], quality: u16) {
     }
 }
 
+// Raise each cell of `to` to `change` of the matching cell of `from`.
+#[inline(always)]
+fn raise(to: [Code; W], from: [Code; W], change: &impl Fn(CodeBlock) -> CodeBlock) -> [Code; W] {
+    CodeBlock::load(to)
+        .max(change(CodeBlock::load(from)))
+        .store()
+}
+
 // The block loop of `merge`. Aeneas does not translate this loop inside `merge`.
 #[inline(always)]
 fn raise_each(
     blocks: &mut [[Code; W]],
     parts: &[[Code; W]],
-    raise: &impl Fn(&mut [Code; W], &[Code; W]),
+    change: &impl Fn(CodeBlock) -> CodeBlock,
 ) {
     let mut k = 0;
     while k < blocks.len() {
-        raise(&mut blocks[k], &parts[k]);
+        blocks[k] = raise(blocks[k], parts[k], change);
         k += 1;
     }
 }
@@ -765,20 +773,15 @@ fn raise_each(
 fn merge(dst: &mut [Code], src: &[Code], change: impl Fn(CodeBlock) -> CodeBlock) {
     // Otherwise the last cells would be skipped or mismatched, and the bound too low.
     debug_assert!(dst.len() == src.len() && src.len() >= W);
-    let raise = |to: &mut [Code; W], from: &[Code; W]| {
-        *to = CodeBlock::load(*to)
-            .max(change(CodeBlock::load(*from)))
-            .store();
-    };
     let (blocks, tail) = dst.as_chunks_mut::<W>();
     let (parts, _) = src.as_chunks::<W>();
-    raise_each(&mut blocks[..parts.len()], parts, &raise);
+    raise_each(&mut blocks[..parts.len()], parts, &change);
     if tail.is_empty() {
         return;
     }
     // The last block overlaps the one before it. Raising a cell twice changes nothing.
     if let (Some(to), Some(from)) = (dst.last_chunk_mut(), src.last_chunk()) {
-        raise(to, from);
+        *to = raise(*to, *from, &change);
     }
 }
 
