@@ -1243,7 +1243,8 @@ impl Graph {
                 }
             }
         }
-        for mut plan in plans {
+        // Blocks at 2 CP come before blocks at 1 CP, because they fill half as many layers.
+        for mut plan in plans.into_iter().rev() {
             let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
             for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
                 let Some(planned) = plan.with_blocks(layers) else {
