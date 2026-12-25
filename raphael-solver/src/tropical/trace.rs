@@ -38,10 +38,15 @@ impl<'a, L: Sync> Recorded<'a, L> {
         self.labels
     }
 
-    pub fn chunks(&self, size: usize) -> impl Iterator<Item = Self> {
-        let first = self.first;
-        (self.labels.chunks(size).enumerate())
-            .map(move |(i, labels)| Self::chunk(first, i * size, labels))
+    pub fn into_parts(self) -> (u32, &'a [L]) {
+        (self.first, self.labels)
+    }
+
+    /// The labels from `start` on, at most `size` of them. `start` is at most the number of
+    /// labels.
+    pub fn block(first: u32, labels: &'a [L], start: usize, size: usize) -> Self {
+        let rest = &labels[start..];
+        Self::chunk(first, start, &rest[..rest.len().min(size)])
     }
 
     pub fn par_chunks(&self, size: usize) -> impl IndexedParallelIterator<Item = Self> {
@@ -166,10 +171,12 @@ fn every_entry_is_found_across_layers_and_empty_layers() {
             .collect();
         let recorded = trace.record(&layer, |entry| *entry).unwrap();
         assert_eq!(recorded.first(), count as u32);
-        for chunk in recorded
-            .chunks(2)
-            .chain(recorded.par_chunks(2).collect::<Vec<_>>())
-        {
+        let parallel = recorded.par_chunks(2).collect::<Vec<_>>();
+        let (first, labels) = recorded.into_parts();
+        let blocks = (0..labels.len())
+            .step_by(2)
+            .map(|start| Recorded::block(first, labels, start, 2));
+        for chunk in blocks.chain(parallel) {
             // Entry i of this trace has the parent 10 * i.
             assert_eq!(chunk.labels()[0], Some((10 * chunk.first(), action)));
         }

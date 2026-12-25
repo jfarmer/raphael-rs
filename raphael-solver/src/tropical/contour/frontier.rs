@@ -194,6 +194,20 @@ impl Frontier {
         Ok(())
     }
 
+    /// The Lean translator does not read a `?` inside a loop that is nested in another loop, so
+    /// `collect` calls the inner loop here.
+    fn accept_all(
+        &mut self,
+        expansion: Expansion,
+        trace: &Trace,
+        batch: &[Label],
+    ) -> Result<(), TryReserveError> {
+        for child in batch {
+            self.accept(expansion, trace, *child)?;
+        }
+        Ok(())
+    }
+
     pub fn collect(
         &mut self,
         expansion: Expansion,
@@ -203,9 +217,7 @@ impl Frontier {
     ) -> Result<usize, TryReserveError> {
         for batch in batches {
             stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
-            for child in batch {
-                self.accept(expansion, trace, *child)?;
-            }
+            self.accept_all(expansion, trace, batch)?;
         }
         let live = self.pending.count();
         if let Some(lower) = &mut self.lower {
@@ -227,12 +239,18 @@ pub(super) struct LayerExpansion<'a> {
 impl LayerExpansion<'_> {
     pub fn run(
         self,
-        sources: &Recorded<'_, Label>,
+        sources: Recorded<'_, Label>,
         trace: &Trace,
         frontier: &mut Frontier,
         stats: &mut Statistics,
     ) -> Result<ControlFlow<()>, SolverException> {
-        for block in sources.chunks(BLOCK) {
+        // The Lean translator does not read the iterator that `Recorded::chunks` returns, so
+        // this loop takes the blocks by their first index.
+        let (first, labels) = sources.into_parts();
+        let mut start = 0;
+        while start < labels.len() {
+            let block = Recorded::block(first, labels, start, BLOCK);
+            start += block.labels().len();
             if self.stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
