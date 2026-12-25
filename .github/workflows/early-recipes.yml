@@ -1,8 +1,8 @@
-name: Due recipes
+name: Early recipes
 
 on:
   push:
-    branches: ["experiment/due-recipes"]
+    branches: ["experiment/early-recipes"]
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - run: |
           rustup toolchain install
-          for pair in base:7630230bcb797edefd7a3660fb55e059e8fa1474 due:bb0c40e03cc02d38b3bab0cb8b3bfee360ee0236; do
+          for pair in base:7630230bcb797edefd7a3660fb55e059e8fa1474 early:2f17c9ddd9c03172956c660b93a17f5582e512e6; do
             name=${pair%%:*}
             git worktree add -q --detach "../$name" "${pair#*:}"
             mkdir -p "../$name/raphael-solver/examples"
@@ -37,13 +37,30 @@ jobs:
           turn=0
           for part in part-*; do
             if [ "$SECONDS" -gt 3000 ]; then echo "stopped at $part" >&2; break; fi
-            if [ $((turn % 2)) = 0 ]; then order="base due"; else order="due base"; fi
+            if [ $((turn % 2)) = 0 ]; then order="base early"; else order="early base"; fi
             for name in $order; do
               "./solve-$name" "$name" "$part" >> recipes-${{ matrix.shard }}.jsonl || echo "$name failed in $part" >&2
             done
             turn=$((turn + 1))
           done
-          wc -l crafts.txt recipes-${{ matrix.shard }}.jsonl
+          # Repeat every craft that needed other work and took longer, because one time is noisy.
+          python3 - recipes-${{ matrix.shard }}.jsonl > again.txt <<'PY'
+          import json, sys
+          d = {}
+          for line in open(sys.argv[1]):
+              x = json.loads(line)
+              d.setdefault(x["craft"], {})[x["version"]] = x
+          for craft, v in d.items():
+              if len(v) == 2 and v["base"]["work"] != v["early"]["work"] and v["early"]["seconds"] > 1.3 * v["base"]["seconds"]:
+                  print(craft)
+          PY
+          for round in 1 2; do
+            if [ "$SECONDS" -gt 3600 ]; then break; fi
+            for name in base early; do
+              "./solve-$name" "$name" again.txt >> recipes-${{ matrix.shard }}.jsonl || true
+            done
+          done
+          wc -l again.txt crafts.txt recipes-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
