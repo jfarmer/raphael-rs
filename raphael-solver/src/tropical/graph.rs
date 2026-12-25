@@ -110,6 +110,21 @@ impl<E> Moves<E> {
         self.single.iter().chain(self.either.iter().flatten())
     }
 
+    /// The number of moves that `iter` yields.
+    pub(super) fn len(&self) -> usize {
+        self.single.len() + 2 * self.either.len()
+    }
+
+    /// The move at position `i` of `iter`.
+    pub(super) fn get(&self, i: usize) -> &E {
+        if i < self.single.len() {
+            &self.single[i]
+        } else {
+            let pair = i - self.single.len();
+            &self.either[pair / 2][pair % 2]
+        }
+    }
+
     pub(super) fn map<U>(&self, mut f: impl FnMut(&E) -> U) -> Moves<U> {
         Moves {
             single: self.single.iter().map(&mut f).collect(),
@@ -407,5 +422,16 @@ mod tests {
         let ids = [root, other, root, other].map(|node| nodes.get_or_insert(node));
         assert_eq!(ids, [0, 1, 0, 1].map(NodeId));
         assert_eq!(nodes.by_id, [root, other]);
+    }
+
+    #[test]
+    fn get_follows_iter() {
+        let moves = Moves {
+            single: vec![1, 2, 3],
+            either: vec![[4, 5], [6, 7]],
+        };
+        let by_index: Vec<_> = (0..moves.len()).map(|i| *moves.get(i)).collect();
+        assert_eq!(by_index, moves.iter().copied().collect::<Vec<_>>());
+        assert_eq!(Moves::<u8>::new().len(), 0);
     }
 }

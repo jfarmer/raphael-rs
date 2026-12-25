@@ -4,9 +4,11 @@ use super::{
     bound::{self, Frozen},
 };
 use crate::SolverException;
-use crate::tropical::bound_table::BoundTable;
+use crate::tropical::bound_table::{BoundTable, Finished};
+use crate::tropical::state_block::StatesAfter;
 use crate::utils::ScopedTimer;
 use std::num::NonZeroU8;
+use wide::i32x8;
 
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
@@ -49,6 +51,10 @@ impl Ceiling {
     }
 }
 
+fn warn_unavailable(reason: bound::Refusal) {
+    log::warn!("Searching without a pooled bound: {reason:?}");
+}
+
 impl PooledQualityBound {
     /// Return `NoSolution` if the bound shows that the craft cannot finish.
     pub(in crate::tropical) fn build(
@@ -68,7 +74,7 @@ impl PooledQualityBound {
         let table = match bound::Bound::construct(settings, stop, stats)? {
             Ok(bound) => Some(bound),
             Err(reason) => {
-                log::warn!("Searching without a pooled bound: {reason:?}");
+                warn_unavailable(reason);
                 None
             }
         };
@@ -123,10 +129,21 @@ impl PooledQualityBound {
     }
 }
 
-impl<'a> BoundTable for &'a PooledQualityBound {
-    type Frozen = Frozen<'a>;
+impl BoundTable for &PooledQualityBound {
+    type Frozen = Frozen;
 
-    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a>> {
+    const FINISHED: Finished = Finished::Keep;
+
+    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen> {
         self.table.as_ref()?.freeze(effects)
+    }
+
+    // `freeze` returns `None` without a table, so `frozen` implies one.
+    #[inline(always)]
+    fn upper(self, frozen: &Frozen, states: StatesAfter) -> i32x8 {
+        match &self.table {
+            Some(bound) => bound.uppers(frozen, states),
+            None => i32x8::splat(-1),
+        }
     }
 }

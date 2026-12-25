@@ -18,7 +18,7 @@ use crate::AtomicFlag;
 use crate::actions::ActionCombo;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
-    bound_table::{BoundTable, Finished, FrozenBound},
+    bound_table::{BoundTable, Finished},
     graph::{self, BoundError, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase},
     number::{Number, durability_units},
     repair::{MANIPULATION_UNITS, Repair},
@@ -969,6 +969,9 @@ pub(super) struct Frozen<'a> {
 impl<'a> BoundTable for LayerBound<'a> {
     type Frozen = Frozen<'a>;
 
+    /// `freeze` returns `None` if no steps are left, so a finished child is too short.
+    const FINISHED: Finished = Finished::Drop;
+
     fn freeze(self, effects: Effects, steps: NonZeroU8) -> Option<Frozen<'a>> {
         let k @ 1.. = usize::from(self.after(steps)?.steps_left) else {
             return None;
@@ -989,12 +992,14 @@ impl<'a> BoundTable for LayerBound<'a> {
             row: table.values.row(k, node),
         })
     }
+
+    #[inline(always)]
+    fn upper(self, frozen: &Frozen<'a>, states: StatesAfter) -> i32x8 {
+        frozen.upper(states)
+    }
 }
 
-impl FrozenBound for Frozen<'_> {
-    /// `freeze` returns `None` if no steps are left, so a finished child is too short.
-    const FINISHED: Finished = Finished::Drop;
-
+impl Frozen<'_> {
     /// The unit is `1 / UNIT` reward points. This is negative if a state cannot finish.
     #[inline(always)]
     fn upper(&self, states: StatesAfter) -> i32x8 {

@@ -191,7 +191,8 @@ impl Checks<'_> {
         let min_upper = 0;
         bound_table::expand(
             &self.settings,
-            labels,
+            labels.first(),
+            labels.labels(),
             self.bound,
             min_upper,
             |v, parent, shared, _| self.child(v, parent, shared),

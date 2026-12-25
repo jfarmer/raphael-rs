@@ -73,6 +73,7 @@ impl<P> SharedAction<P> {
         self.change()?.frozen.as_ref()
     }
 
+    #[cfg(test)]
     pub fn all(
         settings: &CheckedSettings,
         effects: Effects,
@@ -96,6 +97,38 @@ impl<P> SharedAction<P> {
                 change,
             })
         })
+    }
+
+    /// Replace `actions` with the actions that `all` returns.
+    pub fn fill(
+        actions: &mut Vec<Self>,
+        settings: &CheckedSettings,
+        effects: Effects,
+        run: usize,
+        table: impl BoundTable<Frozen = P>,
+    ) {
+        actions.clear();
+        let share = run >= MIN_SHARED_RUN && !settings.simulator_settings.adversarial;
+        for action in FULL_SEARCH_ACTIONS {
+            let Some(steps) = NonZeroU8::new(action.steps()) else {
+                continue;
+            };
+            let change = if share {
+                let freeze = |effects| table.freeze(effects, steps);
+                match StateChange::find(settings, effects, action, freeze) {
+                    Ok(change) => change,
+                    Err(_) => continue,
+                }
+            } else {
+                None
+            };
+            actions.push(Self {
+                action,
+                steps,
+                duration: u16::from(action.duration()),
+                change,
+            });
+        }
     }
 
     #[inline]
@@ -128,7 +161,10 @@ impl<P> SharedAction<P> {
         }
         use_action_combo(settings, state, self.action)
             .ok()
-            .map(Child::from)
+            .map(|state| Child {
+                state,
+                frozen: None,
+            })
     }
 }
 
@@ -191,10 +227,7 @@ impl<P> StateChange<P> {
 mod tests {
     use super::*;
     use crate::SolverSettings;
-    use crate::tropical::{
-        bound_table::{Finished, FrozenBound},
-        state_block::StatesAfter,
-    };
+    use crate::tropical::{bound_table::Finished, state_block::StatesAfter};
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
     use raphael_sim::{ActionMask, Settings, StellarSteadyHand};
     use std::convert::Infallible;
@@ -206,16 +239,14 @@ mod tests {
     impl BoundTable for NoTable {
         type Frozen = Infallible;
 
+        const FINISHED: Finished = Finished::Keep;
+
         fn freeze(self, _: Effects, _: NonZeroU8) -> Option<Infallible> {
             None
         }
-    }
 
-    impl FrozenBound for Infallible {
-        const FINISHED: Finished = Finished::Keep;
-
-        fn upper(&self, _: StatesAfter) -> i32x8 {
-            match *self {}
+        fn upper(self, frozen: &Infallible, _: StatesAfter) -> i32x8 {
+            match *frozen {}
         }
     }
 

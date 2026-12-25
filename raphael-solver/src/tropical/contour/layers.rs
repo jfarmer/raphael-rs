@@ -70,7 +70,11 @@ impl LabelsByDepth {
     }
 
     pub fn count(&self) -> usize {
-        self.rows.iter().map(LabelList::count).sum()
+        let mut count = 0;
+        for row in &self.rows {
+            count += row.count();
+        }
+        count
     }
 
     pub fn save(&mut self, depth: u16, label: Label) -> Result<(), TryReserveError> {
@@ -80,10 +84,10 @@ impl LabelsByDepth {
     }
 
     pub fn take(&mut self, depth: u16) -> LabelList<Label> {
-        self.rows
-            .get_mut(usize::from(depth))
-            .map(std::mem::take)
-            .unwrap_or_default()
+        match self.rows.get_mut(usize::from(depth)) {
+            Some(row) => std::mem::take(row),
+            None => LabelList::default(),
+        }
     }
 }
 

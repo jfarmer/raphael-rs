@@ -77,7 +77,7 @@ impl SearchState {
             quality_bound: solver.quality_bound,
             stop: solver.query.stop(),
         };
-        layer.run(&sources, &self.trace, &mut self.frontier, stats)
+        layer.run(sources, &self.trace, &mut self.frontier, stats)
     }
 
     pub fn exhaust(
