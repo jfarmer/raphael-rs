@@ -12,7 +12,7 @@ use super::{
     contour::PooledQualityBound,
     graph::{BoundError, NodeId},
     label_list::append,
-    layer::{Pending, PendingLabel, QueuedLayer},
+    layer::{Layer, Pending, PendingLabel, QueuedLayer},
     shared_action::SharedAction,
     trace::{Entry, Recorded, Trace},
 };
@@ -63,6 +63,8 @@ const PART: usize = CHUNK * 512;
 struct Label {
     state: SimulationState,
     duration: u16,
+    /// The least number of slow steps in a macro from here that can reach the cap.
+    least_slow: u8,
     parent: u32,
     /// `None` for the initial state, which has no parent.
     action: Option<ActionCombo>,
@@ -183,6 +185,8 @@ struct Checks<'a> {
     bound: LayerBound<'a>,
     quality_bound: Option<&'a PooledQualityBound>,
     durability: Option<&'a durability::Table>,
+    /// The most steps of 3 seconds in the macro, and the steps of the macro.
+    steps: u8,
 }
 
 impl Checks<'_> {
@@ -204,19 +208,31 @@ impl Checks<'_> {
         let bound = self.bound.after(shared.steps())?;
         let child = shared.apply(&self.settings, v.state)?;
         let state = child.state();
-        let keep = if state.is_final(sim) {
-            bound.is_end() && state.progress >= sim.max_progress && state.quality >= sim.max_quality
+        let duration = v.duration + shared.duration();
+        let used = i32::from(duration) - 2 * i32::from(self.steps - bound.steps_left());
+        let least_slow = if state.is_final(sim) {
+            (bound.is_end()
+                && state.progress >= sim.max_progress
+                && state.quality >= sim.max_quality)
+                .then_some(used)?
         } else {
-            !bound.is_end()
-                && bound.may_finish_at_cap(child)
-                && self
-                    .durability
-                    .is_none_or(|b| b.allows(state, bound.steps_left()))
-                && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
+            if bound.is_end() {
+                return None;
+            }
+            let least = bound.least_slow(child, used)?;
+            if !(self
+                .durability
+                .is_none_or(|b| b.allows(state, bound.steps_left()))
+                && self.quality_bound.is_none_or(|b| b.may_reach_cap(state)))
+            {
+                return None;
+            }
+            least
         };
-        keep.then(|| Label {
+        Some(Label {
             state,
-            duration: v.duration + shared.duration(),
+            duration,
+            least_slow: least_slow as u8,
             parent,
             action: Some(shared.action()),
         })
@@ -268,6 +284,8 @@ pub(super) struct HorizonSolver<'a> {
     settings: HorizonSettings,
     bound: Bound,
     durability: OnceCell<Option<durability::Table>>,
+    bound_layer: usize,
+    has_timed: bool,
 }
 
 impl<'a> HorizonSolver<'a> {
@@ -303,6 +321,8 @@ impl<'a> HorizonSolver<'a> {
         let mut solver = Self {
             query,
             settings: horizon_settings,
+            bound_layer: bound.layer_size(),
+            has_timed: false,
             bound,
             durability: OnceCell::new(),
         };
@@ -357,6 +377,7 @@ impl<'a> HorizonSolver<'a> {
         let initial = Label {
             state: SimulationState::new(sim),
             duration: 0,
+            least_slow: 0,
             parent: 0,
             action: None,
         };
@@ -366,7 +387,11 @@ impl<'a> HorizonSolver<'a> {
         let mut attempts: Vec<Attempt> = Vec::new();
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
+
+        let price_time = true;
+        let mut timed = false;
         for horizon in lengths {
+            let started = web_time::Instant::now();
             let stalled = stalled(&attempts, self.optional_bounds());
             let untested =
                 query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
@@ -383,74 +408,182 @@ impl<'a> HorizonSolver<'a> {
             }
             let before = stats.expanded_labels;
             let bounds = self.optional_bounds();
-            let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
-            let Some(mut layers) = prepared else {
-                return Ok(HorizonResult::Handoff);
-            };
             let mut pending = Pending::new();
             let mut trace = Trace::new();
             pending.push(initial)?;
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
             let mut written_bytes = 0;
-            while let Some(bound) = layers.next_layer(written_bytes) {
-                if stop.is_set() {
-                    return Err(SolverException::Interrupted);
+            let mut limit = i32::from(horizon);
+            timed |= price_time
+                && (stats.expanded_labels > self.bound_layer || forecast_large(&attempts));
+            let mut tables = 0.0;
+            // The labels that a higher limit admits, by depth and by the least limit.
+            let size = usize::from(horizon) + 1;
+            let mut deferred: Vec<Vec<Layer<Label>>> = Vec::new();
+            deferred.resize_with(size, || {
+                let mut layers = Vec::new();
+                layers.resize_with(size, Layer::default);
+                layers
+            });
+            let mut waiting = 0;
+            let mut prune_above = 1usize << 20;
+            // The best macro that the limit rejects.
+            let mut late: Option<Label> = None;
+            let mut waves = Vec::new();
+            let mut most_deferred = 0;
+            if timed {
+                let clock = web_time::Instant::now();
+                let new = if self.has_timed { 0 } else { 3 };
+                self.has_timed = true;
+                let least = BoundError::optional(self.bound.least_slow(horizon, new, stop, stats))?;
+                // `None` inside means that no macro of this length reaches the cap.
+                match least {
+                    Some(Some(least)) => limit = least,
+                    Some(None) => continue,
+                    None => {}
                 }
-                let current = into_parts(pending.advance())?;
-                let count = current.iter().map(Vec::len).sum::<usize>();
-                // The sum over all layers can exceed `usize` on the web.
-                written_bytes =
-                    written_bytes.saturating_add(count.saturating_mul(size_of::<Label>()));
-                let durability =
-                    Self::durability_bound(settings, stop, bound, &self.durability, count, stats)?;
-                // Bound transient storage even when one layer fans out widely.
-                for input in current {
-                    if stop.is_set() {
-                        return Err(SolverException::Interrupted);
-                    }
-                    let checks = Checks {
-                        settings,
-                        bound,
-                        quality_bound: query.cached_quality_bound(),
-                        durability,
-                    };
-                    let input = trace.record(&input, Label::entry)?;
-                    let siblings = input
-                        .par_chunks(CHUNK)
-                        .map(|chunk| checks.expand(&chunk))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    stats.expanded_labels += input.labels().len();
-                    for out in siblings {
-                        stats.generated_labels += out.len();
-                        for v in out {
-                            if v.state.progress >= sim.max_progress {
-                                let score = |v: Label| (v.duration, Reverse(v.state.quality));
-                                if best.is_none_or(|b| score(v) < score(b)) {
-                                    best = Some(v);
-                                }
-                            } else {
-                                pending.push(v)?;
+                tables = clock.elapsed().as_secs_f64();
+            }
+            self.bound.limit_slow(horizon.into());
+            loop {
+                let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
+                let Some(mut layers) = prepared else {
+                    return Ok(HorizonResult::Handoff);
+                };
+                let wave = stats.expanded_labels;
+                let mut depth = 0usize;
+                while let Some(bound) = layers.next_layer(if timed { 0 } else { written_bytes }) {
+                    for labels in &mut deferred[depth][..=limit as usize] {
+                        let layer = std::mem::take(labels);
+                        waiting -= layer.count();
+                        for group in layer.prune(depth as u16, ())?.into_groups() {
+                            for v in group {
+                                pending.push_next(v)?;
                             }
                         }
                     }
-                    if pending.exceeds_limit() {
-                        let quality_bound = query.quality_bound(stats)?;
-                        if !quality_bound.root_may_reach_cap() {
-                            return Ok(HorizonResult::Handoff);
-                        }
-                        if checks.quality_bound.is_none() {
-                            pending.retain(|v| quality_bound.may_reach_cap(v.state));
-                        }
-                        // A later batch cannot revive a dominated label.
-                        pending.prune(())?;
+                    if stop.is_set() {
+                        return Err(SolverException::Interrupted);
                     }
+                    let current = into_parts(pending.advance())?;
+                    let count = current.iter().map(Vec::len).sum::<usize>();
+                    // The sum over all layers can exceed `usize` on the web.
+                    written_bytes =
+                        written_bytes.saturating_add(count.saturating_mul(size_of::<Label>()));
+                    let durability = Self::durability_bound(
+                        settings,
+                        stop,
+                        bound,
+                        &self.durability,
+                        count,
+                        stats,
+                    )?;
+                    // Bound transient storage even when one layer fans out widely.
+                    for input in current {
+                        if stop.is_set() {
+                            return Err(SolverException::Interrupted);
+                        }
+                        let checks = Checks {
+                            settings,
+                            bound,
+                            quality_bound: query.cached_quality_bound(),
+                            durability,
+                            steps: horizon,
+                        };
+                        let input = trace.record(&input, Label::entry)?;
+                        let siblings = input
+                            .par_chunks(CHUNK)
+                            .map(|chunk| checks.expand(&chunk))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        stats.expanded_labels += input.labels().len();
+                        for out in siblings {
+                            stats.generated_labels += out.len();
+                            for v in out {
+                                if i32::from(v.least_slow) > limit {
+                                    let score = |v: Label| (v.duration, Reverse(v.state.quality));
+                                    if v.state.progress >= sim.max_progress {
+                                        if late.is_none_or(|b| score(v) < score(b)) {
+                                            late = Some(v);
+                                        }
+                                    } else if late.is_none_or(|b| v.least_slow <= b.least_slow) {
+                                        let steps = v.action.map_or(0, ActionCombo::steps);
+                                        deferred[depth + usize::from(steps)]
+                                            [usize::from(v.least_slow)]
+                                        .push(v)?;
+                                        waiting += 1;
+                                    }
+                                    continue;
+                                }
+                                if v.state.progress >= sim.max_progress {
+                                    let score = |v: Label| (v.duration, Reverse(v.state.quality));
+                                    if best.is_none_or(|b| score(v) < score(b)) {
+                                        best = Some(v);
+                                    }
+                                } else {
+                                    pending.push(v)?;
+                                }
+                            }
+                        }
+                        if pending.exceeds_limit() {
+                            let quality_bound = query.quality_bound(stats)?;
+                            if !quality_bound.root_may_reach_cap() {
+                                return Ok(HorizonResult::Handoff);
+                            }
+                            if checks.quality_bound.is_none() {
+                                pending.retain(|v| quality_bound.may_reach_cap(v.state));
+                            }
+                            // A later batch cannot revive a dominated label.
+                            pending.prune(())?;
+                        }
+                    }
+                    if waiting > prune_above {
+                        waiting = 0;
+                        for (depth, layers) in deferred.iter_mut().enumerate() {
+                            for (least, layer) in layers.iter_mut().enumerate() {
+                                if late.is_some_and(|b| least > usize::from(b.least_slow)) {
+                                    *layer = Layer::default();
+                                } else if layer.count() != 0 {
+                                    let pruned = std::mem::take(layer).prune(depth as u16, ())?;
+                                    *layer = pruned.reopen();
+                                }
+                                waiting += layer.count();
+                            }
+                        }
+                        prune_above = (2 * waiting).max(1 << 20);
+                    }
+                    most_deferred = most_deferred.max(waiting);
+                    query.report(stats.expanded_labels);
+                    depth += 1;
                 }
-                query.report(stats.expanded_labels);
+                waves.push((limit, stats.expanded_labels - wave));
+                let next = (0..size)
+                    .find(|&least| deferred.iter().any(|d| d[least].count() != 0))
+                    .map(|least| least as i32);
+                if best.is_some() {
+                    break;
+                }
+                // No other macro is faster than `late` once the limit admits it, but one can tie.
+                limit = match (next, late) {
+                    (Some(next), Some(late)) => next.min(late.least_slow.into()),
+                    (Some(next), None) => next,
+                    (None, Some(late)) => late.least_slow.into(),
+                    (None, None) => break,
+                };
+                if late.is_some_and(|b| i32::from(b.least_slow) <= limit) {
+                    best = late;
+                }
+                pending = Pending::new();
             }
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
+            let labels = stats.expanded_labels - before;
+            crate::tropical::probe::note(format!(
+                "[{horizon},{labels},{:.3},{tables:.3},{most_deferred},{}]",
+                started.elapsed().as_secs_f64(),
+                format!("{waves:?}").replace('(', "[").replace(')', "]")
+            ));
             if let Some(last) = best {
                 let candidate = Candidate {
                     actions: trace.actions(last.entry()),

@@ -103,5 +103,14 @@ impl<'a> TropicalSolver<'a> {
     }
 }
 
+/// Notes for the experiment in `examples/time.rs`. Not for merging.
+pub mod probe {
+    use std::sync::Mutex;
+    pub static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    pub fn note(note: String) {
+        NOTES.lock().unwrap().push(note);
+    }
+}
+
 #[cfg(test)]
 mod tests;
