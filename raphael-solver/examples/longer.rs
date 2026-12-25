@@ -114,7 +114,7 @@ fn main() {
     };
     let mut listed: Vec<Craft> = text.lines().map(parse).collect();
     listed.reverse();
-    for turn in 0.. {
+    loop {
         if Instant::now() >= end {
             break;
         }
@@ -126,11 +126,15 @@ fn main() {
         let mut repeats = 1;
         let mut done = 0;
         while done < repeats {
-            for i in 0..4 {
-                let variant = (turn + done + i) % 4;
+            for i in 0..2 {
+                // Variant 2 runs first. Skip the craft if it adds no table.
+                let variant = 2 * ((done + i + 1) % 2);
                 let (answer, seconds, tables, work) = solve(craft, variant);
-                if seconds < 0.5 {
-                    repeats = 3;
+                if done == 0 && variant == 2 {
+                    if tables[1] == 0 {
+                        break;
+                    }
+                    repeats = if seconds < 1.0 { 4 } else { 2 };
                 }
                 println!(
                     r#"{{"craft":"{name}","listed":{in_list},"variant":{variant},"answer":"{answer}","seconds":{seconds:.4},"tables":{tables:?},"work":{work:?}}}"#
