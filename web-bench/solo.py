@@ -5,7 +5,7 @@ solo.py report <results> <seed> <version>...: prints a Markdown report. The firs
 
 The hard and random crafts are the same in every run: the bellwethers from `crafts.csv`, some hard
 adversarial crafts, both of these with backloaded progress, and random crafts in normal and adversarial
-mode. The impossible crafts are random crafts with 3 to 5 times the progress. The seed draws the fresh crafts, which are other random crafts, also with backloaded progress. Runners have different CPUs, so compare times only between versions of one
+mode. The impossible crafts are random crafts that need 100 to 160 times their base progress. The seed draws the fresh crafts, which are other random crafts, also with backloaded progress. Runners have different CPUs, so compare times only between versions of one
 run. Labels and memory of the hard and random crafts can be compared between runs.
 """
 import csv, http.server, json, os, random, statistics, sys, threading
@@ -45,10 +45,10 @@ def plan(seed):
     for group, drawn, modes in (("random", fixed, (0, 1)), ("fresh", fresh, (0, 1, 2))):
         for x in drawn:
             out += [(group, x["recipe"], x["craft"], mode) for mode in modes]
-    # Most of these need more progress than any macro can make.
+    # Few macros make more than 100 times the base progress.
     for i, x in enumerate(fixed):
         numbers = [int(v) for v in x["craft"].split(",")]
-        numbers[2] = min(65535, numbers[2] * (3 + i % 3))
+        numbers[2] = min(65535, numbers[4] * (100 + 30 * (i % 3)))
         out.append(("impossible", x["recipe"], ",".join(map(str, numbers)), i % 2))
     return out
 
