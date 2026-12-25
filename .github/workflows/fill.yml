@@ -1,8 +1,8 @@
-name: Time of each phase
+name: Cost of plans
 
 on:
   push:
-    branches: ["experiment/phases"]
+    branches: ["experiment/plan-cost"]
 
 permissions:
   contents: read

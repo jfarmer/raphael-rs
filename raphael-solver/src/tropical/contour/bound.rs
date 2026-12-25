@@ -284,12 +284,20 @@ struct Edge {
 
 type Graph = graph::Graph<Specialists>;
 
+struct CompileClock(web_time::Instant);
+impl Drop for CompileClock {
+    fn drop(&mut self) {
+        println!("GRAPH {:.4} s", self.0.elapsed().as_secs_f64());
+    }
+}
+
 impl Graph {
     fn compile(
         settings: CheckedSettings,
         stop: &AtomicFlag,
         specialists: Specialists,
     ) -> Result<Result<Self, Refusal>, SolverException> {
+        let _clock = CompileClock(web_time::Instant::now());
         let mut graph = match Self::build(specialists, settings, stop) {
             Ok(graph) => graph,
             Err(GraphError::Interrupted) => return Err(SolverException::Interrupted),
@@ -1123,6 +1131,7 @@ impl Graph {
         grid: Grid,
         stop: &AtomicFlag,
     ) -> Result<Result<Plan, Refusal>, SolverException> {
+        let clock = web_time::Instant::now();
         let sim = &self.settings.simulator_settings;
         let Some(index) = self.reindex(grid) else {
             return Ok(Err(Refusal::Unrepresentable));
@@ -1136,10 +1145,12 @@ impl Graph {
             ..
         } = index;
         let target = budget.demand(i32::from(sim.max_progress)) as usize;
+        let laid = clock.elapsed().as_secs_f64();
         let strips = match reach::strips(&rows, target, stop)? {
             Ok(strips) => strips,
             Err(reason) => return Ok(Err(reason)),
         };
+        println!("PLAN rows {:.4} reach {:.4} s", laid, clock.elapsed().as_secs_f64() - laid);
         let Some(layout) = Layout::plan(&rows, &strips, NonZeroUsize::MIN) else {
             return Ok(Err(Refusal::TableTooLarge));
         };
