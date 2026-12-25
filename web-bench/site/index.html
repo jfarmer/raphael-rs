@@ -5,14 +5,31 @@
   const id = query.get("id"), craft = query.get("craft"), limit = 1000 * query.get("limit");
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
   const out = { answers: [], seconds: [], labels: null, bytes: null, threads: null, end: "finished" };
+  const solve = async (module, craft) => {
+    module.start(craft);
+    let result;
+    while (!(result = module.result())) await sleep(1);
+    return result;
+  };
   try {
+    const opened = performance.now();
     const module = await import(`./${query.get("version")}/web_bench.js`);
     const { memory } = await module.default({});
     // The thread count that the website chooses.
     out.threads = Math.min(8, Math.max(2, navigator.hardwareConcurrency >> 1));
+    const loaded = performance.now();
     await module.initThreadPool(out.threads);
+    out.load = (loaded - opened) / 1000;
+    out.pool = (performance.now() - loaded) / 1000;
+    // Every run waits this long, so that Chrome can finish compiling after the warm-up.
+    const warm = query.get("warm"), warming = performance.now();
+    if (warm === "memory") module.touch(256 << 20);
+    else if (warm) await solve(module, warm);
+    out.warm = (performance.now() - warming) / 1000;
+    out.warmBytes = memory.buffer.byteLength;
+    await sleep(2000);
     const begin = performance.now();
-    while (out.end === "finished" && out.seconds.length < 6 && (out.seconds.length === 0 || performance.now() - begin < 10000)) {
+    while (out.end === "finished" && out.seconds.length < 4 && (out.seconds.length === 0 || performance.now() - begin < 10000)) {
       const start = performance.now();
       let asked = start, interrupted = false, result;
       module.start(craft);

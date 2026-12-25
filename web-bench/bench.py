@@ -54,10 +54,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def solve(port, version, craft):
+def solve(port, version, craft, warm=""):
     id, profile = str(time.time_ns()), Path(tempfile.mkdtemp(prefix="web-bench-"))
     logs[id] = profile / "log"
-    url = f"http://127.0.0.1:{port}/?" + urlencode(dict(version=version, craft=craft, limit=LIMIT, id=id))
+    url = f"http://127.0.0.1:{port}/?" + urlencode(dict(version=version, craft=craft, limit=LIMIT, id=id, warm=warm))
     flags = ["--headless=new", f"--user-data-dir={profile}", "--no-first-run", "--disable-extensions", "--disable-sync",
              "--disable-background-networking", "--disable-component-update", "--use-mock-keychain", "--enable-logging=stderr"]
     with open(logs[id], "w") as log:

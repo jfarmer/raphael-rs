@@ -84,6 +84,16 @@ pub fn result() -> String {
     RESULT.try_lock().map(|x| x.clone()).unwrap_or_default()
 }
 
+/// Writes to every page of a new allocation and frees it, so that later solves reuse the memory.
+#[wasm_bindgen]
+pub fn touch(bytes: usize) {
+    let mut memory = Vec::<u8>::with_capacity(bytes);
+    for page in memory.spare_capacity_mut().chunks_mut(4096) {
+        page[0].write(1);
+    }
+    std::hint::black_box(&mut memory);
+}
+
 #[wasm_bindgen]
 pub fn interrupt() {
     INTERRUPT.get_or_init(AtomicFlag::new).set();
