@@ -256,6 +256,7 @@ fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: boo
         CheckedSettings::new(settings).unwrap(),
         &stop,
         Specialists::Exact,
+        policy::GRAPH_LIMIT,
     )
     .unwrap()
     .unwrap();
@@ -401,9 +402,14 @@ mod priced_examples {
                 progress_scale,
             };
             for layers in [1, 3, 6] {
-                let graph = Graph::compile(CheckedSettings::new(settings).unwrap(), &stop, priced)
-                    .unwrap()
-                    .unwrap();
+                let graph = Graph::compile(
+                    CheckedSettings::new(settings).unwrap(),
+                    &stop,
+                    priced,
+                    policy::GRAPH_LIMIT,
+                )
+                .unwrap()
+                .unwrap();
                 let table = graph.try_grid(grid, layers, &stop).unwrap();
                 let table = graph.finish(table, &mut Statistics::default());
                 for (&s, &score) in &best {
