@@ -1584,6 +1584,37 @@ impl Bound {
             (Some(Specialists::Exact), &policy::WIDTHS[..exact_widths]),
             (priced, &policy::WIDTHS[..]),
         ];
+        for specialists in [Some(Specialists::Exact), priced].into_iter().flatten() {
+            let kind = if specialists == Specialists::Exact { "exact" } else { "priced" };
+            let clock = web_time::Instant::now();
+            let graph = Graph::compile(settings, stop, specialists)?;
+            let built = clock.elapsed().as_secs_f64();
+            let graph = match graph {
+                Ok(graph) => graph,
+                Err(_) => {
+                    println!("SIZE {kind} too many nodes, {built:.3} s");
+                    continue;
+                }
+            };
+            for cp_step in policy::QUANTA {
+                let clock = web_time::Instant::now();
+                let grid = Grid { cp_step, progress_scale: policy::WIDTHS[0] };
+                let Ok(plan) = graph.plan(grid, stop)? else {
+                    println!("SIZE {kind} step {cp_step} no plan");
+                    continue;
+                };
+                let planned = clock.elapsed().as_secs_f64();
+                let (rows, states, single) = (plan.rows.len(), plan.layout.states, plan.layout.stored());
+                let fits_single = plan.layout.fitting().is_some();
+                let layers = NonZeroUsize::new((policy::BLOCK_CP / cp_step) as usize).unwrap();
+                let blocks = plan.with_blocks(layers);
+                let (most, fits) = blocks.map_or((0, false), |p| (p.layout.stored(), p.layout.fitting().is_some()));
+                println!("SIZE {kind} step {cp_step} nodes {} rows {rows} states {states} single {single} {fits_single} blocks {most} {fits} compile {built:.3} plan {planned:.3} s", graph.nodes().len());
+            }
+        }
+        println!("SIZE end");
+        std::process::exit(0);
+        #[allow(unreachable_code)]
         let mut refusal = Refusal::TableTooLarge;
         for (specialists, widths) in choices {
             let Some(specialists) = specialists else {
