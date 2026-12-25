@@ -416,6 +416,7 @@ impl<'a> HorizonSolver<'a> {
                 }
             }
             let bounds = self.optional_bounds();
+            println!("  length {horizon} most_slow {most_slow} price {price_slow} {}", self.bound.describe(horizon));
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
             let Some(mut layers) = prepared else {
                 return Ok(HorizonResult::Handoff);
@@ -426,7 +427,6 @@ impl<'a> HorizonSolver<'a> {
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
             let mut deferred = Deferred::new();
-            println!("  length {horizon} most_slow {most_slow} price {price_slow} {}", self.bound.describe(horizon));
             let mut pass = (stats.expanded_labels, web_time::Instant::now());
             let mut written_bytes = 0;
             loop {
