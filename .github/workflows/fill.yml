@@ -1,8 +1,8 @@
-name: Cost of plans
+name: Cost of the first write
 
 on:
   push:
-    branches: ["experiment/plan-cost"]
+    branches: ["experiment/first-write"]
 
 permissions:
   contents: read

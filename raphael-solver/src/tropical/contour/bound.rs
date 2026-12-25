@@ -1211,7 +1211,10 @@ impl Graph {
         for mut plan in plans {
             let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
             for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
-                let Some(planned) = plan.with_blocks(layers) else {
+                let clock = web_time::Instant::now();
+                let planned = plan.with_blocks(layers);
+                println!("LAYOUT {:.4} s", clock.elapsed().as_secs_f64());
+                let Some(planned) = planned else {
                     refusal = Refusal::TableTooLarge;
                     break;
                 };
@@ -1422,7 +1425,9 @@ impl Plan {
         if values.try_reserve_exact(len).is_err() {
             return Ok(Err(Refusal::OutOfMemory));
         }
+        let clock = web_time::Instant::now();
         values.resize(len, Code::CANNOT_FINISH);
+        println!("CLEAR {:.4} s", clock.elapsed().as_secs_f64());
         if self.layout.blocks.store_each_layer() {
             let clock = web_time::Instant::now();
             self.fill_all(stop, &mut values)?;
@@ -1576,7 +1581,12 @@ impl Bound {
             };
             for &width in widths {
                 match graph.choose(width, stop)? {
-                    Ok(table) => return Ok(Ok(graph.finish(table, stats))),
+                    Ok(table) => {
+                        let clock = web_time::Instant::now();
+                        let bound = graph.finish(table, stats);
+                        println!("FINISH {:.4} s", clock.elapsed().as_secs_f64());
+                        return Ok(Ok(bound));
+                    }
                     Err(reason) => refusal = reason,
                 }
             }
