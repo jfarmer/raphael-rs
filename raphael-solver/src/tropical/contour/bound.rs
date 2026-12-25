@@ -1412,8 +1412,11 @@ impl Plan {
             return Ok(Err(Refusal::OutOfMemory));
         }
         values.resize(len, Code::CANNOT_FINISH);
+        println!("FILL {} rows", self.schedule.strips.len());
         if self.layout.blocks.store_each_layer() {
+            let clock = web_time::Instant::now();
             self.fill_all(stop, &mut values)?;
+            println!("LAYERS fill {:.3} s", clock.elapsed().as_secs_f64());
         } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
             return Ok(Err(reason));
         }

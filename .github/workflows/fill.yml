@@ -1,8 +1,8 @@
-name: Cost of filling blocks
+name: Ranges of each row
 
 on:
   push:
-    branches: ["experiment/fill-window"]
+    branches: ["experiment/row-ranges"]
 
 permissions:
   contents: read

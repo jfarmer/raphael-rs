@@ -228,7 +228,11 @@ struct Reach {
 }
 
 impl Reach {
-    fn new(rows: &[Row], stop: &AtomicFlag) -> Result<Result<Self, Refusal>, SolverException> {
+    fn new(
+        rows: &[Row],
+        target: usize,
+        stop: &AtomicFlag,
+    ) -> Result<Result<Self, Refusal>, SolverException> {
         let h = rows[0].limit as usize;
         let merged = Merged::new(rows);
         let mut table = match Values::new(merged.0.len(), h) {
@@ -237,7 +241,7 @@ impl Reach {
         };
         merged.fill(Walk::ToState, &mut table, stop)?;
         let start = table.position(0, 0);
-        let from_root = (table.values[start..=start + h].iter())
+        let from_root: Vec<Most> = (table.values[start..=start + h].iter())
             .map(|&value| Most(value))
             .collect();
         merged.fill(Walk::FromState, &mut table, stop)?;
@@ -248,6 +252,8 @@ impl Reach {
                 *most = value.max(*most);
             }
         }
+        let from_row: Vec<Vec<u16>> = table.rows().map(|row| row[..=h].to_vec()).collect();
+        count(rows, &merged, &from_root, &from_any, &from_row, target);
         Ok(Ok(Self {
             from_root,
             from_any: from_any.into_iter().map(Most).collect(),
@@ -267,6 +273,76 @@ impl Reach {
     }
 }
 
+/// Measurement only. The cells of all layers, and those that are left if each merged row has its
+/// own range of columns.
+fn count(
+    rows: &[Row],
+    merged: &Merged,
+    from_root: &[Most],
+    from_any: &[u16],
+    from_row: &[Vec<u16>],
+    target: usize,
+) {
+    let h = from_root.len() - 1;
+    // The most progress before each merged row with each used budget, or -1 if it is not reached.
+    let mut made = vec![vec![-1i32; h + 1]; merged.0.len()];
+    made[0][0] = 0;
+    for used in 0..=h {
+        for i in 0..merged.0.len() {
+            if used > 0 {
+                made[i][used] = made[i][used].max(made[i][used - 1]);
+            }
+            let so_far = made[i][used];
+            if so_far < 0 {
+                continue;
+            }
+            for m in &merged.0[i] {
+                let after = used + usize::from(m.delay.get());
+                if after <= h && usize::from(m.start) <= h - used {
+                    let to = &mut made[m.child][after];
+                    *to = (*to).max(so_far + i32::from(m.gain));
+                }
+            }
+        }
+    }
+    let mut index = FxHashMap::default();
+    let ids: Vec<usize> = (rows.iter())
+        .map(|row| {
+            let next = index.len();
+            *index.entry(row.group).or_insert(next)
+        })
+        .collect();
+    let limit = |value: u16| if value == u16::MAX { target } else { target.min(value.into()) };
+    let mut cells = [0usize; 4];
+    for t in 0..=h {
+        let low = target - from_root[h - t].within(target);
+        let all = Strip::covering(low, limit(from_any[t])).width();
+        let live = rows.partition_point(|row| row.limit as usize >= t);
+        for &id in &ids[..live] {
+            let high = limit(from_row[id][t]);
+            cells[0] += all;
+            // A row can finish with no progress left, so one block is always needed.
+            cells[1] += if low > high { 0 } else { Strip::covering(low, high).width() };
+            let before = made[id][h - t];
+            if before < 0 {
+                continue;
+            }
+            let own = target - target.min(before as usize);
+            cells[2] += Strip::covering(own.max(low), limit(from_any[t]).max(own)).width();
+            cells[3] += if own > high { 0 } else { Strip::covering(own, high).width() };
+        }
+    }
+    println!(
+        "RANGES {} rows {} merged {h} budget {target} target | all {} high {} low {} both {}",
+        rows.len(),
+        merged.0.len(),
+        cells[0],
+        cells[1],
+        cells[2],
+        cells[3]
+    );
+}
+
 /// The columns of each layer up to the budget of the root, which must be the first row. The first
 /// column never decreases from one layer to the next.
 ///
@@ -277,7 +353,7 @@ pub(super) fn strips(
     target: usize,
     stop: &AtomicFlag,
 ) -> Result<Result<Vec<Strip>, Refusal>, SolverException> {
-    let reach = match Reach::new(rows, stop)? {
+    let reach = match Reach::new(rows, target, stop)? {
         Ok(reach) => reach,
         Err(reason) => return Ok(Err(reason)),
     };
@@ -328,7 +404,7 @@ mod tests {
     }
 
     fn reach(rows: &[Row]) -> Reach {
-        Reach::new(rows, &AtomicFlag::new()).unwrap().unwrap()
+        Reach::new(rows, 0, &AtomicFlag::new()).unwrap().unwrap()
     }
 
     /// One budget and one row at a time.
