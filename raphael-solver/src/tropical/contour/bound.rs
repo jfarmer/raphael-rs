@@ -496,7 +496,94 @@ fn strips(
     stop: &AtomicFlag,
 ) -> Result<Vec<Strip>, SolverException> {
     let bound = ProgressBound::certify(rows, step, stop)?;
+    probe_widths(rows, h, target, step, bound);
     Ok((0..=h).map(|t| bound.band(h, t, target)).collect())
+}
+
+/// Prints the cells of the table with other limits of the progress. Not for merging.
+fn probe_widths(rows: &[Row], h: usize, target: usize, step: i32, now: ProgressBound) {
+    let cells = |strips: &[Strip]| {
+        Layout::plan(rows, strips, NonZeroUsize::MIN).map_or(usize::MAX, |layout| layout.stored())
+    };
+    let linear = |bound: ProgressBound| {
+        let strips: Vec<_> = (0..=h).map(|t| bound.band(h, t, target)).collect();
+        cells(&strips)
+    };
+    let at_rate = |rate: i64| {
+        let mut credit = vec![0i64; rows.len()];
+        (0..200)
+            .any(|_| !ProgressBound::sweep(rows, &mut credit, rate))
+            .then(|| ProgressBound {
+                rate,
+                root: credit[0],
+                max: ProgressBound::largest(&credit),
+            })
+    };
+    let (mut low, mut high) = (-1, now.rate);
+    while high - low > 1 {
+        let middle = (low + high) / 2;
+        if at_rate(middle).is_some() {
+            high = middle
+        } else {
+            low = middle
+        }
+    }
+    let mut best = (linear(now), now.rate);
+    let least = high;
+    for i in 0..=16 {
+        if let Some(bound) = at_rate(least + (2 * now.rate - least).max(16) * i / 16) {
+            best = best.min((linear(bound), bound.rate));
+        }
+    }
+    // The most progress of a walk with at most `t` ticks, from each row.
+    let slowest = rows
+        .iter()
+        .flat_map(|row| row.arcs.iter())
+        .map(|arc| usize::from(arc.delay))
+        .max()
+        .unwrap_or(1);
+    let exact = |use_start: bool| {
+        let timer = std::time::Instant::now();
+        let slots = slowest + 1;
+        let mut window = vec![vec![0u32; rows.len()]; slots];
+        let (mut root, mut most) = (vec![0; h + 1], vec![0; h + 1]);
+        for t in 1..=h {
+            let mut layer = std::mem::take(&mut window[t % slots]);
+            for (i, row) in rows.iter().enumerate() {
+                let mut value = window[(t - 1) % slots][i];
+                for arc in row.arcs.iter() {
+                    let delay = usize::from(arc.delay);
+                    if delay <= t && (!use_start || usize::from(arc.start) <= t) {
+                        let after = window[(t - delay) % slots][usize::from(arc.child)];
+                        value = value.max(after + u32::from(arc.gain));
+                    }
+                }
+                layer[i] = value.min(target as u32);
+            }
+            root[t] = layer[0] as usize;
+            most[t] = layer.iter().copied().max().unwrap_or(0) as usize;
+            window[t % slots] = layer;
+        }
+        (root, most, timer.elapsed().as_secs_f64())
+    };
+    let (root, most, seconds) = exact(false);
+    let (_, most_with_start, _) = exact(true);
+    let strips = |most: &[usize]| -> Vec<_> {
+        (0..=h)
+            .map(|t| Strip::covering(target - root[h - t].min(target), most[t]))
+            .collect()
+    };
+    let arcs: usize = rows.iter().map(|row| row.arcs.iter().count()).sum();
+    println!(
+        r#"{{"step":{step},"h":{h},"target":{target},"rows":{},"arcs":{arcs},"rate":{},"least_rate":{least},"best_rate":{},"now":{},"best":{},"exact":{},"exact_start":{},"seconds":{seconds:.4}}}"#,
+        rows.len(),
+        now.rate,
+        best.1,
+        linear(now),
+        best.0,
+        cells(&strips(&most)),
+        cells(&strips(&most_with_start))
+    );
 }
 
 use wide::u16x8 as Lanes;

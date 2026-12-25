@@ -1,0 +1,32 @@
+name: Strip width probe
+
+on:
+  push:
+    branches: ["experiment/strip-width"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo build --release -p raphael-solver --example strips
+      - run: |
+          awk 'NR % 6 == ${{ matrix.shard }}' strips-crafts.txt > crafts.txt
+          target/release/examples/strips ${{ matrix.shard }} 420 crafts.txt | tee strips-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: strips-${{ matrix.shard }}
+          path: strips-${{ matrix.shard }}.jsonl
