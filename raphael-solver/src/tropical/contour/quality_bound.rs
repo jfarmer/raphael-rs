@@ -5,8 +5,10 @@ use super::{
 };
 use crate::SolverException;
 use crate::tropical::bound_table::BoundTable;
+use crate::tropical::state_block::StatesAfter;
 use crate::utils::ScopedTimer;
 use std::num::NonZeroU8;
+use wide::i32x8;
 
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
@@ -113,10 +115,19 @@ impl PooledQualityBound {
     }
 }
 
-impl<'a> BoundTable for &'a PooledQualityBound {
-    type Frozen = Frozen<'a>;
+impl BoundTable for &PooledQualityBound {
+    type Frozen = Frozen;
 
-    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a>> {
+    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen> {
         self.table.as_ref()?.freeze(effects)
+    }
+
+    // `freeze` returns `None` without a table, so `frozen` implies one.
+    #[inline(always)]
+    fn upper(self, frozen: &Frozen, states: StatesAfter) -> i32x8 {
+        match &self.table {
+            Some(bound) => bound.uppers(frozen, states),
+            None => i32x8::splat(-1),
+        }
     }
 }

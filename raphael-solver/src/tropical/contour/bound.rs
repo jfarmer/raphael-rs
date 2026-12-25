@@ -8,7 +8,6 @@ use crate::actions::ActionCombo;
 #[cfg(test)]
 use crate::tropical::Query;
 use crate::tropical::algebra::{self, MaxPlus, Monomial};
-use crate::tropical::bound_table::FrozenBound;
 use crate::tropical::graph::{self, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase};
 use crate::tropical::number::{Number, durability_units};
 use crate::tropical::state_block::{StateBlock, StatesAfter};
@@ -1497,8 +1496,7 @@ pub(super) struct Place {
 }
 
 /// What the table needs besides the states after an action.
-pub(in crate::tropical) struct Frozen<'a> {
-    bound: &'a Bound,
+pub(in crate::tropical) struct Frozen {
     place: Place,
     account: Account,
     /// The progress that a state without progress needs besides the bonus of Muscle Memory.
@@ -1507,39 +1505,36 @@ pub(in crate::tropical) struct Frozen<'a> {
 
 impl Bound {
     /// Return `None` if the table has no row for `effects`.
-    pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
+    pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen> {
         let g = &self.graph;
         let place = self.locate(Node {
             effects,
             after_poor: false,
         })?;
         Some(Frozen {
-            bound: self,
             place,
             account: self.table.schedule.budget.account(effects, place.phase),
             progress_needed: i32::from(g.settings.max_progress())
                 - i32::from(g.muscle_memory(effects)),
         })
     }
-}
 
-impl FrozenBound for Frozen<'_> {
     /// The unit is one point of quality. This is -1 if a state cannot finish.
     #[inline(always)]
-    fn upper(&self, states: StatesAfter) -> i32x8 {
-        let budget = self.bound.table.schedule.budget;
-        let t = budget.layer(states.cp.at_least(0), states.durability, self.account)
-            + self.place.offset;
-        let demand = budget.demand(i32x8::splat(self.progress_needed) - states.progress);
+    pub(super) fn uppers(&self, frozen: &Frozen, states: StatesAfter) -> i32x8 {
+        let budget = self.table.schedule.budget;
+        let t = budget.layer(states.cp.at_least(0), states.durability, frozen.account)
+            + frozen.place.offset;
+        let demand = budget.demand(i32x8::splat(frozen.progress_needed) - states.progress);
         let (t, demand) = (t.to_array(), demand.to_array());
         let mut upper = [-1; StateBlock::LEN];
         for (i, earned) in states.quality.to_array().into_iter().enumerate() {
             let cell = Lookup {
-                row: self.place.row,
+                row: frozen.place.row,
                 demand: demand[i] as usize,
                 earned: earned as u32,
             };
-            if let Some(value) = self.bound.lookup(t[i] as usize, cell) {
+            if let Some(value) = self.lookup(t[i] as usize, cell) {
                 upper[i] = value as i32;
             }
         }

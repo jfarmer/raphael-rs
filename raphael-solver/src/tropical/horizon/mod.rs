@@ -166,7 +166,8 @@ impl Checks<'_> {
         };
         bound_table::expand(
             self.settings,
-            labels,
+            labels.first(),
+            labels.labels(),
             self.bound,
             rule,
             |v, parent, shared, _| self.child(v, parent, shared),

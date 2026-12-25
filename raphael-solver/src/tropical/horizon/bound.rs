@@ -13,7 +13,7 @@ use super::{
 use crate::AtomicFlag;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
-    bound_table::{BoundTable, FrozenBound},
+    bound_table::BoundTable,
     graph::{self, BoundError, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase},
     number::{Number, durability_units},
     shared_action::Child,
@@ -969,9 +969,14 @@ impl<'a> BoundTable for LayerBound<'a> {
             row: table.values.row(k, node),
         })
     }
+
+    #[inline(always)]
+    fn upper(self, frozen: &Frozen<'a>, states: StatesAfter) -> i32x8 {
+        frozen.upper(states)
+    }
 }
 
-impl FrozenBound for Frozen<'_> {
+impl Frozen<'_> {
     /// The unit is `1 / UNIT` reward points. This is negative if a state cannot finish.
     #[inline(always)]
     fn upper(&self, states: StatesAfter) -> i32x8 {
