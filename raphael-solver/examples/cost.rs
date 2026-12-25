@@ -119,6 +119,10 @@ fn main() {
             break;
         }
         let craft = listed.pop();
+        // Without seconds left for random crafts, stop at the end of the list.
+        if craft.is_none() && args[2] == "600" {
+            break;
+        }
         let in_list = craft.is_some();
         let mut craft = craft.unwrap_or_else(|| random_craft(&mut rng));
         // Half of the random crafts require quality.
