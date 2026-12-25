@@ -379,8 +379,7 @@ impl<'a> HorizonSolver<'a> {
         let mut price_slow = cfg!(test);
         for horizon in lengths {
             let stalled = stalled(&attempts, self.optional_bounds());
-            let untested =
-                query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
+            let untested = query.cached_quality_bound().is_none();
             if stalled && !untested {
                 return Ok(HorizonResult::Handoff);
             }
