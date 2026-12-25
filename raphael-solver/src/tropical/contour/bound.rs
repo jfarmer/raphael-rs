@@ -751,6 +751,7 @@ struct SourceRow<'a> {
 // one row of `strips[t].width()` cells for each live row.
 #[derive(Clone, Copy)]
 struct Past<'a> {
+    ranks: &'a Ranks,
     cells: &'a [Code],
     origins: &'a [usize],
     strips: &'a [Strip],
@@ -761,7 +762,7 @@ impl<'a> Past<'a> {
     fn row(self, t: usize, row: RowId) -> SourceRow<'a> {
         let strip = self.strips[t];
         let width = strip.width();
-        let start = self.origins[t] + usize::from(row) * width;
+        let start = self.origins[t] + self.ranks.rank(t, usize::from(row)) * width;
         SourceRow {
             strip,
             cells: &self.cells[start..start + width],
@@ -990,9 +991,64 @@ impl Blocks {
         t.div_ceil(self.layers.get())
     }
 
+    fn first_layer(&self, b: usize) -> usize {
+        if b == 0 {
+            0
+        } else {
+            (b - 1) * self.layers.get() + 1
+        }
+    }
+
     // Whether the table stores the exact layers, so that `fill_all` can fill it in place.
     fn store_each_layer(&self) -> bool {
         self.layers == NonZeroUsize::MIN
+    }
+}
+
+/// The place of each row in each layer. A layer stores only the rows that reach it.
+struct Ranks {
+    direct: bool,
+    blocks: usize,
+    /// For each layer and each 64 rows: the rows that exist, and the number of rows before them.
+    words: Vec<(u64, u32)>,
+}
+
+impl Ranks {
+    fn new(rows: &[Row], layers: usize) -> Self {
+        let blocks = rows.len().div_ceil(64);
+        let mut last = vec![Vec::new(); layers];
+        for (i, row) in rows.iter().enumerate() {
+            last[row.limit as usize].push(i);
+        }
+        let mut masks: Vec<u64> = vec![0; blocks];
+        for i in 0..rows.len() {
+            masks[i / 64] |= 1 << (i % 64);
+        }
+        let mut words = Vec::with_capacity(blocks * layers);
+        for ended in last {
+            let mut before = 0;
+            for &mask in &masks {
+                words.push((mask, before));
+                before += mask.count_ones();
+            }
+            for i in ended {
+                masks[i / 64] &= !(1 << (i % 64));
+            }
+        }
+        Self {
+            direct: *ORDER == 0,
+            blocks,
+            words,
+        }
+    }
+
+    #[inline(always)]
+    fn rank(&self, t: usize, row: usize) -> usize {
+        if self.direct {
+            return row;
+        }
+        let (mask, before) = self.words[t * self.blocks + row / 64];
+        before as usize + (mask & ((1 << (row % 64)) - 1)).count_ones() as usize
     }
 }
 
@@ -1015,8 +1071,8 @@ struct FittingLayout<'a>(&'a Layout);
 impl Layout {
     // At larger budgets the prefix of live rows can only shrink. Each
     // discarded row is inspected once across the whole table.
-    fn live(rows: &[Row], t: usize, mut count: usize) -> usize {
-        while count != 0 && (rows[count - 1].limit as usize) < t {
+    fn live(limits: &[u32], t: usize, mut count: usize) -> usize {
+        while count != 0 && (limits[count - 1] as usize) < t {
             count -= 1;
         }
         count
@@ -1038,8 +1094,10 @@ impl Layout {
         };
         let mut block_rows = Vec::new();
         let mut count = rows.len();
+        let mut limits: Vec<u32> = rows.iter().map(|row| row.limit).collect();
+        limits.sort_unstable_by_key(|&limit| Reverse(limit));
         for (t, &strip) in strips.iter().enumerate() {
-            count = Self::live(rows, t, count);
+            count = Self::live(&limits, t, count);
             states = states.checked_add(count)?;
             live.push(count);
             let slot = t % window.len();
@@ -1158,7 +1216,12 @@ impl Graph {
             3 => Some(64),
             _ => Some(u32::MAX),
         };
-        if *ORDER > 4 {
+        if *ORDER == 8 {
+            active.sort_by_key(|&(NodeId(i), _)| {
+                let node = self.nodes()[i];
+                (i != 0, node.after_poor, node.effects)
+            });
+        } else if *ORDER > 4 {
             let bits = [4, 8, 11][*ORDER as usize - 5];
             let family = |NodeId(i): NodeId| {
                 let node = self.nodes()[i];
@@ -1359,6 +1422,7 @@ fn parallel_chunks<T: Sync>(
 
 #[derive(Clone, Copy)]
 struct FillLayer<'a> {
+    rows: &'a [Row],
     past: Past<'a>,
     t: usize,
     finish: Code,
@@ -1369,7 +1433,9 @@ impl FillLayer<'_> {
     // exclusive access to one destination row, which starts at `CANNOT_FINISH`.
     #[inline(always)]
     fn fill_row(self, dst: &mut [Code], arcs: &[Arc]) {
-        let Self { past, t, finish } = self;
+        let Self {
+            past, t, finish, ..
+        } = self;
         let to = past.strips[t];
         let mut i = 0;
         while i < arcs.len() {
@@ -1387,7 +1453,9 @@ impl FillLayer<'_> {
     #[cold]
     #[inline(never)]
     fn fill_either(self, dst: &mut [Code], touches: &[[Arc; 2]]) {
-        let Self { past, t, finish } = self;
+        let Self {
+            past, t, finish, ..
+        } = self;
         let to = past.strips[t];
         let (blocks, tail) = dst.as_chunks_mut::<W>();
         debug_assert!(tail.is_empty() && blocks.len() * W == to.width());
@@ -1404,8 +1472,9 @@ impl FillLayer<'_> {
     }
 }
 
-impl ChunkUpdate<Row> for FillLayer<'_> {
-    fn apply(&self, dst: &mut [Code], row: &Row) {
+impl ChunkUpdate<usize> for FillLayer<'_> {
+    fn apply(&self, dst: &mut [Code], &row: &usize) {
+        let row = &self.rows[row];
         if (row.limit as usize) < self.t {
             return;
         }
@@ -1425,19 +1494,47 @@ impl Plan {
     }
 
     // Fill layer t from `cells`, in which each layer starts at its origin.
-    fn fill_layer(&self, cells: &[Code], origins: &[usize], layer: &mut [Code], t: usize) {
+    fn fill_layer(
+        &self,
+        ranks: &Ranks,
+        alive: &[usize],
+        cells: &[Code],
+        origins: &[usize],
+        layer: &mut [Code],
+        t: usize,
+    ) {
         let Schedule { strips, scale, .. } = &self.schedule;
         let past = Past {
+            ranks,
             cells,
             origins,
             strips,
         };
         let finish = scale.finish();
         let width = strips[t].width();
-        parallel_chunks(layer, width, &self.rows, FillLayer { past, t, finish });
+        let rows = &self.rows[..];
+        parallel_chunks(
+            layer,
+            width,
+            alive,
+            FillLayer {
+                rows,
+                past,
+                t,
+                finish,
+            },
+        );
     }
 
-    fn store(&self, blocks: &Blocks, values: &mut [Code], layer: &[Code], t: usize) {
+    fn store(
+        &self,
+        ranks: &Ranks,
+        stored: &[usize],
+        blocks: &Blocks,
+        values: &mut [Code],
+        layer: &[Code],
+        t: usize,
+    ) {
         let Blocks {
             strips, origins, ..
         } = blocks;
@@ -1447,10 +1544,13 @@ impl Plan {
         let block = &mut values[origins[b]..origins[b + 1]];
         block
             .par_chunks_mut(strips[b].width())
-            .zip(layer.par_chunks(strip.width()))
+            .zip(stored.par_iter())
             .with_min_len(policy::ROW_GRAIN)
-            .for_each(|(dst, src)| {
-                combine(&mut dst[skip..], src, 0);
+            .for_each(|(dst, &row)| {
+                if self.rows[row].limit as usize >= t {
+                    let src = &layer[ranks.rank(t, row) * strip.width()..][..strip.width()];
+                    combine(&mut dst[skip..], src, 0);
+                }
             });
     }
 
@@ -1459,6 +1559,7 @@ impl Plan {
     fn fill_blocks(
         &self,
         FittingLayout(layout): FittingLayout<'_>,
+        ranks: &Ranks,
         stop: &AtomicFlag,
         values: &mut [Code],
     ) -> Result<Result<(), Refusal>, SolverException> {
@@ -1477,33 +1578,50 @@ impl Plan {
             return Ok(Err(Refusal::OutOfMemory));
         }
         window.resize(starts[slots.len()], Code::CANNOT_FINISH);
+        let mut alive: Vec<usize> = (0..self.rows.len()).collect();
+        let mut stored = Vec::new();
         for t in 0..strips.len() {
+            alive.retain(|&row| self.rows[row].limit as usize >= t);
+            if t == layout.blocks.first_layer(layout.blocks.index(t)) {
+                stored.clone_from(&alive);
+            }
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
             layer.clear();
             layer.resize(layout.live[t] * strips[t].width(), Code::CANNOT_FINISH);
-            self.fill_layer(&window, &origins, &mut layer, t);
-            self.store(&layout.blocks, values, &layer, t);
+            self.fill_layer(ranks, &alive, &window, &origins, &mut layer, t);
+            self.store(ranks, &stored, &layout.blocks, values, &layer, t);
             window[origins[t]..][..layer.len()].copy_from_slice(&layer);
         }
         Ok(Ok(()))
     }
 
-    fn fill_all(&self, stop: &AtomicFlag, values: &mut [Code]) -> Result<(), SolverException> {
+    fn fill_all(
+        &self,
+        ranks: &Ranks,
+        stop: &AtomicFlag,
+        values: &mut [Code],
+    ) -> Result<(), SolverException> {
         let origins = &self.layout.blocks.origins;
+        let mut alive: Vec<usize> = (0..self.rows.len()).collect();
         for t in 0..self.schedule.strips.len() {
+            alive.retain(|&row| self.rows[row].limit as usize >= t);
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
             let (past, rest) = values.split_at_mut(origins[t]);
             let layer = &mut rest[..origins[t + 1] - origins[t]];
-            self.fill_layer(past, origins, layer, t);
+            self.fill_layer(ranks, &alive, past, origins, layer, t);
         }
         Ok(())
     }
 
-    fn fill(&self, stop: &AtomicFlag) -> Result<Result<Vec<Code>, Refusal>, SolverException> {
+    fn fill(
+        &self,
+        ranks: &Ranks,
+        stop: &AtomicFlag,
+    ) -> Result<Result<Vec<Code>, Refusal>, SolverException> {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
         }
@@ -1519,8 +1637,8 @@ impl Plan {
         values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
         let timer = std::time::Instant::now();
         if self.layout.blocks.store_each_layer() {
-            self.fill_all(stop, &mut values)?;
-        } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
+            self.fill_all(ranks, stop, &mut values)?;
+        } else if let Err(reason) = self.fill_blocks(layout, ranks, stop, &mut values)? {
             return Ok(Err(reason));
         }
         let time = timer.elapsed().as_micros();
@@ -1547,6 +1665,7 @@ impl Plan {
 // A filled table. Only `build` creates one, so the cells always have the layout
 // of the schedule.
 struct Table {
+    ranks: Ranks,
     schedule: Schedule,
     states: usize,
     blocks: Blocks,
@@ -1560,8 +1679,13 @@ impl Table {
         plan: Plan,
         stop: &AtomicFlag,
     ) -> Result<Result<Self, (Refusal, Plan)>, SolverException> {
-        Ok(match plan.fill(stop)? {
+        if plan.layout.fitting().is_none() {
+            return Ok(Err((Refusal::TableTooLarge, plan)));
+        }
+        let ranks = Ranks::new(&plan.rows, plan.schedule.strips.len());
+        Ok(match plan.fill(&ranks, stop)? {
             Ok(values) => Ok(Self {
+                ranks,
                 schedule: plan.schedule,
                 states: plan.layout.states,
                 blocks: plan.layout.blocks,
@@ -1577,6 +1701,11 @@ impl Table {
             schedule, blocks, ..
         } = self;
         let b = blocks.index(t);
+        let mut cell = cell;
+        let place = self
+            .ranks
+            .rank(blocks.first_layer(b), usize::from(cell.row.id));
+        cell.row.id = RowId(place as u32);
         // Outside its own strip a layer has a known answer. Another layer
         // of the block may hold a value there that does not cover this one.
         let strip = if schedule.strips[t].contains(cell.demand) {
