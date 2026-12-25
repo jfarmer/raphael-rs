@@ -76,39 +76,12 @@ impl LowerBands {
 
     /// Drop the lowest bands until the saved and the `live` labels fit in the limit.
     fn shrink(&mut self, live: usize, ceiling: Ceiling) -> Result<(), TryReserveError> {
-        if self.saved + live > self.plan.limit
-            && self.saved >= self.prune_at
-            && std::env::var("PRUNE").unwrap() == "yes"
-        {
-            let clock = web_time::Instant::now();
-            let before = self.saved;
-            let mut counts = Vec::new();
-            for band in &mut self.bands {
-                let old = band.count();
-                band.prune(ceiling)?;
-                counts.push((old, band.count()));
-            }
-            self.saved = counts.iter().map(|x| x.1).sum();
-            self.prune_at = 2 * self.saved;
-            counts.truncate(4);
-            println!(
-                "PRUNE top {} live {live} saved {before} -> {} in {:.2} s, first bands {counts:?}",
-                self.top,
-                self.saved,
-                clock.elapsed().as_secs_f64()
-            );
-        }
-        while self.saved + live > self.plan.limit
+        let _ = ceiling;
+        let part = if std::env::var("PRUNE").unwrap() == "yes" { 4 } else { 1 };
+        while self.saved.div_ceil(part) + live > self.plan.limit
             && let Some(labels) = self.bands.pop_back()
         {
             self.saved -= labels.count();
-            println!(
-                "DROP top {} live {live} dropped {} left {} in {} bands",
-                self.top,
-                labels.count(),
-                self.saved,
-                self.bands.len()
-            );
         }
         Ok(())
     }
@@ -141,6 +114,7 @@ impl LowerBands {
         let labels = self.bands.pop_front()?;
         self.top = self.top.saturating_sub(self.plan.span.get());
         self.saved -= labels.count();
+        println!("TAKE {} left {} in {} bands", labels.count(), self.saved, self.bands.len());
         Some((labels, self))
     }
 }

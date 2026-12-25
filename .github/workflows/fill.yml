@@ -1,8 +1,8 @@
-name: Prune the saved bands before one is dropped
+name: Room for four times as many saved labels
 
 on:
   push:
-    branches: ["experiment/prune-saved"]
+    branches: ["experiment/small-saved"]
 
 permissions:
   contents: read
@@ -22,6 +22,6 @@ jobs:
           awk 'NR % 12 == ${{ matrix.shard }}' fill-crafts.txt | while read craft; do
             for run in fine-no fine-yes swap-no swap-yes; do
               echo "RUN $run $craft"
-              ORDER=${run%-*} PRUNE=${run#*-} timeout 150 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "TABLE|SWEEP|PRUNE|DROP|TOTAL|panicked at" || true
+              ORDER=${run%-*} PRUNE=${run#*-} timeout 150 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "TABLE|SWEEP|TAKE|TOTAL|panicked at" || true
             done
           done
