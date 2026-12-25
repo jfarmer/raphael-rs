@@ -1,0 +1,32 @@
+name: Memory
+
+on:
+  push:
+    branches: ["experiment/free-slow"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo build --release -p raphael-solver --example memory
+      - run: |
+          awk 'NR % 6 == ${{ matrix.shard }}' memory-crafts.txt > crafts.txt
+          target/release/examples/memory ${{ matrix.shard }} 600 crafts.txt | tee memory-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: memory-${{ matrix.shard }}
+          path: memory-${{ matrix.shard }}.jsonl

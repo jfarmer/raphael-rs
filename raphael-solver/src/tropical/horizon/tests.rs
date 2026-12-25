@@ -313,7 +313,7 @@ fn expansion_matches_the_simulator() {
         let mut layers = bound.prepare(11, &stop, &mut stats).unwrap();
         let (mut kept, mut finished, mut possible) = (0, 0, 0);
         for remaining in (1..=11u8).rev() {
-            let bound = layers.next_layer(0).unwrap();
+            let bound = layers.next_layer(0, 0).unwrap();
             for _ in 0..20 {
                 let mut labels = Vec::new();
                 for _ in 0..3 {

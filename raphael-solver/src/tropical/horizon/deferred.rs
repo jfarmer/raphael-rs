@@ -31,6 +31,11 @@ impl Deferred {
         Ok(layer)
     }
 
+    /// The depth of the first layer that a later pass expands.
+    pub fn first_depth(&self) -> Option<u16> {
+        self.layers.keys().next().copied()
+    }
+
     /// The least limit that admits another label, unless every label is slower than `best`. A label
     /// that is as fast as `best` can still lead to more quality.
     pub fn next_limit(&self, best: Option<Label>) -> Option<u8> {

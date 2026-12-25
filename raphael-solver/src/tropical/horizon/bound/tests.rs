@@ -159,8 +159,8 @@ fn freed_lengths_do_not_change_the_bound() {
                     assert_eq!(table.values.row(k, node), expected.values.row(k, node));
                 }
             }
-            while let Some(expected) = expected.next_layer(0) {
-                let layer = layers.next_layer(usize::MAX).unwrap();
+            while let Some(expected) = expected.next_layer(0, 0) {
+                let layer = layers.next_layer(usize::MAX, 0).unwrap();
                 for table in &layer.bound.prices.tables {
                     assert_eq!(table.values.count(), left);
                 }
@@ -195,7 +195,7 @@ fn freed_lengths_do_not_change_the_bound() {
                     total += 1;
                 }
             }
-            assert!(layers.next_layer(usize::MAX).is_none());
+            assert!(layers.next_layer(usize::MAX, 0).is_none());
         }
         assert!(live > total / 20 && live < total, "{live} of {total}");
     }
@@ -720,7 +720,7 @@ fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
         let (mut live, mut total) = (0, 0);
         // The last three layers have no room for every action.
         for _ in 0..12 - 3 {
-            let layer = layers.next_layer(0).unwrap();
+            let layer = layers.next_layer(0, 0).unwrap();
             for _ in 0..25 {
                 let mut state = SimulationState::new(&sim);
                 for _ in 0..rng.random_range(0..12) {
@@ -798,7 +798,7 @@ fn least_slow_steps_never_exclude_a_real_macro() {
         assert!(matches!(limit, SlowLimit::AtMost(_)), "{actions:?}");
         priced += usize::from(bound.prices_slow_steps());
         let mut layers = bound.prepare(steps, &stop, &mut stats).ok().unwrap();
-        let mut layer = layers.next_layer(0).unwrap();
+        let mut layer = layers.next_layer(0, 0).unwrap();
         let mut state = SimulationState::new(sim);
         let mut used = 0;
         for action in &actions[..actions.len() - 1] {
@@ -812,7 +812,7 @@ fn least_slow_steps_never_exclude_a_real_macro() {
             );
             tight += usize::from(left > Some(1));
             for _ in 0..action.steps() {
-                layer = layers.next_layer(0).unwrap();
+                layer = layers.next_layer(0, 0).unwrap();
             }
         }
     }

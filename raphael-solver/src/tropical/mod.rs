@@ -7,6 +7,24 @@ mod graph;
 mod horizon;
 mod label_list;
 mod layer;
+/// Switch and counts for the experiment in `examples/memory.rs`. Not for merging.
+pub mod probe {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    /// 0: as before. 1: free the lengths that no pass reads again.
+    pub static VARIANT: AtomicUsize = AtomicUsize::new(1);
+    /// Passes with a limit for slow steps, layers at which lengths were freed in such a pass, and the
+    /// live bytes when Horizon ends.
+    pub static COUNTS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+    pub fn new_rule() -> bool {
+        VARIANT.load(Relaxed) == 1
+    }
+    pub fn add(i: usize) {
+        COUNTS[i].fetch_add(1, Relaxed);
+    }
+    pub fn take() -> [usize; 2] {
+        COUNTS.each_ref().map(|c| c.swap(0, Relaxed))
+    }
+}
 mod number;
 mod query;
 mod repair;

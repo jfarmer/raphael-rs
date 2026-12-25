@@ -1038,6 +1038,29 @@ impl Bound {
     }
 }
 
+impl Bound {
+    /// Like `prepare`, for a pass that reads no length above `longest`.
+    pub(super) fn resume(
+        &mut self,
+        horizon: u8,
+        longest: usize,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<RemainingLayers<'_>, BoundError> {
+        let end = if crate::tropical::probe::new_rule() {
+            longest
+        } else {
+            usize::from(horizon - 1)
+        };
+        self.prices.extend_to(end, stop, stats, |_| true)?;
+        Ok(RemainingLayers {
+            bound: self,
+            length: horizon,
+            remaining: horizon,
+        })
+    }
+}
+
 /// What the bound says about the slow steps of the macros of one length.
 pub(super) enum SlowLimit {
     /// No macro of this length reaches the cap.
@@ -1060,12 +1083,20 @@ impl RemainingLayers<'_> {
     /// fewer bytes, free the part that this layer and the later ones do not read. If this search
     /// fails, the search for the next length fills that part again, which writes fewer than
     /// `written_bytes`.
-    pub(super) fn next_layer(&mut self, written_bytes: usize) -> Option<LayerBound<'_>> {
+    pub(super) fn next_layer(
+        &mut self,
+        written_bytes: usize,
+        read_again: usize,
+    ) -> Option<LayerBound<'_>> {
         let remaining = self.remaining;
         self.remaining = remaining.checked_sub(1)?;
         if written_bytes > self.bound.prices.bytes() {
             // A child of these labels has fewer than `remaining` steps left.
-            self.bound.prices.shorten_to(self.remaining.into());
+            let end = read_again.max(self.remaining.into());
+            if self.bound.prices.price_slow_steps() {
+                crate::tropical::probe::add(1);
+            }
+            self.bound.prices.shorten_to(end);
         }
         Some(LayerBound {
             bound: self.bound,

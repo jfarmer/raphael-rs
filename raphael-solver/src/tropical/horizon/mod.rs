@@ -269,6 +269,12 @@ pub(super) struct HorizonSolver<'a> {
     durability: OnceCell<Option<durability::Table>>,
 }
 
+/// The longest length that a later pass reads from the tables: the steps left after the first
+/// layer that it expands.
+fn later_length(horizon: u8, deferred: &Deferred) -> usize {
+    (deferred.first_depth()).map_or(0, |depth| usize::from(horizon) - usize::from(depth) - 1)
+}
+
 impl<'a> HorizonSolver<'a> {
     pub(super) fn solve(
         query: &'a Query<'a>,
@@ -417,14 +423,20 @@ impl<'a> HorizonSolver<'a> {
             let mut deferred = Deferred::default();
             let mut written_bytes = 0;
             loop {
-                // If the limit can rise, the tables are read again, so do not free any part.
-                let freeable = if price_slow { 0 } else { written_bytes };
-                let Some(bound) = layers.next_layer(freeable) else {
+                // If the limit can rise, the tables are read again, from the first layer with labels
+                // that were set aside.
+                let old = price_slow && !crate::tropical::probe::new_rule();
+                let freeable = if old { 0 } else { written_bytes };
+                let read_again = later_length(horizon, &deferred);
+                let Some(bound) = layers.next_layer(freeable, read_again) else {
                     let Some(limit) = deferred.next_limit(best) else {
                         break;
                     };
                     most_slow = limit;
-                    let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
+                    crate::tropical::probe::add(0);
+                    let read_again = later_length(horizon, &deferred);
+                    let prepared =
+                        BoundError::optional(self.bound.resume(horizon, read_again, stop, stats))?;
                     let Some(again) = prepared else {
                         return Ok(HorizonResult::Handoff);
                     };
