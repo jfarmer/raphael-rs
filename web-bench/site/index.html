@@ -1,10 +1,10 @@
 <!doctype html>
 <script type="module">
-  // Solves one craft up to six times and posts the results to `bench.py`.
+  // Solves one craft up to six times, or each craft of a list twice, and posts the results to `bench.py`.
   const query = new URLSearchParams(location.search);
-  const id = query.get("id"), craft = query.get("craft"), limit = 1000 * query.get("limit");
+  const id = query.get("id"), crafts = query.get("craft").split(";"), limit = 1000 * query.get("limit");
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-  const out = { answers: [], seconds: [], labels: null, bytes: null, threads: null, end: "finished" };
+  const out = { answers: [], seconds: [], memory: [], labels: null, bytes: null, threads: null, end: "finished" };
   try {
     const module = await import(`./${query.get("version")}/web_bench.js`);
     const { memory } = await module.default({});
@@ -12,10 +12,11 @@
     out.threads = Math.min(8, Math.max(2, navigator.hardwareConcurrency >> 1));
     await module.initThreadPool(out.threads);
     const begin = performance.now();
-    while (out.end === "finished" && out.seconds.length < 6 && (out.seconds.length === 0 || performance.now() - begin < 10000)) {
+    while (out.end === "finished" && out.seconds.length < (crafts.length > 1 ? 2 * crafts.length : 6)
+        && (crafts.length > 1 || out.seconds.length === 0 || performance.now() - begin < 10000)) {
       const start = performance.now();
       let asked = start, interrupted = false, result;
-      module.start(craft);
+      module.start(crafts[out.seconds.length % crafts.length]);
       while (!(result = module.result())) {
         await sleep(5);
         const now = performance.now();
@@ -29,6 +30,7 @@
       }
       // The memory never shrinks, so only the first solve tells what one solve needs.
       out.bytes ??= memory.buffer.byteLength;
+      out.memory.push(memory.buffer.byteLength);
       if (interrupted) out.end = "stopped";
       if (!result || out.end !== "finished") break;
       const [answer, seconds, labels] = result.split(" ");

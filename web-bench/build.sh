@@ -6,6 +6,8 @@ name=${2:-$1}
 cargo build --release --features "$1" --config ../.cargo/config_wasm.toml
 wasm-bindgen --target web --no-typescript --keep-lld-exports --out-dir "site/$name" \
     target/wasm32-unknown-unknown/release/web_bench.wasm
-wasm-opt -O2 --enable-threads --enable-bulk-memory --enable-simd --enable-mutable-globals \
+# The app uses -O2.
+case $name in none) exit ;; o3) level=-O3 ;; *) level=-O2 ;; esac
+wasm-opt $level --enable-threads --enable-bulk-memory --enable-simd --enable-mutable-globals \
     --enable-sign-ext --enable-nontrapping-float-to-int --enable-reference-types --enable-multivalue \
     "site/$name/web_bench_bg.wasm" -o "site/$name/web_bench_bg.wasm"

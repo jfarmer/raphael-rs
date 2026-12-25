@@ -2,7 +2,7 @@ name: Tropical web benchmark
 
 on:
   push:
-    branches: ["experiment/lookup-cost"]
+    branches: ["experiment/wasm-opt"]
 
 permissions:
   contents: read
