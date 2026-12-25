@@ -1720,28 +1720,39 @@ impl Bound {
             _ => policy::GRAPH_LIMIT,
         };
         let exact = Graph::compile(settings, stop, Specialists::Exact, node_limit)?;
-        let choices = [
-            (Some(exact), &policy::WIDTHS[..exact_widths]),
-            (priced, &policy::WIDTHS[..]),
-        ];
-        let mut refusal = Refusal::TableTooLarge;
-        for (graph, widths) in choices {
-            let Some(graph) = graph else {
-                continue;
-            };
-            let graph = match graph {
-                Ok(graph) => graph,
-                Err(reason) => {
-                    refusal = reason;
-                    continue;
-                }
-            };
-            match graph.choose_width(widths, stop, refusal)? {
-                Ok(table) => return Ok(Ok(graph.finish(table, stats))),
-                Err(reason) => refusal = reason,
-            }
+        // Aeneas does not translate a loop over the two graphs that returns from inside the loop,
+        // so each graph is one call.
+        let refusal = match Self::with_graph(
+            Some(exact),
+            &policy::WIDTHS[..exact_widths],
+            stop,
+            Refusal::TableTooLarge,
+            stats,
+        )? {
+            Ok(bound) => return Ok(Ok(bound)),
+            Err(reason) => reason,
+        };
+        Self::with_graph(priced, &policy::WIDTHS[..], stop, refusal, stats)
+    }
+
+    /// The bound on `graph` at the first of `widths` whose table fits. `refusal` is returned
+    /// when there is no graph.
+    fn with_graph(
+        graph: Option<Result<Graph, Refusal>>,
+        widths: &[i32],
+        stop: &AtomicFlag,
+        refusal: Refusal,
+        stats: &mut Statistics,
+    ) -> Result<Result<Self, Refusal>, SolverException> {
+        let graph = match graph {
+            None => return Ok(Err(refusal)),
+            Some(Err(reason)) => return Ok(Err(reason)),
+            Some(Ok(graph)) => graph,
+        };
+        match graph.choose_width(widths, stop, refusal)? {
+            Ok(table) => Ok(Ok(graph.finish(table, stats))),
+            Err(reason) => Ok(Err(reason)),
         }
-        Ok(Err(refusal))
     }
 
     #[cfg(test)]
