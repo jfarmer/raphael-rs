@@ -385,6 +385,24 @@ impl PriceDomain {
         })
     }
 
+    /// The constraints are convex, so the midpoint of two prices satisfies them. Rounding is
+    /// repaired in `tick`, as in `prices`.
+    fn midpoint(&self, a: Prices, b: Prices) -> Prices {
+        let mid = |x: i32, y: i32| x + (y - x) / 2;
+        let mut price = Prices {
+            cp: mid(a.cp, b.cp),
+            dur: mid(a.dur, b.dur),
+            tick: mid(a.tick, b.tick),
+            heart: mid(a.heart, b.heart),
+            slow: mid(a.slow, b.slow),
+        };
+        for r in self.repairs.into_iter().flatten() {
+            let gain = r.units * price.dur - r.cp * price.cp - r.slow * price.slow;
+            price.tick = price.tick.max(gain);
+        }
+        price
+    }
+
     /// The least level that satisfies `constraints` and all `cuts`, and the prices that attain it.
     /// Outside adversarial mode, each cut is a lower bound on the reward.
     fn lower(&self, cuts: &[Term]) -> Result<Solution<5>, Unsolved> {
@@ -644,6 +662,8 @@ impl PriceTable {
             .ok()?;
         stats.bound_states += g.edges.len();
         stats.bound_values += values.size();
+        crate::tropical::probe::add(0, 1);
+        crate::tropical::probe::add(1, values.size());
         let perfection = [0, 1, 2, 3].map(|index| {
             price.perfection(
                 Effects::new()
@@ -712,6 +732,7 @@ impl PriceTable {
                 .map_err(|_| BoundError::Unavailable)?;
             stats.bound_states += g.edges.len();
             stats.bound_values += self.values.size();
+            crate::tropical::probe::add(1, self.values.size());
         }
         Ok(())
     }
@@ -909,9 +930,18 @@ impl Bound {
             if gap <= i128::from(TOLERANCE) * den * i128::from(UNIT) {
                 break;
             }
-            let Some(next) = domain.prices(lower) else {
+            let Some(mut next) = domain.prices(lower) else {
                 break;
             };
+            let best = (prices.tables.iter())
+                .min_by_key(|table| table.upper(root, current, NodeId(0), p))
+                .map(|table| table.price)
+                .unwrap_or_default();
+            match crate::tropical::probe::VARIANT.load(std::sync::atomic::Ordering::Relaxed) {
+                1 => next = domain.midpoint(best, next),
+                2 if best == Prices::default() => next = domain.midpoint(best, next),
+                _ => {}
+            }
             if prices.tables.iter().any(|table| table.price == next) {
                 break;
             }
@@ -934,6 +964,7 @@ impl Bound {
         if prices.tables.is_empty() {
             return Err(BoundError::Unavailable);
         }
+        crate::tropical::probe::add(2, current);
         // Spend at most one price across construction and search together.
         let last_candidate_length = if horizon == usize::from(DEFAULT_HORIZON) {
             plan.extended_horizon(prices.tables.len())

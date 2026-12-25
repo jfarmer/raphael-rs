@@ -7,6 +7,21 @@ mod graph;
 mod horizon;
 mod label_list;
 mod layer;
+/// Switch and counts for the experiment in `examples/prices.rs`. Not for merging.
+pub mod probe {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    /// 0: as before. 1: the midpoint of the best price and the proposed one. 2: the same, but only
+    /// while the price of the first table is the best one.
+    pub static VARIANT: AtomicUsize = AtomicUsize::new(0);
+    /// Horizon's price tables, their cells, and the first length after the prices are chosen.
+    pub static COUNTS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+    pub fn add(i: usize, n: usize) {
+        COUNTS[i].fetch_add(n, Relaxed);
+    }
+    pub fn take() -> [usize; 3] {
+        COUNTS.each_ref().map(|c| c.swap(0, Relaxed))
+    }
+}
 mod number;
 mod query;
 mod repair;
