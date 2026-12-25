@@ -7,7 +7,6 @@ mod graph;
 mod horizon;
 mod label_list;
 mod layer;
-#[cfg(test)]
 mod merge_count;
 mod number;
 mod query;

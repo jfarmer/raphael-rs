@@ -439,27 +439,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-pub(super) fn merge_count(settings: CheckedSettings, stop: &AtomicFlag) -> [usize; 2] {
-    use crate::tropical::{
-        graph::Moves,
-        merge_count::{Move, classes, distinct},
-    };
-    let Ok(graph) = Graph::compile(settings, stop) else {
-        return [0; 2];
-    };
-    let moves: Vec<_> = (graph.rows.iter())
-        .map(|row| Moves {
-            single: (row.iter())
-                .map(|e| Move {
-                    child: e.child.map_or(usize::MAX, |NodeId(child)| child),
-                    same: [e.steps as i32, 0, 0, 0, 0, 0],
-                    cost: [e.cp, -i32::from(e.gain), 0, 0],
-                })
-                .collect(),
-            either: Vec::new(),
-        })
-        .collect();
-    [moves.len(), distinct(&classes(&moves))]
-}

@@ -1711,51 +1711,84 @@ impl Bound {
 #[cfg(test)]
 mod tests;
 
-/// For each graph: nodes, classes, rows, classes of rows, cells and cells of merged rows. The cells
-/// ignore that merged rows can have different offsets.
 #[cfg(test)]
-pub(in crate::tropical) fn merge_count(
-    settings: CheckedSettings,
-    stop: &AtomicFlag,
-) -> Vec<[usize; 6]> {
-    use crate::tropical::merge_count::{Move, classes, distinct};
+pub(in crate::tropical) fn show_plans(settings: CheckedSettings, stop: &AtomicFlag, name: &str) {
     let priced = Specialists::priced(&settings.simulator_settings);
-    let mut counts = Vec::new();
-    for specialists in [Some(Specialists::Exact), priced].into_iter().flatten() {
-        let Ok(graph) = Graph::compile(settings, stop, specialists).unwrap() else {
-            counts.push([0; 6]);
+    let start = std::time::Instant::now();
+    let exact_widths = if priced.is_some() {
+        1
+    } else {
+        policy::WIDTHS.len()
+    };
+    let choices = [
+        (Some(Specialists::Exact), &policy::WIDTHS[..exact_widths]),
+        (priced, &policy::WIDTHS[..]),
+    ];
+    for (specialists, widths) in choices {
+        let Some(specialists) = specialists else {
             continue;
         };
-        let to_move = |e: &Edge| Move {
-            child: e.child.0,
-            same: [0; 6],
-            cost: [e.cp, e.dur, -e.progress, -e.quality],
+        let kind = if specialists == Specialists::Exact {
+            "exact"
+        } else {
+            "priced"
         };
-        let moves: Vec<_> = graph.edges.iter().map(|row| row.map(to_move)).collect();
-        let class = classes(&moves);
-        let mut count = [class.len(), distinct(&class), 0, 0, 0, 0];
-        let grid = Grid {
-            cp_step: policy::QUANTA[0],
-            progress_scale: policy::WIDTHS[0],
+        let Ok(graph) = Graph::compile(settings, stop, specialists).unwrap() else {
+            println!(
+                "{name} | {kind} graph too large at {:.2} s",
+                start.elapsed().as_secs_f64()
+            );
+            continue;
         };
-        if let Ok(Ok(plan)) = graph.plan(grid, stop) {
-            let mut limit = vec![None; class.len()];
-            for (vertex, &class) in plan.schedule.vertices.iter().zip(&class) {
-                let Some(row) = vertex.row else { continue };
-                count[2] += 1;
-                limit[class] = limit[class].max(Some(row.limit));
-                count[4] += (plan.schedule.strips.iter().take(row.limit as usize + 1))
-                    .map(|strip| strip.width())
-                    .sum::<usize>();
+        println!(
+            "{name} | {kind} graph {} nodes at {:.2} s",
+            graph.nodes().len(),
+            start.elapsed().as_secs_f64()
+        );
+        for &width in widths {
+            let mut plans = Vec::new();
+            for cp_step in policy::QUANTA {
+                let grid = Grid {
+                    cp_step,
+                    progress_scale: width,
+                };
+                let Ok(Ok(plan)) = graph.plan(grid, stop) else {
+                    println!(
+                        "{name} | {kind} width {width} cp {cp_step} no plan at {:.2} s",
+                        start.elapsed().as_secs_f64()
+                    );
+                    continue;
+                };
+                println!(
+                    "{name} | {kind} width {width} cp {cp_step} cells {} at {:.2} s",
+                    plan.layout.stored(),
+                    start.elapsed().as_secs_f64()
+                );
+                if plan.layout.fitting().is_some() {
+                    println!("{name} | KEEP {kind} width {width} cp {cp_step} layers 1");
+                    return;
+                }
+                plans.push(plan);
             }
-            for limit in limit.into_iter().flatten() {
-                count[3] += 1;
-                count[5] += (plan.schedule.strips.iter().take(limit as usize + 1))
-                    .map(|strip| strip.width())
-                    .sum::<usize>();
+            for mut plan in plans {
+                let cp_step = plan.schedule.budget.grid.cp_step;
+                for layers in
+                    (2..=(policy::BLOCK_CP / cp_step) as usize).filter_map(NonZeroUsize::new)
+                {
+                    let Some(next) = plan.with_blocks(layers) else {
+                        break;
+                    };
+                    plan = next;
+                    if plan.layout.fitting().is_some() {
+                        println!(
+                            "{name} | KEEP {kind} width {width} cp {cp_step} layers {layers} cells {} filled {}",
+                            plan.layout.stored(),
+                            plan.layout.states
+                        );
+                        return;
+                    }
+                }
             }
         }
-        counts.push(count);
     }
-    counts
 }

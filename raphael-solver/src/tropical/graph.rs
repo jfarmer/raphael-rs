@@ -77,7 +77,10 @@ impl Node {
     /// that takes no step keeps both kinds.
     #[inline]
     fn merge_certain(self) -> Self {
-        if self.after_poor && self.effects.special_quality_state() == SpecialQualityState::Normal {
+        if self.after_poor
+            && crate::tropical::merge_count::merge()
+            && self.effects.special_quality_state() == SpecialQualityState::Normal
+        {
             Self {
                 effects: (self.effects)
                     .with_special_quality_state(SpecialQualityState::AdversarialGuard),

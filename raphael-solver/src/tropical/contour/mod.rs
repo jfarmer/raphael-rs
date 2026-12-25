@@ -690,4 +690,4 @@ mod stellar {
 }
 
 #[cfg(test)]
-pub(super) use bound::merge_count;
+pub(super) use bound::show_plans;

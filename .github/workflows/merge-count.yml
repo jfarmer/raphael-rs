@@ -14,15 +14,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1]
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: |
           rustup toolchain install
-          awk 'NR % 4 == ${{ matrix.shard }}' merge-crafts.txt > part.txt && mv part.txt merge-crafts.txt
-          cargo test --release -p raphael-solver --lib merge_count -- --include-ignored --nocapture | tee out.txt
+          awk 'NR % 2 == ${{ matrix.shard }}' merge-crafts.txt > part.txt && mv part.txt merge-crafts.txt
+          cargo test --release -p raphael-solver --lib merge_count::tests::merge_count -- --include-ignored --nocapture | tee out.txt
           sed -n 's/.*COUNT //p' out.txt > merge-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
