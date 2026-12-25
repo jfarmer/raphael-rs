@@ -27,6 +27,30 @@ fn a_tick_covers_repairs_and_active_great_strides() {
 }
 
 #[test]
+fn find_ignores_effects_that_neither_bound_distinguishes() {
+    let g = graph(settings(&[Action::GreatStrides]), Axis::Progress, false);
+    let find = |effects| {
+        g.find(Node {
+            effects,
+            after_poor: false,
+        })
+    };
+    let e = Effects::new()
+        .with_special_quality_state(SpecialQualityState::Normal)
+        .with_great_strides(3);
+    assert!(find(e).is_some());
+    for other in [
+        e.with_manipulation(8),
+        e.with_trained_perfection_active(true),
+        e.with_trained_perfection_available(true),
+        e.with_muscle_memory(5),
+        e.with_great_strides(1),
+    ] {
+        assert_eq!(find(other), find(e), "{other:?}");
+    }
+}
+
+#[test]
 fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
     assert!(PricePlan::new(30).is_none());
     for (layers, prices, last) in [
@@ -429,8 +453,8 @@ impl Check<'_> {
             && let (normal, poor) = WorstCase::split(state)
             && self.g.find(normal.node(state.effects)).is_some()
         {
-            let demand = usize::from(self.settings.max_progress() - state.progress)
-                .saturating_sub(usize::from(self.g.muscle_memory(state.effects)));
+            let demand = (self.settings.max_progress() - state.progress)
+                .saturating_sub(self.g.muscle_memory(state.effects));
             // In the transposed table this exact suffix certifies that
             // the progress demand can be met at any smaller quality target.
             let q = if self.g.relaxation.axis == Axis::Quality {
@@ -441,7 +465,8 @@ impl Check<'_> {
             for case in [Some(normal), poor].into_iter().flatten() {
                 let NodeId(id) = self.g.find(case.node(state.effects)).unwrap();
                 let missing = u32::from(q).saturating_sub(case.earned()) as u16;
-                let (columns, reward) = self.g.relaxation.project(demand as i32, missing.into());
+                let (columns, reward) =
+                    self.g.relaxation.project(i32::from(demand), missing.into());
                 for table in self.tables {
                     assert!(
                         table.upper(state, k, NodeId(id), columns as usize) >= reward * UNIT,
@@ -652,8 +677,6 @@ fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
                 plan: PricePlan::new(203).unwrap(),
                 g,
             },
-            progress: sim.max_progress.into(),
-            quality: sim.max_quality,
             candidate_lengths: 1..=9,
         };
         let stop = AtomicFlag::new();
