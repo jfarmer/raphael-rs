@@ -8,6 +8,25 @@ mod horizon;
 mod label_list;
 mod layer;
 mod number;
+/// Counts for the experiment in `examples/gap.rs`. Not for merging.
+pub mod probe {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    /// Stop adding prices when the gap is negative, as before the change.
+    pub static STOP: AtomicBool = AtomicBool::new(false);
+    pub static NEGATIVE: AtomicUsize = AtomicUsize::new(0);
+    pub static NO_PRICE: AtomicUsize = AtomicUsize::new(0);
+    pub static REPEATED: AtomicUsize = AtomicUsize::new(0);
+    pub static EXCLUDED: AtomicUsize = AtomicUsize::new(0);
+    pub static FULL: AtomicUsize = AtomicUsize::new(0);
+    pub static TABLES: AtomicUsize = AtomicUsize::new(0);
+    pub fn add(counter: &AtomicUsize) {
+        counter.fetch_add(1, Relaxed);
+    }
+    /// Returns the counts since the last call.
+    pub fn take() -> [usize; 6] {
+        [&NEGATIVE, &NO_PRICE, &REPEATED, &EXCLUDED, &FULL, &TABLES].map(|c| c.swap(0, Relaxed))
+    }
+}
 mod query;
 mod repair;
 mod shared_action;

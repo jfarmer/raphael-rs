@@ -21,6 +21,7 @@ use crate::tropical::{
     bound_table::{BoundTable, Finished, FrozenBound},
     graph::{self, BoundError, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase},
     number::{Number, durability_units},
+    probe,
     repair::{MANIPULATION_UNITS, Repair},
     shared_action::Child,
     state_block::StatesAfter,
@@ -787,6 +788,7 @@ impl Bound {
             if prices.add(horizon, price, stats).is_none() {
                 break;
             }
+            probe::add(&probe::TABLES);
             // A length excluded at any price never becomes feasible again.
             // Only the first surviving length supplies the next price cuts.
             let upper = loop {
@@ -844,10 +846,23 @@ impl Bound {
             if (0..=i128::from(TOLERANCE) * den * i128::from(UNIT)).contains(&gap) {
                 break;
             }
+            let negative = gap < 0;
+            if negative {
+                probe::add(&probe::NEGATIVE);
+                if probe::STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+            }
             let Some(next) = domain.prices(lower) else {
+                if negative {
+                    probe::add(&probe::NO_PRICE);
+                }
                 break;
             };
             if prices.tables.iter().any(|table| table.price == next) {
+                if negative {
+                    probe::add(&probe::REPEATED);
+                }
                 break;
             }
             price = next;
@@ -855,7 +870,13 @@ impl Bound {
             // that Horizon tries can reach the cap before building more tables. If none can,
             // Contour solves the craft.
             if prices.tables.len() == 1 && Classes::new(&prices.g).exclude(p, reward, stop) {
+                if negative {
+                    probe::add(&probe::EXCLUDED);
+                }
                 return Err(BoundError::Unavailable);
+            }
+            if negative && prices.full(current) {
+                probe::add(&probe::FULL);
             }
         }
         if prices.tables.is_empty() {
