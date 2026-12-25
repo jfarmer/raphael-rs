@@ -74,7 +74,7 @@ jobs:
           name: site
           path: web-bench/site
       - name: Solve
-        run: python3 web-bench/solo.py run ${{ matrix.shard }} results-${{ matrix.shard }}.jsonl ${{ needs.build.outputs.versions }}
+        run: python3 web-bench/solo.py run ${{ matrix.shard }} ${{ github.run_id }} results-${{ matrix.shard }}.jsonl ${{ needs.build.outputs.versions }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -95,7 +95,7 @@ jobs:
           merge-multiple: true
       - run: |
           cat results-*.jsonl > web-solo.jsonl
-          python3 web-bench/solo.py report web-solo.jsonl ${{ needs.build.outputs.versions }} | tee report.md >> "$GITHUB_STEP_SUMMARY"
+          python3 web-bench/solo.py report web-solo.jsonl ${{ github.run_id }} ${{ needs.build.outputs.versions }} | tee report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: web-solo
