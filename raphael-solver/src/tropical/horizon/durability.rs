@@ -439,3 +439,192 @@ mod tests {
         }
     }
 }
+
+/// Measurement only. A table with exact durability and all effects. The columns are the smaller
+/// of rounded progress and quality, and the values are the other one, less the price of CP.
+pub(super) struct Joint {
+    index: FxHashMap<Key, usize>,
+    layers: Vec<Vec<i32>>,
+    price: i32,
+    columns: Columns,
+}
+#[derive(Clone, Copy)]
+struct Columns {
+    progress: bool,
+    unit: i32,
+    width: usize,
+    amount: i32,
+    reward: i32,
+}
+impl Columns {
+    fn new(sim: &raphael_sim::Settings) -> Self {
+        let make = |progress, base: u16, amount: u16, reward: u16| {
+            let unit = 3 * i32::from(base);
+            let width = ((i32::from(amount) * 20 + unit - 1) / unit) as usize + 1;
+            Self { progress, unit, width, amount: amount.into(), reward: reward.into() }
+        };
+        let p = make(true, sim.base_progress, sim.max_progress, sim.max_quality);
+        let q = make(false, sim.base_quality, sim.max_quality, sim.max_progress);
+        if p.width <= q.width { p } else { q }
+    }
+    fn split(self, progress: i32, quality: i32) -> (usize, i32) {
+        let (a, r) = if self.progress { (progress, quality) } else { (quality, progress) };
+        (((a * 20 + self.unit - 1) / self.unit) as usize, r)
+    }
+}
+fn joint_key(s: SimulationState) -> Key {
+    (s.durability, s.effects.with_special_quality_state(SpecialQualityState::Normal))
+}
+impl Joint {
+    pub(super) fn allows(&self, s: SimulationState, k: u8) -> bool {
+        let Some(&node) = self.index.get(&joint_key(s)) else {
+            return true;
+        };
+        let c = self.columns;
+        let (progress, quality) = (i32::from(s.progress), i32::from(best_quality(s) as u16));
+        let missing = if c.progress {
+            [c.amount - progress, c.reward - quality]
+        } else {
+            [c.amount - quality, c.reward - progress]
+        }
+        .map(|x| x.max(0));
+        let q = ((missing[0] * 20 + c.unit - 1) / c.unit) as usize;
+        self.layers[usize::from(k)][node * c.width + q] + self.price * i32::from(s.cp)
+            >= missing[1] * 64
+    }
+
+    pub(super) fn build(settings: CheckedSettings, length: usize) -> Option<Self> {
+        use wide::i32x8;
+        const CP: u16 = 2000;
+        const NEG: i32 = -1_000_000_000;
+        type Row = Vec<(usize, Option<usize>, usize, i32, i32)>;
+        let clock = web_time::Instant::now();
+        let sim = settings.simulator_settings;
+        let columns = Columns::new(&sim);
+        let mut open = *settings;
+        open.simulator_settings.max_progress = u16::MAX;
+        open.simulator_settings.max_quality = u16::MAX;
+        open.simulator_settings.max_cp = CP + 20;
+        open.simulator_settings.adversarial = false;
+        let mut todo = vec![joint_key(SimulationState::new(&open.simulator_settings))];
+        let mut index = FxHashMap::default();
+        index.insert(todo[0], 0usize);
+        index.insert(joint_key(SimulationState::new(&sim)), 0usize);
+        let mut rows: Vec<Row> = vec![];
+        while rows.len() < todo.len() {
+            if todo.len() > 6_000_000 {
+                println!("JOINT too many nodes");
+                return None;
+            }
+            let (durability, effects) = todo[rows.len()];
+            let s = SimulationState {
+                cp: CP,
+                durability,
+                progress: 0,
+                quality: 0,
+                unreliable_quality: 0,
+                effects,
+            };
+            let mut edges: Row = vec![];
+            for via in FULL_SEARCH_ACTIONS {
+                let Ok(after) = use_action_combo(&open, s, via) else {
+                    continue;
+                };
+                let child = (after.durability != 0).then(|| {
+                    *index.entry(joint_key(after)).or_insert_with(|| {
+                        todo.push(joint_key(after));
+                        todo.len() - 1
+                    })
+                });
+                let (gain, reward) = columns.split(after.progress.into(), after.quality.into());
+                let cp = i32::from(CP) - i32::from(after.cp);
+                edges.push((usize::from(via.steps()), child, gain, reward, cp));
+            }
+            edges.sort_unstable();
+            edges.dedup();
+            rows.push(edges);
+        }
+        let (n, w) = (rows.len(), columns.width);
+        let bytes = n * w * (length + 1) * 4;
+        println!(
+            "JOINT nodes {n} columns {w} by {} MiB for one price {} graph {:.1} s",
+            if columns.progress { "progress" } else { "quality" },
+            bytes >> 20,
+            clock.elapsed().as_secs_f64()
+        );
+        if bytes > 11 << 30 {
+            return None;
+        }
+        let next = |layers: &[Vec<i32x8>], price: i32x8, k: usize| {
+            let mut next = vec![i32x8::splat(NEG); n * w];
+            next.par_chunks_mut(w).zip(&rows).for_each(|(dst, edges)| {
+                dst[0] = i32x8::splat(0);
+                for &(steps, child, gain, reward, cp) in edges {
+                    if steps > k {
+                        continue;
+                    }
+                    let v = i32x8::splat(reward * 64) - price * i32x8::splat(cp);
+                    for (q, dst) in dst.iter_mut().enumerate() {
+                        let left = q.saturating_sub(gain);
+                        let rest = match child {
+                            Some(child) => layers[layers.len() - steps][child * w + left],
+                            None if left == 0 => i32x8::splat(0),
+                            None => continue,
+                        };
+                        *dst = (*dst).max(rest + v);
+                    }
+                }
+            });
+            next
+        };
+        // Narrow the price down with the bound at the root, which is convex in the price.
+        let (mut low, mut high) = (0, 64 * columns.reward / i32::from(sim.max_cp) * 2);
+        let keep = n * w * 4 * 32 < 9 << 30;
+        let rounds = if keep { 2 } else { 0 };
+        let mut price = 64 * columns.reward / i32::from(sim.max_cp) / 2;
+        for _ in 0..rounds {
+            let prices: [i32; 8] = std::array::from_fn(|i| low + (high - low) * (i as i32 + 1) / 9);
+            let mut layers: Vec<Vec<i32x8>> = vec![];
+            for k in 0..=length {
+                let layer = next(&layers, i32x8::new(prices), k);
+                layers.push(layer);
+                if layers.len() > 3 {
+                    layers.remove(0);
+                }
+            }
+            let root = (layers.last().unwrap()[w - 1]
+                + i32x8::new(prices) * i32x8::splat(sim.max_cp.into()))
+            .to_array();
+            let i = (0..8).min_by_key(|&i| root[i]).unwrap();
+            println!("  prices {prices:?} most {:?} of {}", root.map(|x| x / 64), columns.reward);
+            price = prices[i];
+            low = if i == 0 { low } else { prices[i - 1] };
+            high = if i == 7 { high } else { prices[i + 1] };
+        }
+        let mut layers: Vec<Vec<i32>> = vec![];
+        for k in 0..=length {
+            let mut layer = vec![NEG; n * w];
+            layer.par_chunks_mut(w).zip(&rows).for_each(|(dst, edges)| {
+                dst[0] = 0;
+                for &(steps, child, gain, reward, cp) in edges {
+                    if steps > k {
+                        continue;
+                    }
+                    let v = reward * 64 - price * cp;
+                    for (q, dst) in dst.iter_mut().enumerate() {
+                        let left = q.saturating_sub(gain);
+                        let rest = match child {
+                            Some(child) => layers[k - steps][child * w + left],
+                            None if left == 0 => 0,
+                            None => continue,
+                        };
+                        *dst = (*dst).max(rest + v);
+                    }
+                }
+            });
+            layers.push(layer);
+        }
+        println!("  price {price} built {:.1} s", clock.elapsed().as_secs_f64());
+        Some(Self { index, layers, price, columns })
+    }
+}

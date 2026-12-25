@@ -1,0 +1,26 @@
+name: Joint table ceiling
+
+on:
+  push:
+    branches: ["experiment/joint-ceiling"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release -p raphael-solver --example joint
+      - run: |
+          awk 'NR % 8 == ${{ matrix.shard }}' joint-crafts.txt | while read craft length labels; do
+            echo "CRAFT $craft web labels $labels"
+            timeout 60 target/release/examples/joint "$craft" || echo "STOPPED"
+            LENGTH=$length timeout 200 target/release/examples/joint "$craft" || echo "STOPPED"
+          done

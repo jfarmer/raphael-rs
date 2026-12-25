@@ -174,6 +174,7 @@ struct Checks<'a> {
     bound: LayerBound<'a>,
     quality_bound: Option<&'a PooledQualityBound>,
     durability: Option<&'a durability::Table>,
+    joint: Option<&'a durability::Joint>,
 }
 
 impl Checks<'_> {
@@ -210,6 +211,7 @@ impl Checks<'_> {
                 self.durability
                     .is_none_or(|b| b.allows(state, bound.steps_left()))
                     && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
+                    && self.joint.is_none_or(|b| b.allows(state, bound.steps_left()))
             })
         }?;
         Some(Label {
@@ -373,6 +375,11 @@ impl<'a> HorizonSolver<'a> {
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
         let mut attempts: Vec<Attempt> = Vec::new();
+        let length = std::env::var("LENGTH").ok().map(|x| x.parse().unwrap());
+        let joint = length.and_then(|length| durability::Joint::build(query.settings(), length));
+        if length.is_some() && joint.is_none() {
+            return Err(SolverException::NoSolution);
+        }
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
         // Tests start with a limit of zero. Every macro has a slow step, so the limit has to rise.
@@ -391,6 +398,7 @@ impl<'a> HorizonSolver<'a> {
                 return Ok(HorizonResult::Handoff);
             }
             let before = stats.expanded_labels;
+            println!("  length {horizon} after {before} labels");
             // Policy only. Tables with a price for slow steps pay off only in a large search.
             price_slow |= large;
             let mut most_slow = horizon;
@@ -452,6 +460,7 @@ impl<'a> HorizonSolver<'a> {
                         bound,
                         quality_bound: query.cached_quality_bound(),
                         durability,
+                        joint: joint.as_ref(),
                     };
                     let input = trace.record(&input, Label::entry)?;
                     let siblings = input
