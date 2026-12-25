@@ -1243,6 +1243,10 @@ impl Graph {
                 }
             }
         }
+        println!("BLOCKS");
+        if std::env::var_os("SWAP").is_some() {
+            plans.reverse();
+        }
         for mut plan in plans {
             let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
             for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
@@ -1250,8 +1254,12 @@ impl Graph {
                     refusal = Refusal::TableTooLarge;
                     break;
                 };
+                let cp = planned.schedule.budget.grid.cp_step;
                 match Table::build(planned, stop)? {
-                    Ok(table) => return Ok(Ok(table)),
+                    Ok(table) => {
+                        println!("TABLE {cp} CP x {layers} layers, {} states", table.states);
+                        return Ok(Ok(table));
+                    }
                     Err((reason, refused)) => {
                         refusal = reason;
                         plan = refused;
