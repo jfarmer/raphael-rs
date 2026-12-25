@@ -42,27 +42,13 @@ fn a_higher_limit_admits_each_label_once() {
             .push(depth, label(cp, least_slow, 2 * depth))
             .unwrap();
     }
-    assert_eq!(deferred.next_limit(), Some(4));
+    assert_eq!(deferred.least_slow(), Some(4));
     assert_eq!(admitted(&mut deferred, 4, 3), [(50, 4)]);
-    assert_eq!(deferred.next_limit(), Some(5));
+    assert_eq!(deferred.least_slow(), Some(5));
     assert_eq!(admitted(&mut deferred, 5, 3), [(60, 5)]);
     assert_eq!(admitted(&mut deferred, 5, 4), [(80, 5)]);
     assert_eq!(admitted(&mut deferred, 5, 4), []);
-    assert_eq!(deferred.next_limit(), Some(6));
-}
-
-#[test]
-fn a_finished_macro_excludes_only_slower_labels() {
-    let mut deferred = Deferred::new();
-    deferred.finish(label(10, 6, 20));
-    deferred.finish(label(20, 5, 19));
-    deferred.finish(label(30, 7, 21));
-    assert!(deferred.finished(4).is_none());
-    assert_eq!(deferred.finished(5).unwrap().state.cp, 20);
-    deferred.push(3, label(50, 6, 6)).unwrap();
-    assert_eq!(deferred.next_limit(), Some(5));
-    deferred.push(3, label(60, 5, 6)).unwrap();
-    assert_eq!(admitted(&mut deferred, 9, 3), [(60, 5)]);
+    assert_eq!(deferred.least_slow(), Some(6));
 }
 
 #[test]
@@ -73,9 +59,8 @@ fn pruning_keeps_the_labels_that_can_win() {
         deferred.push(3, label(cp, 4, 6)).unwrap();
         deferred.push(3, label(cp, 6, 6)).unwrap();
     }
-    deferred.finish(label(0, 5, 20));
-    deferred.prune().unwrap();
-    assert_eq!(deferred.count, 1);
+    deferred.prune(Some(label(0, 5, 20))).unwrap();
+    assert_eq!(deferred.count(), 1);
     assert_eq!(admitted(&mut deferred, 9, 3), [(LARGE as u16, 4)]);
-    assert_eq!(deferred.count, 0);
+    assert_eq!(deferred.count(), 0);
 }

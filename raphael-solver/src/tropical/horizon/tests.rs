@@ -1,6 +1,6 @@
 use super::*;
 use crate::SolverSettings;
-use crate::tropical::layer::Layer;
+use crate::tropical::{contour::ContourSolver, layer::Layer};
 use crate::{AtomicFlag, tropical::tests::settings};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use raphael_sim::{ActionMask, Settings};
@@ -257,7 +257,7 @@ fn expansion_matches_the_simulator() {
         let mut bound = Bound::build(settings, axis, &stop, &mut stats).unwrap();
         let mut layers = bound.prepare(11, &stop, &mut stats).unwrap();
         let (mut kept, mut finished, mut possible) = (0, 0, 0);
-        for remaining in (1..=11).rev() {
+        for remaining in (1..=11u8).rev() {
             let bound = layers.next_layer(0).unwrap();
             for _ in 0..20 {
                 let mut labels = Vec::new();
@@ -279,7 +279,7 @@ fn expansion_matches_the_simulator() {
                             quality: rng.random_range(0..=max_quality * 5 / 4),
                             ..state
                         },
-                        duration: 0,
+                        duration: 2 * (11 - u16::from(remaining)) + 3,
                         least_slow: 0,
                         parent: 0,
                         action: None,
@@ -290,7 +290,6 @@ fn expansion_matches_the_simulator() {
                     bound,
                     quality_bound: None,
                     durability: None,
-                    steps: remaining,
                 };
                 let mut expected = Vec::new();
                 for (i, label) in labels.iter().enumerate() {
@@ -301,21 +300,36 @@ fn expansion_matches_the_simulator() {
                         let Ok(state) = use_action_combo(&settings, label.state, action) else {
                             continue;
                         };
-                        let keep = if after.is_end() {
-                            state.progress >= max_progress && state.quality >= max_quality
+                        let left = if after.is_end() {
+                            let capped =
+                                state.progress >= max_progress && state.quality >= max_quality;
+                            capped.then_some(0)
+                        } else if state.is_final(&sim) {
+                            None
                         } else {
-                            !state.is_final(&sim) && after.least_slow(state.into(), 0).is_some()
+                            after.least_slow_left(state.into())
                         };
-                        if keep {
+                        if let Some(left) = left {
                             finished += usize::from(after.is_end());
-                            expected.push((state, u16::from(action.duration()), i as u32, action));
+                            let duration = label.duration + u16::from(action.duration());
+                            // `label` has 3 slow steps.
+                            let least_slow = 3 + action.slow_steps() + left;
+                            expected.push((state, duration, least_slow, i as u32, action));
                         }
                     }
                 }
                 let mut trace = Trace::new();
                 let recorded = trace.record(&labels, Label::entry).unwrap();
                 let result: Vec<_> = (checks.expand(&recorded).unwrap().iter())
-                    .map(|v| (v.state, v.duration, v.parent, v.action.unwrap()))
+                    .map(|v| {
+                        (
+                            v.state,
+                            v.duration,
+                            v.least_slow,
+                            v.parent,
+                            v.action.unwrap(),
+                        )
+                    })
                     .collect();
                 assert_eq!(result, expected, "{axis:?}, {remaining} steps left");
                 kept += result.len();
@@ -328,4 +342,60 @@ fn expansion_matches_the_simulator() {
             "{kept} of {possible}"
         );
     }
+}
+
+/// A craft that needs exactly the progress and quality of a random macro, and the macro.
+pub(super) fn random_craft(rng: &mut StdRng, actions: usize) -> (SolverSettings, Vec<ActionCombo>) {
+    let mut s = settings(&[]);
+    let sim = &mut s.simulator_settings;
+    sim.allowed_actions = ActionMask::regular();
+    sim.max_cp = 300;
+    sim.max_durability = 40;
+    loop {
+        let sim = &mut s.simulator_settings;
+        (sim.max_progress, sim.max_quality) = (u16::MAX, u16::MAX);
+        let mut state = SimulationState::new(sim);
+        let mut taken = Vec::new();
+        // Few draws are enough unless the macro has run out of CP and durability.
+        for _ in 0..50 * actions {
+            if taken.len() == actions {
+                break;
+            }
+            let &action = FULL_SEARCH_ACTIONS.choose(rng).unwrap();
+            let last = taken.len() + 1 == actions;
+            if let Ok(child) = use_action_combo(&s, state, action)
+                && (last || child.durability > 0)
+                && (!last || (action.steps() == 1 && child.progress > state.progress))
+            {
+                taken.push(action);
+                state = child;
+            }
+        }
+        if taken.len() == actions && state.quality > 0 {
+            let sim = &mut s.simulator_settings;
+            (sim.max_progress, sim.max_quality) = (state.progress, state.quality);
+            return (s, taken);
+        }
+    }
+}
+
+#[test]
+fn horizon_and_contour_agree_on_random_crafts() {
+    let mut rng = StdRng::seed_from_u64(0);
+    let stop = AtomicFlag::new();
+    let mut solved = 0;
+    for _ in 0..12 {
+        let (s, _) = random_craft(&mut rng, 7);
+        let mut stats = Statistics::default();
+        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let result = HorizonSolver::solve(&query, &mut stats).unwrap();
+        let HorizonResult::Solved(horizon) = result else {
+            continue;
+        };
+        let contour = ContourSolver::solve(&query, &mut stats).unwrap();
+        let score = |x: &Candidate| (x.score.quality, x.score.steps, x.score.duration);
+        assert_eq!(score(&horizon), score(&contour), "{s:?}");
+        solved += 1;
+    }
+    assert!(solved > 6, "{solved} solved");
 }

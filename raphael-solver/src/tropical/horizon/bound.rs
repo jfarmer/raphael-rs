@@ -47,7 +47,7 @@ const OVERDRAWN_UNITS: i32 = 1;
 /// The most units that Trained Perfection saves.
 const PERFECTION_UNITS: i32 = 4;
 const MAXIMUM_PRICES: usize = 12;
-/// The number of tables with a price for slow steps.
+/// The most tables with a price for slow steps.
 const SLOW_PRICES: usize = 3;
 /// The most tables without that price that are kept beside them. In measurements, more tables cost
 /// more time than they saved.
@@ -106,9 +106,14 @@ impl Grid {
             specialist: sim.is_action_allowed::<HeartAndSoul>()
                 || sim.is_action_allowed::<QuickInnovation>(),
         };
-        let (demand, _) = grid.project(i32::from(sim.max_progress), sim.max_quality.into());
+        let (demand, _) = grid.root(sim);
         grid.rows = (demand as usize + 1).next_multiple_of(W);
         grid
+    }
+
+    /// The demand and the reward of the whole craft.
+    fn root(self, sim: &Settings) -> (i32, i32) {
+        self.project(sim.max_progress.into(), sim.max_quality.into())
     }
 
     // Any completion must cover both deficits. On either axis the sum
@@ -198,7 +203,9 @@ const C: Term = Term::variable(0);
 const D: Term = Term::variable(1);
 const T: Term = Term::variable(2);
 const H: Term = Term::variable(3);
-const S: Term = Term::variable(4);
+/// The index of the slow steps in `Term::powers`.
+const SLOW: usize = 4;
+const S: Term = Term::variable(SLOW);
 
 impl Edge {
     fn term(&self) -> Term {
@@ -208,6 +215,7 @@ impl Edge {
 }
 
 fn optional_perfection() -> Binomial<5> {
+    // Trained Perfection is a slow step.
     Term::ONE + D.powi(PERFECTION_UNITS) / (T * S)
 }
 
@@ -294,11 +302,11 @@ impl Prices {
         }
     }
 }
-/// Whether a table has a price for slow steps.
+/// The prices that slow steps can have.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SlowSteps {
-    Free,
-    Priced,
+enum SlowPrice {
+    Zero,
+    Any,
 }
 struct PriceDomain {
     /// The constraints that hold for the prices of every table.
@@ -308,7 +316,7 @@ struct PriceDomain {
     largest_budget: [i64; 2],
 }
 impl PriceDomain {
-    fn new(sim: &Settings, exact_heart: bool, slow_steps: SlowSteps) -> Result<Self, Unsolved> {
+    fn new(sim: &Settings, exact_heart: bool, slow_price: SlowPrice) -> Result<Self, Unsolved> {
         let repairs = Repair::options(sim);
         let mut constraints = Simplex::new();
         // A repair that restores at most m units for c CP requires
@@ -319,7 +327,7 @@ impl PriceDomain {
         if exact_heart {
             constraints.forbid(H)?;
         }
-        if slow_steps == SlowSteps::Free {
+        if slow_price == SlowPrice::Zero {
             constraints.forbid(S)?;
         }
         Ok(Self {
@@ -434,6 +442,10 @@ impl PriceTables {
         Some(())
     }
 
+    fn price_slow_steps(&self) -> bool {
+        self.tables.iter().any(|table| table.price.slow > 0)
+    }
+
     /// Drop the oldest tables, so that `SLOW_PRICES` more fit at length `end` if possible.
     fn make_room(&mut self, end: usize) {
         let room = self.plan.price_limit(end).saturating_sub(SLOW_PRICES);
@@ -441,8 +453,8 @@ impl PriceTables {
         self.tables.drain(..self.tables.len().saturating_sub(keep));
     }
 
-    /// Add a table with a price for slow steps, and return its index. `Frozen` does not count slow steps, so the newest
-    /// table must be one without that price.
+    /// Add a table with a price for slow steps, and return its index. The newest table stays the
+    /// newest, because `Frozen` cannot exclude a state for its number of slow steps.
     fn add_slow(
         &mut self,
         end: usize,
@@ -786,9 +798,24 @@ pub(super) struct Bound {
     pub(super) candidate_lengths: RangeInclusive<u8>,
 }
 
+pub(super) fn room() -> usize {
+    std::env::var("ROOM").map_or(0, |x| x.parse().unwrap())
+}
+
 impl Bound {
+    pub(super) fn describe(&self, k: u8) -> String {
+        let t = &self.prices.tables;
+        let slow: Vec<_> = t.iter().map(|t| t.price.slow).collect();
+        format!("limit {} tables {slow:?} MiB {}", self.prices.plan.price_limit(k.into()),
+            t.iter().map(|t| t.values.count() * t.values.size() * 4).sum::<usize>() >> 20)
+    }
+
     pub(super) fn layer_size(&self) -> usize {
         (self.prices.tables.last()).map_or(0, |table| table.values.size())
+    }
+
+    pub(super) fn prices_slow_steps(&self) -> bool {
+        self.prices.price_slow_steps()
     }
 
     pub(super) fn axis(&self) -> Axis {
@@ -820,12 +847,10 @@ impl Bound {
                 (g, plan)
             }
         };
-        let (demand, reward) = g
-            .relaxation
-            .project(i32::from(sim.max_progress), sim.max_quality.into());
+        let (demand, reward) = g.relaxation.root(sim);
         let p = demand as usize;
         let mut horizon = usize::from(DEFAULT_HORIZON);
-        let domain = PriceDomain::new(sim, g.relaxation.exact_heart, SlowSteps::Free)
+        let domain = PriceDomain::new(sim, g.relaxation.exact_heart, SlowPrice::Zero)
             .map_err(|Unsolved| BoundError::Unavailable)?;
         let root = SimulationState::new(sim);
         let target = reward * UNIT;
@@ -871,8 +896,8 @@ impl Bound {
             // Preserve price order, including ties between supporting cuts.
             let mut cuts = Vec::new();
             let mut insert = |mut cut: Term| {
-                // These tables have no price for slow steps.
-                cut.powers[4] = 0;
+                // The price of slow steps is zero here, so cuts that differ only in them are equal.
+                cut.powers[SLOW] = 0;
                 if !cuts.contains(&cut) {
                     cuts.push(cut);
                 }
@@ -927,33 +952,28 @@ impl Bound {
         })
     }
 
-    /// Build the tables with a price for slow steps if there are none. Return a first limit on
-    /// the slow steps of a macro with `steps` steps, or `None` if no such macro reaches the cap.
+    /// Build the tables with a price for slow steps if there are none. Return a first limit for
+    /// the search of macros with `steps` steps.
     pub(super) fn limit_slow_steps(
         &mut self,
         steps: u8,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<Option<u8>, BoundError> {
+    ) -> Result<SlowLimit, BoundError> {
         let k = usize::from(steps);
         let prices = &mut self.prices;
         let sim = prices.g.settings.simulator_settings;
-        let domain = PriceDomain::new(&sim, prices.g.relaxation.exact_heart, SlowSteps::Priced)
+        let domain = PriceDomain::new(&sim, prices.g.relaxation.exact_heart, SlowPrice::Any)
             .map_err(|Unsolved| BoundError::Unavailable)?;
         let root = SimulationState::new(&sim);
-        let (demand, reward) =
-            (prices.g.relaxation).project(i32::from(sim.max_progress), sim.max_quality.into());
+        let (demand, reward) = prices.g.relaxation.root(&sim);
         let p = demand as usize;
         prices.extend_to(k, stop, stats, |_| true)?;
         let mut cuts = Vec::new();
         for table in &prices.tables {
             cuts.extend(table.cuts(&prices.g, root, k, p));
         }
-        let mut missing = 0;
-        if prices.tables.iter().all(|table| table.price.slow == 0) {
-            prices.make_room(k);
-            missing = SLOW_PRICES;
-        }
+        let mut build = !prices.price_slow_steps();
         let mut slow = 0;
         loop {
             // Find the least number of slow steps for which the cuts allow the reward.
@@ -970,28 +990,45 @@ impl Bound {
                 }
                 slow += 1;
             };
-            if missing == 0 || prices.full(k) {
-                break;
-            }
-            missing -= 1;
-            let Some(price) = lower.and_then(|lower| domain.prices(lower)) else {
+            let price = lower.and_then(|lower| domain.prices(lower));
+            let Some(price) = price.filter(|price| build && price.slow > 0) else {
                 break;
             };
             if prices.tables.iter().any(|table| table.price == price) {
+                break;
+            }
+            if !prices.price_slow_steps() && room() == 0 {
+                prices.make_room(k);
+            }
+            if prices.full(k) {
                 break;
             }
             let Some(new) = prices.add_slow(k, price, stop, stats)? else {
                 break;
             };
             cuts.extend(prices.tables[new].cuts(&prices.g, root, k, p));
+            let slow_prices = prices.tables.iter().filter(|table| table.price.slow > 0);
+            build = slow_prices.count() < SLOW_PRICES;
         }
-        // `slow` comes from the cuts, and each cut is a single macro of the relaxation. So `slow`
-        // is only an estimate, and only the values of the tables can exclude the length.
-        let possible = prices.tables.iter().all(|table| {
-            table.upper(root, k, NodeId(0), p) + table.price.slow * i32::from(steps)
-                >= reward * UNIT
-        });
-        Ok(possible.then_some(slow))
+        if room() == 1 && prices.price_slow_steps() {
+            let mut others = prices.tables.iter().filter(|t| t.price.slow == 0).count();
+            prices.tables.retain(|table| {
+                let keep = table.price.slow != 0 || others <= OTHER_PRICES;
+                others -= usize::from(table.price.slow == 0);
+                keep
+            });
+        }
+        // Each cut is a single macro of the relaxation, so `slow` is only an estimate. The tables
+        // are upper bounds.
+        let whole = ChildBound {
+            bound: self,
+            length: steps,
+            steps_left: steps,
+        };
+        Ok(match whole.least_slow_left(root.into()) {
+            Some(least) => SlowLimit::AtMost(least.max(slow)),
+            None => SlowLimit::Excluded,
+        })
     }
 
     pub(super) fn prepare(
@@ -1006,15 +1043,26 @@ impl Bound {
             .extend_to(usize::from(horizon - 1), stop, stats, |_| true)?;
         Ok(RemainingLayers {
             bound: self,
+            length: horizon,
             remaining: horizon,
         })
     }
+}
+
+/// What the bound says about the slow steps of the macros of one length.
+pub(super) enum SlowLimit {
+    /// No macro of this length reaches the cap.
+    Excluded,
+    /// Search the macros with at most this many slow steps first. If there are none, a macro with
+    /// more can still reach the cap.
+    AtMost(u8),
 }
 
 /// The bounds for the layers of one length, from the first layer to the last. The tables cover
 /// every length below `remaining`, the number of steps left for the labels of the next layer.
 pub(super) struct RemainingLayers<'a> {
     bound: &'a mut Bound,
+    length: u8,
     remaining: u8,
 }
 
@@ -1032,6 +1080,7 @@ impl RemainingLayers<'_> {
         }
         Some(LayerBound {
             bound: self.bound,
+            length: self.length,
             remaining,
         })
     }
@@ -1042,6 +1091,8 @@ impl RemainingLayers<'_> {
 #[derive(Clone, Copy)]
 pub(super) struct LayerBound<'a> {
     bound: &'a Bound,
+    /// The steps of the whole macro.
+    length: u8,
     remaining: u8,
 }
 
@@ -1049,6 +1100,8 @@ pub(super) struct LayerBound<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct ChildBound<'a> {
     bound: &'a Bound,
+    /// The steps of the whole macro.
+    length: u8,
     steps_left: u8,
 }
 
@@ -1066,6 +1119,7 @@ impl<'a> LayerBound<'a> {
     pub(super) fn after(self, steps: NonZeroU8) -> Option<ChildBound<'a>> {
         Some(ChildBound {
             bound: self.bound,
+            length: self.length,
             steps_left: self.remaining.checked_sub(steps.get())?,
         })
     }
@@ -1101,7 +1155,8 @@ impl<'a> BoundTable for LayerBound<'a> {
             bound: self.bound,
             node,
             price: table.price,
-            credit: table.credit(place.state(0, 0), k).0,
+            // Allow the most slow steps, because `upper` does not know how many are left.
+            credit: table.credit(place.state(0, 0), k).0 + table.price.slow * k as i32,
             progress_needed: i32::from(g.settings.max_progress())
                 - i32::from(g.muscle_memory(effects)),
             row: table.values.row(k, node),
@@ -1137,17 +1192,22 @@ impl ChildBound<'_> {
         self.steps_left
     }
 
+    #[inline]
+    pub(super) fn steps_taken(self) -> u8 {
+        self.length - self.steps_left
+    }
+
     /// Whether this is the end of the macro.
     #[inline]
     pub(super) fn is_end(self) -> bool {
         self.steps_left == 0
     }
 
-    /// The least number of slow steps in a macro through `child` that can reach the cap, or `None`
-    /// if none can. `used` is the number of slow steps up to `child`. If `child` has frozen
-    /// values, `bound_table::expand` has already checked the newest table.
+    /// A lower bound on the slow steps that are left in every macro through `child` that reaches
+    /// the cap, or `None` if there is no such macro. If `child` has frozen values,
+    /// `bound_table::expand` has already checked the newest table.
     #[inline]
-    pub(super) fn least_slow(self, child: Child<'_, Frozen<'_>>, used: u8) -> Option<u8> {
+    pub(super) fn least_slow_left(self, child: Child<'_, Frozen<'_>>) -> Option<u8> {
         let state = child.state();
         let tables = &self.bound.prices.tables;
         // The last step is a synthesis, which is slow.
@@ -1156,8 +1216,10 @@ impl ChildBound<'_> {
             debug_assert_eq!(state.unreliable_quality, 0);
             let earned = u32::from(state.quality);
             if let Some((newest, older)) = tables.split_last() {
-                debug_assert_eq!(newest.price.slow, 0);
-                debug_assert!(self.slow_left(from_ref(newest), node, state, earned) == Some(1));
+                debug_assert!(
+                    self.slow_left(from_ref(newest), node, state, earned)
+                        .is_some()
+                );
                 left = self.slow_left(older, node, state, earned)?;
             }
         } else {
@@ -1169,7 +1231,7 @@ impl ChildBound<'_> {
             }
         }
         // `left` is at most `steps_left`.
-        Some(used + left as u8)
+        Some(left as u8)
     }
 
     #[inline(always)]

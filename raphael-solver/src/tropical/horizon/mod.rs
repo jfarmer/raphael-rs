@@ -22,7 +22,7 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound, Frozen, LayerBound};
+use bound::{Axis, Bound, Frozen, LayerBound, SlowLimit};
 use deferred::Deferred;
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
@@ -65,8 +65,8 @@ const PART: usize = CHUNK * 512;
 struct Label {
     state: SimulationState,
     duration: u16,
-    /// The least number of slow steps, which take 3 seconds instead of 2, in a macro of this length
-    /// that starts with these steps and reaches the cap.
+    /// A lower bound on the slow steps of every macro of this length that starts with these steps
+    /// and reaches the cap. A slow step takes 3 seconds instead of 2.
     least_slow: u8,
     parent: u32,
     /// `None` for the initial state, which has no parent.
@@ -193,8 +193,6 @@ struct Checks<'a> {
     bound: LayerBound<'a>,
     quality_bound: Option<&'a PooledQualityBound>,
     durability: Option<&'a durability::Table>,
-    /// The length of the macro.
-    steps: u8,
 }
 
 impl Checks<'_> {
@@ -217,7 +215,7 @@ impl Checks<'_> {
         let child = shared.apply(&self.settings, v.state)?;
         let state = child.state();
         let duration = v.duration + shared.duration();
-        let used = (duration - 2 * u16::from(self.steps - bound.steps_left())) as u8;
+        let used = (duration - 2 * u16::from(bound.steps_taken())) as u8;
         let least_slow = if state.is_final(sim) {
             let reaches_cap = bound.is_end()
                 && state.progress >= sim.max_progress
@@ -226,16 +224,17 @@ impl Checks<'_> {
         } else if bound.is_end() {
             None
         } else {
-            bound.least_slow(child, used).filter(|_| {
+            let left = bound.least_slow_left(child);
+            left.map(|left| used + left).filter(|_| {
                 self.durability
                     .is_none_or(|b| b.allows(state, bound.steps_left()))
                     && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
             })
-        };
+        }?;
         Some(Label {
             state,
             duration,
-            least_slow: least_slow?,
+            least_slow,
             parent,
             action: Some(shared.action()),
         })
@@ -366,6 +365,7 @@ impl<'a> HorizonSolver<'a> {
     fn optional_bounds(&self) -> usize {
         usize::from(self.query.cached_quality_bound().is_some())
             + usize::from(self.durability.get().is_some_and(Option::is_some))
+            + usize::from(self.bound.prices_slow_steps())
     }
 
     fn search(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
@@ -386,7 +386,8 @@ impl<'a> HorizonSolver<'a> {
         let mut attempts: Vec<Attempt> = Vec::new();
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
-        let mut price_slow = false;
+        // Tests start with a limit of zero. Every macro has a slow step, so the limit has to rise.
+        let mut price_slow = cfg!(test);
         for horizon in lengths {
             let stalled = stalled(&attempts, self.optional_bounds());
             let untested =
@@ -394,27 +395,27 @@ impl<'a> HorizonSolver<'a> {
             if stalled && !untested {
                 return Ok(HorizonResult::Handoff);
             }
-            let probe = untested
-                && (stalled
-                    || horizon - first >= MISSES
-                    || stats.expanded_labels > self.bound.layer_size()
-                    || forecast_large(&attempts));
+            let large =
+                stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
+            let probe = untested && (stalled || horizon - first >= MISSES || large);
             if probe && !query.quality_bound(stats)?.root_may_reach_cap() {
                 return Ok(HorizonResult::Handoff);
             }
             let before = stats.expanded_labels;
-            let bounds = self.optional_bounds();
-            // Policy only. The tables with this price pay off only in a large search.
-            price_slow |=
-                stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
+            // Policy only. Tables with a price for slow steps pay off only in a large search.
+            price_slow |= large && bound::room() < 2;
             let mut most_slow = horizon;
             if price_slow {
                 let limit = self.bound.limit_slow_steps(horizon, stop, stats);
-                let Some(limit) = BoundError::optional(limit)?.unwrap_or(Some(horizon)) else {
-                    continue;
-                };
-                most_slow = limit;
+                match BoundError::optional(limit)? {
+                    Some(SlowLimit::Excluded) => continue,
+                    Some(SlowLimit::AtMost(limit)) => {
+                        most_slow = if cfg!(test) { 0 } else { limit }
+                    }
+                    None => {}
+                }
             }
+            let bounds = self.optional_bounds();
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
             let Some(mut layers) = prepared else {
                 return Ok(HorizonResult::Handoff);
@@ -425,18 +426,24 @@ impl<'a> HorizonSolver<'a> {
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
             let mut deferred = Deferred::new();
+            println!("  length {horizon} most_slow {most_slow} price {price_slow} {}", self.bound.describe(horizon));
+            let mut pass = (stats.expanded_labels, web_time::Instant::now());
             let mut written_bytes = 0;
             loop {
                 // If the limit can rise, the tables are read again, so do not free any part.
                 let freeable = if price_slow { 0 } else { written_bytes };
                 let Some(bound) = layers.next_layer(freeable) else {
-                    // A macro that needs more slow steps than `most_slow` is slower than `best`.
-                    let next = deferred.next_limit().filter(|_| best.is_none());
+                    // Another label can still finish at the same time as `best` with more quality.
+                    let next = deferred
+                        .least_slow()
+                        .filter(|&next| best.is_none_or(|best| next <= best.least_slow));
+                    println!("    pass {most_slow}: {} labels {:.2} s, found {:?}", stats.expanded_labels - pass.0,
+                        pass.1.elapsed().as_secs_f64(), best.map(|b| b.least_slow));
+                    pass = (stats.expanded_labels, web_time::Instant::now());
                     let Some(limit) = next else {
                         break;
                     };
                     most_slow = limit;
-                    best = deferred.finished(most_slow);
                     let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
                     let Some(again) = prepared else {
                         return Ok(HorizonResult::Handoff);
@@ -467,7 +474,6 @@ impl<'a> HorizonSolver<'a> {
                         bound,
                         quality_bound: query.cached_quality_bound(),
                         durability,
-                        steps: horizon,
                     };
                     let input = trace.record(&input, Label::entry)?;
                     let siblings = input
@@ -478,19 +484,18 @@ impl<'a> HorizonSolver<'a> {
                     for out in siblings {
                         stats.generated_labels += out.len();
                         for v in out {
-                            let finished = v.state.progress >= sim.max_progress;
-                            match (v.least_slow <= most_slow, finished) {
-                                (true, true) => {
-                                    if best.is_none_or(|b| v.faster_than(&b)) {
-                                        best = Some(v);
-                                    }
+                            if best.is_some_and(|best| v.least_slow > best.least_slow) {
+                                continue;
+                            }
+                            if v.state.progress >= sim.max_progress {
+                                if best.is_none_or(|best| v.faster_than(&best)) {
+                                    best = Some(v);
                                 }
-                                (true, false) => pending.push(v)?,
-                                (false, true) => deferred.finish(v),
-                                (false, false) => {
-                                    let steps = v.action.map_or(0, ActionCombo::steps);
-                                    deferred.push(depth + u16::from(steps), v)?;
-                                }
+                            } else if v.least_slow <= most_slow {
+                                pending.push(v)?;
+                            } else {
+                                let steps = v.action.map_or(0, ActionCombo::steps);
+                                deferred.push(depth + u16::from(steps), v)?;
                             }
                         }
                     }
@@ -505,8 +510,8 @@ impl<'a> HorizonSolver<'a> {
                         // A later batch cannot revive a dominated label.
                         pending.prune(())?;
                     }
+                    deferred.prune(best)?;
                 }
-                deferred.prune()?;
                 query.report(stats.expanded_labels);
             }
             if stop.is_set() {
