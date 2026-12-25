@@ -76,18 +76,24 @@ impl Walk {
 struct Merged(Vec<Vec<Move>>);
 
 impl Merged {
+    // Aeneas does not translate the closure that inserts into `index`, a branch after
+    // `entry`, or `Moves::iter`, so the first two loops go over indices and `count` is
+    // raised with `max`.
     fn new(rows: &[Row]) -> Self {
         let mut index = FxHashMap::default();
-        let ids: Vec<usize> = rows
-            .iter()
-            .map(|row| {
-                let next = index.len();
-                *index.entry(row.group).or_insert(next)
-            })
-            .collect();
-        let mut merged = vec![Vec::new(); index.len()];
-        for (row, &id) in rows.iter().zip(&ids) {
-            for arc in row.arcs.iter() {
+        let mut ids: Vec<usize> = Vec::with_capacity(rows.len());
+        let mut count = 0;
+        for r in 0..rows.len() {
+            let id = *index.entry(rows[r].group).or_insert(count);
+            count = count.max(id + 1);
+            ids.push(id);
+        }
+        let mut merged = vec![Vec::new(); count];
+        for r in 0..rows.len() {
+            let id = ids[r];
+            let arcs = &rows[r].arcs;
+            for k in 0..arcs.len() {
+                let arc = arcs.get(k);
                 let child = ids[usize::from(arc.child)];
                 // Skip a move that adds no progress and stays in the same row.
                 if arc.gain != 0 || child != id {
@@ -196,10 +202,6 @@ impl Values {
         Lanes::new(*block.expect("a position is at least `W` before the end"))
     }
 
-    /// The values of each row from budget 0.
-    fn rows(&self) -> impl Iterator<Item = &[u16]> {
-        self.values.chunks_exact(self.stride).map(|row| &row[W..])
-    }
 }
 
 /// The most progress with each budget up to the budget of the root. `u16::MAX` means that much
@@ -222,9 +224,12 @@ impl Reach {
         let from_root = table.values[start..=start + h].to_vec();
         merged.fill(Walk::FromState, &mut table, stop)?;
         let mut from_any = vec![0; h + 1];
-        for row in table.rows() {
-            for (most, &value) in from_any.iter_mut().zip(row) {
-                *most = value.max(*most);
+        // Aeneas does not translate the closure of `Values::rows`, so this loop reads each row
+        // by its position.
+        for i in 0..merged.0.len() {
+            let start = table.position(i, 0);
+            for t in 0..h + 1 {
+                from_any[t] = table.values[start + t].max(from_any[t]);
             }
         }
         Ok(Ok(Self {
