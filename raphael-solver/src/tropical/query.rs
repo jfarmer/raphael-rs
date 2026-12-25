@@ -2,7 +2,10 @@ use std::{cell::OnceCell, ops::Deref};
 
 use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
-use super::{Statistics, contour::PooledQualityBound};
+use super::{
+    Statistics,
+    contour::{PlannedBound, PooledQualityBound},
+};
 use crate::{AtomicFlag, SolverException, SolverSettings};
 
 /// Settings that `check_supported` accepted. The bounds rely on these limits.
@@ -120,7 +123,8 @@ impl<'a> Query<'a> {
         let quality_bound = match self.quality_bound.get() {
             Some(quality_bound) => quality_bound,
             None => {
-                let built = PooledQualityBound::build(self, stats)?;
+                let planned = PlannedBound::new(self.settings, self.stop)?;
+                let built = PooledQualityBound::build(planned, self.stop, stats)?;
                 self.quality_bound.get_or_init(|| built)
             }
         };

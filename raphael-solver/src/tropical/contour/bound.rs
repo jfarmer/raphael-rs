@@ -802,6 +802,60 @@ struct Plan {
     layout: Layout,
 }
 
+/// The first graph and plan that were accepted, with what was made from the plan.
+struct Selection<T> {
+    accepted: Option<(Graph, T)>,
+    /// The reason for each graph and table that was refused before.
+    refusals: Vec<Refusal>,
+}
+
+/// The first table that fits, before it is filled.
+pub(in crate::tropical) struct PlannedBound {
+    settings: CheckedSettings,
+    first: Selection<Plan>,
+}
+
+impl PlannedBound {
+    pub(in crate::tropical) fn new(
+        settings: CheckedSettings,
+        stop: &AtomicFlag,
+    ) -> Result<Self, SolverException> {
+        let first = Bound::select(settings, stop, |plan| {
+            Ok(if plan.layout.fitting().is_some() {
+                Ok(plan)
+            } else {
+                Err((Refusal::TableTooLarge, plan))
+            })
+        })?;
+        Ok(Self { settings, first })
+    }
+
+    pub(super) fn settings(&self) -> CheckedSettings {
+        self.settings
+    }
+
+    /// Also return the reason for each graph and table that was refused before this one.
+    pub(super) fn build(
+        self,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<(Option<Bound>, Vec<Refusal>), SolverException> {
+        let Selection { accepted, refusals } = self.first;
+        let Some((graph, plan)) = accepted else {
+            return Ok((None, refusals));
+        };
+        if let Ok(table) = Table::build(plan, stop)? {
+            return Ok((Some(graph.finish(table, stats)), refusals));
+        }
+        // There was not enough memory for this table. Fill the first one for which there is.
+        drop(graph);
+        let Selection { accepted, refusals } =
+            Bound::select(self.settings, stop, |plan| Table::build(plan, stop))?;
+        let bound = accepted.map(|(graph, table)| graph.finish(table, stats));
+        Ok((bound, refusals))
+    }
+}
+
 pub(super) struct Bound {
     graph: Graph,
     table: Table,
@@ -1246,13 +1300,15 @@ impl Graph {
     // tighter bound than single layers at 2 CP, because a block rounds the
     // budget up once per lookup and the CP step rounds it on every arc. They
     // also fill twice as many layers, and trying them first was slower overall
-    // in measurements. `refusals` gets the reason for each table that is refused.
-    fn choose(
+    // in measurements. Return the first plan that `accept` takes. `refusals` gets
+    // the reason for each table that is refused.
+    fn choose<T>(
         &self,
         progress_scale: i32,
         stop: &AtomicFlag,
         refusals: &mut Vec<Refusal>,
-    ) -> Result<Option<Table>, SolverException> {
+        accept: &impl Fn(Plan) -> Result<Result<T, (Refusal, Plan)>, SolverException>,
+    ) -> Result<Option<T>, SolverException> {
         let mut plans = Vec::with_capacity(policy::QUANTA.len());
         for cp_step in policy::QUANTA {
             let grid = Grid {
@@ -1266,8 +1322,8 @@ impl Graph {
                     continue;
                 }
             };
-            match Table::build(plan, stop)? {
-                Ok(table) => return Ok(Some(table)),
+            match accept(plan)? {
+                Ok(accepted) => return Ok(Some(accepted)),
                 Err((reason, plan)) => {
                     refusals.push(reason);
                     plans.push(plan);
@@ -1281,8 +1337,8 @@ impl Graph {
                     refusals.push(Refusal::TableTooLarge);
                     break;
                 };
-                match Table::build(planned, stop)? {
-                    Ok(table) => return Ok(Some(table)),
+                match accept(planned)? {
+                    Ok(accepted) => return Ok(Some(accepted)),
                     Err((reason, refused)) => {
                         refusals.push(reason);
                         plan = refused;
@@ -1594,17 +1650,16 @@ impl FrozenBound for Frozen<'_> {
 impl Bound {
     #[cfg(test)]
     pub(super) fn build(query: &Query<'_>, stats: &mut Statistics) -> Option<Self> {
-        Self::construct(query.settings(), query.stop(), stats)
-            .ok()?
-            .0
+        let planned = PlannedBound::new(query.settings(), query.stop()).ok()?;
+        planned.build(query.stop(), stats).ok()?.0
     }
 
-    /// Also return the reason for each graph and table that was refused before this one.
-    pub(super) fn construct(
+    /// Try the plans of each graph in order, until `accept` takes one.
+    fn select<T>(
         settings: CheckedSettings,
         stop: &AtomicFlag,
-        stats: &mut Statistics,
-    ) -> Result<(Option<Self>, Vec<Refusal>), SolverException> {
+        accept: impl Fn(Plan) -> Result<Result<T, (Refusal, Plan)>, SolverException>,
+    ) -> Result<Selection<T>, SolverException> {
         let priced = Specialists::priced(&settings.simulator_settings)
             .map(|priced| Graph::compile(settings, stop, priced, policy::GRAPH_LIMIT))
             .transpose()?;
@@ -1636,12 +1691,18 @@ impl Bound {
                 }
             };
             for &width in widths {
-                if let Some(table) = graph.choose(width, stop, &mut refusals)? {
-                    return Ok((Some(graph.finish(table, stats)), refusals));
+                if let Some(accepted) = graph.choose(width, stop, &mut refusals, &accept)? {
+                    return Ok(Selection {
+                        accepted: Some((graph, accepted)),
+                        refusals,
+                    });
                 }
             }
         }
-        Ok((None, refusals))
+        Ok(Selection {
+            accepted: None,
+            refusals,
+        })
     }
 
     #[cfg(test)]

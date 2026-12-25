@@ -1,11 +1,11 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
-    CheckedSettings, Effects, Query, SimulationState, Statistics,
-    bound::{self, Frozen, Refusal},
+    Effects, SimulationState, Statistics,
+    bound::{self, Frozen, PlannedBound, Refusal},
 };
-use crate::SolverException;
 use crate::tropical::bound_table::BoundTable;
 use crate::utils::ScopedTimer;
+use crate::{AtomicFlag, SolverException};
 use std::num::NonZeroU8;
 
 pub(in crate::tropical) struct PooledQualityBound {
@@ -54,20 +54,13 @@ impl Ceiling {
 impl PooledQualityBound {
     /// Return `NoSolution` if the bound shows that the craft cannot finish.
     pub(in crate::tropical) fn build(
-        query: &Query<'_>,
+        planned: PlannedBound,
+        stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
-        Self::construct(query.settings(), query.stop(), stats)
-    }
-
-    fn construct(
-        settings: CheckedSettings,
-        stop: &crate::AtomicFlag,
-        stats: &mut Statistics,
-    ) -> Result<Self, SolverException> {
-        let sim = settings.simulator_settings;
-        let (table, refusals) = bound::Bound::construct(settings, stop, stats)?;
+        let sim = planned.settings().simulator_settings;
+        let (table, refusals) = planned.build(stop, stats)?;
         if table.is_none() {
             log::warn!("Searching without a pooled bound: {refusals:?}");
         }
