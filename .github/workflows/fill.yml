@@ -1,0 +1,28 @@
+name: Order of the rows of Contour's table
+
+on:
+  push:
+    branches: ["experiment/row-order"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release -p raphael-solver --example fill
+      - run: |
+          awk 'NR % 12 == ${{ matrix.shard }}' slow-crafts.txt | while read craft; do
+            for threads in 1 4; do
+              for order in 0 1 2 3 4 0; do
+                ORDER=$order RAYON_NUM_THREADS=$threads timeout 120 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "^FILL|^TOTAL|panicked at" | sed "s|^|T$threads O$order $craft |"
+              done
+            done
+          done

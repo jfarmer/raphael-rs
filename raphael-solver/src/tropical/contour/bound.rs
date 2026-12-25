@@ -1150,7 +1150,21 @@ impl BudgetSchedule {
 impl Graph {
     fn reindex(&self, grid: Grid) -> Option<RowIndex<'_>> {
         let (budget_schedule, hi) = self.budget_schedule(grid)?;
-        let active = BudgetSchedule::active(&hi);
+        let mut active = BudgetSchedule::active(&hi);
+        let step = match *ORDER {
+            0 => None,
+            1 => Some(1),
+            2 => Some(16),
+            3 => Some(64),
+            _ => Some(u32::MAX),
+        };
+        if let Some(step) = step {
+            // The root stays first.
+            active.sort_by_key(|&(NodeId(i), limit)| {
+                let node = self.nodes()[i];
+                (i != 0, Reverse(limit / step), node.after_poor, node.effects)
+            });
+        }
         let vertices = budget_schedule.vertices(&active)?;
         // All delays are positive, so the root is the unique maximal row.
         debug_assert!(matches!(
@@ -1305,6 +1319,9 @@ impl Graph {
     }
 }
 
+static ORDER: std::sync::LazyLock<u32> =
+    std::sync::LazyLock::new(|| std::env::var("ORDER").unwrap().parse().unwrap());
+
 trait ChunkUpdate<T>: Sync {
     fn apply(&self, dst: &mut [Code], row: &T);
 }
@@ -1370,6 +1387,9 @@ impl FillLayer<'_> {
 
 impl ChunkUpdate<Row> for FillLayer<'_> {
     fn apply(&self, dst: &mut [Code], row: &Row) {
+        if (row.limit as usize) < self.t {
+            return;
+        }
         self.fill_row(dst, &row.arcs.single);
         // This is empty in normal mode.
         if !row.arcs.either.is_empty() {
@@ -1478,11 +1498,29 @@ impl Plan {
         }
         // Use all threads, because this is the first write to up to 1 GiB of memory.
         values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
+        let timer = std::time::Instant::now();
         if self.layout.blocks.store_each_layer() {
             self.fill_all(stop, &mut values)?;
         } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
             return Ok(Err(reason));
         }
+        let time = timer.elapsed().as_micros();
+        let (mut arcs, mut next) = (0, 0);
+        for pair in self.rows.windows(2) {
+            for arc in &pair[1].arcs.single {
+                arcs += 1;
+                next += usize::from(pair[0].arcs.single.iter().any(|before| {
+                    usize::from(before.child) + 1 == usize::from(arc.child)
+                        && before.delay == arc.delay
+                }));
+            }
+        }
+        println!(
+            "FILL {time} cells {len} rows {} next {:.3} each {}",
+            self.rows.len(),
+            next as f64 / arcs.max(1) as f64,
+            self.layout.blocks.store_each_layer(),
+        );
         Ok(Ok(values))
     }
 }
