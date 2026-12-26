@@ -28,7 +28,7 @@ pub(super) use plan::FinestPlan;
 use plan::{FittingPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
-use refusal::log_refused_finest;
+use refusal::keep_first;
 use schedule::{ActiveRow, Nodes, Place};
 use table::{Lookup, Table};
 use wide::i32x8;
@@ -172,17 +172,13 @@ impl Bound {
     /// Fill the table of `plan`. Return `None` if it is refused.
     pub(super) fn build_finest(
         plan: FinestPlan,
+        label_bytes: usize,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Option<Self>, SolverException> {
-        let (nodes, plan, limit) = plan.into_parts();
-        match Table::build_compressed(plan, limit, stop) {
-            Ok(table) => Ok(Some(Self::new(nodes, table, stats))),
-            Err(error) => {
-                log_refused_finest(error.refusal()?);
-                Ok(None)
-            }
-        }
+        let (nodes, plan, limit) = plan.into_parts(label_bytes);
+        let table = keep_first(Table::build_compressed(plan, limit, stop))?;
+        Ok(table.map(|table| Self::new(nodes, table, stats)))
     }
 
     pub(super) fn settings(&self) -> &CheckedSettings {

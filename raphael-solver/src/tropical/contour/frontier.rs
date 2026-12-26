@@ -35,7 +35,7 @@ pub(super) struct BandPlan {
 /// `expanded` is valid only together with `bands`: it holds labels whose cut children
 /// are saved for every band that is still kept.
 pub(super) struct LowerBands {
-    top: u16,
+    pub top: u16,
     plan: BandPlan,
     bands: VecDeque<LabelsByDepth>,
     saved: usize,
@@ -61,7 +61,7 @@ impl LowerBands {
         })
     }
 
-    fn save(&mut self, depth: u16, child: Label) -> Result<(), TryReserveError> {
+    pub fn save(&mut self, depth: u16, child: Label) -> Result<(), TryReserveError> {
         debug_assert!(child.upper < self.top);
         let band = (self.top - 1 - child.upper) / self.plan.span;
         // A block can hold children of a band that was dropped after its cut was taken.
@@ -106,6 +106,10 @@ impl LowerBands {
 
     /// Take the labels of all bands with their depths. The bands are still kept.
     fn take_all(&mut self) -> Vec<(u16, LabelList<Label>)> {
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        let count = || self.bands.iter().map(|band| band.count()).sum::<usize>();
+        debug_assert_eq!(self.saved, count());
         self.saved = 0;
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
@@ -133,21 +137,17 @@ pub(super) struct Frontier {
 impl Frontier {
     /// Take all labels with their depths.
     pub fn take_all(&mut self) -> impl Iterator<Item = (u16, LabelList<Label>)> + use<> {
-        let lower = self.lower.as_mut().map(LowerBands::take_all);
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        let lower = self.lower.as_mut().map(|lower| lower.take_all());
         self.pending.take_all().chain(lower.into_iter().flatten())
     }
 
-    /// Save a label in the lower band of its upper bound, or in `current` if it is in none.
-    pub fn save(
-        &mut self,
-        current: &mut LabelsByDepth,
-        depth: u16,
-        label: Label,
-    ) -> Result<(), TryReserveError> {
-        match &mut self.lower {
-            Some(lower) if label.upper < lower.top => lower.save(depth, label),
-            _ => current.save(depth, label),
-        }
+    /// The number of labels that wait for this pass or a lower band, or that were expanded and are
+    /// remembered.
+    pub fn count(&self) -> usize {
+        let lower = (self.lower.as_ref()).map_or(0, |lower| lower.saved + lower.expanded.count());
+        self.pending.count() + lower
     }
 
     // Once the incumbent reaches the floor, no lower interval follows.
@@ -252,7 +252,7 @@ impl Frontier {
     }
 
     /// Drop the lowest bands until the pending and saved labels fit in the limit.
-    fn shrink_lower(&mut self) {
+    pub fn shrink_lower(&mut self) {
         if let Some(lower) = &mut self.lower {
             lower.shrink(self.pending.count());
         }

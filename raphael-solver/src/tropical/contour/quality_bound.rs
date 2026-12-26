@@ -89,15 +89,16 @@ impl PooledQualityBound {
     }
 
     /// Replace the table by the one of `plan`, or keep it and return `None` if that one is refused.
-    /// Both are in memory until the new one is filled.
+    /// Both are in memory until the new one is filled, and so are labels of `label_bytes`.
     pub(super) fn refine(
         &mut self,
         plan: FinestPlan,
+        label_bytes: usize,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Option<&Self>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Finest Bound");
-        let Some(bound) = Bound::build_finest(plan, stop, stats)? else {
+        let Some(bound) = Bound::build_finest(plan, label_bytes, stop, stats)? else {
             return Ok(None);
         };
         // Both are upper bounds. A finer grid can round some progress up by more.
@@ -113,9 +114,10 @@ impl PooledQualityBound {
         Ok(Some(self))
     }
 
-    /// The work of filling the table (see `FittingPlan::work`), unless it is already the one of a
-    /// `FinestPlan`. Return `None` if there is no table.
-    pub(super) fn work_before_finest(&self) -> Option<u64> {
+    /// The work of filling the table (see `FittingPlan::work`). Return `None` if a `FinestPlan`
+    /// cannot replace it, because it already has the finest grid and stores each layer on its own,
+    /// or because there is no table.
+    pub(super) fn replaceable_work(&self) -> Option<u64> {
         match &self.bound {
             BuiltBound::Table(bound) if !bound.is_finest() => Some(bound.work()),
             BuiltBound::Table(_) | BuiltBound::SearchWithoutTable => None,
