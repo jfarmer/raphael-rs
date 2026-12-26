@@ -1,10 +1,8 @@
-//! native-bench <craft>: solves one craft and prints a JSON object. `craft` has the format of
-//! `web-bench/src/lib.rs`. A solve is interrupted after 60 seconds.
+//! native-bench <craft> <tropical|stock> <seconds> <bytes>: solves one craft and prints a JSON object. `craft`
+//! has the format of `web-bench/src/lib.rs`. The solve ends when it passes either limit.
 use raphael_sim::{Action, ActionMask, Settings, SimulationState};
-use raphael_solver::{AtomicFlag, SolverException, SolverSettings, TropicalSolver};
+use raphael_solver::{AtomicFlag, MacroSolver, SolverException, SolverSettings, TropicalSolver};
 use std::time::{Duration, Instant};
-
-const LIMIT: Duration = Duration::from_secs(60);
 
 /// The CPU seconds of all threads and the peak resident bytes of this process.
 fn usage() -> (f64, u64) {
@@ -15,15 +13,21 @@ fn usage() -> (f64, u64) {
         usage.assume_init()
     };
     let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
-    // Linux counts `ru_maxrss` in KiB.
+    // macOS counts `ru_maxrss` in bytes and Linux in KiB.
+    let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
     (
         seconds(usage.ru_utime) + seconds(usage.ru_stime),
-        usage.ru_maxrss as u64 * 1024,
+        usage.ru_maxrss as u64 * unit,
     )
 }
 
 fn main() {
-    let craft = std::env::args().nth(1).unwrap();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [craft, solver, seconds, bytes] = args.as_slice() else {
+        panic!("usage: native-bench <craft> <tropical|stock> <seconds> <bytes>");
+    };
+    let time_limit = Duration::from_secs_f64(seconds.parse().unwrap());
+    let memory_limit: u64 = bytes.parse().unwrap();
     let values: Vec<u16> = craft.split(',').map(|x| x.parse().unwrap()).collect();
     let mut allowed_actions = ActionMask::regular();
     for (bit, action) in [
@@ -54,20 +58,47 @@ fn main() {
     };
     let interrupt = AtomicFlag::new();
     let signal = interrupt.clone();
+    let start = Instant::now();
     std::thread::spawn(move || {
-        std::thread::sleep(LIMIT);
-        signal.set();
+        loop {
+            std::thread::sleep(Duration::from_millis(20));
+            let bytes = usage().1;
+            let seconds = start.elapsed().as_secs_f64();
+            if bytes > memory_limit {
+                println!(r#"{{"end":"memory","seconds":{seconds},"bytes":{bytes}}}"#);
+                std::process::exit(0);
+            }
+            if start.elapsed() > time_limit {
+                signal.set();
+            }
+            // A solver that does not look at the flag in time is ended here.
+            if start.elapsed() > time_limit + Duration::from_secs(3) {
+                println!(r#"{{"end":"stopped","seconds":{seconds},"bytes":{bytes}}}"#);
+                std::process::exit(0);
+            }
+        }
     });
     let threads = rayon::current_num_threads();
-    let mut solver = TropicalSolver::new(
-        solver_settings,
-        Box::new(|_| {}),
-        Box::new(|_| {}),
-        interrupt,
-    );
     let (cpu_before, _) = usage();
     let timer = Instant::now();
-    let result = solver.solve();
+    let (result, labels) = if solver == "stock" {
+        let mut solver = MacroSolver::new(
+            solver_settings,
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            interrupt,
+        );
+        (solver.solve(), 0)
+    } else {
+        let mut solver = TropicalSolver::new(
+            solver_settings,
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            interrupt,
+        );
+        let result = solver.solve();
+        (result, solver.runtime_stats().expanded_labels)
+    };
     let seconds = timer.elapsed().as_secs_f64();
     let (cpu_after, bytes) = usage();
     let end = match result {
@@ -83,13 +114,8 @@ fn main() {
         }
         Err(error) => format!("{error:?}").replace(['"', '\\'], ""),
     };
-    let work = solver.runtime_stats();
     println!(
-        r#"{{"answer":"{answer}","end":"{end}","seconds":{seconds},"cpu_seconds":{},"bytes":{bytes},"threads":{threads},"work":[{},{},{},{}]}}"#,
+        r#"{{"answer":"{answer}","end":"{end}","seconds":{seconds},"cpu_seconds":{},"bytes":{bytes},"threads":{threads},"labels":{labels}}}"#,
         cpu_after - cpu_before,
-        work.expanded_labels,
-        work.generated_labels,
-        work.bound_states,
-        work.bound_values,
     );
 }

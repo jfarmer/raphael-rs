@@ -1,10 +1,10 @@
-name: Tropical native benchmark
+name: Tropical crafter climb
 
-# A push to `bench/native` measures the commits in `native-bench/commits` (new, then old) on the crafts
-# of the Chrome run whose number is in `native-bench/seed`.
+# A push to `experiment/crafter-climb` climbs on the commit in the first line of `native-bench/commits`, and on
+# three recipes also on the commit in the second line, which has known failures that stock does not have.
 on:
   push:
-    branches: ["bench/native"]
+    branches: ["experiment/crafter-climb"]
 
 permissions:
   contents: read
@@ -33,14 +33,19 @@ jobs:
             native-bench/new
             native-bench/old
 
-  solve:
+  climb:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        program: ["new"]
+        recipe: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        include:
+          - { program: "old", recipe: 1 }
+          - { program: "old", recipe: 3 }
+          - { program: "old", recipe: 14 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,15 +54,15 @@ jobs:
         with:
           name: programs
           path: native-bench
-      - run: chmod +x native-bench/new native-bench/old && python3 native-bench/native.py ${{ matrix.shard }} 8 "$(cat native-bench/seed)" results-${{ matrix.shard }}.jsonl
+      - run: chmod +x native-bench/new native-bench/old && python3 native-bench/climb.py ${{ matrix.program }} ${{ matrix.recipe }} 1800 results-${{ matrix.program }}-${{ matrix.recipe }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: results-${{ matrix.shard }}
-          path: results-${{ matrix.shard }}.jsonl
+          name: results-${{ matrix.program }}-${{ matrix.recipe }}
+          path: results-*.jsonl
 
   report:
-    needs: [build, solve]
+    needs: [build, climb]
     if: always() && needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -69,11 +74,11 @@ jobs:
           pattern: results-*
           merge-multiple: true
       - run: |
-          cat results-*.jsonl > native.jsonl
-          python3 native-bench/summary.py "$(cat native-bench/seed)" native.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
+          cat results-*.jsonl > climb.jsonl; wc -l climb.jsonl
+          python3 native-bench/report.py climb.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
-          name: native
+          name: climb
           path: |
-            native.jsonl
+            climb.jsonl
             report.md
