@@ -75,7 +75,8 @@ jobs:
           name: site
           path: web-bench/site
       - run: |
-          python3 final-bench/split-heart.py web ${{ matrix.shard }} 10 web-${{ matrix.shard }}.jsonl | tail -n 40
+          set -o pipefail
+          python3 final-bench/split.py web ${{ matrix.shard }} 8 web-${{ matrix.shard }}.jsonl | tail -n 40
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -99,8 +100,9 @@ jobs:
           name: programs
           path: native-bench
       - run: |
+          set -o pipefail
           chmod +x native-bench/new native-bench/old
-          python3 final-bench/split-heart.py native ${{ matrix.shard }} 6 native-${{ matrix.shard }}.jsonl | tail -n 40
+          python3 final-bench/split.py native ${{ matrix.shard }} 4 native-${{ matrix.shard }}.jsonl | tail -n 40
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -120,8 +122,9 @@ jobs:
           pattern: "*-[0-9]"
           merge-multiple: true
       - run: |
+          set -o pipefail
           for x in web native; do cat $x-*.jsonl > $x.jsonl; done
-          python3 final-bench/split-heart.py report web.jsonl native.jsonl repeat.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
+          python3 final-bench/split.py report web.jsonl native.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: final
