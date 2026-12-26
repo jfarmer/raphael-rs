@@ -75,3 +75,23 @@ jobs:
           cp wrong-calls.sh ..
           git checkout -q "$(tail -1 commits)"
           ${{ matrix.task }}
+  mutant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mistake:
+          - none
+          - a use keeps the first copy
+          - a pair keeps the first copy
+          - the second copy can use it
+          - a tick returns to the first copy
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: |
+          cp mutant.py ..
+          git checkout -q "$(tail -1 commits)"
+          python3 ../mutant.py "${{ matrix.mistake }}"
