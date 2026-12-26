@@ -936,6 +936,8 @@ impl BudgetSchedule {
             let node = nodes[i];
             (i != 0, node.after_poor, node.effects)
         });
+        // The root stays first, because it has the highest limit.
+        places::sort_groups(&mut active, |&(_, limit)| limit);
         active
     }
 

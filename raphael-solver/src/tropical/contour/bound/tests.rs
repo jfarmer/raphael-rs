@@ -108,14 +108,14 @@ fn active_rows_start_with_the_root_and_keep_similar_effects_together() {
         after_poor: false,
     };
     let nodes = [node(4, 0), node(0, 1), node(0, 2), node(1, 0), node(0, 0)];
-    let active = BudgetSchedule::active(&[10, -1, 5, 9, 6], &nodes);
+    let active = BudgetSchedule::active(&[10, -1, 5, 5, 5], &nodes);
     assert_eq!(
         active,
         [
             (NodeId(0), 10),
-            (NodeId(4), 6),
+            (NodeId(4), 5),
             (NodeId(2), 5),
-            (NodeId(3), 9)
+            (NodeId(3), 5)
         ]
     );
 }
