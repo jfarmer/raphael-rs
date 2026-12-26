@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "web-bench"))
 import native
 
-SWITCHES = [0, 16, 64, 80]
+SWITCHES = ["off", "exact", "priced"]
 
 
 def solves():
@@ -38,10 +38,7 @@ def report(rows):
 if sys.argv[1] == "run":
     with open(sys.argv[4], "w") as out:
         for craft, switch, answer in list(solves())[int(sys.argv[2])::int(sys.argv[3])]:
-            os.environ["PROBE"] = "0" if switch == "floor" else str(switch)
-            os.environ.pop("PROBE_FLOOR", None)
-            if switch == "floor":
-                os.environ["PROBE_FLOOR"] = answer
+            os.environ["PROBE_FINEST"] = switch
             result = dict(craft=craft, switch=switch) | native.solve("new", craft)
             out.write(json.dumps(result) + "\n")
             out.flush()

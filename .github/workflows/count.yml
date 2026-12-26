@@ -1,7 +1,7 @@
-name: Steady Hand probe
+name: Finest table
 on:
   push:
-    branches: ["bench/steady"]
+    branches: ["bench/finest-priced"]
 permissions:
   contents: read
 jobs:
