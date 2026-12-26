@@ -395,7 +395,7 @@ fn the_finest_table_can_replace_the_first_one_at_any_layer() {
                 .with_wide_columns();
             let mut stats = Statistics::default();
             let mut solver = ContourSolver::new(&mut query, &mut stats).unwrap();
-            assert!(solver.quality_bound.cells_before_finest().is_some());
+            assert!(solver.quality_bound.work_before_finest().is_some());
             let first_table = stats.bound_values;
             solver.finest = Cell::new(finest);
             stats.expanded_labels = expanded_labels;
