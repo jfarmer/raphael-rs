@@ -167,7 +167,7 @@ fn check_packed_updates(src: [u16; 16], target: u16) {
                 let arc = Arc {
                     start: 0,
                     delay: NonZeroU16::MIN,
-                    child: RowId(0),
+                    child: FillRow(0),
                     gain,
                     quality,
                 };

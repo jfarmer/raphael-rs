@@ -294,7 +294,7 @@ pub(super) fn strips(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Arc, Code, Graph, Grid, Layout, RowId, Specialists, Table};
+    use super::super::{Arc, Code, FillRow, Graph, Grid, Layout, Specialists, Table};
     use super::*;
     use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS};
     use crate::tropical::{CheckedSettings, graph::Moves, tests::settings};
@@ -319,7 +319,7 @@ mod tests {
 
     fn arc(child: u32, gain: u16, delay: u16, start: u16) -> Arc {
         Arc {
-            child: RowId(child),
+            child: FillRow(child),
             gain,
             delay: delay.try_into().unwrap(),
             start,
@@ -438,8 +438,13 @@ mod tests {
                 .demand(i32::from(settings.max_progress()));
             let every_column = Strip::covering(0, target as usize);
             plan.schedule.strips.fill(every_column);
-            plan.layout =
-                Layout::plan(&plan.rows, &plan.schedule.strips, NonZeroUsize::MIN).unwrap();
+            plan.layout = Layout::plan(
+                &plan.rows,
+                &plan.fill_rows,
+                &plan.schedule.strips,
+                NonZeroUsize::MIN,
+            )
+            .unwrap();
             let table = Table::build(plan, &stop).unwrap().ok().unwrap();
             for (layer, &limit) in table.blocks.origins.windows(2).zip(&limit) {
                 for row in table.values[layer[0]..layer[1]].chunks(every_column.width()) {
