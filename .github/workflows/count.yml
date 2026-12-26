@@ -1,7 +1,7 @@
-name: Second graph count
+name: Steady Hand probe
 on:
   push:
-    branches: ["bench/ceiling"]
+    branches: ["bench/steady"]
 permissions:
   contents: read
 jobs:
@@ -11,18 +11,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: |
+          set -eo pipefail
           cd native-bench
           git worktree add --detach source "$(sed -n 1p commits)"
-          python3 timers.py source
           cargo build --release && cp target/release/native-bench new
-          python3 ceiling.py run ${{ matrix.shard }} 10 count-${{ matrix.shard }}.jsonl
+          python3 steady.py run ${{ matrix.shard }} 16 count-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         with:
           name: count-${{ matrix.shard }}
