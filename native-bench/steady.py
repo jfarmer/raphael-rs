@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "web-bench"))
 import native
 
-SWITCHES = [0, 1, 3, 4, 7, 8, 64, 128, "floor"]
+SWITCHES = [0, 16, 64, 80]
 
 
 def solves():
