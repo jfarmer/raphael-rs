@@ -763,7 +763,7 @@ struct SourceRow<'a> {
 // Each has one row of the width of its strip for each `FillRow`.
 #[derive(Clone, Copy)]
 struct Past<'a> {
-    layers: &'a [Vec<Code>],
+    layers: &'a [&'a [Code]],
     strips: &'a [Strip],
 }
 
@@ -1424,6 +1424,15 @@ impl ChunkUpdate<Row> for FillLayer<'_> {
     }
 }
 
+// Cells that cannot finish yet, or `None` if there is not enough memory.
+fn unfinished(count: usize) -> Option<Vec<Code>> {
+    let mut cells = Vec::new();
+    cells.try_reserve_exact(count).ok()?;
+    // Use all threads, because this is the first write to more than 1 GiB of memory.
+    cells.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, count));
+    Some(cells)
+}
+
 impl Plan {
     // Divide the layers into blocks of `layers`.
     fn with_blocks(mut self, layers: NonZeroUsize) -> Option<Self> {
@@ -1432,7 +1441,7 @@ impl Plan {
     }
 
     // Fill layer t from the layers before it.
-    fn fill_layer(&self, layers: &[Vec<Code>], layer: &mut [Code], t: usize) {
+    fn fill_layer(&self, layers: &[&[Code]], layer: &mut [Code], t: usize) {
         let Schedule { strips, scale, .. } = &self.schedule;
         let past = Past { layers, strips };
         let finish = scale.finish();
@@ -1460,7 +1469,7 @@ impl Plan {
             });
     }
 
-    // Fill each layer from as many recent layers as the longest delay, and store it in its block.
+    // Fill each layer in one of a few buffers, and store it in its block.
     fn fill_blocks(
         &self,
         FittingLayout(layout): FittingLayout<'_>,
@@ -1489,11 +1498,59 @@ impl Plan {
             }
             let mut layer = recent.pop().unwrap_or_default();
             layer.resize(self.rows.len() * strips[t].width(), Code::CANNOT_FINISH);
-            self.fill_layer(&recent, &mut layer, t);
+            let layers: Vec<_> = recent.iter().map(Vec::as_slice).collect();
+            self.fill_layer(&layers, &mut layer, t);
             self.store(&layout.blocks, values, &layer, t);
             recent.insert(0, layer);
         }
         Ok(Ok(()))
+    }
+
+    // Fill a table that stores each layer. During the fill each layer has a place for every
+    // `FillRow`, so that an arc finds its row without a lookup.
+    fn fill_all(&self, stop: &AtomicFlag) -> Result<Result<Vec<Code>, Refusal>, SolverException> {
+        let mut starts = vec![0];
+        for strip in &self.schedule.strips {
+            starts.push(starts[starts.len() - 1] + self.rows.len() * strip.width());
+        }
+        let Some(mut values) = unfinished(starts[starts.len() - 1]) else {
+            return Ok(Err(Refusal::OutOfMemory));
+        };
+        let longest = self.layout.window.len();
+        for t in 0..self.schedule.strips.len() {
+            if stop.is_set() {
+                return Err(SolverException::Interrupted);
+            }
+            let (past, rest) = values.split_at_mut(starts[t]);
+            let layers: Vec<_> = (t.saturating_sub(longest)..t)
+                .rev()
+                .map(|t| &past[starts[t]..starts[t + 1]])
+                .collect();
+            self.fill_layer(&layers, &mut rest[..starts[t + 1] - starts[t]], t);
+        }
+        self.keep_live_rows(&starts, &mut values);
+        Ok(Ok(values))
+    }
+
+    // Move the live rows of each layer to their places in the finished table, in the order of
+    // `RowId`. No place is after the old one, so a layer does not overwrite a later one.
+    fn keep_live_rows(&self, starts: &[usize], values: &mut Vec<Code>) {
+        let origins = &self.layout.blocks.origins;
+        let mut live = Vec::new();
+        for (t, strip) in self.schedule.strips.iter().enumerate() {
+            let width = strip.width();
+            let layer = &values[starts[t]..starts[t + 1]];
+            live.resize(origins[t + 1] - origins[t], Code::CANNOT_FINISH);
+            live.par_chunks_mut(width)
+                .zip(self.fill_rows.par_iter())
+                .with_min_len(policy::ROW_GRAIN)
+                .for_each(|(dst, &row)| {
+                    dst.copy_from_slice(&layer[usize::from(row) * width..][..width]);
+                });
+            values[origins[t]..origins[t + 1]].copy_from_slice(&live);
+        }
+        values.truncate(self.layout.stored());
+        values.shrink_to_fit();
     }
 
     fn fill(&self, stop: &AtomicFlag) -> Result<Result<Vec<Code>, Refusal>, SolverException> {
@@ -1503,13 +1560,12 @@ impl Plan {
         let Some(layout) = self.layout.fitting() else {
             return Ok(Err(Refusal::TableTooLarge));
         };
-        let len = self.layout.stored();
-        let mut values = Vec::new();
-        if values.try_reserve_exact(len).is_err() {
-            return Ok(Err(Refusal::OutOfMemory));
+        if self.layout.blocks.store_each_layer() {
+            return self.fill_all(stop);
         }
-        // Use all threads, because this is the first write to up to 1 GiB of memory.
-        values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
+        let Some(mut values) = unfinished(self.layout.stored()) else {
+            return Ok(Err(Refusal::OutOfMemory));
+        };
         if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
             return Ok(Err(reason));
         }
