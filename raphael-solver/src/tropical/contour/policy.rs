@@ -53,6 +53,10 @@ pub(super) const PROPOSAL_PENDING: usize = 1_500_000;
 /// runner. It counts only crafts for which Contour expands at least a million labels, because the
 /// table is usually not due before that.
 pub(super) const UPDATES_PER_LABEL: u64 = 5_800;
+/// The finest table is filled once the search has cost this many times as much as the fill. If the
+/// table then saves nothing, the fill makes the search take about `1 / SEARCH_PER_FILL` longer. A
+/// higher value limits this loss more, but the crafts that need the table get it later.
+pub(super) const SEARCH_PER_FILL: u64 = 2;
 // See `BandPlan::limit`.
 pub(super) const KEPT_LABELS: usize = 10_000_000;
 

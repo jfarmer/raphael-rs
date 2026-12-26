@@ -234,19 +234,21 @@ impl<'a> ContourSolver<'a> {
         })
     }
 
-    /// Replace the table by the finest one once this search has cost as much as filling that one.
-    /// Keep the first table if the finest one is refused. This tries to fill it at most once. Return
-    /// the bound if its table was replaced.
+    /// Replace the table by the finest one once this search has cost `policy::SEARCH_PER_FILL` times
+    /// as much as filling that one. Keep the first table if the finest one is refused. This tries to
+    /// fill it at most once. Return the bound if its table was replaced.
     fn refine_if_due(
         &mut self,
         state: &depth::SearchState,
         stats: &mut Statistics,
     ) -> Result<Option<&PooledQualityBound>, SolverException> {
         let updates = self.expanded.saturating_mul(policy::UPDATES_PER_LABEL);
+        // The work of the largest fill that is due.
+        let due = updates / policy::SEARCH_PER_FILL;
         let plan = match mem::replace(&mut self.finest, Finest::Unavailable) {
             // Planning takes time too. Filling the finest table usually takes at least as much work
             // as filling the first one.
-            Finest::NotPlanned { first_work } if updates < first_work => {
+            Finest::NotPlanned { first_work } if due < first_work => {
                 self.finest = Finest::NotPlanned { first_work };
                 None
             }
@@ -257,7 +259,7 @@ impl<'a> ContourSolver<'a> {
             Finest::Unavailable => None,
         };
         match plan {
-            Some(plan) if updates < plan.work() => {
+            Some(plan) if due < plan.work() => {
                 self.finest = Finest::Planned(plan);
                 Ok(None)
             }

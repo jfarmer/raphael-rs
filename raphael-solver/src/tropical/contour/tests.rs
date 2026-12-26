@@ -403,7 +403,8 @@ fn the_finest_table_can_replace_the_first_one_at_any_layer() {
             let plan = FinestPlan::new(CraftSettings::new(settings).unwrap(), &stop);
             plan.unwrap().unwrap()
         };
-        let due = plan().work().div_ceil(policy::UPDATES_PER_LABEL) as usize;
+        let due = policy::SEARCH_PER_FILL * plan().work();
+        let due = due.div_ceil(policy::UPDATES_PER_LABEL) as usize;
         let last = expanded.min(due);
         let refused = Finest::Planned(plan().without_space());
         // The search goes on with the first table and repeats no work.
