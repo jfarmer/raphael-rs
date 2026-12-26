@@ -126,6 +126,11 @@ pub fn report_repair_plans(settings: SolverSettings) {
     contour::report_root(checked, &stop);
 }
 
+/// Print how repetitive the tables of a craft are. For one experiment.
+pub fn report_table_compression(settings: SolverSettings) {
+    contour::report_compression(CraftSettings::new(settings).unwrap());
+}
+
 /// Choose the tables of every later solve. For one experiment.
 pub fn set_repair_plan_mode(main_cells: Option<usize>, plan_cells: Option<usize>) {
     let mode = contour::Mode {

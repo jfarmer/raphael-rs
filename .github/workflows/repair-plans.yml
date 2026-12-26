@@ -21,40 +21,24 @@ jobs:
           name: program
           path: repair-plans/target/release/repair-plans
 
-  time:
+  compression:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         craft:
-          - "773,70,9000,18700,309,296,100,0,0,0"
-          - "634,60,10890,5280,192,198,100,0,3,0"
-          - "788,70,11400,29800,325,335,100,0,3,0"
-          - "776,70,11400,29800,324,344,100,0,3,0"
-          - "619,80,6600,12000,191,197,100,0,0,0"
-          - "634,65,12000,32300,202,225,100,0,3,0"
-          - "636,60,7040,16308,323,328,100,0,0,0"
-          - "604,60,7800,12500,262,261,100,0,0,0"
-          - "649,40,8500,19500,324,338,100,0,0,0"
-          - "620,65,12000,32300,274,301,100,0,0,0"
           - "770,25,8448,8160,185,221,100,0,3,1"
           - "779,35,8000,22000,205,178,100,0,3,1"
           - "768,50,9800,27900,237,208,100,0,3,1"
           - "783,50,9800,27900,243,313,100,0,3,1"
           - "781,65,12000,32300,331,173,100,0,3,1"
-          - "518,20,2310,8400,197,188,100,0,0,1"
-          - "681,50,9800,27900,197,232,100,0,3,1"
+          - "634,65,12000,32300,202,225,100,0,3,0"
+          - "634,60,10890,5280,192,198,100,0,3,0"
           - "776,80,9900,20300,324,344,100,0,3,0"
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: program
-          path: bin
-      - name: Add swap for the tables
-        run: sudo fallocate -l 16G /mnt/more && sudo chmod 600 /mnt/more && sudo mkswap /mnt/more && sudo swapon /mnt/more
-      - run: chmod +x bin/repair-plans && repair-plans/modes.sh "${{ matrix.craft }}" bin/repair-plans
+      - run: chmod +x repair-plans && ./repair-plans ${{ matrix.craft }} compression

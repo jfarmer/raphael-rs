@@ -12,7 +12,7 @@ pub use macro_solver::MacroSolver;
 mod tropical;
 pub use tropical::{
     Statistics as TropicalSolverStats, TropicalSolver, count_repair_plans, report_repair_plans,
-    set_repair_plan_mode,
+    report_table_compression, set_repair_plan_mode,
 };
 
 mod utils;

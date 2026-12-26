@@ -31,6 +31,9 @@ fn main() {
         allow_non_max_quality_solutions: true,
     };
     let args: Vec<String> = std::env::args().skip(2).collect();
+    if args.first().is_some_and(|arg| arg == "compression") {
+        return report_table_compression(settings);
+    }
     if let [time, main, plans] = &args[..] {
         assert_eq!(time, "time");
         let cells = |x: &str| x.parse::<usize>().ok().map(|x| x * 1_000_000);

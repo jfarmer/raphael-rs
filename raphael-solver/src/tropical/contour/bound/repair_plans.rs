@@ -499,3 +499,21 @@ impl<'a> Reader<'a> {
         least
     }
 }
+
+/// Report how repetitive the exact table and the two tables for sets of repairs are.
+pub(in crate::tropical) fn report_compression(settings: CraftSettings) {
+    let sim = &settings.simulator_settings;
+    exact_table(settings, None, usize::MAX)
+        .table
+        .report_compression();
+    let plans = repair_plans(sim, i32::from(sim.max_cp) + 20);
+    for percent in [75, 125] {
+        let num = (cheapest(sim) * percent + 50) / 100;
+        let most = plans
+            .iter()
+            .map(|plan| plan.units * num - plan.cp * 2)
+            .max();
+        let bound = exact_table(settings, Some((num, most.unwrap())), usize::MAX);
+        bound.table.report_compression();
+    }
+}

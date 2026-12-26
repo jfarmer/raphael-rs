@@ -29,7 +29,7 @@ use raphael_sim::*;
 pub(super) use refusal::Refusals;
 pub(super) use repair_plans::Crossing;
 pub(in crate::tropical) use repair_plans::{
-    MODE, Mode, count, count_restart, report_count, report_root, start_count,
+    MODE, Mode, count, count_restart, report_compression, report_count, report_root, start_count,
 };
 use schedule::{ActiveRow, Nodes, Place};
 use table::{Lookup, Table};

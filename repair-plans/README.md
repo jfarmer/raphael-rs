@@ -26,3 +26,9 @@ Third question: is a search with these bounds faster, counting the lookups and t
 `modes.sh` times today's table, a full exact table, the two repair tables, both, and the repair
 tables with at most 1 GiB each. Prediction: the crafts above 3 s are at least twice as fast, and the
 crafts below 1 s are slower by the time to fill two tables.
+
+Result of the third run: all answers match. The finer table alone is faster than the repair tables on
+every craft except 770,25. The prediction was wrong for the crafts between 3 and 10 s.
+
+Fourth question: do the tables repeat enough to store them in less memory and still look up a cell in
+constant time? Prediction: runs of equal cells in a row save about half on the large tables.

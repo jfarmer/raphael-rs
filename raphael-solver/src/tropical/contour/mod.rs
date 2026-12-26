@@ -37,7 +37,8 @@ use crate::{
     utils::ScopedTimer,
 };
 pub(super) use bound::{
-    ColumnWidth, MODE, Mode, PlannedBound, report_count, report_root, start_count,
+    ColumnWidth, MODE, Mode, PlannedBound, report_compression, report_count, report_root,
+    start_count,
 };
 use bound::{count, count_restart};
 use expand::SearchMode;

@@ -60,6 +60,113 @@ impl Table {
         stats.bound_values = stats.bound_values.saturating_add(self.values.len());
     }
 
+    /// Print how much memory other ways to store the cells would need. For one experiment.
+    pub(super) fn report_compression(&self) {
+        use rustc_hash::FxHashSet;
+        assert!(self.blocks.store_each_layer());
+        let raw = |code: Code| code.raw();
+        let layers = (1..self.blocks.strips.len()).into_par_iter().map(|b| {
+            let width = self.blocks.strips[b].width();
+            let cells = &self.values[self.blocks.origins[b]..self.blocks.origins[b + 1]];
+            let mut rows = FxHashSet::default();
+            let mut groups = FxHashSet::default();
+            let mut shapes = FxHashSet::default();
+            // Cells, equal runs, rows, distinct rows, groups of eight, distinct groups, distinct
+            // shapes, groups with a range below 256, cells without a finish, target cells.
+            let mut n = [0usize; 13];
+            n[0] = cells.len();
+            // Cells that also exist in the layer before, those with the same value, and runs of
+            // equal cells after leaving those out.
+            let before = self.blocks.strips[b - 1];
+            for (j, row) in cells.chunks_exact(width).enumerate() {
+                let lo = self.blocks.strips[b].lo();
+                let mut last = None;
+                for (i, &code) in row.iter().enumerate() {
+                    let old = (b > 1 && before.contains(lo + i)).then(|| {
+                        let origin = self.blocks.origins[b - 1];
+                        raw(self.values[origin + j * before.width() + lo + i - before.lo()])
+                    });
+                    n[10] += usize::from(old.is_some());
+                    let same = old == Some(raw(code));
+                    n[11] += usize::from(same);
+                    n[12] += usize::from(!same && last != Some(raw(code)));
+                    last = Some(raw(code));
+                }
+            }
+            for row in cells.chunks_exact(width) {
+                n[1] += 1 + row.windows(2).filter(|w| raw(w[0]) != raw(w[1])).count();
+                n[2] += 1;
+                rows.insert(row.iter().map(|&c| raw(c)).collect::<Vec<_>>());
+                for group in row.chunks_exact(W) {
+                    let group: [u16; W] = std::array::from_fn(|i| raw(group[i]));
+                    let most = *group.iter().max().unwrap();
+                    let least = group
+                        .iter()
+                        .filter(|&&v| v != 0)
+                        .min()
+                        .copied()
+                        .unwrap_or(0);
+                    n[4] += 1;
+                    groups.insert(group);
+                    // The first code of a shape means that the craft cannot finish.
+                    if most - least < 255 {
+                        n[7] += 1;
+                    }
+                    shapes.insert(group.map(|v| if v == 0 { u16::MAX } else { most - v }));
+                }
+                n[8] += row.iter().filter(|&&c| raw(c) == 0).count();
+                n[9] += row.iter().filter(|&&c| raw(c) == u16::MAX).count();
+            }
+            n[3] = rows.len();
+            n[5] = groups.len();
+            n[6] = shapes.len();
+            n
+        });
+        let n = layers.reduce(|| [0; 13], |a, b| std::array::from_fn(|i| a[i] + b[i]));
+        let gib = |bytes: usize| bytes as f64 / f64::from(1 << 30);
+        let share = |a: usize, b: usize| 100.0 * a as f64 / b as f64;
+        println!("compression counts {n:?}");
+        println!(
+            "compression today {:.2} GiB, cannot finish {:.1}%, target {:.1}%",
+            gib(2 * n[0]),
+            share(n[8], n[0]),
+            share(n[9], n[0])
+        );
+        println!(
+            "compression runs of equal cells {:.2} GiB, {:.2} cells per run",
+            gib(3 * n[1] + 4 * n[2]),
+            n[0] as f64 / n[1] as f64
+        );
+        println!(
+            "compression one bit per cell and one value per run {:.2} GiB",
+            gib(2 * n[1] + n[0] / 8 + 4 * n[2])
+        );
+        println!(
+            "compression equal to the layer before {:.1}%",
+            share(n[11], n[10])
+        );
+        println!(
+            "compression share equal rows of a layer {:.2} GiB, distinct {:.1}%",
+            gib((2 * n[0] / n[2]) * n[3] + 4 * n[2]),
+            share(n[3], n[2])
+        );
+        println!(
+            "compression share equal groups of 8 in a layer {:.2} GiB, distinct {:.1}%",
+            gib(16 * n[5] + 4 * n[4]),
+            share(n[5], n[4])
+        );
+        println!(
+            "compression share groups of 8 with equal differences {:.2} GiB, distinct {:.1}%",
+            gib(16 * n[6] + 6 * n[4]),
+            share(n[6], n[4])
+        );
+        println!(
+            "compression largest cell and 8-bit differences {:.2} GiB, groups that fit {:.1}%",
+            gib(10 * n[7] + 18 * (n[4] - n[7])),
+            share(n[7], n[4])
+        );
+    }
+
     #[inline]
     pub(super) fn schedule(&self) -> &Schedule {
         &self.schedule
