@@ -6,7 +6,7 @@ import http.server, json, statistics, sys, threading
 
 import bench, solo
 
-VERSIONS = ["old", "buffers", "new"]
+VERSIONS = ["old", "buffers", "sorted", "new"]
 CRAFTS = [
     ("788,70,11400,29800,325,335,100,0,3", 1),
     ("604,55,10000,27400,275,295,100,0,0", 1),
