@@ -1,14 +1,15 @@
-#[cfg(test)]
 use super::{
-    model::{Edge, Grid, Potential},
-    schedule::{Graph, Nodes},
-};
-use super::{
+    compressed::{Compressed, Compressor},
     plan::{Blocks, FittingPlan, Plan},
     refusal::{Refusal, TableError},
     row::{Code, OutcomeRow, Scale, SourceRow, combine, raise_to_smaller, relax_strip},
     schedule::{ActiveRow, Arc, Row, Schedule},
     strip::{Strip, W},
+};
+#[cfg(test)]
+use super::{
+    model::{Edge, Grid, Potential},
+    schedule::{Graph, Nodes},
 };
 use crate::AtomicFlag;
 use crate::tropical::Statistics;
@@ -24,9 +25,52 @@ pub(super) struct Table {
     states: usize,
     blocks: Blocks,
     values: Vec<Code>,
+    /// If there is one, it replaces `values`.
+    compressed: Option<Compressed>,
 }
 
 impl Table {
+    /// The plan must store each layer.
+    pub(super) fn build_compressed(plan: FittingPlan, stop: &AtomicFlag) -> Self {
+        let plan = plan.into_plan();
+        assert!(plan.blocks.store_each_layer());
+        let mut compressor = Compressor::new(&plan);
+        fill_layers(&plan, stop, |layer, t| compressor.push(layer, t)).unwrap();
+        let compressed = compressor.finish();
+        Self {
+            schedule: plan.schedule,
+            states: plan.sizes.states,
+            blocks: plan.blocks,
+            values: Vec::new(),
+            compressed: Some(compressed),
+        }
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        let compressed = self.compressed.as_ref().map_or(0, Compressed::bytes);
+        compressed + size_of_val(&self.values[..])
+    }
+
+    /// Compare every cell that a lookup can read with the one of a table without compression.
+    pub(super) fn check_compressed(&self, other: &Self) -> usize {
+        let compressed = self.compressed.as_ref().unwrap();
+        let blocks = &other.blocks;
+        let layers = 0..blocks.strips.len();
+        layers
+            .into_par_iter()
+            .map(|t| {
+                let strip = blocks.strips[t];
+                let cells = &other.values[blocks.origins[t]..blocks.origins[t + 1]];
+                for (i, &cell) in cells.iter().enumerate() {
+                    let (row, column) = (i / strip.width(), i % strip.width());
+                    let found = compressed.get(t, row, strip.lo() + column);
+                    assert_eq!(found, cell, "layer {t}, row {row}, column {column}");
+                }
+                cells.len()
+            })
+            .sum()
+    }
+
     pub(super) fn build(
         plan: FittingPlan,
         stop: &AtomicFlag,
@@ -38,6 +82,7 @@ impl Table {
                 states: plan.sizes.states,
                 blocks: plan.blocks,
                 values,
+                compressed: None,
             }),
             Err(error) => Err((error, Box::new(plan))),
         }
@@ -179,6 +224,17 @@ impl Table {
         } = self;
         if cell.row.limit() < t {
             return Some(u32::from(schedule.scale.target));
+        }
+        if let Some(compressed) = &self.compressed {
+            let strip = schedule.strips[t];
+            if cell.demand < strip.lo() {
+                return Some(u32::from(schedule.scale.target));
+            }
+            if !strip.contains(cell.demand) {
+                return None;
+            }
+            let code = compressed.get(t, cell.row.index(), cell.demand);
+            return Some(cell.earned + schedule.scale.quality(code)?);
         }
         let b = blocks.index(t);
         // Outside its own strip a layer has a known answer. Another layer

@@ -32,3 +32,16 @@ every craft except 770,25. The prediction was wrong for the crafts between 3 and
 
 Fourth question: do the tables repeat enough to store them in less memory and still look up a cell in
 constant time? Prediction: runs of equal cells in a row save about half on the large tables.
+
+# Compress the exact table
+
+Fourth run: 80 to 91% of the cells of the large tables equal the cell one layer lower.
+
+`contour/bound/compressed.rs` groups 64 layers. Each cell of a group has 64 bits for the layers where its
+value changes, and the position of its first value. The table is compressed while it is filled.
+
+Predictions: the tables of the five slow crafts take 0.8 to 1.3 GiB. The answers and label counts equal those of
+the full table. The fill takes 20 to 50% longer. The rest of the solve takes 10 to 30% longer than with the full table,
+and all five stay at least three times as fast as today.
+
+Stop if the slower lookups cost more than the better bound saves, or if the peak memory cannot fit the web build.

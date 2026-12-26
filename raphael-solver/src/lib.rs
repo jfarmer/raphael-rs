@@ -11,8 +11,8 @@ pub use macro_solver::MacroSolver;
 
 mod tropical;
 pub use tropical::{
-    Statistics as TropicalSolverStats, TropicalSolver, count_repair_plans, report_repair_plans,
-    report_table_compression, set_repair_plan_mode,
+    Statistics as TropicalSolverStats, TropicalSolver, check_table_compression, count_repair_plans,
+    report_repair_plans, report_table_compression, set_repair_plan_mode,
 };
 
 mod utils;

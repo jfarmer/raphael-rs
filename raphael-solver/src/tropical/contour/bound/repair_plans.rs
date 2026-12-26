@@ -343,6 +343,8 @@ pub(in crate::tropical) fn report_root(settings: CraftSettings, stop: &AtomicFla
 pub(in crate::tropical) struct Mode {
     /// The most cells of an exact table that replaces today's.
     pub main_cells: Option<usize>,
+    /// Whether to compress that table.
+    pub compress: bool,
     /// The most cells of each of the two tables for sets of repairs.
     pub plan_cells: Option<usize>,
 }
@@ -360,9 +362,19 @@ fn exact_table(settings: CraftSettings, weight: Option<(i32, i32)>, cells: usize
     let plan = Plan::for_graph(&graph, grid, &stop).unwrap();
     let plan = plan.within(cells).expect("no block is large enough");
     println!("mode_table {weight:?} {}", plan.describe());
-    let table = Table::build(plan, &stop)
-        .map_err(|(error, _)| error)
-        .unwrap();
+    let clock = std::time::Instant::now();
+    let table = if weight.is_none() && MODE.get().is_some_and(|mode| mode.compress) {
+        Table::build_compressed(plan, &stop)
+    } else {
+        Table::build(plan, &stop)
+            .map_err(|(error, _)| error)
+            .unwrap()
+    };
+    println!(
+        "mode_filled seconds={:.2} bytes={}",
+        clock.elapsed().as_secs_f64(),
+        table.bytes()
+    );
     Bound::new(graph.nodes, table, &mut Statistics::default())
 }
 
@@ -516,4 +528,18 @@ pub(in crate::tropical) fn report_compression(settings: CraftSettings) {
         let bound = exact_table(settings, Some((num, most.unwrap())), usize::MAX);
         bound.table.report_compression();
     }
+}
+
+/// Fill the exact table with and without compression, and compare all cells.
+pub(in crate::tropical) fn check_compression(settings: CraftSettings) {
+    let full = exact_table(settings, None, usize::MAX);
+    let mode = Mode {
+        main_cells: None,
+        compress: true,
+        plan_cells: None,
+    };
+    assert!(MODE.set(mode).is_ok());
+    let compressed = exact_table(settings, None, usize::MAX);
+    let cells = compressed.table.check_compressed(&full.table);
+    println!("checked {cells} cells");
 }

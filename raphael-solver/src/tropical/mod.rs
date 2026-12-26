@@ -131,10 +131,16 @@ pub fn report_table_compression(settings: SolverSettings) {
     contour::report_compression(CraftSettings::new(settings).unwrap());
 }
 
+/// Compare the exact table with its compressed form. For one experiment.
+pub fn check_table_compression(settings: SolverSettings) {
+    contour::check_compression(CraftSettings::new(settings).unwrap());
+}
+
 /// Choose the tables of every later solve. For one experiment.
-pub fn set_repair_plan_mode(main_cells: Option<usize>, plan_cells: Option<usize>) {
+pub fn set_repair_plan_mode(main_cells: Option<usize>, compress: bool, plan_cells: Option<usize>) {
     let mode = contour::Mode {
         main_cells,
+        compress,
         plan_cells,
     };
     assert!(contour::MODE.set(mode).is_ok());

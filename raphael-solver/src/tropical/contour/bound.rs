@@ -1,6 +1,7 @@
 //! An upper bound for every finishing suffix, over all lengths.
 //! A discrete budget pools CP and durability. Progress is rounded to a grid.
 //! If no grid fits, the proof can use the requested cap as a constant upper bound.
+mod compressed;
 mod model;
 mod plan;
 mod reach;
@@ -29,7 +30,8 @@ use raphael_sim::*;
 pub(super) use refusal::Refusals;
 pub(super) use repair_plans::Crossing;
 pub(in crate::tropical) use repair_plans::{
-    MODE, Mode, count, count_restart, report_compression, report_count, report_root, start_count,
+    MODE, Mode, check_compression, count, count_restart, report_compression, report_count,
+    report_root, start_count,
 };
 use schedule::{ActiveRow, Nodes, Place};
 use table::{Lookup, Table};
