@@ -31,3 +31,10 @@ start = text.index("let g = Graph::compile(*settings, axis, Heart::Priced, stop)
 end = text.index("\n", start)
 text = text[:start] + text[start:end].replace("stop)?;", "stop);") + " let g = g?;" + text[end:]
 path.write_text(text)
+
+# Print the timers that the solver has for its phases.
+path = Path(sys.argv[1]) / "raphael-solver/src/utils/mod.rs"
+text = path.read_text()
+line = "        log::info!(\n            \"Timer "
+assert text.count(line) == 1
+path.write_text(text.replace(line, '        eprintln!("timer phase:{} {}", self.name.replace(\' \', ""), self.timer.elapsed().as_secs_f64());\n' + line))

@@ -1,17 +1,17 @@
 name: Second graph count
 on:
   push:
-    branches: ["bench/second-graph"]
+    branches: ["bench/frontier"]
 permissions:
   contents: read
 jobs:
   count:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -22,7 +22,7 @@ jobs:
           git worktree add --detach source "$(sed -n 1p commits)"
           python3 timers.py source
           cargo build --release && cp target/release/native-bench new
-          python3 region.py run ${{ matrix.shard }} 6 count-${{ matrix.shard }}.jsonl
+          python3 frontier.py run ${{ matrix.shard }} 10 count-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         with:
           name: count-${{ matrix.shard }}
