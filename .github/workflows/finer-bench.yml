@@ -17,6 +17,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
           mkdir bin
           git worktree add ../base d69ff8a
           cp -r finer-bench ../base/
