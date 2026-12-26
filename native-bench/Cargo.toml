@@ -1,0 +1,22 @@
+[package]
+name = "native-bench"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+exclude = ["source"]
+
+# `source` is a checkout of the version to measure.
+[dependencies]
+raphael-sim = { path = "source/raphael-sim" }
+raphael-solver = { path = "source/raphael-solver" }
+libc = "0.2"
+rayon = "1"
+
+# The same as the root `Cargo.toml`, which the website is built with.
+[profile.release]
+opt-level = 3
+lto = "fat"
+overflow-checks = false
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,79 @@
+name: Tropical native benchmark
+
+# A push to `bench/native` measures the commits in `native-bench/commits` (new, then old) on the crafts
+# of the Chrome run whose number is in `native-bench/seed`.
+on:
+  push:
+    branches: ["bench/native"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build both commits
+        run: |
+          cd native-bench
+          git worktree add --detach source "$(sed -n 1p commits)"
+          cargo build --release && cp target/release/native-bench new
+          git -C source checkout -q "$(sed -n 2p commits)"
+          cargo build --release && cp target/release/native-bench old
+          ls -l new old; ! cmp new old
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: |
+            native-bench/new
+            native-bench/old
+
+  solve:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs
+          path: native-bench
+      - run: chmod +x native-bench/new native-bench/old && python3 native-bench/native.py ${{ matrix.shard }} 8 "$(cat native-bench/seed)" results-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.shard }}
+          path: results-${{ matrix.shard }}.jsonl
+
+  report:
+    needs: [build, solve]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: results-*
+          merge-multiple: true
+      - run: |
+          cat results-*.jsonl > native.jsonl
+          python3 native-bench/summary.py "$(cat native-bench/seed)" native.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native
+          path: |
+            native.jsonl
+            report.md
