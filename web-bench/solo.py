@@ -36,6 +36,8 @@ def argument(craft, mode):
 
 
 def plan(seed):
+    slowest = [("546,70,7074,10334,185,188,100,3,3", 5), ("603,30,10109,15808,245,316,100,3,3", 4), ("634,80,9900,20300,202,225,100,0,3", 1)]
+    return [(f"repeat {i}", "", craft, mode) for i in range(3) for craft, mode in slowest for _ in range(SHARDS)]
     crafts = list(csv.DictReader(open(bench.HERE / "crafts.csv")))
     out = [("hard", x["recipe"], x["craft"], 0) for x in crafts if x["bellwether"]]
     out += [("hard", "", craft, ADVERSARIAL_MODE) for craft in ADVERSARIAL]
