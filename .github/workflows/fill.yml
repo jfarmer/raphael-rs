@@ -1,0 +1,24 @@
+name: Order of the rows of Contour's table
+
+on:
+  push:
+    branches: ["experiment/buffer-size"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release -p raphael-solver --example fill
+      - run: |
+          awk 'NR % 6 == ${{ matrix.shard }}' size-crafts.txt | while read craft; do
+            RAYON_NUM_THREADS=4 timeout 300 target/release/examples/fill "$craft" < /dev/null 2>&1 | grep -E "^SIZE|^TOTAL|panicked at" | sed "s|^|$craft |"
+          done

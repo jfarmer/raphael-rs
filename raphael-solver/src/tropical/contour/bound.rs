@@ -1471,6 +1471,54 @@ impl Plan {
         // One buffer for each layer that an arc can read, and one for the layer being filled. They
         // are used in turn. Allocate each one once, so that they leave no gaps when they are freed.
         let count = layout.window.len() + 1;
+        {
+            let mib = |cells: usize| cells * 2 >> 20;
+            let live = |t: usize| self.rows.iter().filter(|r| r.limit as usize >= t).count();
+            let lives: Vec<usize> = (0..strips.len()).map(live).collect();
+            let size = |kept: usize, dead: bool| -> usize {
+                (0..kept + 1)
+                    .map(|first| {
+                        (first..strips.len())
+                            .step_by(kept + 1)
+                            .map(|t| {
+                                strips[t].width() * if dead { self.rows.len() } else { lives[t] }
+                            })
+                            .max()
+                            .unwrap_or(0)
+                    })
+                    .sum()
+            };
+            let mut reads = vec![0u64; count];
+            for row in &self.rows {
+                for arc in row
+                    .arcs
+                    .single
+                    .iter()
+                    .chain(row.arcs.either.iter().flatten())
+                {
+                    let layers = (row.limit + 1).saturating_sub(u32::from(arc.start));
+                    reads[usize::from(arc.delay.get())] += u64::from(layers);
+                }
+            }
+            let all: u64 = reads.iter().sum();
+            let mut shares = String::new();
+            for kept in [8, 16, 24, 32, 48, 64, 96] {
+                if kept < count {
+                    let share = reads[..=kept].iter().sum::<u64>() as f64 / all as f64;
+                    shares += &format!(" {kept}:{share:.3f}/{}", mib(size(kept, false)));
+                }
+            }
+            println!(
+                "SIZE single {} table {} buffers {} compact {} rows {} layers {} delay {} kept:share/MiB{shares}",
+                layout.blocks.store_each_layer(),
+                mib(values.len()),
+                mib(size(count - 1, true)),
+                mib(size(count - 1, false)),
+                self.rows.len(),
+                strips.len(),
+                count - 1,
+            );
+        }
         let mut recent = Vec::with_capacity(count);
         for first in 0..count {
             let widths = strips.iter().skip(first).step_by(count);
