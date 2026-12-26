@@ -17,3 +17,17 @@ for file, name, line in STEPS:
     text = path.read_text()
     assert text.count(line) == 1, line
     path.write_text(text.replace(line, f'let timer = web_time::Instant::now(); {line} eprintln!("timer {{}} {{}}", {name}, timer.elapsed().as_secs_f64());'))
+
+path = Path(sys.argv[1]) / "raphael-solver/src/tropical" / HORIZON
+text = path.read_text()
+for old, new in (("match Graph::compile(*settings, axis, Heart::Exact, stop) {",
+                  'match { let timer = web_time::Instant::now(); let g = Graph::compile(*settings, axis, Heart::Exact, stop); eprintln!("timer first_graph {}", timer.elapsed().as_secs_f64()); g } {'),
+                 ("graph => graph.ok().and_then(|g| {",
+                  'graph => graph.ok().and_then(|g| { eprintln!("timer nodes {}", g.shape().nodes); eprintln!("timer columns {}", g.shape().width);')):
+    assert text.count(old) == 1, old
+    text = text.replace(old, new)
+# The second graph can also have too many nodes. Print its time before the error returns.
+start = text.index("let g = Graph::compile(*settings, axis, Heart::Priced, stop)?; eprintln!(")
+end = text.index("\n", start)
+text = text[:start] + text[start:end].replace("stop)?;", "stop);") + " let g = g?;" + text[end:]
+path.write_text(text)

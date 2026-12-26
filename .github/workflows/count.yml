@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -22,8 +22,7 @@ jobs:
           git worktree add --detach source "$(sed -n 1p commits)"
           python3 timers.py source
           cargo build --release && cp target/release/native-bench new
-          python3 count.py run ${{ matrix.shard }} 4 count-${{ matrix.shard }}.jsonl
-          python3 count.py report count-${{ matrix.shard }}.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 region.py run ${{ matrix.shard }} 6 count-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         with:
           name: count-${{ matrix.shard }}
