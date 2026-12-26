@@ -813,14 +813,15 @@ impl Plan {
         }
     }
 
-    /// The cells of each row times its arcs, added up over all layers. Filling the table updates a
-    /// cell at most once for each arc. This does not count the copies that `store` makes.
+    /// The bytes of the cells of each row times its arcs, added up over all layers. Filling the
+    /// table updates a cell at most once for each arc. This does not count the copies that `store`
+    /// makes.
     fn work(&self) -> u64 {
         // The cells of a row in all layers up to each limit.
         let mut cells = Vec::with_capacity(self.schedule.strips.len());
         let mut sum = 0;
         for strip in &self.schedule.strips {
-            sum += strip.width() as u64;
+            sum += (strip.width() * size_of::<Code>()) as u64;
             cells.push(sum);
         }
         (self.rows.filled.iter())

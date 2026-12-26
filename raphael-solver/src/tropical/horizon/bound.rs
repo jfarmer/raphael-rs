@@ -35,7 +35,9 @@ use std::{
     num::NonZeroU8,
     ops::{Range, RangeInclusive},
     slice::from_ref,
+    time::Duration,
 };
+use web_time::Instant;
 use wide::i32x8;
 
 const NEG: i32 = -1_000_000_000;
@@ -484,6 +486,15 @@ impl PriceTables {
         self.tables.iter().map(|table| table.values.bytes()).sum()
     }
 
+    /// The cost of filling the tables that are kept.
+    fn fill_cost(&self) -> FillCost {
+        let costs = self.tables.iter().map(|table| table.cost);
+        costs.fold(FillCost::default(), |a, b| FillCost {
+            bytes: a.bytes + b.bytes,
+            time: a.time + b.time,
+        })
+    }
+
     /// Free the lengths above `end`. `extend_to` fills them again.
     fn shorten_to(&mut self, end: usize) {
         for table in &mut self.tables {
@@ -613,6 +624,29 @@ fn relax_either(
     }
 }
 
+/// The bytes of the cells that filling tables updated, and the time that it took. A cell counts once
+/// for each arc.
+///
+/// A vector holds a fixed number of bytes, not of cells, so the bytes compare the work for tables
+/// with cells of different sizes.
+#[derive(Clone, Copy, Default)]
+pub(super) struct FillCost {
+    pub(super) bytes: u64,
+    pub(super) time: Duration,
+}
+
+impl FillCost {
+    /// Whether updating `bytes` at the same speed takes at most `time`.
+    ///
+    /// This compares products instead of dividing, so that there is no division by zero. If both
+    /// products saturate, the result is true. This makes formal verification easier.
+    pub(super) fn allows(self, bytes: u64, time: Duration) -> bool {
+        let needed = u128::from(bytes).saturating_mul(self.time.as_nanos());
+        let available = u128::from(self.bytes).saturating_mul(time.as_nanos());
+        needed <= available
+    }
+}
+
 struct PriceTable {
     price: Prices,
     /// `Prices::perfection` for each `perfection_index`.
@@ -621,6 +655,10 @@ struct PriceTable {
     weights: Vec<Moves<MaxPlus<i32>>>,
     radius: i32,
     values: LengthTable<MaxPlus<i32>>,
+    /// The bytes that filling one length updates, as in `FillCost`.
+    length_bytes: u64,
+    /// The cost of every call of `extend`.
+    cost: FillCost,
 }
 impl PriceTable {
     // Every walk has at most horizon edges. Even after adding
@@ -659,6 +697,10 @@ impl PriceTable {
             .ok()?;
         stats.bound_states += values.row_count();
         stats.bound_values += values.size();
+        // Each row also has an arc for the tick.
+        let arcs = |&NodeId(id): &NodeId| g.edges[id].iter().count() + 1;
+        let arcs: usize = values.owners().iter().map(arcs).sum();
+        let row_bytes = g.shape().width * size_of::<MaxPlus<i32>>();
         let perfection = [0, 1, 2, 3].map(|index| {
             price.perfection(
                 Effects::new()
@@ -672,6 +714,8 @@ impl PriceTable {
             weights,
             radius,
             values,
+            length_bytes: arcs as u64 * row_bytes as u64,
+            cost: FillCost::default(),
         })
     }
 
@@ -698,6 +742,7 @@ impl PriceTable {
         if !Self::safe_length(self.radius, end) {
             return Err(BoundError::Unavailable);
         }
+        let timer = Instant::now();
         for k in self.values.count()..=end {
             if stop.is_set() {
                 return Err(BoundError::Interrupted);
@@ -727,7 +772,9 @@ impl PriceTable {
                 .map_err(|_| BoundError::Unavailable)?;
             stats.bound_states += self.values.row_count();
             stats.bound_values += self.values.size();
+            self.cost.bytes += self.length_bytes;
         }
+        self.cost.time += timer.elapsed();
         Ok(())
     }
 
@@ -1118,6 +1165,10 @@ impl<'a> LayerBound<'a> {
 
     pub(super) fn axis(self) -> Axis {
         self.bound.axis()
+    }
+
+    pub(super) fn fill_cost(self) -> FillCost {
+        self.bound.prices.fill_cost()
     }
 
     /// Return `None` if fewer than `steps` steps are left.

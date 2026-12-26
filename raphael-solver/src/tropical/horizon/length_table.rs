@@ -55,6 +55,11 @@ impl<T: Copy + Send + Sync> LengthTable<T> {
         })
     }
 
+    /// The node for which each row is filled.
+    pub fn owners(&self) -> &[NodeId] {
+        &self.owners
+    }
+
     /// The number of rows of each length.
     pub fn row_count(&self) -> usize {
         self.owners.len()

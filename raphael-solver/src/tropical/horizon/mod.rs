@@ -31,6 +31,8 @@ use settings::{CapExcluded, HorizonSettings};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
+use std::time::Duration;
+use web_time::Instant;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
@@ -40,10 +42,6 @@ const MAXIMUM_TABLE_BYTES: usize = 1300 << 20;
 const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
-/// The number of cell updates (see `Plan::work`) that filling Contour's table does in the time in
-/// which Horizon expands one label. This is the median of 476 crafts in a native build on a GitHub
-/// runner.
-const UPDATES_PER_LABEL: u64 = 3_900;
 
 const PART: usize = CHUNK * 512;
 
@@ -239,23 +237,26 @@ fn forecast_large(attempts: &[Attempt]) -> bool {
     predicted > LARGE_LENGTH
 }
 
-/// Whether to build Contour's bound now, because quality is required and the search has cost as
-/// much as filling the table of the bound. A craft that Horizon solves sooner pays at most for the
-/// plan. If lower quality is allowed then `search` checks the bound before a length instead.
+/// Whether to build Contour's bound now, because quality is required and the search has taken as
+/// long as filling the table of the bound will take. The time that Horizon needed for its own tables
+/// predicts the time for that table. A craft that Horizon solves sooner pays at most for the plan.
+/// If lower quality is allowed then `search` checks the bound before a length instead.
+///
+/// The time only decides when the bound is built. It does not change which macro is found.
 fn quality_bound_is_due(
     query: &Query<'_>,
     bound: LayerBound<'_>,
     stats: &Statistics,
+    search_time: Duration,
 ) -> Result<bool, SolverException> {
     // Planning takes time too, so do not plan the bound for a small search. Tests always plan it.
     let small = if cfg!(test) { 0 } else { bound.layer_size() };
     if stats.expanded_labels <= small || query.settings().allow_non_max_quality_solutions {
         return Ok(false);
     }
-    let updates = (stats.expanded_labels as u64).saturating_mul(UPDATES_PER_LABEL);
     // If no table fits then the bound costs nothing, and `search` stops once its work slows.
     let work = query.quality_bound_work()?;
-    Ok(work.is_none_or(|work| updates >= work))
+    Ok(work.is_none_or(|work| bound.fill_cost().allows(work, search_time)))
 }
 
 /// The bounds that remove labels and were not built at the start of the search.
@@ -404,6 +405,7 @@ impl<'a> HorizonSolver<'a> {
             parent: 0,
             action: None,
         };
+        let timer = Instant::now();
         // Both budgets are empirical. Only work at shorter, exhausted
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
@@ -518,7 +520,8 @@ impl<'a> HorizonSolver<'a> {
                     // labels, but do not build it only for that.
                     if best.is_none()
                         && checks.quality_bound.is_none()
-                        && (pending.exceeds_limit() || quality_bound_is_due(query, bound, stats)?)
+                        && (pending.exceeds_limit()
+                            || quality_bound_is_due(query, bound, stats, timer.elapsed())?)
                     {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {

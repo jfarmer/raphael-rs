@@ -1,3 +1,4 @@
+use super::bound::FillCost;
 use super::*;
 use crate::SolverSettings;
 use crate::tropical::{
@@ -451,14 +452,16 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
         s.allow_non_max_quality_solutions = allowed;
         let query = Query::new(s, &stop, &|_| {}).unwrap();
         let work = query.quality_bound_work().unwrap().unwrap();
-        let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
-        assert!(enough > 1);
-        let is_due = |expanded_labels| {
-            let stats = Statistics {
-                expanded_labels,
-                ..Statistics::default()
-            };
-            quality_bound_is_due(&query, layer, &stats).unwrap()
+        let FillCost { bytes, time } = layer.fill_cost();
+        assert!(bytes > 0 && !time.is_zero());
+        let enough = (u128::from(work) * time.as_nanos()).div_ceil(bytes.into()) as u64;
+        assert!(enough > 0);
+        let stats = Statistics {
+            expanded_labels: 1,
+            ..Statistics::default()
+        };
+        let is_due = |nanos| {
+            quality_bound_is_due(&query, layer, &stats, Duration::from_nanos(nanos)).unwrap()
         };
         assert!(!is_due(enough - 1));
         assert_eq!(is_due(enough), !allowed);
