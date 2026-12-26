@@ -85,6 +85,11 @@ impl LabelsByDepth {
             .map(std::mem::take)
             .unwrap_or_default()
     }
+
+    /// Take all labels with their depths.
+    pub fn take_all(&mut self) -> impl Iterator<Item = (u16, LabelList<Label>)> + use<> {
+        (0..).zip(std::mem::take(&mut self.rows))
+    }
 }
 
 /// Labels already expanded since the last restart, by depth.
