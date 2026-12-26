@@ -2,7 +2,7 @@ name: Tropical web benchmark
 
 on:
   push:
-    branches: ["experiment/wasm-opt"]
+    branches: ["experiment/fill-repeat"]
 
 permissions:
   contents: read
