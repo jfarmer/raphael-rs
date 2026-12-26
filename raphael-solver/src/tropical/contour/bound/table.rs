@@ -1,5 +1,5 @@
 use super::{
-    compressed::{self, Compressed, Compressor},
+    compressed::{self, ChangeCompressor, Compressed, Compressor},
     plan::{Blocks, FittingPlan, Plan},
     refusal::{Refusal, TableError},
     row::{Code, OutcomeRow, Scale, SourceRow, combine, raise_to_smaller, relax_strip},
@@ -45,6 +45,11 @@ fn along_progress() -> bool {
     std::env::var("PROBE_ALONG").unwrap() == "progress"
 }
 
+/// For one experiment: whether the buffer of a group keeps only the changes.
+fn only_changes() -> bool {
+    std::env::var("PROBE_ALONG").unwrap() == "changes"
+}
+
 impl Table {
     pub(super) fn build(
         plan: FittingPlan,
@@ -70,7 +75,20 @@ impl Table {
         stop: &AtomicFlag,
     ) -> Result<Self, TableError> {
         let clock = std::time::Instant::now();
-        let (cells, bytes) = if along_progress() {
+        let (cells, bytes) = if only_changes() {
+            let mut compressor = ChangeCompressor::new(&plan, limit);
+            fill_layers(&plan, stop, |layer| {
+                let t = layer.t;
+                compressor.push(layer).inspect_err(|_| {
+                    eprintln!("timer refused_after_layers {t}");
+                    eprintln!("timer all_layers {}", plan.schedule.strips.len());
+                })
+            })?;
+            eprintln!("timer change_bytes {}", compressor.most_bytes);
+            let cells = compressor.finish();
+            let bytes = cells.bytes();
+            (Cells::Compressed(cells), bytes)
+        } else if along_progress() {
             let mut layers = Vec::with_capacity(plan.schedule.strips.len());
             let mut bytes = 0;
             fill_layers(&plan, stop, |layer| {
@@ -355,7 +373,7 @@ fn recent_cells(plan: &Plan) -> impl Iterator<Item = Option<usize>> {
 
 /// The memory in bytes of the buffers of `build_compressed`.
 pub(super) fn compressed_buffers(plan: &Plan) -> Option<usize> {
-    let mut cells = if along_progress() {
+    let mut cells = if along_progress() || only_changes() {
         0
     } else {
         compressed::buffer_cells(plan)?

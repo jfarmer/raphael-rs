@@ -3,7 +3,7 @@
 use super::{
     plan::Plan,
     refusal::Refusal,
-    row::Code,
+    row::{Code, changes},
     strip::{Strip, W},
     table::FilledLayer,
 };
@@ -264,6 +264,180 @@ impl<'a> Compressor<'a> {
             });
         self.done.0.push(Group {
             strip,
+            changes,
+            values,
+        });
+        Ok(())
+    }
+}
+
+/// Some rows of a group, while its layers are filled.
+#[derive(Default)]
+struct Part {
+    rows: Range<usize>,
+    /// The last value of each cell.
+    last: Vec<Code>,
+    /// For each layer, live row and `W` columns, a bit for each cell that changes.
+    changed: Vec<u8>,
+    /// The new value of each of these cells.
+    values: Vec<Code>,
+}
+
+impl Part {
+    fn bytes(&self) -> usize {
+        size_of_val(&self.last[..]) + self.changed.len() + size_of_val(&self.values[..])
+    }
+
+    /// Call `f` with the layer, the cell and the index in `values` of each change.
+    fn for_each(&self, live: &[usize], width: usize, mut f: impl FnMut(usize, usize, usize)) {
+        let mut sets = self.changed.iter();
+        let mut value = 0;
+        for (layer, &live) in live.iter().enumerate() {
+            let rows = live.min(self.rows.end).saturating_sub(self.rows.start);
+            for (block, &set) in sets.by_ref().take(rows * width / W).enumerate() {
+                let mut rest = set;
+                while rest != 0 {
+                    f(layer, block * W + rest.trailing_zeros() as usize, value);
+                    value += 1;
+                    rest &= rest - 1;
+                }
+            }
+        }
+    }
+
+    /// The changes and values sorted by cell.
+    fn sort(&self, live: &[usize], width: usize) -> (Vec<Changes>, Vec<Code>) {
+        let mut bits = vec![0u64; self.last.len()];
+        self.for_each(live, width, |layer, cell, _| bits[cell] |= 1 << layer);
+        let mut first = 0;
+        let changes: Vec<Changes> = (bits.iter())
+            .map(|&bits| {
+                let changes = Changes::new(bits, first);
+                first += changes.count();
+                changes
+            })
+            .collect();
+        let mut next: Vec<u32> = changes.iter().map(|changes| changes.first).collect();
+        let mut values = vec![Code::CANNOT_FINISH; self.values.len()];
+        self.for_each(live, width, |_, cell, value| {
+            values[next[cell] as usize] = self.values[value];
+            next[cell] += 1;
+        });
+        (changes, values)
+    }
+}
+
+/// A `Compressor` that keeps only the changes of the layers of a group.
+pub(super) struct ChangeCompressor<'a> {
+    plan: &'a Plan,
+    limit: usize,
+    group: Extent,
+    parts: Vec<Part>,
+    done: Compressed,
+    /// The most bytes of `parts`.
+    pub(super) most_bytes: usize,
+}
+
+impl<'a> ChangeCompressor<'a> {
+    pub(super) fn new(plan: &'a Plan, limit: usize) -> Self {
+        Self {
+            plan,
+            limit,
+            group: Extent::new(plan, 0),
+            parts: Vec::new(),
+            done: Compressed(Vec::new()),
+            most_bytes: 0,
+        }
+    }
+
+    pub(super) fn finish(self) -> Compressed {
+        self.done
+    }
+
+    pub(super) fn push(&mut self, layer: FilledLayer<'_>) -> Result<(), Refusal> {
+        let FilledLayer { t, strip, .. } = layer;
+        let Plan { rows, sizes, .. } = self.plan;
+        if t % LAYERS == 0 {
+            self.group = Extent::new(self.plan, t);
+            let rows = self.group.rows;
+            let len = rows
+                .div_ceil(4 * rayon::current_num_threads())
+                .max(policy::ROW_GRAIN);
+            let cells = self.group.strip.width();
+            let part = |start| {
+                let rows = start..rows.min(start + len);
+                Part {
+                    last: vec![Code::CANNOT_FINISH; rows.len() * cells],
+                    rows,
+                    ..Part::default()
+                }
+            };
+            self.parts = (0..rows).step_by(len).map(part).collect();
+        }
+        let width = self.group.strip.width();
+        let start = strip.lo() - self.group.strip.lo();
+        self.parts.par_iter_mut().for_each(|part| {
+            let ids = &rows.by_id[..sizes.live[t]];
+            let ids = ids.get(part.rows.start..).unwrap_or_default();
+            for (last, &row) in part.last.chunks_exact_mut(width).zip(ids) {
+                let source = layer.row(row);
+                if t % LAYERS == 0 {
+                    last[start..start + source.len()].copy_from_slice(source);
+                    part.changed.resize(part.changed.len() + width / W, u8::MAX);
+                    part.values.extend_from_slice(last);
+                    continue;
+                }
+                // The columns outside the strip of the layer keep their values.
+                let before = part.changed.len();
+                part.changed.resize(before + width / W, 0);
+                let changed = &mut part.changed[before + start / W..];
+                let (last, _) = last[start..].as_chunks_mut::<W>();
+                let (source, _) = source.as_chunks::<W>();
+                for ((changed, last), &cells) in changed.iter_mut().zip(last).zip(source) {
+                    let set = changes(cells, *last);
+                    *changed = set;
+                    *last = cells;
+                    let mut rest = set;
+                    while rest != 0 {
+                        part.values.push(cells[rest.trailing_zeros() as usize]);
+                        rest &= rest - 1;
+                    }
+                }
+            }
+        });
+        if t + 1 == self.group.layers.end {
+            self.finish_group()?;
+        }
+        Ok(())
+    }
+
+    fn finish_group(&mut self) -> Result<(), Refusal> {
+        let width = self.group.strip.width();
+        let live = &self.plan.sizes.live[self.group.layers.clone()];
+        let buffered = self.parts.iter().map(Part::bytes).sum();
+        self.most_bytes = self.most_bytes.max(buffered);
+        let count: usize = self.parts.iter().map(|part| part.values.len()).sum();
+        let cells = self.group.rows * width;
+        let group = cells * size_of::<Changes>() + count * size_of::<Code>();
+        if self.done.bytes() + group + buffered > self.limit {
+            return Err(Refusal::TableTooLarge);
+        }
+        let sorted: Vec<_> = std::mem::take(&mut self.parts)
+            .into_par_iter()
+            .map(|part| part.sort(live, width))
+            .collect();
+        let mut changes = with_capacity(cells)?;
+        let mut values = with_capacity(count)?;
+        for (part, codes) in sorted {
+            let start = values.len() as u32;
+            changes.extend(part.into_iter().map(|part| Changes {
+                first: start + part.first,
+                ..part
+            }));
+            values.extend(codes);
+        }
+        self.done.0.push(Group {
+            strip: self.group.strip,
             changes,
             values,
         });
