@@ -1,9 +1,9 @@
 //! The labels that Contour saves for lower quality intervals and the history of expanded ones.
-use crate::tropical::skyline::Skyline;
+use crate::tropical::skyline::{Kept, Skyline};
 use std::collections::TryReserveError;
 
 use super::{
-    Label, LabelList, PrunedLayer, QueuedLayer, append, expand::Cut, quality_bound::Ceiling,
+    Label, LabelList, PrunedLayer, QueuedLayer, Steps, append, expand::Cut, quality_bound::Ceiling,
 };
 
 /// Labels sorted by `Label::key`. Only `join` and `Expanded` create them.
@@ -27,20 +27,61 @@ impl SortedLabels {
         self.0.len()
     }
 
+    pub fn as_slice(&self) -> &[Label] {
+        &self.0
+    }
+
     pub fn into_vec(self) -> Vec<Label> {
         self.0
     }
+
+    /// Remove the labels that a label of `self` covers. `labels` is sorted by `Label::key`.
+    fn remove_covered(&self, labels: &mut Vec<Label>, steps: Steps) {
+        debug_assert!(labels.is_sorted_by_key(Label::key));
+        let mut rest = self.0.as_slice();
+        let mut kept = Kept::new();
+        let mut last = None;
+        labels.retain(|label| {
+            let key = label.key();
+            if last != Some(key) {
+                last = Some(key);
+                rest = &rest[rest.partition_point(|a| a.key() < key)..];
+                kept.clear();
+                rest.iter()
+                    .take_while(|a| a.key() == key)
+                    .for_each(|a| kept.push(a.term(steps)));
+            }
+            !kept.covers(label.term(steps))
+        });
+    }
 }
 
-/// Return the labels that `cut` allows and no other label dominates.
+/// Return the labels that `cut` allows and no other label dominates. `last` and `history` hold
+/// labels that were expanded. `last` holds labels of the depth before this one.
 pub(super) fn into_sources(
     queued: QueuedLayer<Label>,
     cut: Cut,
     ceiling: Ceiling,
+    last: &SortedLabels,
+    history: Option<&Expanded>,
 ) -> Result<SortedLabels, TryReserveError> {
     let QueuedLayer { depth, mut layer } = queued;
     layer.retain(|label| cut.eligible(label.upper, depth));
-    SortedLabels::join(layer.prune(depth, ceiling)?)
+    let mut layer = layer.prune(depth, ceiling)?;
+    let row = |depth| history.and_then(|history| history.rows.get(usize::from(depth)));
+    let expanded = [
+        (Some(last), Steps::Fewer),
+        (depth.checked_sub(1).and_then(row), Steps::Fewer),
+        (row(depth), Steps::Same(ceiling)),
+    ];
+    layer.for_each_group(|labels| {
+        for (old, steps) in expanded {
+            if let Some(old) = old {
+                old.remove_covered(labels, steps);
+            }
+        }
+    });
+    SortedLabels::join(layer)
 }
 
 /// Add empty rows until `rows` has the index `row`.
@@ -127,25 +168,9 @@ impl Expanded {
         Ok(SortedLabels(merged))
     }
 
-    pub fn remove_dominated(&self, depth: u16, sources: &mut SortedLabels, ceiling: Ceiling) {
-        let Some(SortedLabels(old)) = self.rows.get(usize::from(depth)) else {
-            return;
-        };
-        let mut run = 0..0;
-        sources.0.retain(|label| {
-            let key = label.key();
-            if run.is_empty() || old[run.start].key() != key {
-                let start = run.end + old[run.end..].partition_point(|a| a.key() < key);
-                let end = start + old[start..].partition_point(|a| a.key() == key);
-                run = start..end;
-            }
-            !old[run.clone()].iter().any(|a| a.covers(*label, ceiling))
-        });
-    }
-
-    /// Free the rows up to `depth`. The rest of the pass reads only deeper rows.
-    pub fn free(&mut self, depth: u16) {
-        for row in self.rows.iter_mut().take(usize::from(depth) + 1) {
+    /// Free the rows before `depth`. The rest of the pass reads only this row and deeper ones.
+    pub fn free_before(&mut self, depth: u16) {
+        for row in self.rows.iter_mut().take(depth.into()) {
             self.count -= std::mem::take(row).len();
         }
     }
@@ -250,12 +275,70 @@ fn groups_give_the_same_sources_as_one_sort() {
             lowest: 4,
         });
         let queued = QueuedLayer { depth: 1, layer };
-        let sources = into_sources(queued, cut, ceiling).unwrap().into_vec();
+        let sources = into_sources(queued, cut, ceiling, &SortedLabels::default(), None)
+            .unwrap()
+            .into_vec();
         assert!(sources.is_sorted_by_key(Label::key));
         let eligible = expected.len();
         super::prune(&mut expected, ceiling);
         assert!(sources.len() < eligible / 2);
         assert_eq!(parents(&sources), parents(&expected));
+    }
+}
+
+#[test]
+fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
+    use super::LabelFields;
+    use crate::tropical::layer::Layer;
+    use crate::tropical::tests::settings;
+    use raphael_sim::{Action, SimulationState};
+
+    let start = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
+    // No two labels have the same key.
+    let label = |i: u32| {
+        let mut state = start;
+        state.effects.set_inner_quiet((i % 11) as u8);
+        state.progress = (i / 11) as u16;
+        Label::from(LabelFields {
+            state,
+            duration: 3,
+            upper: 0,
+            parent: i,
+            action: None,
+        })
+    };
+    let ceiling = Ceiling::without_table(1000);
+    let cut = Cut::new(super::expand::Limits {
+        incumbent: 0,
+        best_steps: u16::MAX,
+        floor: 0,
+        lowest: 0,
+    });
+    // `for_each_group` uses several threads only for the second count.
+    for count in [20_000_u32, 100_000] {
+        let sources =
+            |depth, part: Option<u32>, last: &SortedLabels, history: Option<&Expanded>| {
+                let mut layer = Layer::default();
+                (0..count)
+                    .filter(|i| part.is_none_or(|part| i % 4 == part))
+                    .for_each(|i| layer.push(label(i)).unwrap());
+                into_sources(QueuedLayer { depth, layer }, cut, ceiling, last, history).unwrap()
+            };
+        let none = SortedLabels::default();
+        let mut history = Expanded::new();
+        for (depth, part) in [(4, 1), (5, 2)] {
+            let row = sources(depth, Some(part), &none, None);
+            history.add(depth, &row).unwrap();
+        }
+        let last = sources(4, Some(0), &none, None);
+        let left = sources(5, None, &last, Some(&history)).into_vec();
+        assert!(left.is_sorted_by_key(Label::key));
+        let mut parents: Vec<u32> = left.iter().map(|label| label.parent).collect();
+        parents.sort_unstable();
+        assert_eq!(
+            parents,
+            (0..count).filter(|i| i % 4 == 3).collect::<Vec<_>>()
+        );
     }
 }
 
@@ -275,6 +358,7 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
         .into_iter()
         .flat_map(|ceiling| [1, 4].map(|losses| (ceiling, losses)))
     {
+        let steps = Steps::Same(ceiling);
         let mut expanded = Expanded::new();
         let mut before: Vec<Label> = Vec::new();
         for _ in 0..4 {
@@ -302,13 +386,15 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
                 .filter(|l| {
                     !before
                         .iter()
-                        .any(|a| a.key() == l.key() && a.covers(**l, ceiling))
+                        .any(|a| a.key() == l.key() && a.term(steps).covers(l.term(steps)))
                 })
                 .map(fields)
                 .collect();
             let total = sources.len();
             let mut sources = SortedLabels(sources);
-            expanded.remove_dominated(3, &mut sources, ceiling);
+            if let Some(row) = expanded.rows.get(3) {
+                row.remove_covered(&mut sources.0, steps);
+            }
             expanded.add(3, &sources).unwrap();
             let sources = sources.into_vec();
             assert_eq!(sources.iter().map(fields).collect::<Vec<_>>(), expected);
@@ -318,9 +404,9 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
             assert!(expanded.rows[3].0.is_sorted_by_key(Label::key));
         }
         assert_eq!(expanded.count, before.len());
-        expanded.free(2);
+        expanded.free_before(3);
         assert_eq!(expanded.count, before.len());
-        expanded.free(3);
+        expanded.free_before(4);
         assert_eq!(expanded.count, 0);
         assert_eq!(expanded.rows[3].len(), 0);
     }

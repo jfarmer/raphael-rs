@@ -13,7 +13,6 @@ use super::{
     expand::{Cut, Expansion, Limits, SearchMode},
     layers::{Expanded, SortedLabels},
     policy,
-    quality_bound::Ceiling,
 };
 
 /// The labels that are expanded before their children are collected. The search checks
@@ -86,22 +85,22 @@ impl LowerBands {
         self.saved = 0;
     }
 
-    /// Remove the sources that an expanded label dominates. Remember the rest if a lower
-    /// band can still use them and they fit in the limit.
-    fn admit(
+    /// Remember the sources if a lower band can still use them and they fit in the limit.
+    fn remember(
         &mut self,
         depth: u16,
-        sources: &mut SortedLabels,
-        ceiling: Ceiling,
-    ) -> Result<(), TryReserveError> {
-        self.expanded.remove_dominated(depth, sources, ceiling);
+        sources: &SortedLabels,
+    ) -> Result<Remembered, TryReserveError> {
         if self.bands.is_empty() {
             // The next interval restarts at the root with a new history.
-            self.expanded.free(depth);
+            self.expanded.free_before(depth);
+            Ok(Remembered::No)
         } else if self.expanded.count() + sources.len() <= self.plan.limit {
             self.expanded.add(depth, sources)?;
+            Ok(Remembered::Yes)
+        } else {
+            Ok(Remembered::No)
         }
-        Ok(())
     }
 
     /// Take the labels of the highest band. The rest covers the bands below it.
@@ -111,6 +110,12 @@ impl LowerBands {
         self.saved -= labels.count();
         Some((labels, self))
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Remembered {
+    Yes,
+    No,
 }
 
 pub(super) struct Frontier {
@@ -129,15 +134,18 @@ impl Frontier {
         }
     }
 
-    pub fn admit(
+    pub fn remember(
         &mut self,
         depth: u16,
-        sources: &mut SortedLabels,
-        ceiling: Ceiling,
-    ) -> Result<(), TryReserveError> {
+        sources: &SortedLabels,
+    ) -> Result<Remembered, TryReserveError> {
         self.lower
             .as_mut()
-            .map_or(Ok(()), |lower| lower.admit(depth, sources, ceiling))
+            .map_or(Ok(Remembered::No), |lower| lower.remember(depth, sources))
+    }
+
+    pub fn history(&self) -> Option<&Expanded> {
+        self.lower.as_ref().map(|lower| &lower.expanded)
     }
 
     // All blocks of a layer use this snapshot, even if an earlier block
