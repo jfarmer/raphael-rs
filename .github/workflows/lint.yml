@@ -13,8 +13,8 @@ jobs:
         with:
           fetch-depth: 0
       - run: |
-          git checkout -q c159d2266f5790ff249f557ce1aa43459b949d17; cargo clippy -p raphael-solver --all-targets --message-format short -- -W clippy::pedantic -W clippy::nursery 2> lints.txt || true
-          git diff -U0 fa05bf1 c159d2266f5790ff249f557ce1aa43459b949d17 -- raphael-solver | awk '/^\+\+\+ b\//{f=substr($2,3)} /^@@/{split($3,a,/[+,]/); n=(a[3]==""?1:a[3]); for(i=0;i<n;i++) print f":"a[2]+i":"}' > added.txt
+          git checkout -q 564d0aede5c9e056254e41967ae711cfedadfdfd; cargo clippy -p raphael-solver --all-targets --message-format short -- -W clippy::pedantic -W clippy::nursery 2> lints.txt || true
+          git diff -U0 fa05bf1 564d0aede5c9e056254e41967ae711cfedadfdfd -- raphael-solver | awk '/^\+\+\+ b\//{f=substr($2,3)} /^@@/{split($3,a,/[+,]/); n=(a[3]==""?1:a[3]); for(i=0;i<n;i++) print f":"a[2]+i":"}' > added.txt
           echo "added lines: $(wc -l < added.txt), lints: $(wc -l < lints.txt)"
           grep -c "contour/bound" lints.txt; grep "contour/bound.rs" lints.txt | head -5; echo LINTS; grep -F -f added.txt lints.txt | sort -u || true; echo END
   repository-checks:
@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: c159d2266f5790ff249f557ce1aa43459b949d17
+          ref: 564d0aede5c9e056254e41967ae711cfedadfdfd
       - run: cargo clippy -p raphael-solver --all-features -- -Dwarnings
       - if: always()
         run: cargo clippy --config ./.cargo/config_wasm.toml --package raphael-gui -- -Dwarnings
