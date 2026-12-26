@@ -13,7 +13,7 @@ jobs:
         with:
           fetch-depth: 0
       - run: |
-          cargo clippy -p raphael-solver --all-targets --message-format short -- -W clippy::pedantic -W clippy::nursery 2> lints.txt || true
-          git diff -U0 7630230 8a7faea -- raphael-solver | awk '/^\+\+\+ b\//{f=substr($2,3)} /^@@/{split($3,a,/[+,]/); n=(a[3]==""?1:a[3]); for(i=0;i<n;i++) print f":"a[2]+i":"}' > added.txt
+          git checkout -q f899468d2d6d98735f6ba07157b61f67aab79da2; cargo clippy -p raphael-solver --all-targets --message-format short -- -W clippy::pedantic -W clippy::nursery 2> lints.txt || true
+          git diff -U0 7630230 f899468d2d6d98735f6ba07157b61f67aab79da2 -- raphael-solver | awk '/^\+\+\+ b\//{f=substr($2,3)} /^@@/{split($3,a,/[+,]/); n=(a[3]==""?1:a[3]); for(i=0;i<n;i++) print f":"a[2]+i":"}' > added.txt
           echo "added lines: $(wc -l < added.txt), lints: $(wc -l < lints.txt)"
           grep -c "contour/bound" lints.txt; grep "contour/bound.rs" lints.txt | head -5; echo LINTS; grep -F -f added.txt lints.txt | sort -u || true; echo END
