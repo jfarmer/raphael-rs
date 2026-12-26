@@ -540,7 +540,6 @@ mod priced_examples {
 fn a_layout_whose_size_overflows_does_not_fit() {
     let layout = |slot| Layout {
         states: 0,
-        live: Vec::new(),
         window: vec![slot; 2],
         blocks: Blocks {
             layers: 2.try_into().unwrap(),
