@@ -1,0 +1,78 @@
+name: Tropical instruction counts
+
+on:
+  push:
+    branches: ["bench/native-instructions"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        line: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          cd native-bench
+          read -r name commit <<< "$(sed -n ${{ matrix.line }}p programs)"
+          git worktree add --detach source "$commit"
+          cargo build --release
+          mkdir bin && cp target/release/native-bench "bin/$name"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program-${{ matrix.line }}
+          path: native-bench/bin
+
+  count:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        craft:
+          - "788,70,11400,29800,325,335,100,0,3,0,0,0"
+          - "634,60,10890,5280,192,198,100,0,3,0,1,0"
+          - "745,40,6600,12300,261,268,100,0,0,0,1,0"
+          - "634,65,12000,32300,202,225,100,0,3,0,1,0"
+          - "636,55,9700,11600,308,290,100,0,0,0,0,0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: program-*
+          merge-multiple: true
+          path: bin
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - name: Count
+        env:
+          CRAFT: ${{ matrix.craft }}
+          LIMIT: 3000
+          RAYON_NUM_THREADS: 1
+        run: |
+          chmod +x bin/*
+          mkdir "$CRAFT"
+          for p in bin/*; do
+            name=$(basename "$p")
+            valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file="$CRAFT/$name.cg" "$p" "$CRAFT" > "$CRAFT/$name.json" 2> "$name.log" &
+          done
+          wait
+          tail -n 3 *.log
+          python3 native-bench/instructions.py "$CRAFT" | tee report.md >> "$GITHUB_STEP_SUMMARY"
+          mv "$CRAFT" counts
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: counts-${{ strategy.job-index }}
+          path: |
+            counts
+            report.md

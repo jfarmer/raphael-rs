@@ -1,10 +1,9 @@
 //! native-bench <craft>: solves one craft and prints a JSON object. `craft` has the format of
-//! `web-bench/src/lib.rs`. A solve is interrupted after 60 seconds.
+//! `web-bench/src/lib.rs`. A solve is interrupted after 60 seconds, or the
+//! number in the environment variable `LIMIT`.
 use raphael_sim::{Action, ActionMask, Settings, SimulationState};
 use raphael_solver::{AtomicFlag, SolverException, SolverSettings, TropicalSolver};
 use std::time::{Duration, Instant};
-
-const LIMIT: Duration = Duration::from_secs(60);
 
 /// The CPU seconds of all threads and the peak resident bytes of this process.
 fn usage() -> (f64, u64) {
@@ -54,8 +53,9 @@ fn main() {
     };
     let interrupt = AtomicFlag::new();
     let signal = interrupt.clone();
+    let limit = std::env::var("LIMIT").map_or(60, |limit| limit.parse().unwrap());
     std::thread::spawn(move || {
-        std::thread::sleep(LIMIT);
+        std::thread::sleep(Duration::from_secs(limit));
         signal.set();
     });
     let threads = rayon::current_num_threads();
