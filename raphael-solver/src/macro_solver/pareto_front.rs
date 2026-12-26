@@ -23,15 +23,6 @@ struct Key {
     effects: u64,
 }
 
-impl From<&SimulationState> for Key {
-    fn from(state: &SimulationState) -> Self {
-        Self {
-            progress: state.progress,
-            effects: state.effects.into_bits() & EFFECTS_KEY_MASK,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Value(wide::u32x4);
 
@@ -46,7 +37,7 @@ impl Value {
         assert!(EFFECTS_VALUE_MASK >> 32 == 0x00000000);
         wide::u32x4::new([
             0x80008000,              // CP and Durability
-            0x80000000,              // Quality
+            0x80010000,              // Quality, and the steps and duration above it
             0x80000000,              // Unreliable quality
             EFFECTS_KEY_MASK as u32, // Effects
         ])
@@ -63,13 +54,14 @@ impl Value {
     }
 }
 
-impl From<&SimulationState> for Value {
-    fn from(state: &SimulationState) -> Self {
+impl Value {
+    fn new(state: &SimulationState, cost: u32, compared: u64) -> Self {
+        assert!(cost < 1 << 14);
         Self(wide::u32x4::new([
             (u32::from(state.cp) << 16) + u32::from(state.durability),
-            u32::from(state.quality),
+            u32::from(state.quality) | ((1 << 14) - 1 - cost) << 17,
             u32::from(state.quality) + u32::from(state.unreliable_quality),
-            (state.effects.into_bits() & EFFECTS_VALUE_MASK) as u32,
+            (state.effects.into_bits() & compared) as u32,
         ]))
     }
 }
@@ -101,34 +93,48 @@ impl Default for TreeNode {
     }
 }
 
-#[derive(Default)]
 pub struct ParetoFront {
     buckets: FxHashMap<Key, Mutex<TreeNode>>,
+    /// The effects that are compared. The others are part of the key.
+    compared: u64,
+}
+
+impl Default for ParetoFront {
+    fn default() -> Self {
+        Self { buckets: FxHashMap::default(), compared: EFFECTS_VALUE_MASK }
+    }
 }
 
 impl ParetoFront {
+    pub fn with_exact_effects() -> Self {
+        Self { compared: 0, ..Self::default() }
+    }
+
     /// Inserts all non-dominated elements into the pareto front while also removing dominated values
     /// from the pareto front. Returns an iterator over elements that were inserted.
     pub fn insert_batch<T: Clone + Send + Sync>(
         &mut self,
         mut elements: Vec<T>,
         to_state: impl Fn(&T) -> &SimulationState + Sync,
+        cost: impl Fn(&T) -> u32 + Sync,
     ) -> impl Iterator<Item = T> {
+        let compared = self.compared;
+        let key_of = |state: &SimulationState| Key { progress: state.progress, effects: state.effects.into_bits() & !compared };
         // Group elements by their key to avoid contention in the hashmap.
         let elements_by_key: Vec<(Key, &[T])> = {
             let mut result = Vec::new();
-            elements.par_sort_unstable_by_key(|element| Key::from(to_state(element)));
+            elements.par_sort_unstable_by_key(|element| key_of(to_state(element)));
             let mut elements_slice = elements.as_slice();
             for idx in (1..elements_slice.len()).rev() {
-                let lhs_key = Key::from(to_state(&elements_slice[idx - 1]));
-                let rhs_key = Key::from(to_state(&elements_slice[idx]));
+                let lhs_key = key_of(to_state(&elements_slice[idx - 1]));
+                let rhs_key = key_of(to_state(&elements_slice[idx]));
                 if lhs_key != rhs_key {
                     let rhs_slice = elements_slice.split_off(idx..).unwrap();
                     result.push((rhs_key, rhs_slice));
                 }
             }
             if !elements_slice.is_empty() {
-                let key = Key::from(to_state(elements_slice.first().unwrap()));
+                let key = key_of(to_state(elements_slice.first().unwrap()));
                 result.push((key, elements_slice));
             }
             result
@@ -153,19 +159,18 @@ impl ParetoFront {
                         + u64::from(state.quality)
                         + u64::from(state.unreliable_quality)
                         + state.effects.into_bits();
-                    std::cmp::Reverse(weight)
+                    (std::cmp::Reverse(weight), cost(element))
                 });
                 let mut root_node = self.buckets.get(&key).unwrap().lock().unwrap();
-                elements.retain(|element| Self::insert(to_state(element), &mut root_node));
+                elements.retain(|element| Self::insert(to_state(element), Value::new(to_state(element), cost(element), compared), &mut root_node));
                 elements
             })
             .collect::<Vec<_>>();
         non_dominated_elements.into_iter().flatten()
     }
 
-    fn insert(state: &SimulationState, mut node: &mut TreeNode) -> bool {
+    fn insert(_: &SimulationState, new_value: Value, mut node: &mut TreeNode) -> bool {
         const MAX_LEAF_SIZE: usize = 200;
-        let new_value = Value::from(state);
         while let TreeNode::Intermediate(intermediate) = node {
             if new_value.cp() < intermediate.partition_point {
                 node = intermediate.lhs.as_mut();

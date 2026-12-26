@@ -93,6 +93,11 @@ impl FittingPlan {
         self.0
     }
 
+    pub(super) fn describe(&self) -> String {
+        let budget = self.0.schedule.budget;
+        format!("{:?}, {} CP per layer, {} layers per block, columns of {} thousandths, {} rows", budget.specialists, budget.grid.cp_step, self.0.blocks.layers, budget.grid.progress_scale, self.0.rows.by_id.len())
+    }
+
     pub(super) fn column_width(&self) -> ColumnWidth {
         self.0.schedule.budget.grid.column_width()
     }

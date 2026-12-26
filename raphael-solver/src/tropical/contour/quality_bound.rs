@@ -116,7 +116,7 @@ impl PooledQualityBound {
 
     /// Return `None` if the state cannot finish.
     #[inline]
-    pub(super) fn upper(&self, state: SimulationState) -> Option<u32> {
+    pub(in crate::tropical) fn upper(&self, state: SimulationState) -> Option<u32> {
         match &self.bound {
             BuiltBound::Table(bound) => bound.upper(state),
             BuiltBound::SearchWithoutTable => Some(u32::from(self.ceiling.target)),

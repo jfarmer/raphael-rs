@@ -16,7 +16,7 @@ mod state_block;
 mod trace;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
-use contour::ContourSolver;
+use contour::{ContourSolver, PooledQualityBound};
 use horizon::HorizonSolver;
 use query::{Candidate, CheckedSettings, ProgressReporter, Query, Score};
 use raphael_sim::{Action, SimulationState};
@@ -103,6 +103,24 @@ impl<'a> TropicalSolver<'a> {
 
     pub fn runtime_stats(&self) -> Statistics {
         self.last_solve_runtime_stats
+    }
+}
+
+/// The bound of Tropical for the states of another search.
+pub(crate) struct OtherBound(PooledQualityBound, u16);
+
+impl OtherBound {
+    pub fn new(settings: SolverSettings) -> Self {
+        let checked = CheckedSettings::new(settings).unwrap();
+        let stop = AtomicFlag::new();
+        let planned = contour::PlannedBound::new(checked, &stop).unwrap();
+        println!("table: {}", planned.describe());
+        let bound = PooledQualityBound::build(planned, &stop, &mut Statistics::default()).unwrap();
+        Self(bound, settings.max_quality())
+    }
+
+    pub fn upper(&self, state: raphael_sim::SimulationState) -> Option<u16> {
+        self.0.upper(state).map(|upper| upper.min(self.1.into()) as u16)
     }
 }
 

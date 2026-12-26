@@ -1,0 +1,48 @@
+name: Work count
+
+on:
+  push:
+    branches: ["experiment/work-count"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cd work-count && cargo build --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: work-count/target/release/work-count
+
+  count:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        solver: [tropical, stock, sound]
+        craft:
+          - "770,25,8448,8160,185,221,100,0,3,1,0,0 5114"
+          - "779,35,8000,22000,205,178,100,0,3,1,0,0 6012"
+          - "768,50,9800,27900,237,208,100,0,3,1,0,0 7109"
+          - "783,50,9800,27900,243,313,100,0,3,1,0,0 11323"
+          - "781,65,12000,32300,331,173,100,0,3,1,0,0 8051"
+          - "518,20,2310,8400,197,188,100,0,0,1,0,0 5630"
+          - "731,55,10200,27900,262,333,100,0,3,1,0,0 11829"
+          - "681,50,9800,27900,197,232,100,0,3,1,0,0 4633"
+          - "573,35,8000,22000,318,184,100,0,3,1,0,0 5813"
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+      - name: Add swap, because the counters need memory
+        run: sudo fallocate -l 20G /mnt/more && sudo chmod 600 /mnt/more && sudo mkswap /mnt/more && sudo swapon /mnt/more
+      - run: chmod +x work-count && ./work-count ${{ matrix.craft }} ${{ matrix.solver }} count

@@ -57,6 +57,10 @@ impl PlannedBound {
         }
     }
 
+    pub(in crate::tropical) fn describe(&self) -> String {
+        self.first.accepted.as_ref().map_or("none".into(), |(_, plan)| plan.describe())
+    }
+
     pub(super) fn settings(&self) -> CheckedSettings {
         self.settings
     }

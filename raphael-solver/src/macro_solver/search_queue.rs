@@ -128,6 +128,7 @@ pub struct Batch {
 pub struct SearchQueueStats {
     pub inserted_nodes: usize,
     pub processed_nodes: usize,
+    pub popped_nodes: usize,
 }
 
 pub struct SearchQueue {
@@ -137,6 +138,7 @@ pub struct SearchQueue {
     batches: FxHashMap<SearchScore, Mutex<Vec<SearchNode>>>,
     visited_nodes: Vec<SearchNode>,
     num_inserted_nodes: usize,
+    popped: usize,
     initial_state: SimulationState,
 }
 
@@ -149,6 +151,7 @@ impl SearchQueue {
             batches: FxHashMap::default(),
             visited_nodes: Vec::new(),
             num_inserted_nodes: 0,
+            popped: 0,
             initial_state,
         };
         if let Ok(root) = Candidate::try_new(SearchScore::MAX, ActionCombo::None, 0) {
@@ -244,10 +247,14 @@ impl SearchQueue {
                 (search_node, state)
             })
             .collect();
+        let (steps, duration) = (u16::from(score.current_steps), u16::from(score.current_duration));
+        let sound = *crate::work_count::SOUND.get().unwrap();
+        let cost = if sound { crate::work_count::cost(steps, duration) } else { 0 };
+        self.popped += expanded_nodes.len();
         // Filter out Pareto-dominated nodes.
         let non_dominated_nodes = self
             .pareto_front
-            .insert_batch(expanded_nodes, |expanded_node| &expanded_node.1)
+            .insert_batch(expanded_nodes, |expanded_node| &expanded_node.1, |_| cost)
             .collect::<Vec<_>>();
         // Push and return the remaining nodes.
         let first_idx = self.visited_nodes.len();
@@ -261,6 +268,9 @@ impl SearchQueue {
                 .into_iter()
                 .map(|expanded_node| expanded_node.0),
         );
+        let nodes: Vec<(SimulationState, usize)> = nodes;
+        let items = nodes.iter().map(|&(state, _)| crate::work_count::Item { state, steps, duration, upper: score.quality_upper_bound.min(self.settings.max_quality()) });
+        crate::work_count::expand(items.collect(), 0);
         Ok(Some(Batch { score, nodes }))
     }
 
@@ -279,6 +289,7 @@ impl SearchQueue {
         SearchQueueStats {
             inserted_nodes: self.num_inserted_nodes,
             processed_nodes: self.visited_nodes.len(),
+            popped_nodes: self.popped,
         }
     }
 }

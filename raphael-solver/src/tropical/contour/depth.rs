@@ -1,5 +1,6 @@
 //! One pass over increasing primitive lengths. The current labels are
 //! removed before expansion. Every child is strictly deeper.
+use crate::tropical::layer::PendingLabel;
 use super::{
     ContourSolver, LabelsByDepth, Statistics, Trace,
     expand::{Expansion, SearchMode},
@@ -61,6 +62,10 @@ impl SearchState {
             if self.trace.len().saturating_add(sources.len()) > policy::PROPOSAL_LABELS {
                 return Ok(Break(()));
             }
+        }
+        if matches!(pass.mode, SearchMode::Exhaustive(_)) {
+            let items = sources.iter().map(|x| crate::work_count::Item { state: x.state(), steps: depth, duration: x.duration, upper: x.upper });
+            crate::work_count::expand(items.collect(), pass.floor);
         }
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]

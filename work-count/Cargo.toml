@@ -1,0 +1,12 @@
+[package]
+name = "work-count"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[dependencies]
+raphael-sim = { path = "../raphael-sim" }
+raphael-solver = { path = "../raphael-solver" }
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
