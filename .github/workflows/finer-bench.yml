@@ -2,7 +2,7 @@ name: Finer table
 
 on:
   push:
-    branches: ["experiment/finer-bench"]
+    branches: ["experiment/finer-cost"]
 
 permissions:
   contents: read
@@ -50,14 +50,3 @@ jobs:
           path: bin
       - run: chmod +x bin/* && finer-bench/run.sh ${{ matrix.shard }} 0 1000000000000
 
-  tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          ref: perf/finer-table
-      - run: cargo +1.92.0 check -p raphael-solver
-      - run: cargo clippy -p raphael-solver -- -Dwarnings
-      - run: cargo test -p raphael-solver

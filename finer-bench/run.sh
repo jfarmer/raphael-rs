@@ -8,6 +8,6 @@ awk -v s="$shard" 'NR % 13 == s' finer-bench/crafts.txt | while read -r kind cra
       *) program=bin/new; export UPDATES=$run ;;
     esac
     echo "run $kind $craft $run"
-    /usr/bin/time -f "memory %M KB" timeout 400 "$program" "$craft" 2>&1 < /dev/null | grep -E "Contour\"|Finest|switch|starts|solved|panicked|memory|status"
+    /usr/bin/time -f "memory %M KB" timeout 400 "$program" "$craft" 2>&1 < /dev/null | grep -E "Contour |Contour\"|Finest|switch|starts|solved|panicked|memory|status"
   done
 done
