@@ -147,6 +147,7 @@ impl FinestPlan {
         let planned = graph.and_then(|graph| {
             let plan = Plan::for_graph(&graph, Grid::FINEST, stop)?;
             eprintln!("timer finest_planned 1");
+            eprintln!("timer all_buffer_bytes {}", compressed_buffers(&plan).unwrap_or(0));
             // Refuse a table without space for its buffers here, before the search ends a pass
             // for it.
             let table_bytes = compressed_buffers(&plan)

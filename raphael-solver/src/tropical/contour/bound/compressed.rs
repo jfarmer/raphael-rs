@@ -152,6 +152,7 @@ impl<'a> Compressor<'a> {
     /// Call this after the last layer.
     pub(super) fn finish(self) -> Compressed {
         debug_assert_eq!(self.next, self.plan.schedule.strips.len());
+        eprintln!("timer finished_bytes {}", self.done.bytes());
         self.done
     }
 
@@ -234,6 +235,10 @@ impl<'a> Compressor<'a> {
             .saturating_add(size_of_val(&changes[..]))
             .saturating_add(count * size_of::<Code>());
         if bytes > self.limit {
+            let layers = self.plan.schedule.strips.len();
+            eprintln!("timer refused_after_layers {}", self.next);
+            eprintln!("timer all_layers {layers}");
+            eprintln!("timer refused_bytes {bytes}");
             return Err(Refusal::TableTooLarge);
         }
         let mut values = with_capacity(count)?;

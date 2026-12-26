@@ -313,6 +313,7 @@ fn recent_cells(plan: &Plan) -> impl Iterator<Item = Option<usize>> {
 /// The memory in bytes of the buffers of `build_compressed`.
 pub(super) fn compressed_buffers(plan: &Plan) -> Option<usize> {
     let mut cells = compressed::buffer_cells(plan)?;
+    eprintln!("timer group_buffer_bytes {}", 2 * cells);
     for buffer in recent_cells(plan) {
         cells = cells.checked_add(buffer?)?;
     }
