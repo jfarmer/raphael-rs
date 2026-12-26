@@ -13,3 +13,13 @@ pub(super) fn has(switch: u32) -> bool {
 pub(super) fn floor() -> Option<u16> {
     number("PROBE_FLOOR").map(|x| x as u16)
 }
+
+/// The base progress of the craft.
+pub(super) static BASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// The step of 0.15 base progress that holds `progress`. Rounding only lowers a gain, so the sums
+/// with the same unrounded value are at the upper end of a step.
+pub(super) fn step(progress: u16) -> u16 {
+    let base = BASE.load(std::sync::atomic::Ordering::Relaxed);
+    (u32::from(progress) * 1000).div_ceil(150 * base) as u16
+}

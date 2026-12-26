@@ -137,7 +137,12 @@ impl Label {
     }
 
     fn key(&self) -> (EffectsKey, u16) {
-        (EffectsKey::new(self.effects), self.progress)
+        let progress = if crate::tropical::probe::has(16) {
+            crate::tropical::probe::step(self.progress)
+        } else {
+            self.progress
+        };
+        (EffectsKey::new(self.effects), progress)
     }
 }
 
@@ -216,6 +221,10 @@ impl<'a> ContourSolver<'a> {
     ) -> Result<Candidate, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Contour");
         let solver = Self::new(query, stats)?;
+        crate::tropical::probe::BASE.store(
+            query.settings().simulator_settings.base_progress.into(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         // From here, only an exhaustive pass can issue a conclusion. The proposal is a
         // separate call whose only useful output is a legal incumbent.
         let incumbent = if query.settings().allow_non_max_quality_solutions
