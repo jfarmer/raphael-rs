@@ -30,8 +30,19 @@ impl TableError {
     }
 }
 
+/// Return `None` if the finest table is refused. The search then keeps its first table.
+pub(super) fn keep_first<T>(finest: Result<T, TableError>) -> Result<Option<T>, SolverException> {
+    match finest {
+        Ok(finest) => Ok(Some(finest)),
+        Err(error) => {
+            log_refused_finest(error.refusal()?);
+            Ok(None)
+        }
+    }
+}
+
 /// This only writes to the log. Formal verification treats it as a function without a body.
-pub(super) fn log_refused_finest(refusal: Refusal) {
+fn log_refused_finest(refusal: Refusal) {
     log::info!("Keeping the first pooled bound, because the finest one is refused: {refusal:?}");
 }
 

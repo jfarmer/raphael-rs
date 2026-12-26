@@ -258,6 +258,12 @@ impl<L: PendingLabel + Send> Pending<L> {
         QueuedLayer { depth, layer }
     }
 
+    /// The layer that waits at `depth`, or `None` if `push` cannot reach that depth yet.
+    pub fn layer_at(&mut self, depth: u16) -> Option<&mut Layer<L>> {
+        let index = depth.checked_sub(self.next_depth)?;
+        self.layers.get_mut(usize::from(index))
+    }
+
     /// Take all labels with their depths.
     pub fn take_all(&mut self) -> impl Iterator<Item = (u16, LabelList<L>)> + use<L> {
         (self.next_depth..)

@@ -5,7 +5,7 @@ use super::{
     refusal::Refusal,
     row::Code,
     strip::{Strip, W},
-    table::FilledLayer,
+    table::{FilledLayer, filled, resize, with_capacity},
 };
 use crate::tropical::contour::policy;
 use rayon::prelude::*;
@@ -73,14 +73,19 @@ impl Compressed {
     }
 
     fn bytes(&self) -> usize {
-        let bytes =
-            |group: &Group| size_of_val(&group.changes[..]) + size_of_val(&group.values[..]);
-        self.0.iter().map(bytes).sum()
+        (self.0.iter())
+            .map(|group| group_bytes(group.changes.len(), group.values.len()))
+            .sum()
     }
 }
 
+/// The bytes of a group with this many `Changes` and values.
+fn group_bytes(changes: usize, values: usize) -> usize {
+    let changes = changes.saturating_mul(size_of::<Changes>());
+    changes.saturating_add(values.saturating_mul(size_of::<Code>()))
+}
+
 /// The layers, rows and columns of a group.
-#[derive(Clone)]
 struct Extent {
     layers: Range<usize>,
     /// The number of rows that are live in the first layer. Later layers have no other live rows.
@@ -114,16 +119,17 @@ impl Extent {
 
     /// The bytes of this group if no cell changes after the first layer.
     fn least_bytes(&self) -> usize {
-        self.rows * self.strip.width() * (size_of::<Changes>() + size_of::<Code>())
+        let cells = self.rows.saturating_mul(self.strip.width());
+        group_bytes(cells, cells)
     }
 }
 
 /// The least bytes that the groups from layer `first` on can take.
-fn least_bytes(plan: &Plan, first: usize) -> usize {
+pub(super) fn least_bytes(plan: &Plan, first: usize) -> usize {
     (first..plan.schedule.strips.len())
         .step_by(LAYERS)
         .map(|first| Extent::new(plan, first).least_bytes())
-        .sum()
+        .fold(0, usize::saturating_add)
 }
 
 /// The number of cells of the buffer of a `Compressor`. Return `None` if the plan has a group that
@@ -217,14 +223,13 @@ impl<'a> Compressor<'a> {
 
     fn finish_group(&mut self) -> Result<(), Refusal> {
         let Extent {
-            layers,
+            ref layers,
             rows,
             strip,
-        } = self.group.clone();
+        } = self.group;
         let width = strip.width();
-        let live = &self.plan.sizes.live[layers];
-        let mut changes = with_capacity(rows * width)?;
-        resize(&mut changes, rows * width, Changes::new(1, 0));
+        let live = &self.plan.sizes.live[layers.clone()];
+        let mut changes = filled(rows * width, Changes::new(1, 0))?;
         changes
             .par_chunks_mut(width)
             .zip(self.buffer.par_chunks(LAYERS * width))
@@ -247,14 +252,12 @@ impl<'a> Compressor<'a> {
         }
         let count = count as usize;
         let bytes = (self.done.bytes())
-            .saturating_add(size_of_val(&changes[..]))
-            .saturating_add(count * size_of::<Code>())
+            .saturating_add(group_bytes(changes.len(), count))
             .saturating_add(least_bytes(self.plan, self.next));
         if bytes > self.limit {
             return Err(Refusal::TableTooLarge);
         }
-        let mut values = with_capacity(count)?;
-        resize(&mut values, count, Code::CANNOT_FINISH);
+        let mut values = filled(count, Code::CANNOT_FINISH)?;
         // The values of each row.
         let mut parts = with_capacity(rows)?;
         let mut rest = &mut values[..];
@@ -305,20 +308,4 @@ fn changed_layers(layers: &[Code], width: usize, column: usize) -> [u64; W] {
         }
     }
     bits
-}
-
-fn with_capacity<T>(len: usize) -> Result<Vec<T>, Refusal> {
-    let mut list = Vec::new();
-    list.try_reserve_exact(len)
-        .map_err(|_| Refusal::OutOfMemory)?;
-    Ok(list)
-}
-
-/// `Vec::resize` with all threads, because this can be the first write to hundreds of megabytes.
-/// The list must have the capacity.
-fn resize<T: Copy + Send + Sync>(list: &mut Vec<T>, len: usize, value: T) {
-    debug_assert!(len <= list.capacity());
-    list.truncate(len);
-    let more = len - list.len();
-    list.par_extend(rayon::iter::repeat_n(value, more));
 }

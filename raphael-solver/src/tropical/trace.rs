@@ -75,6 +75,11 @@ impl Trace {
         Self { layers: Vec::new() }
     }
 
+    /// The memory of the entries.
+    pub fn bytes(&self) -> usize {
+        self.len() * size_of::<Entry>()
+    }
+
     pub fn len(&self) -> usize {
         self.layers
             .last()

@@ -42,8 +42,9 @@ impl Table {
         plan: FittingPlan,
         stop: &AtomicFlag,
     ) -> Result<Self, (TableError, Box<Plan>)> {
+        let values = fill(&plan, stop);
         let (plan, blocks) = plan.into_parts();
-        match fill(&plan, &blocks, stop) {
+        match values {
             Ok(values) => Ok(Self {
                 schedule: plan.schedule,
                 states: plan.sizes.states,
@@ -72,7 +73,7 @@ impl Table {
         })
     }
 
-    /// Whether this is the table of a `FinestPlan`.
+    /// Whether the table has the finest grid and stores each layer on its own.
     pub(super) fn is_finest(&self) -> bool {
         let each_layer = match &self.cells {
             Cells::Blocks { blocks, .. } => blocks.store_each_layer(),
@@ -264,19 +265,36 @@ fn read_cell(
     Some(earned + scale.quality(code(row.index(), demand))?)
 }
 
-fn fill(plan: &Plan, blocks: &Blocks, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
+pub(super) fn with_capacity<T>(len: usize) -> Result<Vec<T>, Refusal> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(len)
+        .map_err(|_| Refusal::OutOfMemory)?;
+    Ok(list)
+}
+
+/// A list of `len` copies of `value`.
+pub(super) fn filled<T: Copy + Send + Sync>(len: usize, value: T) -> Result<Vec<T>, Refusal> {
+    let mut list = with_capacity(len)?;
+    resize(&mut list, len, value);
+    Ok(list)
+}
+
+/// `Vec::resize` for a list that has the capacity.
+pub(super) fn resize<T: Copy + Send + Sync>(list: &mut Vec<T>, len: usize, value: T) {
+    debug_assert!(len <= list.capacity());
+    list.truncate(len);
+    let more = len - list.len();
+    // Use all threads, because this can be the first write to up to 1 GiB of memory.
+    list.par_extend(rayon::iter::repeat_n(value, more));
+}
+
+fn fill(plan: &FittingPlan, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
     if stop.is_set() {
         return Err(TableError::Interrupted);
     }
-    let len = blocks.stored_cells();
-    let mut values = Vec::new();
-    if values.try_reserve_exact(len).is_err() {
-        return Err(Refusal::OutOfMemory.into());
-    }
-    // Use all threads, because this is the first write to up to 1 GiB of memory.
-    values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
-    fill_layers(plan, stop, |layer| {
-        store(plan, blocks, &mut values, layer);
+    let mut values = filled(plan.blocks().stored_cells(), Code::CANNOT_FINISH)?;
+    fill_layers(plan.plan(), stop, |layer| {
+        store(plan, &mut values, layer);
         Ok(())
     })?;
     Ok(values)
@@ -297,7 +315,7 @@ impl FilledLayer<'_> {
 }
 
 /// The number of cells in each buffer of `fill_layers`, or `None` if it does not fit in a `usize`.
-fn recent_cells(plan: &Plan) -> impl Iterator<Item = Option<usize>> {
+fn recent_cells(plan: &Plan) -> impl ExactSizeIterator<Item = Option<usize>> {
     let strips = &plan.schedule.strips;
     let rows = plan.rows.filled.len();
     // One buffer for each layer that an arc can read, and one for the layer being filled.
@@ -327,13 +345,10 @@ fn fill_layers(
 ) -> Result<(), TableError> {
     let strips = &plan.schedule.strips;
     let rows = plan.rows.filled.len();
-    let mut recent = Vec::with_capacity(plan.sizes.longest_delay.get() + 1);
-    for cells in recent_cells(plan) {
-        let mut buffer = Vec::new();
-        if cells.is_none_or(|cells| buffer.try_reserve_exact(cells).is_err()) {
-            return Err(Refusal::OutOfMemory.into());
-        }
-        recent.push(buffer);
+    let recent_cells = recent_cells(plan);
+    let mut recent = Vec::with_capacity(recent_cells.len());
+    for cells in recent_cells {
+        recent.push(with_capacity(cells.ok_or(Refusal::OutOfMemory)?)?);
     }
     for (t, &strip) in strips.iter().enumerate() {
         if stop.is_set() {
@@ -365,16 +380,18 @@ fn fill_layer(plan: &Plan, past: &[Vec<Code>], layer: &mut [Code], t: usize) {
     parallel_chunks(layer, strips[t].width(), &plan.rows.filled, update);
 }
 
-fn store(plan: &Plan, blocks: &Blocks, values: &mut [Code], layer: FilledLayer<'_>) {
+fn store(plan: &FittingPlan, values: &mut [Code], layer: FilledLayer<'_>) {
+    let blocks = plan.blocks();
     let Blocks {
         strips, origins, ..
     } = blocks;
+    let Plan { rows, sizes, .. } = plan.plan();
     let b = blocks.index(layer.t);
     let skip = layer.strip.lo() - strips[b].lo();
     let block = &mut values[origins[b]..origins[b + 1]];
     block
         .par_chunks_mut(strips[b].width())
-        .zip(plan.rows.by_id[..plan.sizes.live[layer.t]].par_iter())
+        .zip(rows.by_id[..sizes.live[layer.t]].par_iter())
         .with_min_len(policy::ROW_GRAIN)
         .for_each(|(dst, &row)| {
             combine(&mut dst[skip..], layer.row(row), 0);
@@ -583,6 +600,17 @@ mod tests {
         assert!(layers > compressed::LAYERS && !layers.is_multiple_of(compressed::LAYERS));
         let mut groups = plan.sizes.live.chunks(compressed::LAYERS);
         assert!(groups.any(|live| live[0] > live[live.len() - 1]));
+        // The table is refused at the first group in which a cell changes.
+        let least = compressed::least_bytes(&plan, 0);
+        let mut compressor = Compressor::new(&plan, least).unwrap();
+        let mut filled = 0;
+        let refused = fill_layers(&plan, &stop, |layer| {
+            compressor.push(layer)?;
+            filled += 1;
+            Ok(())
+        });
+        assert_eq!(refused, Err(Refusal::TableTooLarge.into()));
+        assert!(filled > 0);
         let compressed = Table::build_compressed(plan, usize::MAX, &stop).unwrap();
         assert!(compressed.stored_cells() < exact_values.len() / 2);
         // Read every cell, and one past each end of its strip.

@@ -24,8 +24,8 @@ pub(super) struct Pass<'a> {
     pub floor: u16,
 }
 
-/// Also remove the labels that cannot finish.
-fn tighten(labels: &mut Vec<Label>, bound: &PooledQualityBound) {
+/// Lower the upper bound of each label to that of `bound`, and remove the labels that cannot finish.
+fn tighten_labels(labels: &mut Vec<Label>, bound: &PooledQualityBound) {
     labels.retain_mut(|label| match bound.upper(label.state()) {
         Some(upper) => {
             label.upper = upper.min(label.upper.into()) as u16;
@@ -47,6 +47,12 @@ impl SearchState {
         self.saved.reaches(pending.next_depth()) || pending.waiting()
     }
 
+    /// The memory of the labels and the trace.
+    pub fn bytes(&self) -> usize {
+        let labels = self.frontier.count() + self.saved.count();
+        labels * size_of::<Label>() + self.trace.bytes()
+    }
+
     /// Lower the upper bounds of the waiting labels to those of `bound`. A label can then belong
     /// to a lower band.
     fn tighten(&mut self, bound: &PooledQualityBound) -> Result<(), TryReserveError> {
@@ -54,13 +60,16 @@ impl SearchState {
         for (depth, mut list) in labels {
             list.chunks
                 .par_iter_mut()
-                .for_each(|chunk| tighten(chunk, bound));
+                .for_each(|chunk| tighten_labels(chunk, bound));
             self.save_list(depth, list)?;
         }
         Ok(())
     }
 
     /// Each chunk is freed before the next one is copied.
+    ///
+    /// Aeneas cannot translate a loop with `?` inside another loop, so `save_list` and `save_all`
+    /// have one loop each.
     fn save_list(&mut self, depth: u16, list: LabelList<Label>) -> Result<(), TryReserveError> {
         for chunk in list.chunks {
             self.save_all(depth, &chunk)?;
@@ -70,9 +79,23 @@ impl SearchState {
 
     fn save_all(&mut self, depth: u16, labels: &[Label]) -> Result<(), TryReserveError> {
         for &label in labels {
-            self.frontier.save(&mut self.saved, depth, label)?;
+            self.save(depth, label)?;
         }
         Ok(())
+    }
+
+    /// Save a label in the lower band of its upper bound, or for this pass if it is in none. The
+    /// limits on the number of labels count `pending` but not `saved`, so use `saved` only for the
+    /// depths that `pending` cannot hold yet.
+    pub fn save(&mut self, depth: u16, label: Label) -> Result<(), TryReserveError> {
+        let Frontier { pending, lower, .. } = &mut self.frontier;
+        match lower {
+            Some(lower) if label.upper < lower.top => lower.save(depth, label),
+            _ => match pending.layer_at(depth) {
+                Some(layer) => layer.push(label),
+                None => self.saved.save(depth, label),
+            },
+        }
     }
 
     /// Expand the next layer. `Break` ends a proposal that reached its work limit.
@@ -129,14 +152,17 @@ impl SearchState {
     ) -> Result<Self, SolverException> {
         while self.waiting() {
             if matches!(pass.mode, SearchMode::Exhaustive(_))
-                && let Some(bound) = solver.refine_if_due(stats)?
+                && let Some(bound) = solver.refine_if_due(&self, stats)?
             {
                 self.tighten(bound)?;
             }
             if solver.request.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
-            match self.step(solver, pass, stats) {
+            let before = stats.expanded_labels;
+            let step = self.step(solver, pass, stats);
+            solver.expanded += (stats.expanded_labels - before) as u64;
+            match step {
                 // A proposal only looks for an incumbent, so keep the one found so far.
                 Err(
                     SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded,

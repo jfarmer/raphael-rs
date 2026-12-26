@@ -30,7 +30,8 @@ pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
 pub(super) const COMPRESSED_BYTES: usize = 1 << 31;
 // The most memory of such a table and its buffers while it is filled. The web build has 4 GiB, and
 // the table that this one replaces takes up to 1 GiB of it. The labels of the search are in memory
-// too, so an allocation can still fail. The search then goes on with the table that it has.
+// too, so `FinestPlan::into_parts` subtracts them. If an allocation of the table or its buffers
+// still fails then the search goes on with the table that it has.
 pub(super) const FILL_BYTES: usize = 3 << 30;
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.
@@ -50,7 +51,7 @@ pub(super) const PROPOSAL_PENDING: usize = 1_500_000;
 /// The number of cell updates (see `FinestPlan::work`) that filling the finest table does in the time
 /// in which Contour expands one label. This is the median of 12 crafts in a native build on a GitHub
 /// runner. It counts only crafts for which Contour expands at least a million labels, because the
-/// table is never due before that.
+/// table is usually not due before that.
 pub(super) const UPDATES_PER_LABEL: u64 = 5_800;
 // See `BandPlan::limit`.
 pub(super) const KEPT_LABELS: usize = 10_000_000;

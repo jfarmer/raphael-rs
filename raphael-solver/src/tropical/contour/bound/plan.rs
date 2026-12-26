@@ -1,7 +1,8 @@
 use super::{
+    compressed::least_bytes,
     model::{ColumnWidth, Grid, Specialists, widths},
     reach,
-    refusal::{Refusal, Refusals, TableError, log_refused_finest},
+    refusal::{Refusal, Refusals, TableError, keep_first},
     row::Scale,
     schedule::{Graph, Nodes, Rows, Schedule},
     strip::Strip,
@@ -12,7 +13,7 @@ use crate::tropical::contour::policy;
 use crate::{AtomicFlag, SolverException};
 use std::num::{NonZeroU16, NonZeroUsize};
 
-/// Everything that filling a table needs. The table keeps only the parts that lookups read. This
+/// Everything that filling a table needs. The table does not keep the rows. This
 /// makes formal verification easier, because a table without its rows cannot be filled again.
 pub(super) struct Plan {
     pub(super) schedule: Schedule,
@@ -110,6 +111,14 @@ impl FittingPlan {
         (self.plan, self.blocks)
     }
 
+    pub(super) fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    pub(super) fn blocks(&self) -> &Blocks {
+        &self.blocks
+    }
+
     pub(super) fn column_width(&self) -> ColumnWidth {
         self.plan.schedule.budget.grid.column_width()
     }
@@ -125,8 +134,8 @@ impl FittingPlan {
 pub(in crate::tropical::contour) struct FinestPlan {
     nodes: Nodes,
     plan: Plan,
-    /// The most memory that the compressed table can take.
-    table_bytes: usize,
+    /// The part of `FILL_BYTES` that the buffers do not take.
+    free_bytes: usize,
 }
 
 impl FinestPlan {
@@ -139,24 +148,28 @@ impl FinestPlan {
         let planned = graph.and_then(|graph| {
             let plan = Plan::for_graph(&graph, Grid::FINEST, stop)?;
             debug_assert!(plan.schedule.budget.is_finest());
-            // Refuse a table without space for its buffers here, before any time is spent on it.
-            let table_bytes = compressed_buffers(&plan)
+            let free_bytes = compressed_buffers(&plan)
                 .and_then(|buffers| policy::FILL_BYTES.checked_sub(buffers))
-                .ok_or(Refusal::TableTooLarge)?
-                .min(policy::COMPRESSED_BYTES);
-            Ok(Self {
+                .ok_or(Refusal::TableTooLarge)?;
+            let planned = Self {
                 nodes: graph.nodes,
                 plan,
-                table_bytes,
-            })
-        });
-        match planned {
-            Ok(plan) => Ok(Some(plan)),
-            Err(error) => {
-                log_refused_finest(error.refusal()?);
-                Ok(None)
+                free_bytes,
+            };
+            // Refuse a table that cannot fit here, before any time is spent on it.
+            if least_bytes(&planned.plan, 0) > planned.table_bytes(0) {
+                return Err(Refusal::TableTooLarge.into());
             }
-        }
+            Ok(planned)
+        });
+        keep_first(planned)
+    }
+
+    /// The most memory that the compressed table can take next to labels of `label_bytes`.
+    fn table_bytes(&self, label_bytes: usize) -> usize {
+        self.free_bytes
+            .saturating_sub(label_bytes)
+            .min(policy::COMPRESSED_BYTES)
     }
 
     /// See the function `work`.
@@ -164,15 +177,17 @@ impl FinestPlan {
         self.plan.work
     }
 
-    pub(super) fn into_parts(self) -> (Nodes, Plan, usize) {
-        (self.nodes, self.plan, self.table_bytes)
+    /// The last part is the most memory that the table can take, see `table_bytes`.
+    pub(super) fn into_parts(self, label_bytes: usize) -> (Nodes, Plan, usize) {
+        let table_bytes = self.table_bytes(label_bytes);
+        (self.nodes, self.plan, table_bytes)
     }
 
-    /// A plan whose table is refused while it is filled.
+    /// A plan whose table is refused when it is due.
     #[cfg(test)]
     pub(in crate::tropical::contour) fn without_space(self) -> Self {
         Self {
-            table_bytes: 0,
+            free_bytes: 0,
             ..self
         }
     }

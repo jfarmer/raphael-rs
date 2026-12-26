@@ -381,19 +381,19 @@ fn the_finest_table_can_replace_the_first_one_at_any_layer() {
     for (max_quality, allow_non_max_quality_solutions) in [(3000, true), (200, false)] {
         settings.simulator_settings.max_quality = max_quality;
         settings.allow_non_max_quality_solutions = allow_non_max_quality_solutions;
-        // The solver counts `expanded_labels` as its own.
-        let solve = |expanded_labels: usize, finest: Finest| {
+        // The solver counts `expanded` as its own.
+        let solve = |expanded: usize, finest: Finest| {
             let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
                 .unwrap()
                 .with_wide_columns();
             let mut stats = Statistics::default();
             let mut solver = ContourSolver::new(&mut query, &mut stats).unwrap();
-            assert!(solver.quality_bound.work_before_finest().is_some());
+            assert!(matches!(solver.finest, Finest::NotPlanned { .. }));
             let first_table = stats.bound_values;
             solver.finest = finest;
-            stats.expanded_labels = expanded_labels;
+            solver.expanded = expanded as u64;
             let best = solver.exhaustive(None).finish(&mut stats).unwrap().unwrap();
-            let expanded = stats.expanded_labels - expanded_labels;
+            let expanded = stats.expanded_labels;
             let switched = stats.bound_values > first_table;
             (best.score.rank(max_quality), expanded, switched)
         };
@@ -409,10 +409,48 @@ fn the_finest_table_can_replace_the_first_one_at_any_layer() {
         // The search goes on with the first table and repeats no work.
         assert_eq!(solve(due - last / 2, refused), (expected, expanded, false));
         for before in (0..last).step_by(last.div_ceil(20)) {
-            let (best, expanded, switched) = solve(due - before, Finest::NotPlanned);
+            let (best, expanded, switched) =
+                solve(due - before, Finest::NotPlanned { first_work: 0 });
             assert_eq!(best, expected, "{before}");
             switched_later += usize::from(switched && expanded > before && before > 0);
         }
     }
     assert!(switched_later > 10, "{switched_later}");
+}
+
+#[test]
+fn a_waiting_label_is_saved_where_its_new_bound_belongs() {
+    let settings = crate::tropical::tests::settings(&[Action::BasicTouch]);
+    let label = |upper| {
+        Label::from(LabelFields {
+            state: SimulationState::new(&settings.simulator_settings),
+            duration: 3,
+            upper,
+            parent: 0,
+            action: Some(ActionCombo::Single(Action::BasicTouch)),
+        })
+    };
+    // Bands 50..80, 20..50 and 0..20.
+    let plan = BandPlan {
+        span: NonZeroU16::new(30).unwrap(),
+        limit: 2,
+    };
+    let checked = CraftSettings::new(settings).unwrap();
+    let mut state = QualityInterval::root(80)
+        .begin(checked, Ceiling::without_table(100), None, Some(plan))
+        .unwrap();
+    // The root waits at depth 0.
+    for (depth, upper) in [(2, 80), (3, 80), (1, 79), (4, 20), (1, 0)] {
+        state.save(depth, label(upper)).unwrap();
+    }
+    assert_eq!(
+        (state.frontier.pending.count(), state.saved.count()),
+        (2, 1)
+    );
+    assert_eq!(state.frontier.count(), 5);
+    // This drops all bands, because more labels wait than the limit allows.
+    state.frontier.shrink_lower();
+    assert_eq!(state.frontier.count(), 2);
+    state.save(1, label(79)).unwrap();
+    assert_eq!(state.frontier.count(), 2);
 }

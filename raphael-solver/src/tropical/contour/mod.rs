@@ -201,30 +201,36 @@ pub(super) struct ContourSolver<'a> {
     request: &'a Request<'a>,
     quality_bound: PooledQualityBound,
     finest: Finest,
-    /// The number of labels that had been expanded before this solver. It expands the labels of
-    /// the proposal and of the proof.
-    expanded_before: usize,
+    /// The number of labels that this solver has expanded, for the proposal and for the proof.
+    expanded: u64,
 }
 
-/// The plan of a table with a finer grid than the first one.
+/// The plan of the finest table, which can replace the first one.
 // A solve has one value of this type, so its size does not matter.
 // Use `allow`, not `expect`, because clippy does not report this lint on 32-bit targets.
 #[allow(clippy::large_enum_variant)]
 enum Finest {
-    NotPlanned,
+    /// `first_work` is the work of filling the first table.
+    NotPlanned {
+        first_work: u64,
+    },
     Planned(FinestPlan),
-    /// The plan was refused, or its table was built or refused.
+    /// There is no first table or it cannot be replaced, the plan was refused, or its table was
+    /// built or refused.
     Unavailable,
 }
 
 impl<'a> ContourSolver<'a> {
     fn new(query: &'a mut Query<'_>, stats: &mut Statistics) -> Result<Self, SolverException> {
         let (request, quality_bound) = query.take_quality_bound(stats)?;
+        let finest = (quality_bound.replaceable_work()).map_or(Finest::Unavailable, |first_work| {
+            Finest::NotPlanned { first_work }
+        });
         Ok(Self {
             request,
             quality_bound,
-            finest: Finest::NotPlanned,
-            expanded_before: stats.expanded_labels,
+            finest,
+            expanded: 0,
         })
     }
 
@@ -233,21 +239,20 @@ impl<'a> ContourSolver<'a> {
     /// the bound if its table was replaced.
     fn refine_if_due(
         &mut self,
+        state: &depth::SearchState,
         stats: &mut Statistics,
     ) -> Result<Option<&PooledQualityBound>, SolverException> {
-        let Some(first) = self.quality_bound.work_before_finest() else {
-            return Ok(None);
-        };
-        debug_assert!(stats.expanded_labels >= self.expanded_before);
-        let expanded = (stats.expanded_labels - self.expanded_before) as u64;
-        let updates = expanded.saturating_mul(policy::UPDATES_PER_LABEL);
-        // Planning takes time too. Filling the finest table usually takes at least as much work as
-        // filling the first one.
-        if updates < first {
-            return Ok(None);
-        }
+        let updates = self.expanded.saturating_mul(policy::UPDATES_PER_LABEL);
         let plan = match mem::replace(&mut self.finest, Finest::Unavailable) {
-            Finest::NotPlanned => FinestPlan::new(self.request.settings(), self.request.stop())?,
+            // Planning takes time too. Filling the finest table usually takes at least as much work
+            // as filling the first one.
+            Finest::NotPlanned { first_work } if updates < first_work => {
+                self.finest = Finest::NotPlanned { first_work };
+                None
+            }
+            Finest::NotPlanned { .. } => {
+                FinestPlan::new(self.request.settings(), self.request.stop())?
+            }
             Finest::Planned(plan) => Some(plan),
             Finest::Unavailable => None,
         };
@@ -256,7 +261,9 @@ impl<'a> ContourSolver<'a> {
                 self.finest = Finest::Planned(plan);
                 Ok(None)
             }
-            Some(plan) => (self.quality_bound).refine(plan, self.request.stop(), stats),
+            Some(plan) => {
+                (self.quality_bound).refine(plan, state.bytes(), self.request.stop(), stats)
+            }
             None => Ok(None),
         }
     }
