@@ -1,0 +1,157 @@
+name: Tropical final comparison
+
+# Compares the commits in `native-bench/commits` (new, then old).
+on:
+  push:
+    branches: ["bench/final"]
+
+permissions:
+  contents: read
+
+env:
+  WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
+  WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
+  BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install wasm-bindgen and wasm-opt
+        run: |
+          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          curl -sSfL -o wasm-bindgen.tar.gz "$WASM_BINDGEN"
+          curl -sSfL -o binaryen.tar.gz "$BINARYEN"
+          echo "$WASM_BINDGEN_SHA256  wasm-bindgen.tar.gz" | sha256sum -c
+          echo "$BINARYEN_SHA256  binaryen.tar.gz" | sha256sum -c
+          for x in *.tar.gz; do tar -xzf "$x" --strip-components=1; done
+          echo "$PWD" >> "$GITHUB_PATH"
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: Build both commits
+        run: |
+          rustup toolchain install
+          { read -r new; read -r old; } < native-bench/commits
+          git worktree add --detach web-bench/source "$new"
+          git worktree add --detach native-bench/source "$new"
+          for name in new old; do
+            git -C web-bench/source checkout -q -f "${!name}"
+            git -C native-bench/source checkout -q -f "${!name}"
+            web-bench/build.sh tropical "$name"
+            (cd native-bench && cargo build --release && cp target/release/native-bench "$name")
+          done
+          ls -l native-bench/new native-bench/old web-bench/site/*/*.wasm
+          ! cmp native-bench/new native-bench/old
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: web-bench/site
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: |
+            native-bench/new
+            native-bench/old
+
+  web:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: web-bench/site
+      - run: |
+          python3 final-bench/final.py web ${{ matrix.shard }} 10 web-${{ matrix.shard }}.jsonl | tail -n 40
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: web-${{ matrix.shard }}
+          path: web-${{ matrix.shard }}.jsonl
+
+  native:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs
+          path: native-bench
+      - run: |
+          chmod +x native-bench/new native-bench/old
+          python3 final-bench/final.py native ${{ matrix.shard }} 6 native-${{ matrix.shard }}.jsonl | tail -n 40
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-${{ matrix.shard }}
+          path: native-${{ matrix.shard }}.jsonl
+
+  repeat:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: web-bench/site
+      - run: |
+          cp -r web-bench/site/old web-bench/site/again
+          python3 final-bench/final.py repeat ${{ matrix.shard }} repeat-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: repeat-${{ matrix.shard }}
+          path: repeat-${{ matrix.shard }}.jsonl
+
+  report:
+    needs: [web, native, repeat]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "*-[0-9]"
+          merge-multiple: true
+      - run: |
+          for x in web native repeat; do cat $x-*.jsonl > $x.jsonl; done
+          python3 final-bench/final.py report web.jsonl native.jsonl repeat.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: final
+          path: |
+            web.jsonl
+            native.jsonl
+            repeat.jsonl
+            report.md
