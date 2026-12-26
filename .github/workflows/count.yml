@@ -1,7 +1,7 @@
-name: Steady Hand probe
+name: Forced tables
 on:
   push:
-    branches: ["bench/steady"]
+    branches: ["bench/fits"]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -22,7 +22,7 @@ jobs:
           cd native-bench
           git worktree add --detach source "$(sed -n 1p commits)"
           cargo build --release && cp target/release/native-bench new
-          python3 steady.py run ${{ matrix.shard }} 16 count-${{ matrix.shard }}.jsonl
+          python3 fits.py ${{ matrix.shard }} 12 count-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         with:
           name: count-${{ matrix.shard }}
