@@ -232,15 +232,15 @@ impl<'a> ContourSolver<'a> {
     /// Return the plan of the finest table once this search has cost as much as filling it. This
     /// returns a plan at most once.
     fn take_due_plan(&self, stats: &Statistics) -> Result<Option<FinestPlan>, SolverException> {
-        let Some(cells) = self.quality_bound.cells_before_finest() else {
+        let Some(first) = self.quality_bound.work_before_finest() else {
             return Ok(None);
         };
         debug_assert!(stats.expanded_labels >= self.expanded_before);
         let expanded = (stats.expanded_labels - self.expanded_before) as u64;
         let updates = expanded.saturating_mul(policy::UPDATES_PER_LABEL);
-        // Planning takes time too. The finest table usually has at least as many cells before it
-        // is compressed, and filling it updates each of them.
-        if updates < cells as u64 {
+        // Planning takes time too. Filling the finest table usually takes at least as much work as
+        // filling the first one.
+        if updates < first {
             return Ok(None);
         }
         let plan = match self.finest.replace(Finest::Unavailable) {

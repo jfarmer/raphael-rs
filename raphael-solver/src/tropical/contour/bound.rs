@@ -193,8 +193,9 @@ impl Bound {
         self.table.is_finest()
     }
 
-    pub(super) fn stored_cells(&self) -> usize {
-        self.table.stored_cells()
+    /// See `FittingPlan::work`.
+    pub(super) fn work(&self) -> u64 {
+        self.table.work()
     }
 
     /// Return `None` if the table has no row for `effects`.

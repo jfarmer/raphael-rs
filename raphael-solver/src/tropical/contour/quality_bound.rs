@@ -112,11 +112,11 @@ impl PooledQualityBound {
         })
     }
 
-    /// The number of cells of the table, unless it is already the one of a `FinestPlan`. Return
-    /// `None` if there is no table.
-    pub(super) fn cells_before_finest(&self) -> Option<usize> {
+    /// The work of filling the table (see `FittingPlan::work`), unless it is already the one of a
+    /// `FinestPlan`. Return `None` if there is no table.
+    pub(super) fn work_before_finest(&self) -> Option<u64> {
         match &self.bound {
-            BuiltBound::Table(bound) if !bound.is_finest() => Some(bound.stored_cells()),
+            BuiltBound::Table(bound) if !bound.is_finest() => Some(bound.work()),
             BuiltBound::Table(_) | BuiltBound::SearchWithoutTable => None,
         }
     }

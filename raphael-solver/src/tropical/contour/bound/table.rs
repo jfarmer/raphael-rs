@@ -23,6 +23,8 @@ use rayon::prelude::*;
 pub(super) struct Table {
     schedule: Schedule,
     states: usize,
+    /// See `Plan::work`.
+    work: u64,
     cells: Cells,
 }
 
@@ -45,6 +47,7 @@ impl Table {
             Ok(values) => Ok(Self {
                 schedule: plan.schedule,
                 states: plan.sizes.states,
+                work: plan.work,
                 cells: Cells::Blocks { blocks, values },
             }),
             Err(error) => Err((error, Box::new(plan))),
@@ -64,6 +67,7 @@ impl Table {
         Ok(Self {
             schedule: plan.schedule,
             states: plan.sizes.states,
+            work: plan.work,
             cells,
         })
     }
@@ -77,7 +81,11 @@ impl Table {
         each_layer && self.schedule.budget.is_finest()
     }
 
-    pub(super) fn stored_cells(&self) -> usize {
+    pub(super) fn work(&self) -> u64 {
+        self.work
+    }
+
+    fn stored_cells(&self) -> usize {
         match &self.cells {
             Cells::Blocks { values, .. } => values.len(),
             Cells::Compressed(cells) => cells.stored_cells(),

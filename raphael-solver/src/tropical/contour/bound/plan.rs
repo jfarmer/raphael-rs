@@ -18,7 +18,8 @@ pub(super) struct Plan {
     pub(super) schedule: Schedule,
     pub(super) rows: Rows,
     pub(super) sizes: LayerSizes,
-    work: u64,
+    /// See the function `work`.
+    pub(super) work: u64,
 }
 
 /// A plan and blocks whose table has at most `TABLE_CELLS` cells. Only `Plan::fitting` creates one.
