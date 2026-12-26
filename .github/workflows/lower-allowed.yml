@@ -1,8 +1,8 @@
-name: Three rules
+name: Lower allowed
 
 on:
   push:
-    branches: ["experiment/three-rules"]
+    branches: ["experiment/lower-allowed"]
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - run: |
           rustup toolchain install
-          for pair in base:7630230bcb797edefd7a3660fb55e059e8fa1474 early:2f17c9ddd9c03172956c660b93a17f5582e512e6 due:bb0c40e03cc02d38b3bab0cb8b3bfee360ee0236; do
+          for pair in base:7630230bcb797edefd7a3660fb55e059e8fa1474 due:bb0c40e03cc02d38b3bab0cb8b3bfee360ee0236; do
             name=${pair%%:*}
             git worktree add -q --detach "../$name" "${pair#*:}"
             mkdir -p "../$name/raphael-solver/examples"
@@ -37,7 +37,7 @@ jobs:
           turn=0
           for part in part-*; do
             if [ "$SECONDS" -gt 3000 ]; then echo "stopped at $part" >&2; break; fi
-            case $((turn % 3)) in 0) order="base early due" ;; 1) order="early due base" ;; *) order="due base early" ;; esac
+            case $((turn % 2)) in 0) order="base due" ;; *) order="due base" ;; esac
             for name in $order; do
               "./solve-$name" "$name" "$part" >> recipes-${{ matrix.shard }}.jsonl || echo "$name failed in $part" >&2
             done
