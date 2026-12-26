@@ -1,7 +1,7 @@
-name: Slow crafts
+name: Compression along progress
 on:
   push:
-    branches: ["bench/slow-crafts"]
+    branches: ["bench/along-progress"]
 permissions:
   contents: read
 jobs:
@@ -21,9 +21,7 @@ jobs:
           set -eo pipefail
           cd native-bench
           git worktree add --detach source "$(sed -n 1p commits)"
-          cargo build --release && cp target/release/native-bench probe
-          git -C source checkout -q "$(sed -n 2p commits)"
-          cargo build --release && cp target/release/native-bench finer
+          cargo build --release && cp target/release/native-bench new
           sudo fallocate -l 12G /mnt/more && sudo chmod 600 /mnt/more && sudo mkswap /mnt/more && sudo swapon /mnt/more
           python3 long.py ${{ matrix.shard }} count-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
