@@ -1,0 +1,30 @@
+name: Second graph count
+on:
+  push:
+    branches: ["bench/second-graph"]
+permissions:
+  contents: read
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          cd native-bench
+          git worktree add --detach source "$(sed -n 1p commits)"
+          python3 timers.py source
+          cargo build --release && cp target/release/native-bench new
+          python3 count.py run ${{ matrix.shard }} 4 count-${{ matrix.shard }}.jsonl
+          python3 count.py report count-${{ matrix.shard }}.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: count-${{ matrix.shard }}
+          path: native-bench/count-${{ matrix.shard }}.jsonl
