@@ -810,11 +810,15 @@ struct Schedule {
 /// makes formal verification easier, because a table without its rows cannot be filled again.
 struct Plan {
     schedule: Schedule,
-    /// Indexed by `FillRow`.
-    rows: Vec<Row>,
-    /// Indexed by `RowId`.
-    fill_rows: Vec<FillRow>,
+    rows: Rows,
     layout: Layout,
+}
+
+struct Rows {
+    /// Indexed by `FillRow`. The first row is the root.
+    filled: Vec<Row>,
+    /// Indexed by `RowId`. The limits of these rows never increase.
+    stored: Vec<FillRow>,
 }
 
 pub(super) struct Bound {
@@ -866,12 +870,10 @@ struct RowIndex<'a> {
     graph: &'a Graph,
     budget_schedule: BudgetSchedule,
     hi: Vec<i32>,
-    /// The nodes that have a row, in the order of the rows, and the limit of each row.
+    /// The node and the limit of each `FillRow`.
     active: Vec<(NodeId, u32)>,
-    /// The place in `active` of each `FillRow`.
-    fill_order: Vec<usize>,
     /// Indexed by `RowId`.
-    fill_rows: Vec<FillRow>,
+    stored: Vec<FillRow>,
     vertices: Vec<Vertex>,
 }
 
@@ -902,7 +904,7 @@ impl RowIndex<'_> {
         Some(Packed::Active(Arc {
             start: u16::try_from(start).ok()?,
             delay: NonZeroU16::new(u16::try_from(delay).ok()?)?,
-            child: self.fill_rows[usize::from(self.vertices[child].row?.id)],
+            child: self.stored[usize::from(self.vertices[child].row?.id)],
             gain: u16::try_from(budget_schedule.budget.demand(e.progress)).ok()?,
             quality: u16::try_from(e.quality).ok()?,
         }))
@@ -955,12 +957,9 @@ impl RowIndex<'_> {
     }
 
     fn rows(&self) -> Option<Vec<Row>> {
-        self.fill_order
+        self.active
             .par_iter()
-            .map(|&i| {
-                let (node, limit) = self.active[i];
-                self.row(node, limit)
-            })
+            .map(|&(node, limit)| self.row(node, limit))
             .collect()
     }
 }
@@ -1022,35 +1021,26 @@ struct Layout {
     states: usize,
     // Number of live rows in each layer.
     live: Vec<usize>,
-    // Capacity of each slot of the window that `fill_blocks` uses. Layer t
-    // is kept in slot t % window.len(). There is a slot for every delay, so
-    // no arc can still read a layer when it is overwritten.
+    // The most live cells of the layers t with the same t % window.len(). There is one for every
+    // delay. The buffers of `fill_layers` are larger, because they have a place for every row.
     window: Vec<usize>,
     blocks: Blocks,
 }
 
-/// A layout that `Layout::fitting` accepted. The sum of its window and its blocks does not
-/// overflow.
-#[derive(Clone, Copy)]
-struct FittingLayout<'a>(&'a Layout);
-
 impl Layout {
     // At larger budgets the prefix of live rows can only shrink. Each
     // discarded row is inspected once across the whole table.
-    fn live(rows: &[Row], fill_rows: &[FillRow], t: usize, mut count: usize) -> usize {
-        while count != 0 && (rows[usize::from(fill_rows[count - 1])].limit as usize) < t {
+    fn live(rows: &Rows, t: usize, mut count: usize) -> usize {
+        let limit = |stored: usize| rows.filled[usize::from(rows.stored[stored])].limit;
+        while count != 0 && (limit(count - 1) as usize) < t {
             count -= 1;
         }
         count
     }
 
-    fn plan(
-        rows: &[Row],
-        fill_rows: &[FillRow],
-        strips: &[Strip],
-        layers: NonZeroUsize,
-    ) -> Option<Self> {
+    fn plan(rows: &Rows, strips: &[Strip], layers: NonZeroUsize) -> Option<Self> {
         let delays = rows
+            .filled
             .iter()
             .flat_map(|row| row.arcs.iter())
             .map(|arc| arc.delay);
@@ -1064,9 +1054,9 @@ impl Layout {
             origins: vec![0],
         };
         let mut block_rows = Vec::new();
-        let mut count = rows.len();
+        let mut count = rows.stored.len();
         for (t, &strip) in strips.iter().enumerate() {
-            count = Self::live(rows, fill_rows, t, count);
+            count = Self::live(rows, t, count);
             states = states.checked_add(count)?;
             live.push(count);
             let slot = t % window.len();
@@ -1102,8 +1092,8 @@ impl Layout {
         self.window.iter().copied().max().unwrap_or(0)
     }
 
-    // Blocks of several layers are allocated together with the window and
-    // the layer being filled.
+    // The size that decides whether to fill this table. It counts the window and the layer being
+    // filled only for blocks of several layers.
     fn cells(&self) -> usize {
         let mut cells = self.stored();
         if !self.blocks.store_each_layer() {
@@ -1117,8 +1107,8 @@ impl Layout {
         cells
     }
 
-    fn fitting(&self) -> Option<FittingLayout<'_>> {
-        (self.cells() <= policy::TABLE_CELLS).then_some(FittingLayout(self))
+    fn fits(&self) -> bool {
+        self.cells() <= policy::TABLE_CELLS
     }
 }
 
@@ -1188,20 +1178,20 @@ impl Graph {
         // Quiet is in the lowest bits of `Effects`. The root stays first.
         let mut fill_order: Vec<_> = (0..active.len()).collect();
         fill_order[1..].sort_unstable_by_key(|&i| {
-            let node = self.nodes()[active[i].0.0];
+            let (NodeId(node), _) = active[i];
+            let node = self.nodes()[node];
             (node.after_poor, node.effects)
         });
-        let mut fill_rows = vec![FillRow(0); active.len()];
+        let mut stored = vec![FillRow(0); active.len()];
         for (row, &i) in (0..).zip(&fill_order) {
-            fill_rows[i] = FillRow(row);
+            stored[i] = FillRow(row);
         }
         Some(RowIndex {
             graph: self,
             budget_schedule,
             hi,
-            active,
-            fill_order,
-            fill_rows,
+            active: fill_order.into_iter().map(|i| active[i]).collect(),
+            stored,
             vertices,
         })
     }
@@ -1217,21 +1207,22 @@ impl Graph {
         let Some(index) = self.reindex(grid) else {
             return Ok(Err(Refusal::Unrepresentable));
         };
-        let Some(rows) = index.rows() else {
+        let Some(filled) = index.rows() else {
             return Ok(Err(Refusal::Unrepresentable));
         };
         let RowIndex {
             budget_schedule: BudgetSchedule { budget, .. },
             vertices,
-            fill_rows,
+            stored,
             ..
         } = index;
         let target = budget.demand(i32::from(sim.max_progress)) as usize;
-        let strips = match reach::strips(&rows, target, stop)? {
+        let strips = match reach::strips(&filled, target, stop)? {
             Ok(strips) => strips,
             Err(reason) => return Ok(Err(reason)),
         };
-        let Some(layout) = Layout::plan(&rows, &fill_rows, &strips, NonZeroUsize::MIN) else {
+        let rows = Rows { filled, stored };
+        let Some(layout) = Layout::plan(&rows, &strips, NonZeroUsize::MIN) else {
             return Ok(Err(Refusal::TableTooLarge));
         };
         Ok(Ok(Plan {
@@ -1244,7 +1235,6 @@ impl Graph {
                 strips,
             },
             rows,
-            fill_rows,
             layout,
         }))
     }
@@ -1427,7 +1417,7 @@ impl ChunkUpdate<Row> for FillLayer<'_> {
 impl Plan {
     // Divide the layers into blocks of `layers`.
     fn with_blocks(mut self, layers: NonZeroUsize) -> Option<Self> {
-        self.layout = Layout::plan(&self.rows, &self.fill_rows, &self.schedule.strips, layers)?;
+        self.layout = Layout::plan(&self.rows, &self.schedule.strips, layers)?;
         Some(self)
     }
 
@@ -1437,10 +1427,16 @@ impl Plan {
         let past = Past { layers, strips };
         let finish = scale.finish();
         let width = strips[t].width();
-        parallel_chunks(layer, width, &self.rows, FillLayer { past, t, finish });
+        parallel_chunks(
+            layer,
+            width,
+            &self.rows.filled,
+            FillLayer { past, t, finish },
+        );
     }
 
-    fn store(&self, blocks: &Blocks, values: &mut [Code], layer: &[Code], t: usize) {
+    fn store(&self, values: &mut [Code], layer: &[Code], t: usize) {
+        let Layout { live, blocks, .. } = &self.layout;
         let Blocks {
             strips, origins, ..
         } = blocks;
@@ -1450,59 +1446,57 @@ impl Plan {
         let block = &mut values[origins[b]..origins[b + 1]];
         block
             .par_chunks_mut(strips[b].width())
-            .zip(self.fill_rows.par_iter())
+            .zip(self.rows.stored[..live[t]].par_iter())
             .with_min_len(policy::ROW_GRAIN)
             .for_each(|(dst, &row)| {
-                if self.rows[usize::from(row)].limit as usize >= t {
-                    let src = &layer[usize::from(row) * strip.width()..][..strip.width()];
-                    combine(&mut dst[skip..], src, 0);
-                }
+                let src = &layer[usize::from(row) * strip.width()..][..strip.width()];
+                combine(&mut dst[skip..], src, 0);
             });
     }
 
-    // Fill each layer from as many recent layers as the longest delay, and store it in its block.
-    fn fill_blocks(
+    // Fill each layer in a buffer from the layers before it, and store it in its block. Return
+    // `None` if there is not enough memory for the buffers.
+    fn fill_layers(
         &self,
-        FittingLayout(layout): FittingLayout<'_>,
         stop: &AtomicFlag,
         values: &mut [Code],
-    ) -> Result<Result<(), Refusal>, SolverException> {
+    ) -> Result<Option<()>, SolverException> {
         let strips = &self.schedule.strips;
+        let rows = self.rows.filled.len();
         // One buffer for each layer that an arc can read, and one for the layer being filled. They
-        // are used in turn. Allocate each one once, so that they leave no gaps when they are freed.
-        let count = layout.window.len() + 1;
+        // are used in turn, the last one first.
+        let count = self.layout.window.len() + 1;
         let mut recent = Vec::with_capacity(count);
-        for first in 0..count {
+        for first in (0..count).rev() {
             let widths = strips.iter().skip(first).step_by(count);
             let widest = widths.map(|strip| strip.width()).max().unwrap_or(0);
             let mut buffer = Vec::new();
-            if buffer.try_reserve_exact(self.rows.len() * widest).is_err() {
-                return Ok(Err(Refusal::OutOfMemory));
+            if buffer.try_reserve_exact(rows * widest).is_err() {
+                return Ok(None);
             }
             recent.push(buffer);
         }
-        // The last buffer is always the next one to fill.
-        recent.reverse();
-        for t in 0..strips.len() {
+        for (t, strip) in strips.iter().enumerate() {
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
-            let mut layer = recent.pop().unwrap_or_default();
-            layer.resize(self.rows.len() * strips[t].width(), Code::CANNOT_FINISH);
-            self.fill_layer(&recent, &mut layer, t);
-            self.store(&layout.blocks, values, &layer, t);
-            recent.insert(0, layer);
+            recent.rotate_right(1);
+            let (layer, past) = recent.split_at_mut(1);
+            let layer = &mut layer[0];
+            layer.resize(rows * strip.width(), Code::CANNOT_FINISH);
+            self.fill_layer(past, layer, t);
+            self.store(values, layer, t);
         }
-        Ok(Ok(()))
+        Ok(Some(()))
     }
 
     fn fill(&self, stop: &AtomicFlag) -> Result<Result<Vec<Code>, Refusal>, SolverException> {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
         }
-        let Some(layout) = self.layout.fitting() else {
+        if !self.layout.fits() {
             return Ok(Err(Refusal::TableTooLarge));
-        };
+        }
         let len = self.layout.stored();
         let mut values = Vec::new();
         if values.try_reserve_exact(len).is_err() {
@@ -1510,10 +1504,10 @@ impl Plan {
         }
         // Use all threads, because this is the first write to up to 1 GiB of memory.
         values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
-        if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
-            return Ok(Err(reason));
-        }
-        Ok(Ok(values))
+        Ok(match self.fill_layers(stop, &mut values)? {
+            Some(()) => Ok(values),
+            None => Err(Refusal::OutOfMemory),
+        })
     }
 }
 
