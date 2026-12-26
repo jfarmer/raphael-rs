@@ -1,8 +1,8 @@
-name: Same work
+name: Wider columns
 
 on:
   push:
-    branches: ["experiment/same-work"]
+    branches: ["experiment/wider-run"]
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - run: |
           rustup toolchain install
-          for pair in new:8c51109dde94f9f93760255a2fb90e6770d70cae old:a154abb743044b72b29593cb8f624cfc5c9bd6a0; do
+          for pair in new:235070b7cb34cb7b1d482f68eb559cc04e4cea8c old:418df3e621e4e77bb489786fffba0afc2a1e0479; do
             name=${pair%%:*}
             git worktree add -q --detach "../$name" "${pair#*:}"
             mkdir -p "../$name/raphael-solver/examples"
@@ -31,8 +31,8 @@ jobs:
             cp "../$name/target/release/examples/due" "solve-$name"
           done
       - run: |
-          awk -F, '$11 == 1' recipe-crafts.txt | awk 'NR % 20 == ${{ matrix.shard }}' > crafts.txt
-          split -l 6 -a 4 crafts.txt part-
+          awk 'NR % 20 == ${{ matrix.shard }}' recipe-crafts.txt > crafts.txt
+          split -l 1 -a 4 crafts.txt part-
           # The crafts are in random order, so the parts that run before the limit are a random sample.
           turn=0
           for part in part-*; do
@@ -41,12 +41,6 @@ jobs:
             for name in $order; do
               "./solve-$name" "$name" "$part" >> recipes-${{ matrix.shard }}.jsonl || echo "$name failed in $part" >&2
             done
-            # The rule has to adapt to the number of threads.
-            if [ $((turn % 4)) = 0 ]; then
-              for name in $order; do
-                RAYON_NUM_THREADS=1 "./solve-$name" "$name-1" "$part" >> recipes-${{ matrix.shard }}.jsonl || echo "$name failed in $part" >&2
-              done
-            fi
             turn=$((turn + 1))
           done
           wc -l crafts.txt recipes-${{ matrix.shard }}.jsonl

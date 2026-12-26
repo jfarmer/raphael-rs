@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// cp, durability, progress, quality, base progress, base quality, level, charges, mask, adversarial, strict, backload
 type Craft = [u16; 12];
