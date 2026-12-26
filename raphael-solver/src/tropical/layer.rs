@@ -173,6 +173,17 @@ impl<L: PendingLabel + Send> Layer<L> {
 }
 
 impl<L> PrunedLayer<L> {
+    pub fn for_each_group(&mut self, f: impl Fn(&mut Vec<L>) + Send + Sync)
+    where
+        L: Send,
+    {
+        if self.groups.iter().map(Vec::len).sum::<usize>() <= SMALL_LAYER {
+            self.groups.iter_mut().for_each(f);
+        } else {
+            self.groups.par_iter_mut().for_each(f);
+        }
+    }
+
     pub fn into_groups(self) -> [Vec<L>; GROUPS] {
         self.groups
     }

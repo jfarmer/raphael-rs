@@ -10,7 +10,10 @@ use super::{
 };
 use crate::AtomicFlag;
 use crate::tropical::contour::policy;
-use crate::tropical::skyline::{self, Skyline};
+use crate::tropical::{
+    algebra::Monomial,
+    skyline::{self, Skyline},
+};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::num::NonZeroU16;
@@ -24,15 +27,16 @@ struct Move {
     start: u16,
 }
 
-impl Skyline for Move {
+impl Skyline<2> for Move {
     type Context = ();
 
     fn same_run(self, other: Self) -> bool {
         self.child == other.child
     }
 
-    fn covers(self, other: Self, (): ()) -> bool {
-        self.gain >= other.gain && self.delay <= other.delay && self.start <= other.start
+    fn term(self, (): ()) -> Monomial<2> {
+        let [delay, start] = [self.delay.get(), self.start].map(i32::from);
+        Monomial::new(self.gain.into(), [-delay, -start])
     }
 }
 
