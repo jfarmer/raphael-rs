@@ -173,6 +173,7 @@ impl<L: PendingLabel + Send> Layer<L> {
 }
 
 impl<L> PrunedLayer<L> {
+    /// `f` may only remove labels.
     pub fn for_each_group(&mut self, f: impl Fn(&mut Vec<L>) + Send + Sync)
     where
         L: Send,

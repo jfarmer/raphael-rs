@@ -40,7 +40,7 @@ use crate::{
 pub(super) use bound::{ColumnWidth, PlannedBound};
 use expand::SearchMode;
 use frontier::{BandPlan, Frontier, LowerBands};
-use layers::{LabelsByDepth, SortedLabels};
+use layers::{ExpandedLayer, LabelsByDepth};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -150,7 +150,8 @@ enum Steps {
     Fewer,
 }
 
-// Removing covered labels is exact at a fixed depth. Higher durability may
+// Removing covered labels is exact at a fixed depth, and also if the covering label has fewer
+// steps and was expanded. Higher durability may
 // upgrade an underfunded last Groundwork but cannot shorten a live prefix.
 impl Skyline<4> for Label {
     type Context = Steps;
@@ -377,7 +378,7 @@ impl QualityInterval {
             },
             saved,
             trace,
-            last: SortedLabels::default(),
+            last: ExpandedLayer::default(),
         })
     }
 }
