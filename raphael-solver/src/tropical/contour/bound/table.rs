@@ -7,6 +7,7 @@ use super::{
     plan::{Blocks, FittingPlan, Plan},
     refusal::{Refusal, TableError},
     row::{Code, OutcomeRow, Scale, SourceRow, combine, raise_to_smaller, relax_strip},
+    runs::Runs,
     schedule::{ActiveRow, Arc, Row, Schedule},
     strip::{Strip, W},
 };
@@ -23,7 +24,7 @@ pub(super) struct Table {
     schedule: Schedule,
     states: usize,
     blocks: Blocks,
-    values: Vec<Code>,
+    cells: Vec<Runs>,
 }
 
 impl Table {
@@ -33,11 +34,11 @@ impl Table {
     ) -> Result<Self, (TableError, Box<Plan>)> {
         let plan = plan.into_plan();
         match fill(&plan, stop) {
-            Ok(values) => Ok(Self {
+            Ok(cells) => Ok(Self {
                 schedule: plan.schedule,
                 states: plan.sizes.states,
                 blocks: plan.blocks,
-                values,
+                cells,
             }),
             Err(error) => Err((error, Box::new(plan))),
         }
@@ -57,7 +58,12 @@ impl Table {
 
     pub(super) fn count(&self, stats: &mut Statistics) {
         stats.bound_states = stats.bound_states.saturating_add(self.states);
-        stats.bound_values = stats.bound_values.saturating_add(self.values.len());
+        stats.bound_values = stats
+            .bound_values
+            .saturating_add(self.blocks.stored_cells());
+        let bytes: usize = self.cells.iter().map(Runs::bytes).sum();
+        eprintln!("timer cell_bytes {}", 2 * self.blocks.stored_cells());
+        eprintln!("timer run_bytes {bytes}");
     }
 
     #[inline]
@@ -81,7 +87,7 @@ impl Table {
         } else {
             schedule.strips[t]
         };
-        read_cell(&self.values, blocks.origins[b], strip, cell, schedule.scale)
+        read_cell(&self.cells[b], strip, cell, schedule.scale)
     }
 
     #[cfg(test)]
@@ -178,13 +184,7 @@ pub(super) struct Lookup {
 
 // Return `None` if the cell cannot finish.
 #[inline]
-fn read_cell(
-    values: &[Code],
-    origin: usize,
-    strip: Strip,
-    cell: Lookup,
-    scale: Scale,
-) -> Option<u32> {
+fn read_cell(cells: &Runs, strip: Strip, cell: Lookup, scale: Scale) -> Option<u32> {
     let (lo, width) = (strip.lo(), strip.width());
     let Lookup {
         row,
@@ -197,27 +197,20 @@ fn read_cell(
     if demand - lo >= width {
         return None;
     }
-    let code = values[origin + row.index() * width + (demand - lo)];
+    let code = cells.cell(row.index(), demand - lo);
     Some(earned + scale.quality(code)?)
 }
 
-fn fill(plan: &Plan, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
+fn fill(plan: &Plan, stop: &AtomicFlag) -> Result<Vec<Runs>, TableError> {
     if stop.is_set() {
         return Err(TableError::Interrupted);
     }
-    let len = plan.blocks.stored_cells();
-    let mut values = Vec::new();
-    if values.try_reserve_exact(len).is_err() {
-        return Err(Refusal::OutOfMemory.into());
-    }
-    // Use all threads, because this is the first write to up to 1 GiB of memory.
-    values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
-    fill_layers(plan, stop, &mut values)?;
-    Ok(values)
+    fill_layers(plan, stop)
 }
 
-// Fill each layer in a buffer from the layers before it, and store it in its block.
-fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<(), TableError> {
+// Fill each layer in a buffer from the layers before it, and compress each block after its last
+// layer.
+fn fill_layers(plan: &Plan, stop: &AtomicFlag) -> Result<Vec<Runs>, TableError> {
     let strips = &plan.schedule.strips;
     let rows = plan.rows.filled.len();
     // One buffer for each layer that an arc can read, and one for the layer being filled.
@@ -234,6 +227,9 @@ fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<()
         }
         recent.push(buffer);
     }
+    let blocks = &plan.blocks;
+    let mut cells = Vec::with_capacity(blocks.strips.len());
+    let mut block = Vec::new();
     for (t, strip) in strips.iter().enumerate() {
         if stop.is_set() {
             return Err(TableError::Interrupted);
@@ -243,9 +239,25 @@ fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<()
         let layer = &mut layer[0];
         layer.resize(rows * strip.width(), Code::CANNOT_FINISH);
         fill_layer(plan, past, layer, t);
-        store(plan, values, layer, t);
+        let b = blocks.index(t);
+        if blocks.store_each_layer() {
+            let live = plan.rows.by_id[..plan.sizes.live[t]].par_iter();
+            let row = |&row| &layer[usize::from(row) * strip.width()..][..strip.width()];
+            cells.push(Runs::new(*strip, live.map(row)));
+            continue;
+        }
+        if t == 0 || blocks.index(t - 1) != b {
+            block.clear();
+            let len = blocks.origins[b + 1] - blocks.origins[b];
+            block.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
+        }
+        store(plan, &mut block, layer, t);
+        if t + 1 == strips.len() || blocks.index(t + 1) != b {
+            let strip = blocks.strips[b];
+            cells.push(Runs::new(strip, block.par_chunks(strip.width())));
+        }
     }
-    Ok(())
+    Ok(cells)
 }
 
 // Fill layer t from the layers before it, starting with layer t - 1.
@@ -260,14 +272,12 @@ fn fill_layer(plan: &Plan, past: &[Vec<Code>], layer: &mut [Code], t: usize) {
     parallel_chunks(layer, strips[t].width(), &plan.rows.filled, update);
 }
 
-fn store(plan: &Plan, values: &mut [Code], layer: &[Code], t: usize) {
-    let Blocks {
-        strips, origins, ..
-    } = &plan.blocks;
+// Raise the cells of the block of layer t to the cells of the layer.
+fn store(plan: &Plan, block: &mut [Code], layer: &[Code], t: usize) {
+    let strips = &plan.blocks.strips;
     let b = plan.blocks.index(t);
     let strip = plan.schedule.strips[t];
     let skip = strip.lo() - strips[b].lo();
-    let block = &mut values[origins[b]..origins[b + 1]];
     block
         .par_chunks_mut(strips[b].width())
         .zip(plan.rows.by_id[..plan.sizes.live[t]].par_iter())
