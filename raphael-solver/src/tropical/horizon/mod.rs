@@ -386,7 +386,7 @@ impl<'a> HorizonSolver<'a> {
     fn optional_bounds(&self) -> OptionalBounds {
         let quality_bound = self.query.cached_quality_bound();
         OptionalBounds {
-            quality: quality_bound.is_some_and(PooledQualityBound::has_table),
+            quality: quality_bound.is_some(),
             durability: self.durability.get().is_some_and(Option::is_some),
             slow_steps: self.bound.prices_slow_steps(),
         }
@@ -516,8 +516,7 @@ impl<'a> HorizonSolver<'a> {
                     }
                     // A solution proves that the cap can be reached. The bound could still remove
                     // labels, but do not build it only for that.
-                    if best.is_none()
-                        && checks.quality_bound.is_none()
+                    if checks.quality_bound.is_none()
                         && (pending.exceeds_limit() || quality_bound_is_due(query, bound, stats)?)
                     {
                         let quality_bound = query.quality_bound(stats)?;
