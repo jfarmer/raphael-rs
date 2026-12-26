@@ -1,7 +1,8 @@
 name: Tropical native benchmark
 
 # A push to `bench/native` measures the commits in `native-bench/commits` (new, then old) on the crafts
-# of the Chrome run whose number is in `native-bench/seed`.
+# of the Chrome run whose number is in `native-bench/seed`, or on those in `native-bench/cases`. If
+# `native-bench/time-planning` exists, the programs also print the time of each planning step.
 on:
   push:
     branches: ["bench/native"]
@@ -22,9 +23,12 @@ jobs:
         run: |
           cd native-bench
           git worktree add --detach source "$(sed -n 1p commits)"
-          cargo build --release && cp target/release/native-bench new
-          git -C source checkout -q "$(sed -n 2p commits)"
-          cargo build --release && cp target/release/native-bench old
+          for x in "1 new" "2 old"; do
+            read -r line name <<< "$x"
+            git -C source checkout -q -f "$(sed -n "${line}p" commits)"
+            if [ -e time-planning ]; then python3 timers.py source; fi
+            cargo build --release && cp target/release/native-bench "$name"
+          done
           ls -l new old; ! cmp new old
       - uses: actions/upload-artifact@v7
         with:
@@ -49,7 +53,7 @@ jobs:
         with:
           name: programs
           path: native-bench
-      - run: chmod +x native-bench/new native-bench/old && python3 native-bench/native.py ${{ matrix.shard }} 8 "$(cat native-bench/seed)" results-${{ matrix.shard }}.jsonl
+      - run: chmod +x native-bench/new native-bench/old && cp native-bench/old native-bench/again && python3 native-bench/native.py ${{ matrix.shard }} 8 "$(cat native-bench/seed)" results-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -70,7 +74,8 @@ jobs:
           merge-multiple: true
       - run: |
           cat results-*.jsonl > native.jsonl
-          python3 native-bench/summary.py "$(cat native-bench/seed)" native.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ -s native-bench/cases ]; then python3 native-bench/repeats.py native.jsonl
+          else python3 native-bench/summary.py "$(cat native-bench/seed)" native.jsonl; fi | tee report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: native
