@@ -139,8 +139,7 @@ impl FinestPlan {
         let planned = graph.and_then(|graph| {
             let plan = Plan::for_graph(&graph, Grid::FINEST, stop)?;
             debug_assert!(plan.schedule.budget.is_finest());
-            // Refuse a table without space for its buffers here, before the search ends a pass
-            // for it.
+            // Refuse a table without space for its buffers here, before any time is spent on it.
             let table_bytes = compressed_buffers(&plan)
                 .and_then(|buffers| policy::FILL_BYTES.checked_sub(buffers))
                 .ok_or(Refusal::TableTooLarge)?

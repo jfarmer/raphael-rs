@@ -10,10 +10,10 @@ mod policy;
 mod progress;
 mod quality_bound;
 
-use std::cell::Cell;
 #[cfg(test)]
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
+use std::mem;
 use std::num::NonZeroU16;
 use std::ops::ControlFlow::{self, Break, Continue};
 
@@ -39,7 +39,6 @@ use crate::{
 };
 use bound::FinestPlan;
 pub(super) use bound::{ColumnWidth, PlannedBound};
-use depth::PassEnd;
 use expand::SearchMode;
 use frontier::{BandPlan, Frontier, LowerBands};
 use layers::LabelsByDepth;
@@ -201,7 +200,7 @@ impl Score {
 pub(super) struct ContourSolver<'a> {
     request: &'a Request<'a>,
     quality_bound: PooledQualityBound,
-    finest: Cell<Finest>,
+    finest: Finest,
     /// The number of labels that had been expanded before this solver. It expands the labels of
     /// the proposal and of the proof.
     expanded_before: usize,
@@ -214,7 +213,7 @@ pub(super) struct ContourSolver<'a> {
 enum Finest {
     NotPlanned,
     Planned(FinestPlan),
-    /// The plan was refused, or `take_due_plan` returned it.
+    /// The plan was refused, or its table was built or refused.
     Unavailable,
 }
 
@@ -224,16 +223,16 @@ impl<'a> ContourSolver<'a> {
         Ok(Self {
             request,
             quality_bound,
-            finest: Cell::new(Finest::NotPlanned),
+            finest: Finest::NotPlanned,
             expanded_before: stats.expanded_labels,
         })
     }
 
-    /// Return the plan of the finest table once this search has cost as much as filling it. This
-    /// returns a plan at most once.
-    fn take_due_plan(&self, stats: &Statistics) -> Result<Option<FinestPlan>, SolverException> {
+    /// Replace the table by the finest one once this search has cost as much as filling that one.
+    /// Keep the first table if the finest one is refused. This tries to fill it at most once.
+    fn refine_if_due(&mut self, stats: &mut Statistics) -> Result<(), SolverException> {
         let Some(first) = self.quality_bound.work_before_finest() else {
-            return Ok(None);
+            return Ok(());
         };
         debug_assert!(stats.expanded_labels >= self.expanded_before);
         let expanded = (stats.expanded_labels - self.expanded_before) as u64;
@@ -241,29 +240,19 @@ impl<'a> ContourSolver<'a> {
         // Planning takes time too. Filling the finest table usually takes at least as much work as
         // filling the first one.
         if updates < first {
-            return Ok(None);
+            return Ok(());
         }
-        let plan = match self.finest.replace(Finest::Unavailable) {
+        let plan = match mem::replace(&mut self.finest, Finest::Unavailable) {
             Finest::NotPlanned => FinestPlan::new(self.request.settings(), self.request.stop())?,
             Finest::Planned(plan) => Some(plan),
             Finest::Unavailable => None,
         };
         match plan {
-            Some(plan) if updates < plan.work() => {
-                self.finest.set(Finest::Planned(plan));
-                Ok(None)
-            }
-            plan => Ok(plan),
+            Some(plan) if updates < plan.work() => self.finest = Finest::Planned(plan),
+            Some(plan) => (self.quality_bound).refine(plan, self.request.stop(), stats)?,
+            None => {}
         }
-    }
-
-    /// Fill the table of `plan`, and use it unless it is refused.
-    fn refine(self, plan: FinestPlan, stats: &mut Statistics) -> Result<Self, SolverException> {
-        let stop = self.request.stop();
-        Ok(Self {
-            quality_bound: self.quality_bound.refine(plan, stop, stats)?,
-            ..self
-        })
+        Ok(())
     }
 
     pub(super) fn solve(
@@ -271,7 +260,7 @@ impl<'a> ContourSolver<'a> {
         stats: &mut Statistics,
     ) -> Result<Candidate, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Contour");
-        let solver = Self::new(query, stats)?;
+        let mut solver = Self::new(query, stats)?;
         let request = solver.request;
         // From here, only an exhaustive pass can issue a conclusion. The proposal is a
         // separate call whose only useful output is a legal incumbent.
@@ -294,15 +283,14 @@ impl<'a> ContourSolver<'a> {
     }
 
     fn search_interval(
-        &self,
+        &mut self,
         interval: QualityInterval,
         plan: Option<BandPlan>,
         incumbent: Option<Candidate>,
         mode: SearchMode<'_>,
         stats: &mut Statistics,
-    ) -> Result<PassEnd, SolverException> {
+    ) -> Result<depth::SearchState, SolverException> {
         let pass = depth::Pass {
-            solver: self,
             mode,
             floor: interval.floor,
         };
@@ -312,21 +300,18 @@ impl<'a> ContourSolver<'a> {
             incumbent,
             plan,
         )?;
-        state.exhaust(pass, stats)
+        state.exhaust(self, pass, stats)
     }
 
-    fn propose(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-        let end = self.search_interval(
+    fn propose(&mut self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
+        let state = self.search_interval(
             QualityInterval::root(0),
             None,
             None,
             SearchMode::Proposal,
             stats,
         )?;
-        Ok(match end {
-            PassEnd::Exhausted(state) => state.frontier.incumbent,
-            PassEnd::FinestTableIsDue { incumbent, .. } => incumbent,
-        })
+        Ok(state.frontier.incumbent)
     }
 
     /// A strict request exhausts just the cap. Without a pooled bound,
@@ -335,14 +320,8 @@ impl<'a> ContourSolver<'a> {
         let settings = self.request.settings();
         let span =
             NonZeroU16::new(policy::span(settings.base_quality())).unwrap_or(NonZeroU16::MIN);
-        let floor = self.first_floor(span, incumbent.as_ref());
-        QualitySweep::new(self, span, floor, incumbent)
-    }
-
-    fn first_floor(&self, span: NonZeroU16, incumbent: Option<&Candidate>) -> u16 {
-        let settings = self.request.settings();
         let cap = settings.max_quality();
-        if settings.required_quality() == cap {
+        let floor = if settings.required_quality() == cap {
             cap
         } else if !self.quality_bound.has_table() {
             0
@@ -351,8 +330,9 @@ impl<'a> ContourSolver<'a> {
                 .ceiling()
                 .upper()
                 .saturating_sub(span.get() - 1)
-                .max(capped(incumbent, cap))
-        }
+                .max(capped(incumbent.as_ref(), cap))
+        };
+        QualitySweep::new(self, span, floor, incumbent)
     }
 }
 
@@ -393,30 +373,29 @@ impl QualityInterval {
         plan: Option<BandPlan>,
     ) -> Result<depth::SearchState, TryReserveError> {
         let mut pending = Pending::new();
-        let (trace, saved, lower) = if ceiling.upper() < self.floor {
+        let (trace, saved, lower) = match self.start {
+            Start::Resume {
+                trace,
+                labels,
+                lower,
+            } => (trace, labels, Some(lower)),
             // A rejected root supplies no coverage for the next interval.
-            (Trace::new(), LabelsByDepth::new(), None)
-        } else {
-            match self.start {
-                Start::Resume {
-                    trace,
-                    labels,
-                    lower,
-                } => (trace, labels, Some(lower)),
-                Start::Root => {
-                    pending.push(Label::from(LabelFields {
-                        state: SimulationState::new(&settings.simulator_settings),
-                        duration: 0,
-                        upper: ceiling.upper(),
-                        parent: 0,
-                        action: None,
-                    }))?;
-                    (
-                        Trace::new(),
-                        LabelsByDepth::new(),
-                        plan.map(|plan| LowerBands::new(self.floor, plan)),
-                    )
-                }
+            Start::Root if ceiling.upper() < self.floor => {
+                (Trace::new(), LabelsByDepth::new(), None)
+            }
+            Start::Root => {
+                pending.push(Label::from(LabelFields {
+                    state: SimulationState::new(&settings.simulator_settings),
+                    duration: 0,
+                    upper: ceiling.upper(),
+                    parent: 0,
+                    action: None,
+                }))?;
+                (
+                    Trace::new(),
+                    LabelsByDepth::new(),
+                    plan.map(|plan| LowerBands::new(self.floor, plan)),
+                )
             }
         };
         Ok(depth::SearchState {
@@ -470,37 +449,22 @@ impl<'a> QualitySweep<'a> {
     }
 
     fn advance(
-        self,
+        mut self,
         stats: &mut Statistics,
     ) -> Result<ControlFlow<Option<Candidate>, Self>, SolverException> {
         let floor = self.interval.floor;
         let settings = self.solver.request.settings();
         let lower = (floor > 0 && settings.allow_non_max_quality_solutions)
             .then(|| floor.saturating_sub(self.plan.span.get()));
-        let end = self.solver.search_interval(
+        let depth::SearchState {
+            frontier, trace, ..
+        } = self.solver.search_interval(
             self.interval,
             lower.is_some().then_some(self.plan),
             self.incumbent,
             SearchMode::Exhaustive(&self.breakpoints),
             stats,
         )?;
-        let depth::SearchState {
-            frontier, trace, ..
-        } = match end {
-            PassEnd::Exhausted(state) => state,
-            PassEnd::FinestTableIsDue { plan, incumbent } => {
-                let solver = self.solver.refine(plan, stats)?;
-                // Start at the root, because the labels of the pass were dropped. The passes before
-                // it found nothing at or above their floors, so do not start above `floor`.
-                let first = solver.first_floor(self.plan.span, incumbent.as_ref());
-                return Ok(Continue(Self {
-                    solver,
-                    interval: QualityInterval::root(first.min(floor)),
-                    incumbent,
-                    ..self
-                }));
-            }
-        };
         let incumbent = frontier.incumbent;
         let Some(lower) = lower else {
             return Ok(Break(incumbent));

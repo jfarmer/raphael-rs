@@ -29,7 +29,8 @@ pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
 // memory of the web build. The other half is for the labels.
 pub(super) const COMPRESSED_BYTES: usize = 1 << 31;
 // The most memory of such a table and its buffers while it is filled. The web build has 4 GiB, and
-// the table that this one replaces takes up to 1 GiB of it. There are no labels at that time.
+// the table that this one replaces takes up to 1 GiB of it. The labels of the search are in memory
+// too, so an allocation can still fail. The search then goes on with the table that it has.
 pub(super) const FILL_BYTES: usize = 3 << 30;
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.

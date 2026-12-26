@@ -215,7 +215,7 @@ fn only_a_proposal_may_truncate_a_layer() {
         .unwrap()
         .without_table();
     let mut stats = Statistics::default();
-    let solver = ContourSolver::new(&mut query, &mut stats).unwrap();
+    let mut solver = ContourSolver::new(&mut query, &mut stats).unwrap();
     let settings = solver.request.settings();
     let breakpoints = Breakpoints::new(*settings);
     for (mode, expected) in [
@@ -241,14 +241,7 @@ fn only_a_proposal_may_truncate_a_layer() {
             state.frontier.pending.push(root).unwrap();
         }
         let mut stats = Statistics::default();
-        let result = state.exhaust(
-            depth::Pass {
-                solver: &solver,
-                mode,
-                floor: 0,
-            },
-            &mut stats,
-        );
+        let result = state.exhaust(&mut solver, depth::Pass { mode, floor: 0 }, &mut stats);
         assert!(result.is_ok());
         assert_eq!(stats.expanded_labels, expected);
     }
@@ -397,7 +390,7 @@ fn the_finest_table_can_replace_the_first_one_at_any_layer() {
             let mut solver = ContourSolver::new(&mut query, &mut stats).unwrap();
             assert!(solver.quality_bound.work_before_finest().is_some());
             let first_table = stats.bound_values;
-            solver.finest = Cell::new(finest);
+            solver.finest = finest;
             stats.expanded_labels = expanded_labels;
             let best = solver.exhaustive(None).finish(&mut stats).unwrap().unwrap();
             let expanded = stats.expanded_labels - expanded_labels;
@@ -412,11 +405,9 @@ fn the_finest_table_can_replace_the_first_one_at_any_layer() {
         };
         let due = plan().work().div_ceil(policy::UPDATES_PER_LABEL) as usize;
         let last = expanded.min(due);
-        // The pass starts again with the first table.
         let refused = Finest::Planned(plan().without_space());
-        let (best, repeated, switched) = solve(due - last / 2, refused);
-        assert_eq!(best, expected);
-        assert!(!switched && repeated > expanded);
+        // The search goes on with the first table and repeats no work.
+        assert_eq!(solve(due - last / 2, refused), (expected, expanded, false));
         for before in (0..last).step_by(last.div_ceil(20)) {
             let (best, expanded, switched) = solve(due - before, Finest::NotPlanned);
             assert_eq!(best, expected, "{before}");
