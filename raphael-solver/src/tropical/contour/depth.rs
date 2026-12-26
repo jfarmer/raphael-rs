@@ -1,8 +1,7 @@
 //! One pass over increasing primitive lengths. The current labels are
 //! removed before expansion. Every child is strictly deeper.
 use super::{
-    Candidate, ContourSolver, LabelsByDepth, Statistics, Trace,
-    bound::FinestPlan,
+    ContourSolver, LabelsByDepth, Statistics, Trace,
     expand::{Expansion, SearchMode},
     frontier::{Frontier, LayerExpansion},
     layers, policy,
@@ -16,7 +15,6 @@ const MAX_STEPS: u16 = u16::MAX / 3;
 
 #[derive(Clone, Copy)]
 pub(super) struct Pass<'a> {
-    pub solver: &'a ContourSolver<'a>,
     pub mode: SearchMode<'a>,
     pub floor: u16,
 }
@@ -25,19 +23,6 @@ pub(super) struct SearchState {
     pub frontier: Frontier,
     pub saved: LabelsByDepth,
     pub trace: Trace,
-}
-
-// A solve has at most one value of this type at a time, so its size does not matter.
-#[expect(clippy::large_enum_variant)]
-pub(super) enum PassEnd {
-    Exhausted(SearchState),
-    /// The search has cost as much as filling the table of `plan`. The labels of the pass are
-    /// dropped, although their bounds would still be valid. Both tables and the buffers are in
-    /// memory while the new table is filled, and the web build has no space for the labels too.
-    FinestTableIsDue {
-        plan: FinestPlan,
-        incumbent: Option<Candidate>,
-    },
 }
 
 impl SearchState {
@@ -49,10 +34,10 @@ impl SearchState {
     /// Expand the next layer. `Break` ends a proposal that reached its work limit.
     fn step(
         &mut self,
+        solver: &ContourSolver<'_>,
         pass: Pass<'_>,
         stats: &mut Statistics,
     ) -> Result<ControlFlow<()>, SolverException> {
-        let solver = pass.solver;
         let settings = *solver.request.settings();
         let cut = self
             .frontier
@@ -94,22 +79,19 @@ impl SearchState {
 
     pub fn exhaust(
         mut self,
+        solver: &mut ContourSolver<'_>,
         pass: Pass<'_>,
         stats: &mut Statistics,
-    ) -> Result<PassEnd, SolverException> {
+    ) -> Result<Self, SolverException> {
         while self.waiting() {
-            if matches!(pass.mode, SearchMode::Exhaustive(_))
-                && let Some(plan) = pass.solver.take_due_plan(stats)?
-            {
-                return Ok(PassEnd::FinestTableIsDue {
-                    plan,
-                    incumbent: self.frontier.incumbent,
-                });
+            if matches!(pass.mode, SearchMode::Exhaustive(_)) {
+                // The labels keep the upper bounds of the first table, which are still valid.
+                solver.refine_if_due(stats)?;
             }
-            if pass.solver.request.stop().is_set() {
+            if solver.request.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
-            match self.step(pass, stats) {
+            match self.step(solver, pass, stats) {
                 // A proposal only looks for an incumbent, so keep the one found so far.
                 Err(
                     SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded,
@@ -122,8 +104,8 @@ impl SearchState {
                     }
                 }
             }
-            pass.solver.request.report(stats.expanded_labels);
+            solver.request.report(stats.expanded_labels);
         }
-        Ok(PassEnd::Exhausted(self))
+        Ok(self)
     }
 }
