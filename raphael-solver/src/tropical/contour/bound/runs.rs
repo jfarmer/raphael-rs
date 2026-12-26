@@ -1,5 +1,5 @@
 use super::{
-    row::{Code, changes, to_front},
+    row::{Code, changes},
     strip::{Strip, W},
 };
 use rayon::prelude::*;
@@ -70,24 +70,29 @@ impl Runs {
 fn add_row(row: &[Code], groups: &mut Vec<Group>, values: &mut Vec<Code>) {
     let (blocks, tail) = row.as_chunks::<W>();
     debug_assert!(tail.is_empty());
-    // The cell before the block, and nothing before the first one, which always starts a run.
-    let mut last = None;
-    for blocks in blocks.chunks(COLUMNS / W) {
-        let mut starts = 0u64;
-        // `to_front` writes a whole block, also after the last value.
-        let mut kept = [Code::CANNOT_FINISH; COLUMNS + W];
-        let mut count = 0;
+    for (g, blocks) in blocks.chunks(COLUMNS / W).enumerate() {
+        let start = g * COLUMNS;
+        // The first cell of a row always starts a run.
+        let mut starts = u64::from(g == 0);
         for (i, &cells) in blocks.iter().enumerate() {
-            let [a, b, c, d, e, f, g, h] = cells;
-            let set =
-                changes(cells, [last.unwrap_or(a), a, b, c, d, e, f, g]) | u8::from(last.is_none());
-            last = Some(h);
-            *kept[count..].first_chunk_mut().unwrap() = to_front(cells, set);
-            count += set.count_ones() as usize;
-            starts |= u64::from(set) << (i * W);
+            let column = start + i * W;
+            let before = match column {
+                0 => {
+                    let [a, b, c, d, e, f, g, _] = cells;
+                    [a, a, b, c, d, e, f, g]
+                }
+                _ => *row[column - 1..].first_chunk().unwrap(),
+            };
+            starts |= u64::from(changes(cells, before)) << (i * W);
         }
         let first = values.len() as u32 + (starts & 1) as u32 - 1;
-        values.extend_from_slice(&kept[..count]);
+        let cells = &row[start..];
+        let mut rest = starts;
+        values.extend((0..starts.count_ones()).map(|_| {
+            let cell = cells[rest.trailing_zeros() as usize];
+            rest &= rest - 1;
+            cell
+        }));
         let changes = starts & !1;
         groups.push(Group {
             changes: [changes as u32, (changes >> 32) as u32],
