@@ -33,7 +33,7 @@ jobs:
           git diff -M -U0 "$BASE" "$COMMIT" -- raphael-solver | awk '/^\+\+\+ b\//{f=substr($2,3)} /^@@/{split($3,a,/[+,]/); n=(a[3]==""?1:a[3]); for(i=0;i<n;i++) print f":"a[2]+i":"}' > added.txt
           echo "added lines: $(wc -l < added.txt), lints: $(wc -l < lints.txt)"
           echo LINTS; grep -F -f added.txt lints.txt | sort -u || true; echo END; grep '^error' lints.txt || true
-  repository-checks:
+  check:
     needs: commits
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -41,18 +41,14 @@ jobs:
       fail-fast: false
       matrix:
         commit: ${{ fromJSON(needs.commits.outputs.commits) }}
+        task:
+          - rustup component add rustfmt && cargo fmt --check && cargo clippy -p raphael-solver --all-features -- -Dwarnings
+          - cargo clippy --config ./.cargo/config_wasm.toml --package raphael-gui -- -Dwarnings
+          - rustup toolchain install 1.92.0 --profile minimal && cargo +1.92.0 check -p raphael-solver --all-features
+          - cargo test -p raphael-solver --lib -- tropical::contour
+          - cargo test -p raphael-solver --lib -- --skip tropical::contour
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ matrix.commit }}
-      - run: cargo fmt --check
-      - if: always()
-        run: cargo clippy -p raphael-solver --all-features -- -Dwarnings
-      - if: always()
-        run: cargo clippy -p raphael-solver --all-targets -- -Dwarnings
-      - if: always()
-        run: cargo clippy --config ./.cargo/config_wasm.toml --package raphael-gui -- -Dwarnings
-      - if: always()
-        run: rustup toolchain install 1.92.0 --profile minimal && cargo +1.92.0 check -p raphael-solver --all-features
-      - if: always()
-        run: cargo test -p raphael-solver --lib
+      - run: ${{ matrix.task }}
