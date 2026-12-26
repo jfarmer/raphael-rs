@@ -1,14 +1,14 @@
 
-["YTtTX+JOAbNYUk2bHNQSHQ=="] # Hash encoded as base64; only auto-created when `update-toml` feature is used
-en = '''EXAMPLE \u{e100}''' # filled from Rust source when `update-toml` feature is used
+["YTtTX+JOAbNYUk2bHNQSHQ=="] # Hash encoded as base64; only auto-created and/or updated when `RAPHAEL_TRANSLATIONS_UPDATE_TOML` environment variable is set
+en = '''EXAMPLE \u{e100}''' # filled from Rust source when updating toml
 de = '''EXAMPLE_DE \u{e100}''' # contents must be a valid Rust string literal
 fr = '''EXAMPLE_FR \u{e100}'''
 ja = '''EXAMPLE_JA \u{e100}'''
 chs = '''EXAMPLE_CHS \u{e100}'''
 ko = '''EXAMPLE_KO \u{e100}'''
 tc = '''EXAMPLE_TC \u{e100}'''
-version = "0.0.0" # only written when `update-toml` feature is used
-appearances = [] # only written when `update-toml` feature is used, additionally setting `RAPHAEL_TRANSLATIONS_RESET_APPEARANCES` resets them
+version = "0.0.0" # only written when updating toml
+appearances = [] # only written when updating toml, additionally setting `RAPHAEL_TRANSLATIONS_RESET_APPEARANCES` resets them
 
 ["E+W/aPQk8Tj1fBl96IuobQ=="]
 en = '''New version available!'''
@@ -1407,3 +1407,30 @@ ko = '''우주 임무'''
 tc = '''探索任務'''
 version = "0.1.0"
 appearances = ["src/elements/panels/recipe_select.rs:471:48"]
+
+["SOJ+5swO9nlb5JUVSdVlfA=="]
+en = '''⚠ Stellar Steady Hand substantially increases solve time and memory usage. It is recommended that you download and use the native version if you want to use Stellar Steady Hand.'''
+ko = '''⚠ 우주 안정된 솜씨는 계산시간과 메모리 사용량이 대폭 늘어납니다. 사용하시는 경우에는 프로그램 버전 사용을 추천합니다.'''
+version = "0.1.1"
+appearances = ["raphael-gui/src/ui/config_panel.rs:273:33"]
+
+["idtInGCMfVBJpqUUnBsgSw=="]
+en = '''⚠ Stellar Steady Hand substantially increases solve time and memory usage.'''
+ko = '''⚠ 우주 안정된 솜씨는 계산시간과 메모리 사용량이 대폭 늘어납니다.'''
+version = "0.1.1"
+appearances = ["raphael-gui/src/ui/config_panel.rs:283:33"]
+
+["TNAgVgJNk0dYAs4zGqsTcA=="]
+en = '''Unsupported Settings'''
+version = "0.1.1"
+appearances = ["raphael-gui/src/ui/dialogs.rs:273:32"]
+
+["0ORq/wIHA1DpaIRegzbe4w=="]
+en = '''Out of Memory'''
+version = "0.1.1"
+appearances = ["raphael-gui/src/ui/dialogs.rs:277:32"]
+
+["ZOM6DyjbhELsAZsWzmQM0w=="]
+en = '''The search needs more memory than is available.'''
+version = "0.1.1"
+appearances = ["raphael-gui/src/ui/dialogs.rs:279:41"]

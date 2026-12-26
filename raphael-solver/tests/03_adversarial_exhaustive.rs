@@ -1,59 +1,9 @@
+mod common;
+
+use common::test_with_settings;
 use expect_test::expect;
 use raphael_sim::*;
-use raphael_solver::{AtomicFlag, MacroSolver, SolverSettings};
-
-#[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-struct SolutionScore {
-    pub capped_quality: u16,
-    pub steps: u8,
-    pub duration: u8,
-    pub overflow_quality: u16,
-}
-
-fn is_progress_backloaded(settings: &SolverSettings, actions: &[Action]) -> bool {
-    let mut state = SimulationState::new(&settings.simulator_settings);
-    let mut quality_lock = None;
-    for action in actions {
-        state = state
-            .use_action(*action, Condition::Normal, &settings.simulator_settings)
-            .unwrap();
-        if state.progress != 0 && quality_lock.is_none() {
-            quality_lock = Some(state.quality);
-        }
-    }
-    quality_lock.is_none_or(|quality| state.quality == quality)
-}
-
-fn test_with_settings(
-    settings: SolverSettings,
-    expected_score: expect_test::Expect,
-    expected_runtime_stats: expect_test::Expect,
-) {
-    let mut solver = MacroSolver::new(
-        settings,
-        Box::new(|_| {}),
-        Box::new(|_| {}),
-        AtomicFlag::new(),
-    );
-    let result = solver.solve();
-    let score = result.map(|actions| {
-        let final_state =
-            SimulationState::from_macro(&settings.simulator_settings, &actions).unwrap();
-        assert!(final_state.progress >= settings.max_progress());
-        if settings.simulator_settings.backload_progress {
-            assert!(is_progress_backloaded(&settings, &actions));
-        }
-        SolutionScore {
-            capped_quality: std::cmp::min(final_state.quality, settings.max_quality()),
-            steps: actions.len() as u8,
-            duration: actions.iter().map(|action| action.time_cost()).sum(),
-            overflow_quality: final_state.quality.saturating_sub(settings.max_quality()),
-        }
-    });
-    expected_score.assert_debug_eq(&score);
-    expected_runtime_stats.assert_debug_eq(&solver.runtime_stats());
-}
+use raphael_solver::SolverSettings;
 
 const SETTINGS: Settings = Settings {
     max_cp: 370,
@@ -102,22 +52,16 @@ fn stuffed_peppers() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 1806300,
-                processed_nodes: 85863,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 15891,
-                values: 210965,
+                inserted_nodes: 2056991,
+                processed_nodes: 91541,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states_on_main: 2271577,
-                states_on_shards: 19,
-                values: 39200089,
+                states: 2349302,
+                values: 37666312,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 366835,
-                states_on_shards: 304801,
-                values: 12131882,
+                states: 609214,
+                values: 10708825,
             },
         }
     "#]];
@@ -158,22 +102,16 @@ fn test_rare_tacos_2() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 9016822,
-                processed_nodes: 3801980,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 15891,
-                values: 308710,
+                inserted_nodes: 10777598,
+                processed_nodes: 4262575,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states_on_main: 2490500,
-                states_on_shards: 77975,
-                values: 70123379,
+                states: 2684635,
+                values: 67201342,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 878246,
-                states_on_shards: 281647,
-                values: 27873987,
+                states: 2821607,
+                values: 31873947,
             },
         }
     "#]];
@@ -218,22 +156,16 @@ fn test_mountain_chromite_ingot_no_manipulation() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 484906,
-                processed_nodes: 33166,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 798,
-                values: 3551,
+                inserted_nodes: 652905,
+                processed_nodes: 39683,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states_on_main: 1800421,
-                states_on_shards: 42375,
-                values: 16756721,
+                states: 1987669,
+                values: 16300225,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 28922,
-                states_on_shards: 10061,
-                values: 345963,
+                states: 40078,
+                values: 328363,
             },
         }
     "#]];
@@ -272,21 +204,15 @@ fn test_indagator_3858_4057() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 231358,
-                processed_nodes: 20794,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 5308,
-                values: 102529,
+                inserted_nodes: 442353,
+                processed_nodes: 24695,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states_on_main: 2515254,
-                states_on_shards: 140907,
-                values: 64646242,
+                states: 2776604,
+                values: 64109028,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 0,
-                states_on_shards: 0,
+                states: 0,
                 values: 0,
             },
         }
@@ -330,22 +256,16 @@ fn test_rare_tacos_4628_4410() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 4881826,
-                processed_nodes: 1055885,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 2966,
-                values: 65772,
+                inserted_nodes: 20464888,
+                processed_nodes: 1134515,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states_on_main: 2623346,
-                states_on_shards: 69380,
-                values: 78045032,
+                states: 2820706,
+                values: 76391004,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 213458,
-                states_on_shards: 36392,
-                values: 5821840,
+                states: 496958,
+                values: 6166570,
             },
         }
     "#]];
@@ -387,21 +307,15 @@ fn issue_113() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 22701824,
-                processed_nodes: 1410264,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 13977,
-                values: 437006,
+                inserted_nodes: 30842004,
+                processed_nodes: 1604752,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states_on_main: 3043236,
-                states_on_shards: 80505,
-                values: 120610538,
+                states: 3257113,
+                values: 111460837,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 0,
-                states_on_shards: 0,
+                states: 0,
                 values: 0,
             },
         }
@@ -442,22 +356,16 @@ fn issue_118() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 18992408,
-                processed_nodes: 1375324,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 3619,
-                values: 22096,
+                inserted_nodes: 30506784,
+                processed_nodes: 1628835,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states_on_main: 1930860,
-                states_on_shards: 61638,
-                values: 25588474,
+                states: 2133525,
+                values: 24824824,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 100860,
-                states_on_shards: 61737,
-                values: 1867959,
+                states: 221743,
+                values: 1989956,
             },
         }
     "#]];

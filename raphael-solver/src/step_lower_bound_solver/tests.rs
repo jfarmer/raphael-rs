@@ -9,16 +9,27 @@ use crate::{
 
 use super::*;
 
-/// Test that the StepLbSolver is consistent and admissible.
+/// Test that `StepLbSolver` is consistent and admissible.
 /// It is consistent if the step-lb of a parent state is never greater than the step-lb of a child state.
 /// It is admissible if the step-lb of a state is never greater than the step count of a reachable final state.
+///
+/// A partially-solved `StepLbSolver` is not consistent but remains admissible.
 fn check_consistency(solver_settings: SolverSettings) {
     let allocator = BumpPool::default();
     let mut solver = StepLbSolver::new(solver_settings, AtomicFlag::default(), &allocator);
+    let partial_allocator = BumpPool::default();
+    let mut partial_solver =
+        StepLbSolver::new(solver_settings, AtomicFlag::default(), &partial_allocator);
+    partial_solver.precompute().unwrap();
     for state in generate_random_states(solver_settings, 1_000_000)
         .filter(|state| state.effects.combo() == Combo::None)
     {
-        let state_step_lb = solver.step_lower_bound(state, 0).unwrap();
+        let state_step_lb = solver.solve_step_lower_bound(state, 0).unwrap();
+        let partial_step_lb = partial_solver.step_lower_bound(state, 0).unwrap();
+        if partial_step_lb > state_step_lb {
+            dbg!(state, state_step_lb, partial_step_lb);
+            panic!("Partially-solved StepLbSolver truncated bound exceeds the fully-solved bound");
+        }
         for action in FULL_SEARCH_ACTIONS {
             if let Ok(child_state) = use_action_combo(&solver_settings, state, action) {
                 let child_step_lb = if child_state.is_final(&solver_settings.simulator_settings) {
@@ -30,13 +41,35 @@ fn check_consistency(solver_settings: SolverSettings) {
                         u8::MAX
                     }
                 } else {
-                    solver.step_lower_bound(child_state, 0).unwrap()
+                    solver.solve_step_lower_bound(child_state, 0).unwrap()
                 };
                 if state_step_lb > child_step_lb.saturating_add(action.steps()) {
                     dbg!(state, action, state_step_lb, child_step_lb);
                     panic!("StepLbSolver is not consistent");
                 }
-            };
+                if !child_state.is_final(&solver_settings.simulator_settings) {
+                    // The hint the main search would pass when scoring this child.
+                    let hint = partial_step_lb.saturating_sub(action.steps());
+                    let child_partial_step_lb =
+                        partial_solver.step_lower_bound(child_state, hint).unwrap();
+                    if child_partial_step_lb > child_step_lb {
+                        dbg!(
+                            state,
+                            action,
+                            partial_step_lb,
+                            child_step_lb,
+                            child_partial_step_lb
+                        );
+                        panic!(
+                            "Partially-solved StepLbSolver hinted truncated bound is not admissible"
+                        );
+                    }
+                    if partial_step_lb > child_partial_step_lb.saturating_add(action.steps()) {
+                        dbg!(state, action, partial_step_lb, child_partial_step_lb);
+                        panic!("Partially-solved StepLbSolver truncated bounds are not consistent");
+                    }
+                }
+            }
         }
     }
 }
@@ -47,12 +80,12 @@ fn check_consistency(solver_settings: SolverSettings) {
 /// At job level 5, only BasicSynthesis (lvl 1) and BasicTouch (lvl 5) are available.
 /// With 60 max durability and 10 durability per action, the crafter can take 6 actions
 /// total. Reaching max_progress=21 requires 3 BasicSynthesis (27 progress), leaving only
-/// 3 quality actions that can generate at most 124 quality — never reaching max_quality=130.
+/// 3 quality actions that can generate at most 124 quality — never reaching max_quality=200.
 #[test]
 fn step_lower_bound_unreachable_quality_no_panic() {
     let simulator_settings = Settings {
         max_progress: 21,
-        max_quality: 130,
+        max_quality: 200,
         max_durability: 60,
         max_cp: 180,
         base_progress: 9,
@@ -70,7 +103,7 @@ fn step_lower_bound_unreachable_quality_no_panic() {
     let allocator = BumpPool::default();
     let mut solver = StepLbSolver::new(solver_settings, AtomicFlag::default(), &allocator);
     let initial_state = SimulationState::new(&simulator_settings);
-    let result = solver.step_lower_bound(initial_state, 0).unwrap();
+    let result = solver.solve_step_lower_bound(initial_state, 0).unwrap();
     assert_eq!(result, u8::MAX);
 }
 

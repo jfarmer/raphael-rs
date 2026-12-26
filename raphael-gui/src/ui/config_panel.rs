@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     config::{QualitySource, QualityTarget},
+    context::Solver,
     platform,
     solve::{self, LastSolveInfo},
 };
@@ -265,6 +266,26 @@ pub fn ConfigPanel() -> Element {
                         span { class: "muted", "/ {max_stellar_steady_hand_charges}" }
                     }
                 }
+                if solver_config.stellar_steady_hand_charges.min(max_stellar_steady_hand_charges) > 0 {
+                    if platform::IS_WEB {
+                        Warning {
+                            text: t!(
+                                locale,
+                                "⚠ Stellar Steady Hand substantially increases solve time and memory usage. It is recommended that you download and use the native version if you want to use Stellar Steady Hand."
+                            ),
+                            a { href: RELEASES_URL, target: "_blank", rel: "noopener",
+                                {t!(locale, "Download latest release from GitHub")}
+                            }
+                        }
+                    } else {
+                        Warning {
+                            text: t!(
+                                locale,
+                                "⚠ Stellar Steady Hand substantially increases solve time and memory usage."
+                            ),
+                        }
+                    }
+                }
                 if specialist_enabled {
                     if platform::IS_WEB {
                         Warning {
@@ -287,6 +308,14 @@ pub fn ConfigPanel() -> Element {
                 }
 
                 h3 { class: "section-title", {t!(locale, "Solver settings")} }
+                div { class: "stat-row",
+                    label { {t!(locale, "Solver")} }
+                    Select {
+                        selected: usize::from(solver_config.solver == Solver::Tropical),
+                        options: vec!["Stock".to_owned(), "Tropical (experimental)".to_owned()],
+                        onchange: move |index: usize| app_context.write().solver_config.solver = [Solver::Stock, Solver::Tropical][index],
+                    }
+                }
                 div { class: "stat-row",
                     label { {t!(locale, "Target quality")} }
                     Select {

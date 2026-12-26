@@ -142,7 +142,8 @@ impl SimulationState {
 
         if A::INCREASES_STEP_COUNT {
             if state.effects.manipulation() != 0 {
-                state.durability = std::cmp::min(settings.max_durability, state.durability + 5);
+                state.durability =
+                    std::cmp::min(settings.max_durability, state.durability.saturating_add(5));
             }
             state.effects = state.effects.tick_down();
         }
@@ -153,7 +154,10 @@ impl SimulationState {
             Effects::from_bits(state.effects.into_bits() | A::EFFECT_SET_MASK.into_bits());
 
         if progress_increase != 0 && settings.backload_progress {
-            state.effects = state.effects.strip_quality_effects();
+            state.effects = state
+                .effects
+                .strip_quality_effects()
+                .with_special_quality_state(SpecialQualityState::Forbidden);
             state.unreliable_quality = 0;
         } else if settings.adversarial && quality_increase != 0 {
             state

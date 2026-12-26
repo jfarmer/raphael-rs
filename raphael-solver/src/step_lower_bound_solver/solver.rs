@@ -4,7 +4,7 @@ use crate::{
     SolverException, SolverSettings,
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     macros::internal_error,
-    utils::{self, ParetoFrontBuilder, ParetoValue, compute_iq_quality_lut},
+    utils::{self, ProgressScale, QualityCurve, QualityCurveBuilder, compute_iq_quality_lut},
 };
 
 use bump_scope::{BumpPool, BumpPoolGuard};
@@ -14,13 +14,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::state::ReducedState;
 
-pub type ParetoFront = nunny::Slice<ParetoValue>;
-pub type SolvedStates<'alloc> = FxHashMap<ReducedState, &'alloc ParetoFront>;
+pub type SolvedStates<'alloc> = FxHashMap<ReducedState, QualityCurve<'alloc>>;
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct StepLbSolverStats {
-    pub states_on_main: usize,
-    pub states_on_shards: usize,
+    pub states: usize,
     pub values: usize,
 }
 
@@ -31,19 +29,13 @@ struct StepLbSolverContext<'alloc> {
     interrupt_signal: utils::AtomicFlag,
     iq_quality_lut: [u16; 11],
     largest_progress_increase: u16,
+    scale: ProgressScale,
 }
 
 pub struct StepLbSolver<'alloc> {
     context: StepLbSolverContext<'alloc>,
     solved_states: SolvedStates<'alloc>,
-    num_states_solved_on_shards: usize,
-}
-
-pub struct StepLbSolverShard<'main, 'alloc> {
-    context: &'main StepLbSolverContext<'alloc>,
-    shared_states: &'main SolvedStates<'alloc>,
-    local_states: SolvedStates<'alloc>,
-    pf_builder: ParetoFrontBuilder,
+    precomputed_budget: Option<u8>,
 }
 
 impl<'alloc> StepLbSolver<'alloc> {
@@ -64,35 +56,42 @@ impl<'alloc> StepLbSolver<'alloc> {
                 largest_progress_increase: utils::maximum_muscle_memory_utilization(
                     &settings.simulator_settings,
                 ),
+                scale: ProgressScale::new(&settings),
             },
             solved_states: SolvedStates::default(),
-            num_states_solved_on_shards: 0,
+            precomputed_budget: None,
         }
-    }
-
-    pub fn create_shard<'main>(&'main self) -> StepLbSolverShard<'main, 'alloc> {
-        StepLbSolverShard {
-            context: &self.context,
-            shared_states: &self.solved_states,
-            local_states: SolvedStates::default(),
-            pf_builder: ParetoFrontBuilder::new(),
-        }
-    }
-
-    pub fn extend_solved_states(&mut self, new_solved_states: SolvedStates<'alloc>) {
-        let len_before = self.solved_states.len();
-        self.solved_states.extend(new_solved_states);
-        let len_after = self.solved_states.len();
-        self.num_states_solved_on_shards += len_after - len_before;
     }
 
     pub fn precompute(&mut self) -> Result<(), SolverException> {
         let initial_state = SimulationState::new(&self.context.settings.simulator_settings);
-        self.step_lower_bound(initial_state, 0)?;
+        let initial_step_lb = self.solve_step_lower_bound(initial_state, 0)?;
+        self.precomputed_budget = Some(initial_step_lb);
         Ok(())
     }
 
-    pub fn step_lower_bound(
+    /// Extends the precomputed state space so that all states reachable within `total_budget`
+    /// steps from the initial state are solved.
+    pub fn extend_precompute(&mut self, total_budget: u8) -> Result<(), SolverException> {
+        let Some(precomputed_budget) = self.precomputed_budget else {
+            return Ok(());
+        };
+        if precomputed_budget == u8::MAX || total_budget == u8::MAX {
+            return Ok(());
+        }
+        let initial_state = SimulationState::new(&self.context.settings.simulator_settings);
+        for budget in precomputed_budget.saturating_add(1)..=total_budget {
+            if self.context.interrupt_signal.is_set() {
+                return Err(SolverException::Interrupted);
+            }
+            self.quality_upper_bound(initial_state, NonZeroU8::new(budget).unwrap())?;
+            self.precomputed_budget = Some(budget);
+        }
+        Ok(())
+    }
+
+    /// Solves any states that are missing.
+    pub fn solve_step_lower_bound(
         &mut self,
         state: SimulationState,
         hint: u8,
@@ -132,33 +131,20 @@ impl<'alloc> StepLbSolver<'alloc> {
             state.effects.set_muscle_memory(0);
         }
         let reduced_state = ReducedState::from_state(state, step_budget);
-        let pareto_front = if let Some(solution) = self.solved_states.get(&reduced_state).copied() {
+        let curve = if let Some(solution) = self.solved_states.get(&reduced_state).copied() {
             solution
         } else {
             solve_state_parallel(reduced_state, &self.context, &mut self.solved_states)?
         };
-        let idx = pareto_front.partition_point(|value| value.progress < required_progress);
-        let quality_ub = pareto_front.get(idx).map(|v| state.quality + v.quality);
-        Ok(quality_ub)
+        let quality = curve.get(required_progress, &self.context.scale);
+        Ok(quality.map(|quality| state.quality.saturating_add(quality)))
     }
 
-    pub fn runtime_stats(&self) -> StepLbSolverStats {
-        StepLbSolverStats {
-            states_on_main: self.solved_states.len() - self.num_states_solved_on_shards,
-            states_on_shards: self.num_states_solved_on_shards,
-            values: self.solved_states.values().map(|value| value.len()).sum(),
-        }
-    }
-}
-
-impl<'main, 'alloc> StepLbSolverShard<'main, 'alloc> {
-    pub fn solved_states(self) -> SolvedStates<'alloc> {
-        self.local_states
-    }
-
+    /// This function never solves any states. It only looks up already-solved states. In case a
+    /// state is missing from the solved states, the current step budget is returned.
     pub fn step_lower_bound(
-        &mut self,
-        state: SimulationState,
+        &self,
+        mut state: SimulationState,
         hint: u8,
     ) -> Result<u8, SolverException> {
         if self.context.interrupt_signal.is_set() {
@@ -169,24 +155,6 @@ impl<'main, 'alloc> StepLbSolverShard<'main, 'alloc> {
         {
             return Ok(u8::MAX);
         }
-        let mut hint = NonZeroU8::try_from(std::cmp::max(hint, 1)).unwrap();
-        while self
-            .quality_upper_bound(state, hint)?
-            .is_none_or(|quality_ub| quality_ub < self.context.settings.max_quality())
-        {
-            match hint.checked_add(1) {
-                Some(new_hint) => hint = new_hint,
-                None => return Ok(u8::MAX),
-            }
-        }
-        Ok(hint.get())
-    }
-
-    fn quality_upper_bound(
-        &mut self,
-        mut state: SimulationState,
-        step_budget: NonZeroU8,
-    ) -> Result<Option<u16>, SolverException> {
         let mut required_progress = self.context.settings.max_progress() - state.progress;
         if state.effects.muscle_memory() != 0 {
             // Assume MuscleMemory can be used to its max potential and remove the effect
@@ -195,55 +163,37 @@ impl<'main, 'alloc> StepLbSolverShard<'main, 'alloc> {
                 required_progress.saturating_sub(self.context.largest_progress_increase);
             state.effects.set_muscle_memory(0);
         }
-        let reduced_state = ReducedState::from_state(state, step_budget);
-        let pareto_front = if let Some(solution) = self.shared_states.get(&reduced_state).copied() {
-            solution
-        } else if let Some(solution) = self.local_states.get(&reduced_state).copied() {
-            solution
-        } else {
-            solve_state_sequential(
-                reduced_state,
-                self.context,
-                self.shared_states,
-                &mut self.local_states,
-                &mut self.pf_builder,
-            )?
-        };
-        let idx = pareto_front.partition_point(|value| value.progress < required_progress);
-        let quality_ub = pareto_front
-            .get(idx)
-            .map(|value| state.quality.saturating_add(value.quality));
-        Ok(quality_ub)
-    }
-}
-
-fn discover_unsolved_states(
-    seed_state: ReducedState,
-    settings: &SolverSettings,
-    has_solution: impl Fn(ReducedState) -> bool,
-) -> Vec<ReducedState> {
-    let mut unsolved_states = vec![seed_state];
-    let mut unique_check = FxHashSet::default();
-    let mut idx = 0;
-    while idx < unsolved_states.len() {
-        let parent = unsolved_states[idx];
-        let full_parent = parent.to_state();
-        for action in FULL_SEARCH_ACTIONS {
-            if let Ok(step_budget) =
-                NonZero::try_from(parent.steps_budget.get().saturating_sub(action.steps()))
-                && let Ok(full_child) = use_action_combo(settings, full_parent, action)
-                && !full_child.is_final(&settings.simulator_settings)
+        let mut step_budget = NonZeroU8::try_from(std::cmp::max(hint, 1)).unwrap();
+        loop {
+            let reduced_state = ReducedState::from_state(state, step_budget);
+            let Some(curve) = self.solved_states.get(&reduced_state) else {
+                return Ok(step_budget.get());
+            };
+            let quality_ub = curve
+                .get(required_progress, &self.context.scale)
+                .map(|quality| state.quality.saturating_add(quality));
+            if quality_ub
+                .is_some_and(|quality_ub| quality_ub >= self.context.settings.max_quality())
             {
-                let child = ReducedState::from_state(full_child, step_budget);
-                if !unique_check.contains(&child) && !has_solution(child) {
-                    unsolved_states.push(child);
-                    unique_check.insert(child);
-                }
+                return Ok(step_budget.get());
+            }
+            match step_budget.checked_add(1) {
+                Some(new_step_budget) => step_budget = new_step_budget,
+                None => return Ok(u8::MAX),
             }
         }
-        idx += 1;
     }
-    unsolved_states
+
+    pub fn runtime_stats(&self) -> StepLbSolverStats {
+        StepLbSolverStats {
+            states: self.solved_states.len(),
+            values: self
+                .solved_states
+                .values()
+                .map(|curve| curve.num_values(&self.context.scale))
+                .sum(),
+        }
+    }
 }
 
 /// Sharded hash set for parallel deduplication of discovered states.
@@ -327,33 +277,26 @@ fn discover_unsolved_states_parallel(
 fn construct_solution<'alloc>(
     state: ReducedState,
     context: &StepLbSolverContext<'alloc>,
-    pf_builder: &mut ParetoFrontBuilder,
-    get_solution: impl Fn(ReducedState) -> Option<&'alloc ParetoFront>,
+    curve_builder: &mut QualityCurveBuilder,
+    get_solution: impl Fn(ReducedState) -> Option<QualityCurve<'alloc>>,
     allocator: &BumpPoolGuard<'alloc>,
-) -> Result<&'alloc ParetoFront, SolverException> {
+) -> Result<QualityCurve<'alloc>, SolverException> {
     let min_quality = context.iq_quality_lut[usize::from(state.effects.inner_quiet())];
-    let cutoff = ParetoValue::new(
-        context.settings.max_progress(),
-        context.settings.max_quality().saturating_sub(min_quality),
-    );
-    pf_builder.initialize_with_cutoff(cutoff);
+    let max_useful_quality = context.settings.max_quality().saturating_sub(min_quality);
+    curve_builder.clear();
     for action in FULL_SEARCH_ACTIONS {
         if state.steps_budget.get() < action.steps() {
             continue;
         }
         let new_step_budget = state.steps_budget.get() - action.steps();
         if let Ok(child_state) = use_action_combo(&context.settings, state.to_state(), action) {
-            let action_value = ParetoValue::new(child_state.progress, child_state.quality);
+            let (progress, quality) = (child_state.progress, child_state.quality);
             if let Ok(new_step_budget) = NonZeroU8::try_from(new_step_budget)
                 && !child_state.is_final(&context.settings.simulator_settings)
             {
                 let child_state = ReducedState::from_state(child_state, new_step_budget);
-                if let Some(pareto_front) = get_solution(child_state) {
-                    pf_builder.push_slice(
-                        pareto_front
-                            .iter()
-                            .map(|value| value.saturating_add(action_value)),
-                    );
+                if let Some(child_curve) = get_solution(child_state) {
+                    curve_builder.push(child_curve, progress, quality);
                 } else {
                     return Err(internal_error!(
                         "Required child state does not exist.",
@@ -363,64 +306,26 @@ fn construct_solution<'alloc>(
                         child_state
                     ));
                 }
-            } else if action_value.progress != 0 {
-                pf_builder.push(action_value);
+            } else if progress != 0 {
+                curve_builder.push_final(progress, quality);
             }
         }
     }
-    allocator
-        .alloc_slice_copy(pf_builder.result_as_slice())
-        .into_ref()
-        .try_into()
-        .map_err(|_| {
-            internal_error!(
-                "Solver produced empty Pareto front.",
-                context.settings,
-                state
-            )
-        })
-}
-
-fn solve_state_sequential<'alloc>(
-    seed_state: ReducedState,
-    context: &StepLbSolverContext<'alloc>,
-    shared_states: &SolvedStates<'alloc>,
-    local_states: &mut SolvedStates<'alloc>,
-    pf_builder: &mut ParetoFrontBuilder,
-) -> Result<&'alloc ParetoFront, SolverException> {
-    let mut unsolved_states = {
-        let has_solution =
-            |state| shared_states.contains_key(&state) || local_states.contains_key(&state);
-        discover_unsolved_states(seed_state, &context.settings, has_solution)
-    };
-    unsolved_states.sort_unstable_by_key(|state| state.steps_budget);
-    let allocator = context.allocator.get();
-    for state in unsolved_states {
-        let solution = {
-            let get_solution = |state| {
-                shared_states
-                    .get(&state)
-                    .or_else(|| local_states.get(&state))
-                    .copied()
-            };
-            construct_solution(state, context, pf_builder, get_solution, &allocator)?
-        };
-        local_states.insert(state, solution);
-    }
-    local_states.get(&seed_state).copied().ok_or_else(|| {
+    let curve = curve_builder.finish(max_useful_quality).ok_or_else(|| {
         internal_error!(
-            "State not found in memoization table after solving.",
+            "StepLbSolver state has no actions.",
             context.settings,
-            seed_state
+            state
         )
-    })
+    })?;
+    Ok(curve.copy_to(allocator))
 }
 
 fn solve_state_parallel<'alloc>(
     seed_state: ReducedState,
     context: &StepLbSolverContext<'alloc>,
     solved_states: &mut SolvedStates<'alloc>,
-) -> Result<&'alloc ParetoFront, SolverException> {
+) -> Result<QualityCurve<'alloc>, SolverException> {
     let unsolved_states = {
         let has_solution = |state| solved_states.contains_key(&state);
         discover_unsolved_states_parallel(seed_state, &context.settings, has_solution)
@@ -441,12 +346,17 @@ fn solve_state_parallel<'alloc>(
             current_batch
                 .par_iter()
                 .map_init(
-                    || (ParetoFrontBuilder::new(), context.allocator.get()),
-                    |(pf_builder, allocator), state| -> Result<_, SolverException> {
+                    || {
+                        (
+                            QualityCurveBuilder::new(&context.scale),
+                            context.allocator.get(),
+                        )
+                    },
+                    |(curve_builder, allocator), state| -> Result<_, SolverException> {
                         let solution = construct_solution(
                             *state,
                             context,
-                            pf_builder,
+                            curve_builder,
                             get_solution,
                             allocator,
                         )?;
