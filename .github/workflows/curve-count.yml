@@ -1,0 +1,31 @@
+name: Curve count
+
+on:
+  push:
+    branches: ["experiment/curve-count"]
+
+permissions:
+  contents: read
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo build --release -p raphael-solver --example due
+          awk 'NR % 6 == ${{ matrix.shard }}' curve-crafts.txt > crafts.txt
+          target/release/examples/due count crafts.txt | tee curve-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: curve-${{ matrix.shard }}
+          path: curve-${{ matrix.shard }}.jsonl

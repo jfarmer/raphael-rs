@@ -1296,6 +1296,7 @@ impl Graph {
     fn finish(self, table: Table, stats: &mut Statistics) -> Bound {
         stats.bound_states = stats.bound_states.saturating_add(table.states);
         stats.bound_values = stats.bound_values.saturating_add(table.values.len());
+        table.count_curves();
         let mut bound = Bound { graph: self, table };
         #[cfg(test)]
         bound.check();
@@ -1512,6 +1513,29 @@ impl Table {
             }),
             Err(reason) => Err((reason, plan)),
         })
+    }
+
+    /// Measurement only: the size of the table if each row stored a bitmap and its distinct values.
+    fn count_curves(&self) {
+        let Blocks {
+            strips, origins, ..
+        } = &self.blocks;
+        let (mut rows, mut cells, mut changes, mut words, mut falls) =
+            (0u64, 0u64, 0u64, 0u64, 0u64);
+        for (strip, range) in strips.iter().zip(origins.windows(2)) {
+            let width = strip.width();
+            for row in self.values[range[0]..range[1]].chunks_exact(width) {
+                rows += 1;
+                cells += width as u64;
+                words += width.div_ceil(16) as u64;
+                changes += 1 + row.windows(2).filter(|x| x[0] != x[1]).count() as u64;
+                falls += u64::from(row.windows(2).any(|x| x[0].0 < x[1].0));
+            }
+        }
+        let each = self.blocks.store_each_layer();
+        println!(
+            r#"{{"rows":{rows},"cells":{cells},"changes":{changes},"words":{words},"not_monotone":{falls},"single_layers":{each}}}"#
+        );
     }
 
     #[inline]
