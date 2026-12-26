@@ -1532,7 +1532,7 @@ impl Plan {
         &self,
         places: &Places,
         stop: &AtomicFlag,
-        values: &mut [Code],
+        values: &mut Vec<Code>,
     ) -> Result<(), SolverException> {
         let origins = &self.layout.blocks.origins;
         let longest = self.layout.window.len();
@@ -1542,12 +1542,13 @@ impl Plan {
                 return Err(SolverException::Interrupted);
             }
             places.update(&mut live, t);
-            let (past, rest) = values.split_at_mut(origins[t]);
+            let cells = origins[t + 1] - origins[t];
+            values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, cells));
+            let (past, layer) = values.split_at_mut(origins[t]);
             let layers: Vec<_> = (t.saturating_sub(longest)..t)
                 .rev()
                 .map(|t| &past[origins[t]..origins[t + 1]])
                 .collect();
-            let layer = &mut rest[..origins[t + 1] - origins[t]];
             self.fill_layer(places, &layers, &live, layer, t);
         }
         Ok(())
@@ -1585,15 +1586,16 @@ impl Plan {
         if values.try_reserve_exact(len).is_err() {
             return Ok(Err(Refusal::OutOfMemory));
         }
-        // Use all threads, because this is the first write to up to 1 GiB of memory.
-        values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
         let limits: Vec<_> = self.rows.iter().map(|row| row.limit).collect();
         let places = Places::new(&limits);
         if self.layout.blocks.store_each_layer() {
             self.fill_all(&places, stop, &mut values)?;
             self.sort_rows(&places, &mut values);
-        } else if let Err(reason) = self.fill_blocks(layout, &places, stop, &mut values)? {
-            return Ok(Err(reason));
+        } else {
+            values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
+            if let Err(reason) = self.fill_blocks(layout, &places, stop, &mut values)? {
+                return Ok(Err(reason));
+            }
         }
         Ok(Ok(values))
     }
