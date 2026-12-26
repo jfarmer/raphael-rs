@@ -1,5 +1,6 @@
 use super::strip::{Lanes, Strip, W};
 use std::ops::Range;
+use wide::i8x16;
 
 /// A cell of the table: whether the craft can finish from a state, and an upper bound on
 /// the quality that it can still add. `Scale` converts a cell to quality.
@@ -77,6 +78,41 @@ impl CodeBlock {
 pub(super) fn changes(cells: [Code; W], before: [Code; W]) -> u8 {
     let CodeBlock(before) = CodeBlock::load(before);
     !CodeBlock::load(cells).0.simd_eq(before).to_bitmask() as u8
+}
+
+/// For each set of cells, the bytes that move these cells to the front.
+static TO_FRONT: [[i8; 2 * W]; 1 << W] = {
+    let mut all = [[0; 2 * W]; 1 << W];
+    let mut set = 0;
+    while set < all.len() {
+        let (mut from, mut to) = (0, 0);
+        while from < W {
+            if set >> from & 1 == 1 {
+                all[set][2 * to] = 2 * from as i8;
+                all[set][2 * to + 1] = 2 * from as i8 + 1;
+                to += 1;
+            }
+            from += 1;
+        }
+        set += 1;
+    }
+    all
+};
+
+/// Move the cells of `set` to the front, in the same order. The cells after them have no meaning.
+#[inline(always)]
+pub(super) fn to_front(cells: [Code; W], set: u8) -> [Code; W] {
+    let bytes = cells.map(|Code(code)| code.to_le_bytes().map(|byte| byte as i8));
+    let bytes = i8x16::new(std::array::from_fn(|i| bytes[i / 2][i % 2]));
+    let moved = bytes
+        .swizzle_relaxed(i8x16::new(TO_FRONT[usize::from(set)]))
+        .to_array();
+    std::array::from_fn(|i| {
+        Code(u16::from_le_bytes([
+            moved[2 * i] as u8,
+            moved[2 * i + 1] as u8,
+        ]))
+    })
 }
 
 /// The codes for a target quality. A finish without more quality is `u16::MAX - target`,
