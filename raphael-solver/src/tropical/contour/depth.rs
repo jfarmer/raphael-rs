@@ -1,7 +1,7 @@
 //! One pass over increasing primitive lengths. The current labels are
 //! removed before expansion. Every child is strictly deeper.
 use super::{
-    ContourSolver, LabelsByDepth, Statistics, Trace,
+    Candidate, ContourSolver, LabelsByDepth, Statistics, Trace,
     expand::{Expansion, SearchMode},
     frontier::{Frontier, LayerExpansion},
     layers, policy,
@@ -24,6 +24,17 @@ pub(super) struct SearchState {
     pub frontier: Frontier,
     pub saved: LabelsByDepth,
     pub trace: Trace,
+}
+
+/// Without the labels of an unfinished pass, no label can keep a bound of the old table.
+// A solve has at most one value of this type at a time, so its size does not matter.
+#[expect(clippy::large_enum_variant)]
+pub(super) enum PassEnd {
+    Exhausted(SearchState),
+    /// The pass is not finished.
+    FinestTableIsDue {
+        incumbent: Option<Candidate>,
+    },
 }
 
 impl SearchState {
@@ -72,7 +83,7 @@ impl SearchState {
                 cut,
             },
             mode: pass.mode,
-            quality_bound: solver.quality_bound,
+            quality_bound: &solver.quality_bound,
             stop: solver.query.stop(),
         };
         layer.run(&sources, &self.trace, &mut self.frontier, stats)
@@ -82,8 +93,15 @@ impl SearchState {
         mut self,
         pass: Pass<'_>,
         stats: &mut Statistics,
-    ) -> Result<Self, SolverException> {
+    ) -> Result<PassEnd, SolverException> {
         while self.waiting() {
+            if matches!(pass.mode, SearchMode::Exhaustive(_))
+                && pass.solver.finest_table_is_due(stats)?
+            {
+                return Ok(PassEnd::FinestTableIsDue {
+                    incumbent: self.frontier.incumbent,
+                });
+            }
             if pass.solver.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
@@ -102,6 +120,6 @@ impl SearchState {
             }
             pass.solver.query.report(stats.expanded_labels);
         }
-        Ok(self)
+        Ok(PassEnd::Exhausted(self))
     }
 }

@@ -86,6 +86,21 @@ impl Plan {
             Err(Box::new(self))
         }
     }
+
+    /// The cells of each row times its arcs, added up over all layers. Filling the table updates a
+    /// cell at most once for each arc. This does not count the copies that `store` makes.
+    fn work(&self) -> u64 {
+        // The cells of a row in all layers up to each limit.
+        let mut cells = Vec::with_capacity(self.schedule.strips.len());
+        let mut sum = 0;
+        for strip in &self.schedule.strips {
+            sum += strip.width() as u64;
+            cells.push(sum);
+        }
+        (self.rows.filled.iter())
+            .map(|row| row.arcs.iter().count() as u64 * cells[row.limit as usize])
+            .sum()
+    }
 }
 
 impl FittingPlan {
@@ -95,22 +110,6 @@ impl FittingPlan {
 
     pub(super) fn column_width(&self) -> ColumnWidth {
         self.0.schedule.budget.grid.column_width()
-    }
-
-    /// The cells of each row times its arcs, added up over all layers. Filling the table updates a
-    /// cell at most once for each arc. This does not count the copies that `store` makes.
-    fn work(&self) -> u64 {
-        let Self(plan) = self;
-        // The cells of a row in all layers up to each limit.
-        let mut cells = Vec::with_capacity(plan.schedule.strips.len());
-        let mut sum = 0;
-        for strip in &plan.schedule.strips {
-            sum += strip.width() as u64;
-            cells.push(sum);
-        }
-        (plan.rows.filled.iter())
-            .map(|row| row.arcs.iter().count() as u64 * cells[row.limit as usize])
-            .sum()
     }
 }
 
@@ -122,7 +121,8 @@ pub(super) struct EstimatedPlan {
 
 impl EstimatedPlan {
     pub(super) fn new(plan: FittingPlan) -> Self {
-        let work = plan.work();
+        let FittingPlan(inner) = &plan;
+        let work = inner.work();
         Self { plan, work }
     }
 
@@ -136,6 +136,45 @@ impl EstimatedPlan {
 
     pub(super) fn into_fitting(self) -> FittingPlan {
         self.plan
+    }
+}
+
+/// The plan of the table with the tightest bound: `Grid::FINEST`, exact specialist actions, and
+/// each layer on its own. It can have more than `TABLE_CELLS` cells, because this table is stored
+/// compressed.
+pub(in crate::tropical::contour) struct FinestPlan {
+    nodes: Nodes,
+    plan: Plan,
+    work: u64,
+}
+
+impl FinestPlan {
+    /// Return `None` if the plan is refused.
+    pub(in crate::tropical::contour) fn new(
+        settings: CraftSettings,
+        stop: &AtomicFlag,
+    ) -> Result<Option<Self>, SolverException> {
+        let graph = Graph::compile(*settings, stop, Specialists::Exact, policy::GRAPH_LIMIT);
+        let planned = graph.and_then(|graph| {
+            let plan = Plan::for_graph(&graph, Grid::FINEST, stop)?;
+            Ok((graph.nodes, plan))
+        });
+        match planned {
+            Ok((nodes, plan)) => Ok(Some(Self {
+                work: plan.work(),
+                nodes,
+                plan,
+            })),
+            Err(error) => error.refusal().map(|_| None),
+        }
+    }
+
+    pub(in crate::tropical::contour) fn work(&self) -> u64 {
+        self.work
+    }
+
+    pub(super) fn into_parts(self) -> (Nodes, Plan) {
+        (self.nodes, self.plan)
     }
 }
 

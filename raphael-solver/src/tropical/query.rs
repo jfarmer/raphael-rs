@@ -211,6 +211,15 @@ impl<'a> Query<'a> {
         Ok(quality_bound)
     }
 
+    /// Take the bound out, so that the caller can replace it.
+    pub(super) fn take_quality_bound(
+        &mut self,
+        stats: &mut Statistics,
+    ) -> Result<PooledQualityBound, SolverException> {
+        self.quality_bound(stats)?;
+        Ok(self.quality_bound.take().expect("the bound was just built"))
+    }
+
     /// Drop the plan and the bound if they ran out of memory, so that `quality_bound` makes them
     /// again. Call this once Horizon has freed its tables.
     pub(super) fn drop_bound_if_out_of_memory(&mut self) {
