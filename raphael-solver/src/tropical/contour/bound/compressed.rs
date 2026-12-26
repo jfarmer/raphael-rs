@@ -48,12 +48,70 @@ impl Changes {
     }
 }
 
+/// The number of cells of a `Line`.
+const LINE: usize = 6;
+
+/// The changes of `LINE` consecutive cells, in one cache line.
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+struct Line {
+    bits: [u64; LINE],
+    /// Where the values of each cell start, counted from `first`. A cell can have the same values
+    /// as the one before it, so these numbers never decrease.
+    starts: [u16; LINE],
+    /// The index in `Group::values` of the first value of the first cell.
+    first: u32,
+}
+
+const _: () = assert!(size_of::<Line>() == 64);
+
+impl Line {
+    /// The last line of a group can have fewer cells.
+    fn new(cells: &[Changes]) -> Self {
+        let first = cells[0].first;
+        let mut line = Self {
+            bits: [0; LINE],
+            starts: [0; LINE],
+            first,
+        };
+        for (i, cell) in cells.iter().enumerate() {
+            line.bits[i] = cell.bits();
+            line.starts[i] = (cell.first - first) as u16;
+        }
+        line
+    }
+
+    #[inline]
+    fn index(&self, cell: usize, layer: usize) -> usize {
+        let until_layer = self.bits[cell] << (LAYERS - 1 - layer);
+        self.first as usize + usize::from(self.starts[cell]) + until_layer.count_ones() as usize - 1
+    }
+}
+
+/// Store the values of a cell once if the cell before it has the same ones.
+fn share_values(changes: &mut [Changes], values: &mut Vec<Code>) {
+    let mut before = 0..0;
+    for cell in changes {
+        let first = cell.first as usize;
+        let own = first..first + cell.count() as usize;
+        if values[own.clone()] != values[before.clone()] {
+            let start = before.end;
+            before = start..start + own.len();
+            values.copy_within(own, start);
+        }
+        cell.first = before.start as u32;
+    }
+    values.truncate(before.end);
+}
+
 /// `LAYERS` consecutive layers, or fewer at the end of the table.
 struct Group {
     /// The columns of all layers of the group.
     strip: Strip,
     /// For each row that is live in the first layer, in the order of `RowId`, and each column.
     changes: Vec<Changes>,
+    /// For one experiment: the same as `changes`, which is empty if this is not.
+    lines: Vec<Line>,
     values: Vec<Code>,
 }
 
@@ -68,13 +126,24 @@ impl Compressed {
         group.values[group.changes[cell].index(t % LAYERS)]
     }
 
+    /// The same as `get` for a table with lines.
+    #[inline]
+    pub(super) fn get_in_line(&self, t: usize, row: usize, column: usize) -> Code {
+        let group = &self.0[t / LAYERS];
+        let cell = row * group.strip.width() + (column - group.strip.lo());
+        group.values[group.lines[cell / LINE].index(cell % LINE, t % LAYERS)]
+    }
+
     pub(super) fn stored_cells(&self) -> usize {
         self.0.iter().map(|group| group.values.len()).sum()
     }
 
     pub(super) fn bytes(&self) -> usize {
-        let bytes =
-            |group: &Group| size_of_val(&group.changes[..]) + size_of_val(&group.values[..]);
+        let bytes = |group: &Group| {
+            size_of_val(&group.changes[..])
+                + size_of_val(&group.lines[..])
+                + size_of_val(&group.values[..])
+        };
         self.0.iter().map(bytes).sum()
     }
 }
@@ -265,6 +334,7 @@ impl<'a> Compressor<'a> {
         self.done.0.push(Group {
             strip,
             changes,
+            lines: Vec::new(),
             values,
         });
         Ok(())
@@ -331,6 +401,8 @@ impl Part {
 pub(super) struct ChangeCompressor<'a> {
     plan: &'a Plan,
     limit: usize,
+    /// For one experiment: store lines.
+    lines: bool,
     group: Extent,
     parts: Vec<Part>,
     done: Compressed,
@@ -339,10 +411,11 @@ pub(super) struct ChangeCompressor<'a> {
 }
 
 impl<'a> ChangeCompressor<'a> {
-    pub(super) fn new(plan: &'a Plan, limit: usize) -> Self {
+    pub(super) fn new(plan: &'a Plan, limit: usize, lines: bool) -> Self {
         Self {
             plan,
             limit,
+            lines,
             group: Extent::new(plan, 0),
             parts: Vec::new(),
             done: Compressed(Vec::new()),
@@ -416,16 +489,28 @@ impl<'a> ChangeCompressor<'a> {
         let live = &self.plan.sizes.live[self.group.layers.clone()];
         let buffered = self.parts.iter().map(Part::bytes).sum();
         self.most_bytes = self.most_bytes.max(buffered);
-        let count: usize = self.parts.iter().map(|part| part.values.len()).sum();
         let cells = self.group.rows * width;
-        let group = cells * size_of::<Changes>() + count * size_of::<Code>();
+        let share = self.lines;
+        let sorted: Vec<_> = std::mem::take(&mut self.parts)
+            .into_par_iter()
+            .map(|part| {
+                let (mut changes, mut values) = part.sort(live, width);
+                if share {
+                    share_values(&mut changes, &mut values);
+                }
+                (changes, values)
+            })
+            .collect();
+        let count: usize = sorted.iter().map(|(_, values)| values.len()).sum();
+        let entries = if self.lines {
+            cells.div_ceil(LINE) * size_of::<Line>()
+        } else {
+            cells * size_of::<Changes>()
+        };
+        let group = entries + count * size_of::<Code>();
         if self.done.bytes() + group + buffered > self.limit {
             return Err(Refusal::TableTooLarge);
         }
-        let sorted: Vec<_> = std::mem::take(&mut self.parts)
-            .into_par_iter()
-            .map(|part| part.sort(live, width))
-            .collect();
         let mut changes = with_capacity(cells)?;
         let mut values = with_capacity(count)?;
         for (part, codes) in sorted {
@@ -436,9 +521,16 @@ impl<'a> ChangeCompressor<'a> {
             }));
             values.extend(codes);
         }
+        let mut lines = Vec::new();
+        if self.lines {
+            lines = with_capacity(cells.div_ceil(LINE))?;
+            lines.par_extend(changes.par_chunks(LINE).map(Line::new));
+            changes = Vec::new();
+        }
         self.done.0.push(Group {
             strip: self.group.strip,
             changes,
+            lines,
             values,
         });
         Ok(())

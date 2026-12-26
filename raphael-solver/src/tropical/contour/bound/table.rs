@@ -38,6 +38,7 @@ enum Cells {
     Compressed(Compressed),
     /// The same, compressed along progress.
     Runs(Vec<Runs>),
+    Lines(Compressed),
 }
 
 /// For one experiment: whether the finest table is compressed along progress.
@@ -47,7 +48,12 @@ fn along_progress() -> bool {
 
 /// For one experiment: whether the buffer of a group keeps only the changes.
 fn only_changes() -> bool {
-    std::env::var("PROBE_ALONG").unwrap() == "changes"
+    ["changes", "lines"].contains(&&*std::env::var("PROBE_ALONG").unwrap())
+}
+
+/// For one experiment: whether six cells share a cache line.
+fn in_lines() -> bool {
+    std::env::var("PROBE_ALONG").unwrap() == "lines"
 }
 
 impl Table {
@@ -76,7 +82,7 @@ impl Table {
     ) -> Result<Self, TableError> {
         let clock = std::time::Instant::now();
         let (cells, bytes) = if only_changes() {
-            let mut compressor = ChangeCompressor::new(&plan, limit);
+            let mut compressor = ChangeCompressor::new(&plan, limit, in_lines());
             fill_layers(&plan, stop, |layer| {
                 let t = layer.t;
                 compressor.push(layer).inspect_err(|_| {
@@ -87,7 +93,12 @@ impl Table {
             eprintln!("timer change_bytes {}", compressor.most_bytes);
             let cells = compressor.finish();
             let bytes = cells.bytes();
-            (Cells::Compressed(cells), bytes)
+            let cells = if in_lines() {
+                Cells::Lines(cells)
+            } else {
+                Cells::Compressed(cells)
+            };
+            (cells, bytes)
         } else if along_progress() {
             let mut layers = Vec::with_capacity(plan.schedule.strips.len());
             let mut bytes = 0;
@@ -131,7 +142,7 @@ impl Table {
     pub(super) fn is_finest(&self) -> bool {
         let each_layer = match &self.cells {
             Cells::Blocks { blocks, .. } => blocks.store_each_layer(),
-            Cells::Compressed(_) | Cells::Runs(_) => true,
+            Cells::Compressed(_) | Cells::Runs(_) | Cells::Lines(_) => true,
         };
         each_layer && self.schedule.budget.is_finest()
     }
@@ -143,7 +154,7 @@ impl Table {
     fn stored_cells(&self) -> usize {
         match &self.cells {
             Cells::Blocks { values, .. } => values.len(),
-            Cells::Compressed(cells) => cells.stored_cells(),
+            Cells::Compressed(cells) | Cells::Lines(cells) => cells.stored_cells(),
             Cells::Runs(layers) => layers.iter().map(Runs::stored_cells).sum(),
         }
     }
@@ -193,6 +204,10 @@ impl Table {
             }
             Cells::Compressed(cells) => {
                 let code = |row, column| cells.get(t, row, column);
+                read_cell(code, schedule.strips[t], cell, schedule.scale)
+            }
+            Cells::Lines(cells) => {
+                let code = |row, column| cells.get_in_line(t, row, column);
                 read_cell(code, schedule.strips[t], cell, schedule.scale)
             }
             Cells::Runs(layers) => {
