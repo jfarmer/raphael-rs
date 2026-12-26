@@ -2,45 +2,57 @@ use super::*;
 use crate::tropical::tests::settings;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-#[test]
-fn read_cell_distinguishes_missing_lanes_from_zero() {
-    let strip = Strip::unaligned(3, 0);
-    let cell = |demand| Lookup {
+// A table with one layer.
+fn table(strip: Strip, rows: usize, values: &[u16], target: u16) -> Table {
+    let sim = settings(&[]).simulator_settings;
+    let grid = Grid {
+        cp_step: 1,
+        progress_scale: policy::WIDTHS[0],
+    };
+    Table {
+        schedule: Schedule {
+            scale: Scale { target },
+            budget: Budget::new(&sim, grid, Specialists::Exact),
+            vertices: Vec::new(),
+            strips: vec![strip],
+            places: Places::new(&vec![0; rows]),
+        },
+        states: rows,
+        blocks: Blocks {
+            layers: NonZeroUsize::MIN,
+            strips: vec![strip],
+            origins: vec![0, values.len()],
+        },
+        values: values.iter().copied().map(Code).collect(),
+    }
+}
+
+fn cell(row: u32, demand: usize, earned: u32) -> Lookup {
+    Lookup {
         row: ActiveRow {
-            id: RowId(0),
+            id: RowId(row),
             limit: 0,
         },
         demand,
-        earned: 0,
-    };
-    assert_eq!(
-        read_cell(&[], 0, strip, cell(2), Scale { target: 13 }),
-        Some(13)
-    );
-    assert_eq!(
-        read_cell(&[], 0, strip, cell(3), Scale { target: 13 }),
-        None
-    );
-    let one = Strip::unaligned(3, 1);
-    assert_eq!(
-        read_cell(&[Code(65522)], 0, one, cell(3), Scale { target: 13 }),
-        Some(0)
-    );
+        earned,
+    }
 }
 
 #[test]
-fn read_cell_reports_a_craft_that_cannot_finish_and_keeps_raw_quality() {
-    let strip = Strip::unaligned(0, 1);
-    let cell = |earned| Lookup {
-        row: ActiveRow {
-            id: RowId(0),
-            limit: 0,
-        },
-        demand: 0,
-        earned,
-    };
+fn read_distinguishes_missing_lanes_from_zero() {
+    let empty = table(Strip::unaligned(3, 0), 1, &[], 13);
+    assert_eq!(empty.read(0, cell(0, 2, 0)), Some(13));
+    assert_eq!(empty.read(0, cell(0, 3, 0)), None);
+    let one = table(Strip::unaligned(3, 1), 1, &[65522], 13);
+    assert_eq!(one.read(0, cell(0, 3, 0)), Some(0));
+}
+
+#[test]
+fn read_reports_a_craft_that_cannot_finish_and_keeps_raw_quality() {
     for target in [0, 1000, u16::MAX] {
-        let read = |code, earned| read_cell(&[code], 0, strip, cell(earned), Scale { target });
+        let read = |code: Code, earned| {
+            table(Strip::unaligned(0, 1), 1, &[code.0], target).read(0, cell(0, 0, earned))
+        };
         assert_eq!(read(Code::CANNOT_FINISH, 0), None);
         assert_eq!(read(Code::CANNOT_FINISH, u32::from(target)), None);
         assert_eq!(read(Code::TARGET, 65535), Some(65535 + u32::from(target)));
@@ -48,26 +60,11 @@ fn read_cell_reports_a_craft_that_cannot_finish_and_keeps_raw_quality() {
 }
 
 #[test]
-fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
-    let values = [0, 0, 0, 65534, 65535].map(Code);
+fn read_subtracts_the_strip_origin_before_adding_the_row_offset() {
     let lo = usize::MAX - 1;
-    let strip = Strip::unaligned(lo, 2);
-    let cell = |demand| Lookup {
-        row: ActiveRow {
-            id: RowId(1),
-            limit: 0,
-        },
-        demand,
-        earned: 4,
-    };
-    assert_eq!(
-        read_cell(&values, 1, strip, cell(lo), Scale { target: 5 }),
-        Some(8)
-    );
-    assert_eq!(
-        read_cell(&values, 1, strip, cell(usize::MAX), Scale { target: 5 }),
-        Some(9)
-    );
+    let table = table(Strip::unaligned(lo, 2), 2, &[0, 0, 65534, 65535], 5);
+    assert_eq!(table.read(0, cell(1, lo, 4)), Some(8));
+    assert_eq!(table.read(0, cell(1, usize::MAX, 4)), Some(9));
 }
 
 #[test]
@@ -103,15 +100,22 @@ fn shifted_budget_covers_refunds_and_zero_balance() {
 }
 
 #[test]
-fn active_rows_reorder_nodes_and_keep_discovery_order_at_ties() {
-    let active = BudgetSchedule::active(&[10, -1, 5, 9, 5]);
+fn active_rows_start_with_the_root_and_keep_similar_effects_together() {
+    let node = |innovation, inner_quiet| Node {
+        effects: Effects::new()
+            .with_innovation(innovation)
+            .with_inner_quiet(inner_quiet),
+        after_poor: false,
+    };
+    let nodes = [node(4, 0), node(0, 1), node(0, 2), node(1, 0), node(0, 0)];
+    let active = BudgetSchedule::active(&[10, -1, 5, 9, 6], &nodes);
     assert_eq!(
         active,
         [
             (NodeId(0), 10),
-            (NodeId(3), 9),
+            (NodeId(4), 6),
             (NodeId(2), 5),
-            (NodeId(4), 5)
+            (NodeId(3), 9)
         ]
     );
 }
@@ -277,13 +281,15 @@ fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: boo
         let table = graph.try_grid(grid, size, &stop).unwrap();
         let blocks = &table.blocks;
         let mut expected = vec![Code::CANNOT_FINISH; table.values.len()];
+        let places = &exact.schedule.places;
         for (t, strip) in exact.schedule.strips.iter().enumerate() {
             let b = blocks.index(t);
             let block = blocks.strips[b];
+            let rows = places.rows(t);
             for (i, &value) in exact.values[origins[t]..origins[t + 1]].iter().enumerate() {
                 let demand = strip.lo() + i % strip.width();
-                let slot =
-                    blocks.origins[b] + i / strip.width() * block.width() + demand - block.lo();
+                let row = places.position(blocks.first_layer(b), rows[i / strip.width()]);
+                let slot = blocks.origins[b] + row * block.width() + demand - block.lo();
                 expected[slot] = value.max(expected[slot]);
             }
         }
@@ -293,18 +299,13 @@ fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: boo
         for (t, strip) in exact.schedule.strips.iter().enumerate() {
             let block = blocks.strips[blocks.index(t)];
             outside += usize::from(block.lo() < strip.lo());
-            for row in 0..(origins[t + 1] - origins[t]) / strip.width() {
+            for RowId(row) in places.rows(t) {
                 for demand in strip.lo().saturating_sub(1)..=strip.lo() + strip.width() {
-                    let cell = || Lookup {
-                        row: ActiveRow {
-                            id: RowId(row as u32),
-                            limit: 0,
-                        },
-                        demand,
-                        earned: 0,
-                    };
-                    let value = exact.read(t, cell());
-                    assert!(table.read(t, cell()) >= value, "{size} {t} {row} {demand}");
+                    let value = exact.read(t, cell(row, demand, 0));
+                    assert!(
+                        table.read(t, cell(row, demand, 0)) >= value,
+                        "{size} {t} {row} {demand}"
+                    );
                 }
             }
         }
