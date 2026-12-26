@@ -28,7 +28,8 @@ use crate::{
     SolverException,
     actions::ActionCombo,
     tropical::{
-        Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
+        Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics,
+        algebra::Monomial,
         label_list::{LabelList, append},
         layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, QueuedLayer},
         skyline::{self, Skyline},
@@ -39,7 +40,7 @@ use crate::{
 pub(super) use bound::{ColumnWidth, PlannedBound};
 use expand::SearchMode;
 use frontier::{BandPlan, Frontier, LowerBands};
-use layers::LabelsByDepth;
+use layers::{LabelsByDepth, SortedLabels};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -141,29 +142,45 @@ impl Label {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Steps {
+    Same(Ceiling),
+    /// Any finish of the longer label also works from the shorter one. It then gives at least the
+    /// same quality in fewer steps, so the durations do not matter.
+    Fewer,
+}
+
 // Removing covered labels is exact at a fixed depth. Higher durability may
 // upgrade an underfunded last Groundwork but cannot shorten a live prefix.
-impl Skyline for Label {
-    type Context = Ceiling;
+impl Skyline<4> for Label {
+    type Context = Steps;
 
     fn same_run(self, other: Self) -> bool {
         self.key() == other.key()
     }
 
     // The final quality of any suffix is min(quality + b, best_quality + a), where
-    // a and b depend only on the suffix. Compare both, and require both to be
-    // greater before a longer duration is allowed.
-    fn covers(self, r: Self, ceiling: Ceiling) -> bool {
-        let a = self.state();
-        let b = r.state();
-        a.cp >= b.cp
-            && a.durability >= b.durability
-            && a.quality >= b.quality
-            && best_quality(a) >= best_quality(b)
-            && (self.duration <= r.duration
-                || ceiling.below_cap()
-                    && a.quality > b.quality
-                    && best_quality(a) > best_quality(b))
+    // a and b depend only on the suffix, or `u16::MAX` if that is less. If both qualities
+    // are greater then the final quality is greater, unless both final qualities reach the cap.
+    fn term(self, steps: Steps) -> Monomial<4> {
+        let (time, needed) = match steps {
+            Steps::Same(ceiling) => {
+                let time = i32::from(u16::MAX - self.duration);
+                (time, if ceiling.below_cap() { 0 } else { time })
+            }
+            Steps::Fewer => (0, 0),
+        };
+        // One point of quality is worth more than any duration.
+        let value = |quality: u16| ((i32::from(quality) - (1 << 15)) << 16) | time;
+        Monomial::new(
+            self.cp.into(),
+            [
+                self.durability.into(),
+                value(self.quality),
+                value(self.quality.saturating_add(self.unreliable_quality)),
+                needed,
+            ],
+        )
     }
 }
 
@@ -175,7 +192,7 @@ fn order_labels(v: &mut [Label]) {
 
 fn prune(v: &mut Vec<Label>, ceiling: Ceiling) {
     order_labels(v);
-    let used = skyline::remove_covered(v, ceiling);
+    let used = skyline::remove_covered(v, Steps::Same(ceiling));
     v.truncate(used);
 }
 
@@ -360,6 +377,7 @@ impl QualityInterval {
             },
             saved,
             trace,
+            last: SortedLabels::default(),
         })
     }
 }
@@ -452,6 +470,44 @@ impl<'a> QualitySweep<'a> {
 mod independent;
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn a_label_covers_another_one() {
+    let root = Ceiling::from_root(10, Some(10)).unwrap();
+    let below = Ceiling::from_root(10, Some(5)).unwrap();
+    let max = u16::MAX;
+    let label = |[cp, durability, quality, unreliable_quality, duration]: [u16; 5]| Label {
+        effects: Effects::new(),
+        parent: 0,
+        cp,
+        durability,
+        progress: 0,
+        quality,
+        unreliable_quality,
+        duration,
+        upper: 0,
+        action: None,
+    };
+    let a = [5, 5, 5, 5, 5];
+    for (a, b, expected) in [
+        (a, a, [true, true, true]),
+        (a, [6, 5, 5, 5, 5], [false, false, false]),
+        (a, [5, 6, 5, 5, 5], [false, false, false]),
+        (a, [5, 5, 6, 4, 5], [false, false, false]),
+        (a, [5, 5, 4, 7, 5], [false, false, false]),
+        (a, [5, 5, 3, 6, 5], [true, true, true]),
+        (a, [5, 5, 5, 5, 4], [false, false, true]),
+        (a, [5, 5, 4, 5, 4], [false, true, true]),
+        (a, [5, 5, 4, 6, 4], [false, false, true]),
+        (a, [5, 5, 5, 4, 4], [false, false, true]),
+        ([5, 5, max, 9, 5], [5, 5, max, 0, 5], [true, true, true]),
+        ([0, 0, max, max, max], [0, 0, 0, 0, 0], [false, true, true]),
+    ] {
+        let steps = [Steps::Same(root), Steps::Same(below), Steps::Fewer];
+        let covers = steps.map(|steps| label(a).term(steps).covers(label(b).term(steps)));
+        assert_eq!(covers, expected, "{a:?} {b:?}");
+    }
+}
 
 #[cfg(test)]
 mod feasibility {
