@@ -158,7 +158,7 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
 }
 
 #[test]
-fn a_pass_that_drops_a_useful_label_is_not_a_proof() {
+fn labels_beyond_the_width_wait_for_the_next_pass() {
     let mut settings = synthesis_only();
     settings.simulator_settings.max_progress = 3000;
     settings.simulator_settings.max_durability = 5;
@@ -170,25 +170,24 @@ fn a_pass_that_drops_a_useful_label_is_not_a_proof() {
     let breakpoints = Breakpoints::new(*query.settings());
     // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
     // is expanded.
-    for (width, expected, proof) in [(9, 9, false), (10, 10, true), (usize::MAX, 10, true)] {
-        let mut beam = Beam::new(solver.root(), None).unwrap();
-        for progress in 1..10 {
-            let label = Label {
-                progress,
-                ..solver.root()
-            };
-            beam.pending.push(label).unwrap();
-        }
+    let labels: Vec<_> = (0..10)
+        .map(|progress| Label {
+            progress,
+            ..solver.root()
+        })
+        .collect();
+    let mut beam = Beam::new(labels);
+    let mut stats = Statistics::default();
+    for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
         let pass = Pass {
             solver: &solver,
             breakpoints: &breakpoints,
             width,
         };
-        let mut stats = Statistics::default();
-        let beam = beam.run(pass, &mut stats).unwrap();
+        beam.run(pass, &mut stats).unwrap();
         assert_eq!(
-            (stats.expanded_labels, beam.is_proof(pass)),
-            (expected, proof)
+            (stats.expanded_labels, beam.is_finished()),
+            (expanded, finished)
         );
     }
 }

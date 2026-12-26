@@ -1,6 +1,5 @@
 //! Exact all-length optimization, including strict full-quality queries.
-//! Each pass keeps a limited number of labels per length. The last pass is one that did not
-//! drop any label that could improve the result.
+//! Each pass expands a limited number of labels per length. The others wait for the next pass.
 mod beam;
 mod bound;
 mod expand;
@@ -34,7 +33,6 @@ use crate::{
 };
 use beam::{Beam, Pass};
 pub(super) use bound::{ColumnWidth, PlannedBound};
-use layers::into_sources;
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -216,7 +214,7 @@ impl<'a> ContourSolver<'a> {
         best.ok_or(SolverException::NoSolution)
     }
 
-    /// Repeat the pass with a larger width until it is a proof.
+    /// Run passes of increasing width until no label waits.
     fn search(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
         let settings = self.query.settings();
         let breakpoints = Breakpoints::new(*settings);
@@ -230,23 +228,20 @@ impl<'a> ContourSolver<'a> {
             breakpoints: &breakpoints,
             width: if narrow { 1 } else { usize::MAX },
         };
-        let mut incumbent = None;
-        loop {
+        let mut beam = Beam::new(vec![self.root()]);
+        while !beam.is_finished() {
             let before = stats.expanded_labels;
-            let beam = Beam::new(self.root(), incumbent)?.run(pass, stats)?;
-            let proof = beam.is_proof(pass);
-            incumbent = beam.incumbent;
+            beam.run(pass, stats)?;
             log::debug!(
-                "beam {} {} {} {proof}",
+                "beam {} {} {} {}",
                 pass.width,
                 stats.expanded_labels - before,
-                incumbent.as_ref().map_or(0, |best| best.score.quality),
+                (beam.incumbent.as_ref()).map_or(0, |best| best.score.quality),
+                beam.is_finished(),
             );
-            if proof {
-                return Ok(incumbent);
-            }
             pass.width = pass.width.saturating_mul(2);
         }
+        Ok(beam.incumbent)
     }
 
     fn root(&self) -> Label {
@@ -392,7 +387,7 @@ mod stellar {
         }
     }
 
-    // Narrow passes drop the optimum, so the answer comes from a later pass.
+    // Labels of the optimum wait in the narrow passes, so the answer comes from a later pass.
     #[test]
     fn every_first_width_leads_to_the_same_score() {
         use Action::*;
@@ -434,30 +429,27 @@ mod stellar {
                 };
                 let solver = ContourSolver::new(&query, &mut stats).unwrap();
                 let breakpoints = Breakpoints::new(*query.settings());
-                let mut incumbent = None;
-                for width in 1.. {
-                    let pass = Pass {
-                        solver: &solver,
-                        breakpoints: &breakpoints,
-                        width,
-                    };
-                    let beam = Beam::new(solver.root(), incumbent).unwrap();
-                    let beam = beam.run(pass, &mut stats).unwrap();
-                    let proof = beam.is_proof(pass);
-                    incumbent = beam.incumbent;
-                    if proof {
-                        break;
+                for first in 1..5 {
+                    let mut beam = Beam::new(vec![solver.root()]);
+                    for width in first.. {
+                        let pass = Pass {
+                            solver: &solver,
+                            breakpoints: &breakpoints,
+                            width,
+                        };
+                        beam.run(pass, &mut stats).unwrap();
+                        if beam.is_finished() {
+                            break;
+                        }
+                        repeated += 1;
                     }
-                    let score = incumbent.as_ref().map(|w| w.score.rank(sim.max_quality));
-                    assert!(score <= Some(best));
-                    repeated += 1;
+                    let winner = beam.incumbent.unwrap();
+                    assert_eq!(winner.score.rank(sim.max_quality), best);
+                    assert!(crate::tropical::query::replay_valid(
+                        query.settings(),
+                        &winner
+                    ));
                 }
-                let winner = incumbent.unwrap();
-                assert_eq!(winner.score.rank(sim.max_quality), best);
-                assert!(crate::tropical::query::replay_valid(
-                    query.settings(),
-                    &winner
-                ));
             }
         }
         assert!(repeated > 0);

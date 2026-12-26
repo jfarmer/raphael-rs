@@ -1,6 +1,6 @@
 //! A pass visits the macro lengths in increasing order and expands at most `width` labels of
-//! each length. It is a proof if no label that it dropped could improve the best macro.
-//! Otherwise `ContourSolver::search` repeats the pass with a larger width.
+//! each length. The other labels wait for the next pass, which has a larger width. The best
+//! macro is optimal when no label waits.
 use std::{cmp::Reverse, collections::TryReserveError};
 
 use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
@@ -8,7 +8,8 @@ use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
 use super::{
     Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
     expand::{Cut, Expansion},
-    into_sources, order_labels,
+    layers::{Expanded, into_sources},
+    order_labels,
     progress::Breakpoints,
 };
 
@@ -28,19 +29,20 @@ pub(super) struct Pass<'a> {
 }
 
 pub(super) struct Beam {
-    pub pending: Pending<Label>,
+    /// The labels of each depth that no pass has expanded yet.
+    waiting: Vec<Vec<Label>>,
+    expanded: Expanded,
+    pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
     trace: Trace,
-    /// The depth and the highest upper bound of the labels that each truncated layer dropped.
-    dropped: Vec<(u16, u16)>,
 }
 
-/// Keep the `width` best labels in their order. Return the highest upper bound of the others.
-fn truncate(labels: &mut Vec<Label>, width: usize) -> Option<u16> {
+/// Keep the `width` best labels, sorted by `Label::key`, and return the others.
+fn split_off_worst(labels: &mut Vec<Label>, width: usize) -> Vec<Label> {
     if labels.len() <= width {
-        return None;
+        return Vec::new();
     }
-    let (_, best_dropped, _) = labels.select_nth_unstable_by_key(width, |x| {
+    labels.select_nth_unstable_by_key(width, |x| {
         (
             Reverse(x.upper),
             Reverse(x.quality),
@@ -48,37 +50,24 @@ fn truncate(labels: &mut Vec<Label>, width: usize) -> Option<u16> {
             x.duration,
         )
     });
-    let upper = best_dropped.upper;
-    labels.truncate(width);
+    let worst = labels.split_off(width);
     order_labels(labels);
-    Some(upper)
+    worst
 }
 
 impl Beam {
-    pub fn new(root: Label, incumbent: Option<Candidate>) -> Result<Self, TryReserveError> {
-        let mut pending = Pending::new();
-        pending.push(root)?;
-        Ok(Self {
-            pending,
-            incumbent,
+    pub fn new(roots: Vec<Label>) -> Self {
+        Self {
+            waiting: vec![roots],
+            expanded: Expanded::new(),
+            pending: Pending::new(),
+            incumbent: None,
             trace: Trace::new(),
-            dropped: Vec::new(),
-        })
+        }
     }
 
-    fn cut(&self, pass: Pass<'_>) -> Cut {
-        let settings = pass.solver.query.settings();
-        Cut::new(
-            self.incumbent.as_ref(),
-            settings.required_quality(),
-            settings.max_quality(),
-        )
-    }
-
-    /// Whether no dropped label could improve the best macro.
-    pub fn is_proof(&self, pass: Pass<'_>) -> bool {
-        let cut = self.cut(pass);
-        !(self.dropped.iter()).any(|&(depth, upper)| cut.eligible(upper, depth))
+    pub fn is_finished(&self) -> bool {
+        self.waiting.iter().all(Vec::is_empty)
     }
 
     fn accept(
@@ -132,21 +121,39 @@ impl Beam {
 
     /// Expand the next layer.
     fn step(&mut self, pass: Pass<'_>, stats: &mut Statistics) -> Result<(), SolverException> {
+        let settings = *pass.solver.query.settings();
+        let ceiling = pass.solver.quality_bound.ceiling();
         // All blocks of the layer use this cut, even if an earlier block finds a better macro.
-        let cut = self.cut(pass);
+        let cut = Cut::new(
+            self.incumbent.as_ref(),
+            settings.required_quality(),
+            settings.max_quality(),
+        );
         // The longest action combo has 3 steps.
         if self.pending.next_depth() > MAX_STEPS - 3 {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
-        let queued = self.pending.advance();
+        let mut queued = self.pending.advance();
         let depth = queued.depth;
-        let mut sources = into_sources(queued, cut, pass.solver.quality_bound.ceiling())?;
-        if let Some(upper) = truncate(&mut sources, pass.width) {
-            self.dropped.push((depth, upper));
+        let row = usize::from(depth);
+        if self.waiting.len() <= row {
+            self.waiting.push(Vec::new());
+        }
+        queued
+            .layer
+            .push_list(std::mem::take(&mut self.waiting[row]).into())?;
+        let mut sources = into_sources(queued, cut, ceiling)?;
+        self.expanded.remove_dominated(depth, &mut sources, ceiling);
+        self.waiting[row] = split_off_worst(&mut sources, pass.width);
+        // A later pass adds labels to this layer only if labels of a shorter length wait.
+        if self.waiting[..row].iter().all(Vec::is_empty) {
+            self.expanded.free(depth);
+        } else {
+            self.expanded.add(depth, &sources)?;
         }
         let sources = self.trace.record(&sources, Label::entry)?;
         let expansion = Expansion {
-            settings: *pass.solver.query.settings(),
+            settings,
             breakpoints: pass.breakpoints,
             depth,
             cut,
@@ -154,14 +161,16 @@ impl Beam {
         self.expand(pass, expansion, &sources, stats)
     }
 
-    pub fn run(mut self, pass: Pass<'_>, stats: &mut Statistics) -> Result<Self, SolverException> {
-        while self.pending.waiting() {
+    pub fn run(&mut self, pass: Pass<'_>, stats: &mut Statistics) -> Result<(), SolverException> {
+        self.pending = Pending::new();
+        while self.pending.waiting() || usize::from(self.pending.next_depth()) < self.waiting.len()
+        {
             if pass.solver.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
             self.step(pass, stats)?;
             pass.solver.query.report(stats.expanded_labels);
         }
-        Ok(self)
+        Ok(())
     }
 }
