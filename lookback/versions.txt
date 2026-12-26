@@ -1,0 +1,42 @@
+756f4f7b Add the Tropical solver
+9547ace5 Choose the Contour table with one rule and one memory limit
+63c55375 Extend Horizon past 30 lengths when no shorter macro can work
+91653687 Keep cut labels for every lower quality band
+cd10d564 Keep tables together with their schedule, graph and settings
+43b30a36 Leave Horizon when the growth of its work slows
+33bc15d9 Limit the use of Heart and Soul in Horizon's bound
+b06f98b7 Support adversarial mode in the Tropical solver
+7c209747 Store Contour's labels and trace in less memory
+7040812c Keep searching in Horizon while full quality is possible
+0ba4770a Simulate each action once for states with the same effects
+b6cda06c Share label lists between both searches and prune them in groups
+14b30349 Check each action for a whole run of states in Horizon
+a7339dd4 Check each action for a whole run of states in Contour
+49ba470e Store Horizon's price and durability tables by length
+11e9a17c Share one expansion loop between Horizon and Contour
+74c32286 Accept almost every craft that the simulator supports in the Tropical solver
+d7882e44 Return `NoSolution` when Contour's bound excludes the craft
+5ffec5e1 Skip Horizon when a bound over all lengths excludes the quality cap
+fb6212a5 Make Tropical's bounds easier to verify and adversarial fills faster
+1467332f Clear the effects that neither bound distinguishes in `Graph`
+e1f32828 Insert the children of each move once when building a graph
+b08054aa Skip Horizon for adversarial crafts that cannot reach the quality cap
+97241ee0 Limit Contour's columns by the most progress within each budget
+092b9463 Limit the time of the macros that Horizon searches
+e3675556 Return no solution when Horizon excludes a required quality
+c5fbc72e Clear Contour's table on all threads
+d639212d Store the edge costs that offsets and limits read
+b1de43ce Stop building Contour's exact graph when its table cannot fit
+6b30f7ef Share Horizon's rows between turns of Waste Not when durability is free
+95abde3c Build Contour's bound again if it ran out of memory in Horizon
+e7294cec Build Contour's bound in Horizon when quality is required
+5893475b Fill Contour's table from recent layers in the order of the effects
+60bd9f7f Do not build Contour's bound after Horizon finds a solution
+62d8919b Keep only the nodes of a graph for lookups
+d07b905c Move the schedule, the plan and the table of Contour's bound into modules
+c239c9a7 Give the inner loops of Contour their own functions
+947246a2 Widen the columns of Contour's table until a table fits
+b67bc540 Store a place for each node that has a row
+d69ff8a9 Read the limit of a row from its place
+74b080ba Build the graph of Horizon's bound once
+27abbdb5 Finer table at twice the fill (not merged)

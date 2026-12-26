@@ -1,0 +1,50 @@
+name: Look back at past versions
+
+on:
+  push:
+    branches: ["experiment/look-back"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          lookback/build.sh ${{ matrix.part }} 8
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs-${{ matrix.part }}
+          path: bin
+  run:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: programs-*
+          merge-multiple: true
+          path: bin
+      - run: chmod +x bin/* && lookback/run.sh ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: look-${{ matrix.shard }}
+          path: out
