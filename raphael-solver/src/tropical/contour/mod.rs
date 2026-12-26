@@ -228,11 +228,7 @@ impl<'a> ContourSolver<'a> {
         let mut pass = Pass {
             solver: self,
             breakpoints: &breakpoints,
-            width: if narrow {
-                policy::first_width()
-            } else {
-                usize::MAX
-            },
+            width: if narrow { 1 } else { usize::MAX },
         };
         let mut incumbent = None;
         loop {
@@ -249,7 +245,7 @@ impl<'a> ContourSolver<'a> {
             if proof {
                 return Ok(incumbent);
             }
-            pass.width = pass.width.saturating_mul(policy::growth());
+            pass.width = pass.width.saturating_mul(2);
         }
     }
 

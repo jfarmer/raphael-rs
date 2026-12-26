@@ -50,17 +50,3 @@ pub(super) const ROW_GRAIN: usize = 16;
 pub(super) fn phase(num: i32, stacks: u8) -> i32 {
     2 * num * i32::from(stacks)
 }
-
-fn setting(name: &str, default: usize) -> usize {
-    std::env::var(name).map_or(default, |value| value.parse().unwrap())
-}
-
-/// Temporary, for measurements.
-pub(super) fn first_width() -> usize {
-    setting("BEAM_WIDTH", 1)
-}
-
-/// Temporary, for measurements.
-pub(super) fn growth() -> usize {
-    setting("BEAM_GROWTH", 2)
-}
