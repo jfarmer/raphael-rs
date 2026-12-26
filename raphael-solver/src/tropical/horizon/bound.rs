@@ -276,17 +276,18 @@ impl Graph {
         Ok(graph)
     }
 
-    /// The shape of the graph after `split_heart`.
-    fn split_shape(&self) -> Shape {
+    /// The shape of the graph after `split_heart`, or `None` if its nodes already record the use.
+    fn split_shape(&self) -> Option<Shape> {
         let Shape { nodes, width } = self.shape();
-        Shape {
+        (self.nodes.relaxation.heart == Heart::Priced).then_some(Shape {
             nodes: 2 * nodes,
             width,
-        }
+        })
     }
 
-    /// Record in the nodes whether Heart and Soul was used. The first copy of each node still has
-    /// it. Each step that uses it leads to the second copy, which has every other step.
+    /// Record in the nodes whether Heart and Soul was used. It is still available in the first copy
+    /// of each node. The second copy has no steps that use it. In the first copy, these steps lead
+    /// to a second copy.
     fn split_heart(&mut self) {
         let count = self.edges.len();
         let uses_heart = |e: &Edge| e.limited == Some(Limited::HeartAndSoul);
@@ -297,24 +298,15 @@ impl Graph {
         for id in 0..count {
             self.tick.push(spent(self.tick[id]));
             let row = &mut self.edges[id];
-            let mut copy = Moves::new();
-            for e in &mut row.single {
-                let child = spent(e.child);
+            let mut copy = row.map(|e| Edge {
+                child: spent(e.child),
+                ..*e
+            });
+            copy.single.retain(|e| !uses_heart(e));
+            copy.either.retain(|[e, _]| !uses_heart(e));
+            for e in row.single.iter_mut().chain(row.either.iter_mut().flatten()) {
                 if uses_heart(e) {
-                    e.child = child;
-                } else {
-                    copy.single.push(Edge { child, ..*e });
-                }
-            }
-            for pair in &mut row.either {
-                let after = pair.map(|e| Edge {
-                    child: spent(e.child),
-                    ..e
-                });
-                if pair.iter().any(uses_heart) {
-                    *pair = after;
-                } else {
-                    copy.either.push(after);
+                    e.child = spent(e.child);
                 }
             }
             self.edges.push(copy);
@@ -471,6 +463,16 @@ impl PricePlan {
     fn for_shape(shape: Shape) -> Option<Self> {
         let bytes = shape.size()?.checked_mul(size_of::<MaxPlus<i32>>())?;
         Self::new(MAXIMUM_TABLE_BYTES / bytes)
+    }
+
+    // The best three prices are where up to four cuts meet, and each table
+    // supplies one cut. Without room for four, keep the states that differ
+    // only in Heart and Soul merged and charge a price for its use instead.
+    fn for_split(shape: Shape) -> Option<Self> {
+        if shape.nodes > super::NODE_LIMIT {
+            return None;
+        }
+        Self::for_shape(shape).filter(|plan| plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4)
     }
 
     // The number of prices whose tables all fit when they reach length `end`.
@@ -892,19 +894,13 @@ impl Bound {
         stats: &mut Statistics,
     ) -> Result<Result<Self, CapExcluded>, BoundError> {
         let sim = &settings.simulator_settings;
-        // The best three prices are where up to four cuts meet, and each table
-        // supplies one cut. Without room for four, merge the states that differ
-        // only in Heart and Soul and charge a price for its use instead.
         let mut g = Graph::compile(*settings, axis, stop)?;
-        let split = g.split_shape();
-        if g.nodes.relaxation.heart == Heart::Priced
-            && split.nodes <= super::NODE_LIMIT
-            && PricePlan::for_shape(split)
-                .is_some_and(|plan| plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4)
-        {
+        let plan = if let Some(plan) = g.split_shape().and_then(PricePlan::for_split) {
             g.split_heart();
-        }
-        let plan = PricePlan::for_shape(g.shape()).ok_or(BoundError::Unavailable)?;
+            plan
+        } else {
+            PricePlan::for_shape(g.shape()).ok_or(BoundError::Unavailable)?
+        };
         let relaxation = g.nodes.relaxation;
         let (demand, reward) = relaxation.root(sim);
         let p = demand as usize;

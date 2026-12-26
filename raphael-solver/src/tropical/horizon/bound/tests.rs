@@ -5,10 +5,10 @@ use crate::tropical::{CraftSettings, horizon::Label, tests::settings};
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
-fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Graph {
+pub(super) fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Graph {
     let s = CheckedSettings::new(s).unwrap();
     let mut g = Graph::compile(s, axis, &AtomicFlag::new()).unwrap();
-    if heart == Heart::Exact && g.nodes.relaxation.heart == Heart::Priced {
+    if heart == Heart::Exact && g.split_shape().is_some() {
         g.split_heart();
     }
     g
@@ -492,12 +492,27 @@ fn kink_between_reuse_and_the_unused_credit() {
 }
 
 #[test]
+fn split_heart_needs_few_nodes_and_room_for_four_prices() {
+    for (nodes, width, split) in [
+        (24_000, 4, true),
+        (24_002, 4, false),
+        (7_520, 364, true),
+        (7_520, 368, false),
+    ] {
+        let plan = PricePlan::for_split(Shape { nodes, width });
+        assert_eq!(plan.is_some(), split, "{nodes} {width}");
+    }
+}
+
+#[test]
 fn split_heart_matches_a_graph_that_records_the_use() {
-    let all = ActionMask::regular().add(Action::HeartAndSoul);
-    for (allowed_actions, charges, adversarial) in [
-        (all, 0, false),
-        (all.add(Action::QuickInnovation), 0, true),
-        (all.add(Action::QuickInnovation), 1, true),
+    let heart = ActionMask::regular().add(Action::HeartAndSoul);
+    let both = heart.add(Action::QuickInnovation);
+    for (case, allowed_actions, charges, adversarial, backload) in [
+        ("normal", heart, 0, false, false),
+        ("adversarial", heart, 0, true, false),
+        ("backload", both, 0, false, true),
+        ("all", both, 1, true, true),
     ] {
         for axis in [Axis::Progress, Axis::Quality] {
             let mut s = settings(&[]);
@@ -505,18 +520,22 @@ fn split_heart_matches_a_graph_that_records_the_use() {
             sim.allowed_actions = allowed_actions;
             sim.stellar_steady_hand_charges = charges;
             sim.adversarial = adversarial;
+            sim.backload_progress = backload;
             let mut grid = Grid::new(sim, axis);
             grid.heart = Heart::Exact;
             let checked = CheckedSettings::new(s).unwrap();
             let expected = Graph::build(grid, checked, usize::MAX, &AtomicFlag::new()).unwrap();
             let g = graph(s, axis, Heart::Exact);
             // `g` can have more nodes than `expected`, but no path from the start leads to them.
-            assert_eq!(g.nodes.by_id()[0], expected.nodes.by_id()[0]);
-            let ids: Vec<_> = expected
-                .nodes
-                .by_id()
+            let nodes = expected.nodes.by_id();
+            assert_eq!(g.nodes.by_id()[0], nodes[0]);
+            let ids: Vec<_> = nodes
                 .iter()
-                .map(|&node| g.nodes.find(node).unwrap())
+                .map(|&node| {
+                    g.nodes
+                        .find(node)
+                        .unwrap_or_else(|| panic!("{case} {axis:?} {node:?}"))
+                })
                 .collect();
             let same = |e: &Edge| Edge {
                 child: ids[e.child.0],
@@ -524,13 +543,26 @@ fn split_heart_matches_a_graph_that_records_the_use() {
             };
             for (id, row) in expected.edges.iter().enumerate() {
                 let NodeId(other) = ids[id];
-                assert_eq!(g.tick[other], ids[expected.tick[id].0]);
+                let context = || format!("{case} {axis:?} {:?}", nodes[id]);
+                assert_eq!(g.tick[other], ids[expected.tick[id].0], "{}", context());
                 let row = row.map(same);
                 let split = &g.edges[other];
-                assert!(row.single.iter().all(|e| split.single.contains(e)));
-                assert!(split.single.iter().all(|e| row.single.contains(e)));
-                assert!(row.either.iter().all(|e| split.either.contains(e)));
-                assert!(split.either.iter().all(|e| row.either.contains(e)));
+                for e in &row.single {
+                    assert!(split.single.contains(e), "missing {e:?}, {}", context());
+                }
+                for e in &split.single {
+                    assert!(row.single.contains(e), "wrong {e:?}, {}", context());
+                }
+                for pair in &row.either {
+                    assert!(
+                        split.either.contains(pair),
+                        "missing {pair:?}, {}",
+                        context()
+                    );
+                }
+                for pair in &split.either {
+                    assert!(row.either.contains(pair), "wrong {pair:?}, {}", context());
+                }
             }
         }
     }
