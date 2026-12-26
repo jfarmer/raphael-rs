@@ -1,7 +1,7 @@
 name: Compression along progress
 on:
   push:
-    branches: ["bench/real-stellar"]
+    branches: ["bench/best-stellar"]
 permissions:
   contents: read
 jobs:
