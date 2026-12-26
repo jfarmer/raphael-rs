@@ -6,16 +6,17 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "web-bench"))
 import native
 
-KEEP = ["975,", "1131,", "636,", "1082,", "1042,", "1180,", "489,", "996,", "701,", "526,100", "758,", "802,"]
-lines = [line.split()[0] for line in (HERE / "steady.csv").read_text().splitlines()]
-crafts = [c for c in lines if any(c.startswith(x) for x in KEEP)]
+crafts = (HERE / "real.csv").read_text().split()
+VARIANTS = {
+    "today": ("today", {}),
+    "finer": ("finer", {"PROBE_ALONG": "lines"}),
+    "charges": ("charges", {"PROBE_ALONG": "changes", "PROBE_CHARGES": "exact"}),
+}
 with open(sys.argv[2], "w") as out:
-    for craft in crafts[int(sys.argv[1])::12]:
-        for layout in ("changes", "lines", "lines", "changes", "changes", "lines"):
-            os.environ["PROBE_ALONG"] = layout
-            result = dict(craft=craft, switch=layout) | native.solve("new", craft)
+    for craft in crafts[int(sys.argv[1])::20]:
+        for name, (program, variables) in VARIANTS.items():
+            os.environ.update(variables)
+            result = dict(craft=craft, switch=name) | native.solve(program, craft)
             out.write(json.dumps(result) + "\n")
             out.flush()
-            print(craft, layout, result["end"][:300], result.get("seconds"), flush=True)
-            if result["end"] != "finished" and layout == "lines":
-                break
+            print(craft, name, result["end"][:200], result.get("seconds"), flush=True)
