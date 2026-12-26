@@ -223,7 +223,12 @@ impl<'a> ContourSolver<'a> {
             return Ok(false);
         };
         let expanded = (stats.expanded_labels - self.expanded_before) as u64;
-        let updates = expanded.saturating_mul(policy::UPDATES_PER_LABEL);
+        // For measurements only.
+        static UPDATES: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+            let updates = std::env::var("UPDATES").ok().and_then(|x| x.parse().ok());
+            updates.unwrap_or(policy::UPDATES_PER_LABEL)
+        });
+        let updates = expanded.saturating_mul(*UPDATES);
         // Planning takes time too. The finest table has at least as many cells before it is
         // compressed, and filling it updates each of them.
         if updates < cells as u64 {
@@ -247,6 +252,7 @@ impl<'a> ContourSolver<'a> {
                 ..self
             });
         };
+        log::info!("switch work={} labels={}", plan.work(), stats.expanded_labels - self.expanded_before);
         let sim = &self.query.settings().simulator_settings;
         let stop = self.query.stop();
         Ok(Self {
@@ -264,6 +270,7 @@ impl<'a> ContourSolver<'a> {
         let quality_bound = query.take_quality_bound(stats)?;
         let query: &'a Query<'_> = query;
         let solver = Self::new(query, quality_bound, stats);
+        log::info!("contour starts at labels={}", stats.expanded_labels);
         // From here, only an exhaustive pass can issue a conclusion. The proposal is a
         // separate call whose only useful output is a legal incumbent.
         let incumbent = if query.settings().allow_non_max_quality_solutions
