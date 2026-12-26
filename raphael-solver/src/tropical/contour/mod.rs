@@ -36,7 +36,8 @@ use crate::{
     },
     utils::ScopedTimer,
 };
-pub(super) use bound::{ColumnWidth, PlannedBound, report_root};
+pub(super) use bound::{ColumnWidth, PlannedBound, report_count, report_root, start_count};
+use bound::{count, count_restart};
 use expand::SearchMode;
 use frontier::{BandPlan, Frontier, LowerBands};
 use layers::LabelsByDepth;
@@ -337,6 +338,7 @@ impl QualityInterval {
                     lower,
                 } => (trace, labels, Some(lower)),
                 Start::Root => {
+                    count_restart();
                     pending.push(Label::from(LabelFields {
                         state: SimulationState::new(&settings.simulator_settings),
                         duration: 0,

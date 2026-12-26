@@ -7,6 +7,7 @@ use super::{
     layers, policy,
 };
 use crate::SolverException;
+use crate::tropical::layer::PendingLabel;
 use std::ops::ControlFlow::{self, Break};
 
 /// The duration of a macro with more steps might not fit in a `u16`. No action takes more
@@ -61,6 +62,9 @@ impl SearchState {
             if self.trace.len().saturating_add(sources.len()) > policy::PROPOSAL_LABELS {
                 return Ok(Break(()));
             }
+        }
+        if matches!(pass.mode, SearchMode::Exhaustive(_)) {
+            super::count(sources.iter().map(|label| (label.state(), label.upper)));
         }
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]

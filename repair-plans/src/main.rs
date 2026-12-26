@@ -1,4 +1,4 @@
-//! repair-plans <craft>, where the craft is cp,durability,progress,quality,base_progress,base_quality,level,stellar,flags,adversarial
+//! repair-plans <craft> [<best quality> <exact|priced> <CP step> <prices in percent> <million cells>], where the craft is cp,durability,progress,quality,base_progress,base_quality,level,stellar,flags,adversarial
 use raphael_sim::*;
 use raphael_solver::*;
 
@@ -13,7 +13,7 @@ fn main() {
         allowed_actions = allowed_actions.add(Action::QuickInnovation);
     }
     println!("craft {craft}");
-    report_repair_plans(SolverSettings {
+    let settings = SolverSettings {
         simulator_settings: Settings {
             max_cp: v[0],
             max_durability: v[1],
@@ -28,5 +28,13 @@ fn main() {
             stellar_steady_hand_charges: v[7] as u8,
         },
         allow_non_max_quality_solutions: true,
-    });
+    };
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let [best, kind, cp_step, percents, cells] = &args[..] else {
+        return report_repair_plans(settings);
+    };
+    let percents: Vec<i32> = percents.split(',').map(|x| x.parse().unwrap()).collect();
+    let cells = cells.parse::<usize>().unwrap() * 1_000_000;
+    let priced = kind == "priced";
+    count_repair_plans(settings, best.parse().unwrap(), priced, cp_step.parse().unwrap(), &percents, cells);
 }

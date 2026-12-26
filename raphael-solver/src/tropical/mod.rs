@@ -126,5 +126,33 @@ pub fn report_repair_plans(settings: SolverSettings) {
     contour::report_root(checked, &stop);
 }
 
+/// Solve and count the labels that the bound with repairs chosen first would remove. For one
+/// experiment.
+pub fn count_repair_plans(
+    settings: SolverSettings,
+    best: u16,
+    priced: bool,
+    cp_step: i32,
+    percents: &[i32],
+    cells: usize,
+) {
+    let checked = CraftSettings::new(settings).unwrap();
+    contour::start_count(checked, best, priced, cp_step, percents, cells);
+    let clock = std::time::Instant::now();
+    let mut solver = TropicalSolver::new(
+        settings,
+        Box::new(|_| {}),
+        Box::new(|_| {}),
+        AtomicFlag::new(),
+    );
+    let actions = solver.solve().unwrap();
+    println!(
+        "count_solved {:.1} {:?}",
+        clock.elapsed().as_secs_f64(),
+        solver.runtime_stats()
+    );
+    contour::report_count(settings, &actions);
+}
+
 #[cfg(test)]
 mod tests;

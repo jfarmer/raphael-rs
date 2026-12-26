@@ -27,7 +27,9 @@ pub(in crate::tropical) use model::ColumnWidth;
 use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
-pub(in crate::tropical) use repair_plans::report_root;
+pub(in crate::tropical) use repair_plans::{
+    count, count_restart, report_count, report_root, start_count,
+};
 use schedule::{ActiveRow, Nodes, Place};
 use table::{Lookup, Table};
 use wide::i32x8;

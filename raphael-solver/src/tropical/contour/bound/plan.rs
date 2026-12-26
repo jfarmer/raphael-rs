@@ -79,6 +79,16 @@ impl Plan {
         }
     }
 
+    /// Use the smallest blocks with which the table has at most `limit` cells.
+    pub(super) fn within(mut self, limit: usize) -> Option<FittingPlan> {
+        let mut layers = NonZeroUsize::MIN;
+        while self.cells() > limit {
+            layers = layers.checked_add(1).filter(|layers| layers.get() <= 32)?;
+            self = self.with_blocks(layers)?;
+        }
+        Some(FittingPlan(self))
+    }
+
     pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
         if self.cells() <= policy::TABLE_CELLS {
             Ok(FittingPlan(self))
