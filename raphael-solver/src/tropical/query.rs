@@ -7,7 +7,7 @@ use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
 use super::{
     Statistics,
-    contour::{PlannedBound, PooledQualityBound},
+    contour::{Columns, PlannedBound, PooledQualityBound},
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
 
@@ -70,7 +70,8 @@ pub(super) struct Query<'a> {
     settings: CheckedSettings,
     stop: &'a AtomicFlag,
     progress: &'a dyn Fn(usize),
-    /// The plan of the bound, from `quality_bound_work` until the bound is built.
+    /// The plan of the bound, from `quality_bound_work` or `quality_bound_columns` until the bound
+    /// is built.
     planned: Cell<Option<PlannedBound>>,
     quality_bound: OnceCell<PooledQualityBound>,
 }
@@ -134,6 +135,14 @@ impl<'a> Query<'a> {
         let work = planned.work();
         self.planned.set(Some(planned));
         Ok(work)
+    }
+
+    /// See `PlannedBound::columns`.
+    pub(super) fn quality_bound_columns(&self) -> Result<Option<Columns>, SolverException> {
+        let planned = self.take_plan()?;
+        let columns = planned.columns();
+        self.planned.set(Some(planned));
+        Ok(columns)
     }
 
     // A cache hit must not charge construction work to the second search.

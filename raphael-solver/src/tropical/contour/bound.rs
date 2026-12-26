@@ -98,6 +98,27 @@ fn widths(settings: CheckedSettings) -> Vec<i32> {
     widths
 }
 
+/// The width of the progress columns of a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tropical) enum Columns {
+    /// One of `policy::WIDTHS`.
+    Narrow,
+    /// Wider than `policy::WIDTHS`. The table removes fewer labels, and its bound of the initial
+    /// state is often the quality cap even if the cap is out of reach.
+    Wide,
+}
+
+impl Grid {
+    fn columns(self) -> Columns {
+        let [.., widest] = policy::WIDTHS;
+        if self.progress_scale <= widest {
+            Columns::Narrow
+        } else {
+            Columns::Wide
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Budget {
     // Units are five durability points. Extra credit offsets repair overpricing.
@@ -959,6 +980,12 @@ impl PlannedBound {
     /// See `Plan::work`. Return `None` if no table fits.
     pub(in crate::tropical) fn work(&self) -> Option<u64> {
         self.work
+    }
+
+    /// Return `None` if no table fits.
+    pub(in crate::tropical) fn columns(&self) -> Option<Columns> {
+        let (_, FittingPlan(plan)) = self.first.accepted.as_ref()?;
+        Some(plan.schedule.budget.grid.columns())
     }
 
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
