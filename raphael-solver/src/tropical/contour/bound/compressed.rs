@@ -79,6 +79,84 @@ impl Compressed {
     }
 }
 
+/// Print how many values other ways to share or shorten them would store. For one experiment.
+pub(super) fn report(cells: &Compressed) {
+    let counts = cells.0.par_iter().map(|group| {
+        let width = group.strip.width();
+        let mut n = [0u64; 9];
+        let mut histories = rustc_hash::FxHashSet::default();
+        let mut shapes = rustc_hash::FxHashSet::default();
+        let mut bits = rustc_hash::FxHashSet::default();
+        let values = |changes: Changes| {
+            let first = changes.first as usize;
+            &group.values[first..first + changes.count() as usize]
+        };
+        for row in group.changes.chunks_exact(width) {
+            let mut left: Option<Changes> = None;
+            for &cell in row {
+                let own = values(cell);
+                let len = own.len() as u64;
+                n[0] += 1;
+                n[1] += len;
+                // The same history as the cell to the left.
+                let same =
+                    left.is_some_and(|left| left.bits() == cell.bits() && values(left) == own);
+                n[2] += if same { 0 } else { len };
+                left = Some(cell);
+                // The same history as any earlier cell of the group. The keys are 128-bit hashes.
+                let raw = own.iter().map(|code| code.raw());
+                let steps = own
+                    .windows(2)
+                    .map(|pair| pair[1].raw().wrapping_sub(pair[0].raw()));
+                if histories.insert((hash(cell.bits(), raw.clone(), 1), hash(cell.bits(), raw, 2)))
+                {
+                    n[3] += len;
+                }
+                // The same bits, and values that differ by one amount.
+                if shapes.insert((
+                    hash(cell.bits(), steps.clone(), 1),
+                    hash(cell.bits(), steps.clone(), 2),
+                )) {
+                    n[4] += len;
+                    n[5] += 1;
+                }
+                n[6] += u64::from(bits.insert(cell.bits()));
+                n[7] += steps.clone().filter(|&step| step < 256).count() as u64;
+                n[8] += steps.count() as u64;
+            }
+        }
+        n
+    });
+    let n = counts.reduce(|| [0; 9], |a, b| std::array::from_fn(|i| a[i] + b[i]));
+    for (name, n) in [
+        "cells",
+        "values",
+        "values_left",
+        "values_any",
+        "values_shapes",
+        "shapes",
+        "bits",
+        "small_steps",
+        "steps",
+    ]
+    .iter()
+    .zip(n)
+    {
+        eprintln!("timer count_{name} {n}");
+    }
+}
+
+fn hash(bits: u64, values: impl Iterator<Item = u16>, seed: u64) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = rustc_hash::FxHasher::default();
+    hasher.write_u64(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    hasher.write_u64(bits);
+    for value in values {
+        hasher.write_u16(value);
+    }
+    hasher.finish()
+}
+
 /// The layers, rows and columns of a group.
 #[derive(Clone)]
 struct Extent {

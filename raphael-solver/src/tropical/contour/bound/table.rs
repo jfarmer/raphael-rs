@@ -118,6 +118,11 @@ impl Table {
             (Cells::Compressed(cells), bytes)
         };
         eprintln!("timer table_bytes {bytes}");
+        if let Cells::Compressed(cells) = &cells {
+            compressed::report(cells);
+            // Only the counts are needed.
+            return Err(TableError::Interrupted);
+        }
         eprintln!("timer fill_seconds {}", clock.elapsed().as_secs_f64());
         Ok(Self {
             schedule: plan.schedule,

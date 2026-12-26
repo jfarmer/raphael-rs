@@ -8,6 +8,10 @@ use std::ops::Range;
 pub(super) struct Code(u16);
 
 impl Code {
+    pub(super) fn raw(self) -> u16 {
+        self.0
+    }
+
     pub(super) const CANNOT_FINISH: Self = Self(0);
     /// The target quality or more.
     pub(super) const TARGET: Self = Self(u16::MAX);
