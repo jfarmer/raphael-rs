@@ -1,6 +1,7 @@
 //! An upper bound for every finishing suffix, over all lengths.
 //! A discrete budget pools CP and durability. Progress is rounded to a grid.
 //! If no grid fits, the proof can use the requested cap as a constant upper bound.
+mod compressed;
 mod model;
 mod plan;
 mod reach;
@@ -23,6 +24,7 @@ use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use model::Account;
 pub(in crate::tropical) use model::ColumnWidth;
+pub(super) use plan::FinestPlan;
 use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
@@ -50,7 +52,7 @@ impl PlannedBound {
         self.settings
     }
 
-    /// See `FittingPlan::work`. Return `None` if no table fits.
+    /// See `Plan::work`. Return `None` if no table fits.
     pub(in crate::tropical) fn work(&self) -> Option<u64> {
         let accepted = self.first.accepted.as_ref();
         accepted.map(|(_, plan)| plan.work())
@@ -164,6 +166,27 @@ impl Bound {
         #[cfg(test)]
         table.check(&nodes);
         Self { nodes, table }
+    }
+
+    /// Fill the table of `plan`. Return `None` if it is refused.
+    pub(super) fn finest(
+        plan: FinestPlan,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<Option<Self>, SolverException> {
+        let (nodes, plan) = plan.into_parts();
+        match Table::build_compressed(plan, stop) {
+            Ok(table) => Ok(Some(Self::new(nodes, table, stats))),
+            Err(error) => error.refusal().map(|_| None),
+        }
+    }
+
+    pub(super) fn is_finest(&self) -> bool {
+        self.table.is_finest()
+    }
+
+    pub(super) fn stored_cells(&self) -> usize {
+        self.table.stored_cells()
     }
 
     /// Return `None` if the table has no row for `effects`.

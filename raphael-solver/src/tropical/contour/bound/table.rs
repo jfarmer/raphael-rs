@@ -1,14 +1,16 @@
-#[cfg(test)]
 use super::{
-    model::{Edge, Grid, Potential},
-    schedule::{Graph, Nodes},
-};
-use super::{
+    compressed::{Compressed, Compressor},
+    model::{Grid, Specialists},
     plan::{Blocks, FittingPlan, Plan},
     refusal::{Refusal, TableError},
     row::{Code, OutcomeRow, Scale, SourceRow, combine, raise_to_smaller, relax_strip},
     schedule::{ActiveRow, Arc, Row, Schedule},
     strip::{Strip, W},
+};
+#[cfg(test)]
+use super::{
+    model::{Edge, Potential},
+    schedule::{Graph, Nodes},
 };
 use crate::AtomicFlag;
 use crate::tropical::Statistics;
@@ -17,13 +19,21 @@ use crate::tropical::contour::policy;
 use crate::tropical::graph::NodeId;
 use rayon::prelude::*;
 
-// A filled table. Only `build` creates one, so the cells always have the layout
-// of the schedule.
+// A filled table. Only `build` and `build_compressed` create one, so the cells always have the
+// layout of the schedule.
 pub(super) struct Table {
     schedule: Schedule,
     states: usize,
-    blocks: Blocks,
-    values: Vec<Code>,
+    cells: Cells,
+}
+
+enum Cells {
+    Blocks {
+        blocks: Blocks,
+        values: Vec<Code>,
+    },
+    /// Each layer on its own.
+    Compressed(Compressed),
 }
 
 impl Table {
@@ -36,10 +46,41 @@ impl Table {
             Ok(values) => Ok(Self {
                 schedule: plan.schedule,
                 states: plan.sizes.states,
-                blocks: plan.blocks,
-                values,
+                cells: Cells::Blocks {
+                    blocks: plan.blocks,
+                    values,
+                },
             }),
             Err(error) => Err((error, Box::new(plan))),
+        }
+    }
+
+    /// Fill a table that stores each layer, whatever the blocks of the plan are.
+    pub(super) fn build_compressed(plan: Plan, stop: &AtomicFlag) -> Result<Self, TableError> {
+        let mut compressor = Compressor::new(&plan);
+        fill_layers(&plan, stop, |layer, t| compressor.push(layer, t))?;
+        let cells = Cells::Compressed(compressor.finish());
+        Ok(Self {
+            schedule: plan.schedule,
+            states: plan.sizes.states,
+            cells,
+        })
+    }
+
+    /// Whether this is the table of a `FinestPlan`.
+    pub(super) fn is_finest(&self) -> bool {
+        let budget = self.schedule.budget;
+        let each_layer = match &self.cells {
+            Cells::Blocks { blocks, .. } => blocks.store_each_layer(),
+            Cells::Compressed(_) => true,
+        };
+        each_layer && budget.specialists == Specialists::Exact && budget.grid == Grid::FINEST
+    }
+
+    pub(super) fn stored_cells(&self) -> usize {
+        match &self.cells {
+            Cells::Blocks { values, .. } => values.len(),
+            Cells::Compressed(cells) => cells.stored_cells(),
         }
     }
 
@@ -57,7 +98,7 @@ impl Table {
 
     pub(super) fn count(&self, stats: &mut Statistics) {
         stats.bound_states = stats.bound_states.saturating_add(self.states);
-        stats.bound_values = stats.bound_values.saturating_add(self.values.len());
+        stats.bound_values = stats.bound_values.saturating_add(self.stored_cells());
     }
 
     #[inline]
@@ -67,12 +108,17 @@ impl Table {
 
     #[inline]
     pub(super) fn read(&self, t: usize, cell: Lookup) -> Option<u32> {
-        let Self {
-            schedule, blocks, ..
-        } = self;
+        let schedule = &self.schedule;
         if cell.row.limit() < t {
             return Some(u32::from(schedule.scale.target));
         }
+        let (blocks, values) = match &self.cells {
+            Cells::Blocks { blocks, values } => (blocks, values),
+            Cells::Compressed(cells) => {
+                let code = |row, column| cells.get(t, row, column);
+                return read_cell(code, schedule.strips[t], cell, schedule.scale);
+            }
+        };
         let b = blocks.index(t);
         // Outside its own strip a layer has a known answer. Another layer
         // of the block may hold a value there that does not cover this one.
@@ -81,23 +127,33 @@ impl Table {
         } else {
             schedule.strips[t]
         };
-        read_cell(&self.values, blocks.origins[b], strip, cell, schedule.scale)
+        let code =
+            |row, column| values[blocks.origins[b] + row * strip.width() + (column - strip.lo())];
+        read_cell(code, strip, cell, schedule.scale)
+    }
+
+    #[cfg(test)]
+    fn uncompressed(&self) -> (&Blocks, &[Code]) {
+        match &self.cells {
+            Cells::Blocks { blocks, values } => (blocks, values),
+            Cells::Compressed(_) => panic!("test requires a table that is not compressed"),
+        }
     }
 
     #[cfg(test)]
     pub(super) fn blocks(&self) -> impl Iterator<Item = &[Code]> {
-        let ends = self.blocks.origins.windows(2);
-        ends.map(|ends| &self.values[ends[0]..ends[1]])
+        let (blocks, values) = self.uncompressed();
+        let ends = blocks.origins.windows(2);
+        ends.map(|ends| &values[ends[0]..ends[1]])
     }
 
     #[cfg(test)]
     pub(super) fn check(&self, nodes: &Nodes) {
-        let Self {
-            schedule,
-            blocks,
-            values,
-            ..
-        } = self;
+        let schedule = &self.schedule;
+        // `check_blocks` compares a compressed table with one that is checked here.
+        let Cells::Blocks { blocks, values } = &self.cells else {
+            return;
+        };
         // The recurrence can be read back only when each layer is stored.
         if !blocks.store_each_layer() {
             return;
@@ -176,29 +232,26 @@ pub(super) struct Lookup {
     pub(super) earned: u32,
 }
 
-// Return `None` if the cell cannot finish.
+// Return `None` if the cell cannot finish. `code` returns the cell of a row and a column of `strip`.
 #[inline]
 fn read_cell(
-    values: &[Code],
-    origin: usize,
+    code: impl FnOnce(usize, usize) -> Code,
     strip: Strip,
     cell: Lookup,
     scale: Scale,
 ) -> Option<u32> {
-    let (lo, width) = (strip.lo(), strip.width());
     let Lookup {
         row,
         demand,
         earned,
     } = cell;
-    if demand < lo {
+    if demand < strip.lo() {
         return Some(u32::from(scale.target));
     }
-    if demand - lo >= width {
+    if !strip.contains(demand) {
         return None;
     }
-    let code = values[origin + row.index() * width + (demand - lo)];
-    Some(earned + scale.quality(code)?)
+    Some(earned + scale.quality(code(row.index(), demand))?)
 }
 
 fn fill(plan: &Plan, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
@@ -212,12 +265,19 @@ fn fill(plan: &Plan, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
     }
     // Use all threads, because this is the first write to up to 1 GiB of memory.
     values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
-    fill_layers(plan, stop, &mut values)?;
+    fill_layers(plan, stop, |layer, t| {
+        store(plan, &mut values, layer, t);
+        Ok(())
+    })?;
     Ok(values)
 }
 
-// Fill each layer in a buffer from the layers before it, and store it in its block.
-fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<(), TableError> {
+// Fill each layer in a buffer from the layers before it, and call `store` with it.
+fn fill_layers(
+    plan: &Plan,
+    stop: &AtomicFlag,
+    mut store: impl FnMut(&[Code], usize) -> Result<(), Refusal>,
+) -> Result<(), TableError> {
     let strips = &plan.schedule.strips;
     let rows = plan.rows.filled.len();
     // One buffer for each layer that an arc can read, and one for the layer being filled.
@@ -243,7 +303,7 @@ fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<()
         let layer = &mut layer[0];
         layer.resize(rows * strip.width(), Code::CANNOT_FINISH);
         fill_layer(plan, past, layer, t);
-        store(plan, values, layer, t);
+        store(layer, t)?;
     }
     Ok(())
 }
@@ -389,18 +449,19 @@ mod tests {
             demand,
             earned: 0,
         };
+        let missing = |_, _| panic!("the strip has no such cell");
         assert_eq!(
-            read_cell(&[], 0, strip, cell(2), Scale { target: 13 }),
+            read_cell(missing, strip, cell(2), Scale { target: 13 }),
             Some(13)
         );
         assert_eq!(
-            read_cell(&[], 0, strip, cell(3), Scale { target: 13 }),
+            read_cell(missing, strip, cell(3), Scale { target: 13 }),
             None
         );
         let one = Strip::unaligned(3, 1);
         let scale = Scale { target: 13 };
         assert_eq!(
-            read_cell(&[scale.finish()], 0, one, cell(3), scale),
+            read_cell(|_, _| scale.finish(), one, cell(3), scale),
             Some(0)
         );
     }
@@ -414,7 +475,7 @@ mod tests {
             earned,
         };
         for target in [0, 1000, u16::MAX] {
-            let read = |code, earned| read_cell(&[code], 0, strip, cell(earned), Scale { target });
+            let read = |code, earned| read_cell(|_, _| code, strip, cell(earned), Scale { target });
             assert_eq!(read(Code::CANNOT_FINISH, 0), None);
             assert_eq!(read(Code::CANNOT_FINISH, u32::from(target)), None);
             assert_eq!(read(Code::TARGET, 65535), Some(65535 + u32::from(target)));
@@ -422,23 +483,22 @@ mod tests {
     }
 
     #[test]
-    fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
+    fn read_cell_passes_the_column_and_adds_the_earned_quality() {
         let scale = Scale { target: 5 };
-        let skipped = Code::CANNOT_FINISH;
         let below = scale.finish().before(4);
-        let values = [skipped, skipped, skipped, below, Code::TARGET];
         let lo = usize::MAX - 1;
         let strip = Strip::unaligned(lo, 2);
+        let code = |row, column| {
+            assert_eq!(row, 1);
+            [below, Code::TARGET][column - lo]
+        };
         let cell = |demand| Lookup {
             row: ActiveRow::new(1, 0),
             demand,
             earned: 4,
         };
-        assert_eq!(read_cell(&values, 1, strip, cell(lo), scale), Some(8));
-        assert_eq!(
-            read_cell(&values, 1, strip, cell(usize::MAX), scale),
-            Some(9)
-        );
+        assert_eq!(read_cell(code, strip, cell(lo), scale), Some(8));
+        assert_eq!(read_cell(code, strip, cell(usize::MAX), scale), Some(9));
     }
 
     fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: bool) {
@@ -466,29 +526,47 @@ mod tests {
             progress_scale: policy::WIDTHS[0],
         };
         let exact = Table::try_grid(&graph, grid, 1, &stop).unwrap();
-        let origins = &exact.blocks.origins;
+        let (exact_blocks, exact_values) = exact.uncompressed();
+        let origins = &exact_blocks.origins;
         for (t, strip) in exact.schedule.strips.iter().enumerate() {
-            for row in exact.values[origins[t]..origins[t + 1]].chunks(strip.width()) {
+            for row in exact_values[origins[t]..origins[t + 1]].chunks(strip.width()) {
                 // The cells that can finish come first. Formal verification of the shortcut in
                 // `combine` needs this order.
                 assert!(row.is_sorted_by_key(|&code| code == Code::CANNOT_FINISH));
             }
         }
+        let plan = Plan::for_graph(&graph, grid, &stop).unwrap();
+        let compressed = Table::build_compressed(plan, &stop).unwrap();
+        assert!(compressed.stored_cells() < exact_values.len() / 2);
+        // Read every cell, and one past each end of its strip.
+        for (t, strip) in exact.schedule.strips.iter().enumerate() {
+            for row in 0..(origins[t + 1] - origins[t]) / strip.width() {
+                for demand in strip.lo().saturating_sub(1)..=strip.lo() + strip.width() {
+                    let cell = || Lookup {
+                        row: ActiveRow::new(row as u32, u32::MAX),
+                        demand,
+                        earned: 0,
+                    };
+                    let value = exact.read(t, cell());
+                    assert_eq!(compressed.read(t, cell()), value, "{t} {row} {demand}");
+                }
+            }
+        }
         for size in [2, 3, 6] {
             let table = Table::try_grid(&graph, grid, size, &stop).unwrap();
-            let blocks = &table.blocks;
-            let mut expected = vec![Code::CANNOT_FINISH; table.values.len()];
+            let (blocks, values) = table.uncompressed();
+            let mut expected = vec![Code::CANNOT_FINISH; values.len()];
             for (t, strip) in exact.schedule.strips.iter().enumerate() {
                 let b = blocks.index(t);
                 let block = blocks.strips[b];
-                for (i, &value) in exact.values[origins[t]..origins[t + 1]].iter().enumerate() {
+                for (i, &value) in exact_values[origins[t]..origins[t + 1]].iter().enumerate() {
                     let demand = strip.lo() + i % strip.width();
                     let slot =
                         blocks.origins[b] + i / strip.width() * block.width() + demand - block.lo();
                     expected[slot] = value.max(expected[slot]);
                 }
             }
-            assert!(table.values == expected, "{size} layers");
+            assert!(values == expected, "{size} layers");
             // Read every cell, and one past each end of its strip.
             let mut outside = 0;
             for (t, strip) in exact.schedule.strips.iter().enumerate() {
@@ -535,10 +613,9 @@ mod tests {
     fn cancellation_stops_filling() {
         let stop = AtomicFlag::new();
         let plan = small_plan();
-        let mut values = vec![Code::CANNOT_FINISH; plan.blocks.stored_cells()];
         stop.set();
         assert_eq!(
-            fill_layers(&plan, &stop, &mut values),
+            fill_layers(&plan, &stop, |_, _| panic!("no layer is filled")),
             Err(TableError::Interrupted)
         );
         let error = Table::build(plan.fitting().ok().unwrap(), &stop).err();

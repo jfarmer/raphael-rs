@@ -1,7 +1,7 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
-    Effects, SimulationState, Statistics,
-    bound::{BuiltBound, Frozen, PlannedBound, Refusals},
+    Effects, Settings, SimulationState, Statistics,
+    bound::{Bound, BuiltBound, FinestPlan, Frozen, PlannedBound, Refusals},
 };
 use crate::tropical::bound_table::BoundTable;
 use crate::utils::ScopedTimer;
@@ -30,6 +30,12 @@ impl Ceiling {
     pub(super) fn from_root(target: u16, bound: Option<u32>) -> Option<Self> {
         let upper = bound?.min(u32::from(target)) as u16;
         Some(Self { target, upper })
+    }
+
+    /// Return `NoSolution` if the bound shows that the craft cannot finish.
+    fn of_table(bound: &Bound, sim: &Settings) -> Result<Self, SolverException> {
+        let root = bound.upper(SimulationState::new(sim));
+        Self::from_root(sim.max_quality, root).ok_or(SolverException::NoSolution)
     }
 
     /// The ceiling if there is no table. The craft might not be able to finish.
@@ -69,10 +75,7 @@ impl PooledQualityBound {
         let (bound, refusals) = planned.build(stop, stats)?;
         let target = sim.max_quality;
         let ceiling = match &bound {
-            BuiltBound::Table(bound) => {
-                let root = bound.upper(SimulationState::new(&sim));
-                Ceiling::from_root(target, root).ok_or(SolverException::NoSolution)?
-            }
+            BuiltBound::Table(bound) => Ceiling::of_table(bound, &sim)?,
             BuiltBound::SearchWithoutTable => {
                 warn_unavailable(&refusals);
                 Ceiling::without_table(target)
@@ -83,6 +86,34 @@ impl PooledQualityBound {
             bound,
             refusals,
         })
+    }
+
+    /// Replace the table by the one of `plan`, or keep it if that one is refused. Both are in
+    /// memory until the new one is filled.
+    pub(super) fn refine(
+        self,
+        plan: FinestPlan,
+        sim: &Settings,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<Self, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Finest Bound");
+        let Some(bound) = Bound::finest(plan, stop, stats)? else {
+            return Ok(self);
+        };
+        Ok(Self {
+            ceiling: Ceiling::of_table(&bound, sim)?,
+            bound: BuiltBound::Table(bound),
+            refusals: self.refusals,
+        })
+    }
+
+    /// The number of cells of the table, if a `FinestPlan` has a tighter one.
+    pub(super) fn cells_to_refine(&self) -> Option<usize> {
+        match &self.bound {
+            BuiltBound::Table(bound) if !bound.is_finest() => Some(bound.stored_cells()),
+            BuiltBound::Table(_) | BuiltBound::SearchWithoutTable => None,
+        }
     }
 
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {

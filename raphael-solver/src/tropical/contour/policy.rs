@@ -24,6 +24,9 @@ pub(super) const BLOCK_CP: i32 = 6;
 // The graph, its schedules and most of the buffers of `table::fill_layers` are allocated in
 // addition to these cells.
 pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
+// The most memory of a table that stores each layer without repeated cells. This is half of the
+// memory of the web build. The other half is for the labels.
+pub(super) const COMPRESSED_BYTES: usize = 1 << 31;
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.
 // Both were chosen by measurement.
@@ -39,6 +42,9 @@ pub(super) const PROPOSAL: usize = 1_024;
 // Only optional work is bounded. A band whose labels were dropped restarts at the root.
 pub(super) const PROPOSAL_LABELS: usize = 1_800_000;
 pub(super) const PROPOSAL_PENDING: usize = 1_500_000;
+/// The number of cell updates (see `Plan::work`) that filling the finest table does in the time in
+/// which Contour expands one label.
+pub(super) const UPDATES_PER_LABEL: u64 = 3_900;
 // See `BandPlan::limit`.
 pub(super) const KEPT_LABELS: usize = 10_000_000;
 

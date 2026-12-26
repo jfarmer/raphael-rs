@@ -66,15 +66,14 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
     let mut s = settings(&[Action::BasicSynthesis]);
     s.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
-    let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     assert!(matches!(
         HorizonSolver::solve(&query, &mut stats),
         Ok(horizon::HorizonResult::Handoff)
     ));
     assert!(query.cached_quality_bound().is_none());
-    let winner = ContourSolver::solve(&query, &mut stats).unwrap();
-    assert!(query.cached_quality_bound().is_some());
+    let winner = ContourSolver::solve(&mut query, &mut stats).unwrap();
     let answers = RefCell::new(Vec::new());
     let mut solver = TropicalSolver::new(
         s,
@@ -127,7 +126,7 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
     s.simulator_settings.base_quality = 48;
     s.simulator_settings.max_progress = 16;
     let stop = AtomicFlag::new();
-    let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     assert!(matches!(
         HorizonSolver::solve(&query, &mut stats),
@@ -137,12 +136,12 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
     let built = stats.bound_values;
 
     let mut fresh = Statistics::default();
-    let fresh_query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let cold = ContourSolver::solve(&fresh_query, &mut fresh).unwrap();
+    let mut fresh_query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let cold = ContourSolver::solve(&mut fresh_query, &mut fresh).unwrap();
     assert!(fresh.bound_values > 0);
     let expanded = stats.expanded_labels;
     let generated = stats.generated_labels;
-    let warm = ContourSolver::solve(&query, &mut stats).unwrap();
+    let warm = ContourSolver::solve(&mut query, &mut stats).unwrap();
     assert_eq!(stats.expanded_labels, expanded + fresh.expanded_labels);
     assert_eq!(stats.generated_labels, generated + fresh.generated_labels);
     assert_eq!(stats.bound_values, built);
@@ -286,8 +285,8 @@ fn replay_rejects_an_inconsistent_witness() {
     let mut s = settings(&[Action::BasicSynthesis]);
     s.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
-    let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut candidate = ContourSolver::solve(&query, &mut Statistics::default()).unwrap();
+    let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut candidate = ContourSolver::solve(&mut query, &mut Statistics::default()).unwrap();
     candidate.score.duration += 1;
     assert!(matches!(
         query.replay(candidate),
