@@ -376,9 +376,11 @@ impl<'a> HorizonSolver<'a> {
         Ok(table.as_ref())
     }
 
-    // The number of bounds in use that were not built at the start.
+    // The number of bounds in use that were not built at the start. A quality bound without a table
+    // removes no labels.
     fn optional_bounds(&self) -> usize {
-        usize::from(self.query.cached_quality_bound().is_some())
+        let quality_bound = self.query.cached_quality_bound();
+        usize::from(quality_bound.is_some_and(PooledQualityBound::has_table))
             + usize::from(self.durability.get().is_some_and(Option::is_some))
             + usize::from(self.bound.prices_slow_steps())
     }
@@ -502,12 +504,15 @@ impl<'a> HorizonSolver<'a> {
                     }
                     let due = best.is_none() && quality_bound_is_due(query, bound, stats)?;
                     if due || pending.exceeds_limit() {
-                        let quality_bound = query.quality_bound(stats)?;
-                        if !quality_bound.root_may_reach_cap() {
-                            return Ok(HorizonResult::Handoff);
-                        }
-                        if checks.quality_bound.is_none() {
-                            pending.retain(|v| quality_bound.may_reach_cap(v.state));
+                        // A solution proves that the cap can be reached, so do not build the bound.
+                        if best.is_none() {
+                            let quality_bound = query.quality_bound(stats)?;
+                            if !quality_bound.root_may_reach_cap() {
+                                return Ok(HorizonResult::Handoff);
+                            }
+                            if checks.quality_bound.is_none() {
+                                pending.retain(|v| quality_bound.may_reach_cap(v.state));
+                            }
                         }
                         // A later batch cannot revive a dominated label.
                         pending.prune(())?;
