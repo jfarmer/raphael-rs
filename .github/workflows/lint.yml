@@ -75,3 +75,28 @@ jobs:
           cp wrong-calls.sh ..
           git checkout -q "$(tail -1 commits)"
           ${{ matrix.task }}
+  mutant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mistake:
+          - frozen lookup ignores progress
+          - frozen lookup ignores quality
+          - above the limit there is no bound
+          - the limit excludes its own layer
+          - no limit check
+          - no row means no bound
+          - place without its phase
+          - place without its offset
+          - check without the phase of the child
+          - packing without the phase of the child
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: |
+          cp mutant.py ..
+          git checkout -q "$(tail -1 commits)"
+          python3 ../mutant.py "${{ matrix.mistake }}"
