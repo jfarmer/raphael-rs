@@ -1,6 +1,6 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
-    Effects, Settings, SimulationState, Statistics,
+    Effects, SimulationState, Statistics,
     bound::{Bound, BuiltBound, FinestPlan, Frozen, PlannedBound, Refusals},
 };
 use crate::tropical::bound_table::BoundTable;
@@ -33,7 +33,8 @@ impl Ceiling {
     }
 
     /// Return `NoSolution` if the bound shows that the craft cannot finish.
-    fn of_table(bound: &Bound, sim: &Settings) -> Result<Self, SolverException> {
+    fn of_table(bound: &Bound) -> Result<Self, SolverException> {
+        let sim = &bound.settings().simulator_settings;
         let root = bound.upper(SimulationState::new(sim));
         Self::from_root(sim.max_quality, root).ok_or(SolverException::NoSolution)
     }
@@ -71,11 +72,10 @@ impl PooledQualityBound {
         stats: &mut Statistics,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
-        let sim = planned.settings().simulator_settings;
+        let target = planned.settings().max_quality();
         let (bound, refusals) = planned.build(stop, stats)?;
-        let target = sim.max_quality;
         let ceiling = match &bound {
-            BuiltBound::Table(bound) => Ceiling::of_table(bound, &sim)?,
+            BuiltBound::Table(bound) => Ceiling::of_table(bound)?,
             BuiltBound::SearchWithoutTable => {
                 warn_unavailable(&refusals);
                 Ceiling::without_table(target)
@@ -93,23 +93,28 @@ impl PooledQualityBound {
     pub(super) fn refine(
         self,
         plan: FinestPlan,
-        sim: &Settings,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Finest Bound");
-        let Some(bound) = Bound::finest(plan, stop, stats)? else {
+        let Some(bound) = Bound::build_finest(plan, stop, stats)? else {
             return Ok(self);
         };
+        // Both are upper bounds. A finer grid can round some progress up by more.
+        let Ceiling { target, upper } = Ceiling::of_table(&bound)?;
         Ok(Self {
-            ceiling: Ceiling::of_table(&bound, sim)?,
+            ceiling: Ceiling {
+                target,
+                upper: upper.min(self.ceiling.upper),
+            },
             bound: BuiltBound::Table(bound),
-            refusals: self.refusals,
+            refusals: Refusals::default(),
         })
     }
 
-    /// The number of cells of the table, if a `FinestPlan` has a tighter one.
-    pub(super) fn cells_to_refine(&self) -> Option<usize> {
+    /// The number of cells of the table, unless it is already the one of a `FinestPlan`. Return
+    /// `None` if there is no table.
+    pub(super) fn cells_before_finest(&self) -> Option<usize> {
         match &self.bound {
             BuiltBound::Table(bound) if !bound.is_finest() => Some(bound.stored_cells()),
             BuiltBound::Table(_) | BuiltBound::SearchWithoutTable => None,

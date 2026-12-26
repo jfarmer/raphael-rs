@@ -100,15 +100,36 @@ impl<'a> ProgressReporter<'a> {
     }
 }
 
+/// What the caller asked for. A search that has taken the bound out of the `Query` gets only this,
+/// so it cannot make the `Query` build the bound again.
+pub(super) struct Request<'a> {
+    settings: CraftSettings,
+    stop: &'a AtomicFlag,
+    progress: ProgressReporter<'a>,
+}
+
+impl Request<'_> {
+    pub(super) fn settings(&self) -> CraftSettings {
+        self.settings
+    }
+
+    pub(super) fn stop(&self) -> &AtomicFlag {
+        self.stop
+    }
+
+    pub(super) fn report(&self, processed: usize) {
+        self.progress.report(processed);
+    }
+}
+
 /// One admission and one optional pooled build per solve, or two builds if the
 /// first ran out of memory. Rayon tasks borrow the finished table, never the
 /// cell or the caller's progress callback.
 /// Assigning settings or installing a different screen outside this module
 /// must fail to compile, even when both calls happen to use the same cap.
+/// Contour takes the bound out, and can replace it by a finer one.
 pub(super) struct Query<'a> {
-    settings: CraftSettings,
-    stop: &'a AtomicFlag,
-    progress: ProgressReporter<'a>,
+    request: Request<'a>,
     /// The plan of the bound, from `quality_bound_work` or `quality_bound_column_width` until the
     /// bound is built.
     planned: Cell<Option<PlannedBound>>,
@@ -127,6 +148,14 @@ pub(super) struct Candidate {
     pub actions: Vec<Action>,
 }
 
+impl<'a> Deref for Query<'a> {
+    type Target = Request<'a>;
+
+    fn deref(&self) -> &Request<'a> {
+        &self.request
+    }
+}
+
 impl<'a> Query<'a> {
     pub(super) fn new(
         settings: SolverSettings,
@@ -137,24 +166,14 @@ impl<'a> Query<'a> {
             return Err(SolverException::Interrupted);
         }
         Ok(Self {
-            settings: CraftSettings(CheckedSettings::new(settings)?),
-            stop,
-            progress,
+            request: Request {
+                settings: CraftSettings(CheckedSettings::new(settings)?),
+                stop,
+                progress,
+            },
             planned: Cell::new(None),
             quality_bound: OnceCell::new(),
         })
-    }
-
-    pub(super) fn settings(&self) -> CraftSettings {
-        self.settings
-    }
-
-    pub(super) fn stop(&self) -> &AtomicFlag {
-        self.stop
-    }
-
-    pub(super) fn report(&self, processed: usize) {
-        self.progress.report(processed);
     }
 
     pub(super) fn cached_quality_bound(&self) -> Option<&PooledQualityBound> {
@@ -174,6 +193,13 @@ impl<'a> Query<'a> {
         let value = read(&planned);
         self.planned.set(Some(planned));
         Ok(value)
+    }
+
+    fn build_quality_bound(
+        &self,
+        stats: &mut Statistics,
+    ) -> Result<PooledQualityBound, SolverException> {
+        PooledQualityBound::build(self.take_plan()?, self.stop, stats)
     }
 
     /// See `PlannedBound::work`.
@@ -200,8 +226,7 @@ impl<'a> Query<'a> {
         let quality_bound = match self.quality_bound.get() {
             Some(quality_bound) => quality_bound,
             None => {
-                let planned = self.take_plan()?;
-                let built = PooledQualityBound::build(planned, self.stop, stats)?;
+                let built = self.build_quality_bound(stats)?;
                 self.quality_bound.get_or_init(|| built)
             }
         };
@@ -215,9 +240,15 @@ impl<'a> Query<'a> {
     pub(super) fn take_quality_bound(
         &mut self,
         stats: &mut Statistics,
-    ) -> Result<PooledQualityBound, SolverException> {
-        self.quality_bound(stats)?;
-        Ok(self.quality_bound.take().expect("the bound was just built"))
+    ) -> Result<(&Request<'a>, PooledQualityBound), SolverException> {
+        let quality_bound = match self.quality_bound.take() {
+            Some(quality_bound) => quality_bound,
+            None => self.build_quality_bound(stats)?,
+        };
+        if self.stop.is_set() {
+            return Err(SolverException::Interrupted);
+        }
+        Ok((&self.request, quality_bound))
     }
 
     /// Drop the plan and the bound if they ran out of memory, so that `quality_bound` makes them

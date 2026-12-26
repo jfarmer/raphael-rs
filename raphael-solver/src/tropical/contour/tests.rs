@@ -79,10 +79,9 @@ fn at_cap<'a>(
     span: NonZeroU16,
     stats: &mut Statistics,
 ) -> QualitySweep<'a> {
-    let quality_bound = query.take_quality_bound(stats).unwrap();
-    let query: &'a Query<'_> = query;
-    let solver = ContourSolver::new(query, quality_bound, stats);
-    QualitySweep::new(solver, span, query.settings().max_quality(), None)
+    let solver = ContourSolver::new(query, stats).unwrap();
+    let floor = solver.request.settings().max_quality();
+    QualitySweep::new(solver, span, floor, None)
 }
 
 #[test]
@@ -216,9 +215,9 @@ fn only_a_proposal_may_truncate_a_layer() {
         .unwrap()
         .without_table();
     let mut stats = Statistics::default();
-    let quality_bound = query.take_quality_bound(&mut stats).unwrap();
-    let solver = ContourSolver::new(&query, quality_bound, &stats);
-    let breakpoints = Breakpoints::new(*query.settings());
+    let solver = ContourSolver::new(&mut query, &mut stats).unwrap();
+    let settings = solver.request.settings();
+    let breakpoints = Breakpoints::new(*settings);
     for (mode, expected) in [
         (SearchMode::Proposal, policy::PROPOSAL),
         (SearchMode::Exhaustive(&breakpoints), policy::PROPOSAL + 1),
@@ -226,7 +225,7 @@ fn only_a_proposal_may_truncate_a_layer() {
         // Distinct progress prevents dominance. Every action exhausts durability,
         // so the expansion count measures exactly this single layer.
         let mut state = QualityInterval::root(0)
-            .begin(query.settings(), solver.quality_bound.ceiling(), None, None)
+            .begin(settings, solver.quality_bound.ceiling(), None, None)
             .unwrap();
         for progress in 1..=policy::PROPOSAL {
             let root = Label::from(LabelFields {
@@ -389,32 +388,37 @@ fn the_finest_table_can_replace_the_first_one_at_any_layer() {
     for (max_quality, allow_non_max_quality_solutions) in [(3000, true), (200, false)] {
         settings.simulator_settings.max_quality = max_quality;
         settings.allow_non_max_quality_solutions = allow_non_max_quality_solutions;
-        // The solver counts `expanded_labels` as its own. Without them it keeps the first table.
-        let solve = |expanded_labels: Option<usize>| {
+        // The solver counts `expanded_labels` as its own.
+        let solve = |expanded_labels: usize, finest: Finest| {
             let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
                 .unwrap()
                 .with_wide_columns();
             let mut stats = Statistics::default();
-            let quality_bound = query.take_quality_bound(&mut stats).unwrap();
-            assert!(quality_bound.cells_to_refine().is_some());
+            let mut solver = ContourSolver::new(&mut query, &mut stats).unwrap();
+            assert!(solver.quality_bound.cells_before_finest().is_some());
             let first_table = stats.bound_values;
-            let mut solver = ContourSolver::new(&query, quality_bound, &stats);
-            match expanded_labels {
-                Some(expanded) => stats.expanded_labels = expanded,
-                None => solver.finest = OnceCell::from(None),
-            }
+            solver.finest = Cell::new(finest);
+            stats.expanded_labels = expanded_labels;
             let best = solver.exhaustive(None).finish(&mut stats).unwrap().unwrap();
-            let expanded = stats.expanded_labels - expanded_labels.unwrap_or(0);
+            let expanded = stats.expanded_labels - expanded_labels;
             let switched = stats.bound_values > first_table;
             (best.score.rank(max_quality), expanded, switched)
         };
-        let (expected, expanded, switched) = solve(None);
+        let (expected, expanded, switched) = solve(0, Finest::Unavailable);
         assert!(!switched);
-        let plan = FinestPlan::new(CraftSettings::new(settings).unwrap(), &stop).unwrap();
-        let due = plan.unwrap().work().div_ceil(policy::UPDATES_PER_LABEL) as usize;
+        let plan = || {
+            let plan = FinestPlan::new(CraftSettings::new(settings).unwrap(), &stop);
+            plan.unwrap().unwrap()
+        };
+        let due = plan().work().div_ceil(policy::UPDATES_PER_LABEL) as usize;
         let last = expanded.min(due);
+        // The pass starts again with the first table.
+        let refused = Finest::Planned(plan().without_space());
+        let (best, repeated, switched) = solve(due - last / 2, refused);
+        assert_eq!(best, expected);
+        assert!(!switched && repeated > expanded);
         for before in (0..last).step_by(last.div_ceil(20)) {
-            let (best, expanded, switched) = solve(Some(due - before));
+            let (best, expanded, switched) = solve(due - before, Finest::NotPlanned);
             assert_eq!(best, expected, "{before}");
             switched_later += usize::from(switched && expanded > before && before > 0);
         }

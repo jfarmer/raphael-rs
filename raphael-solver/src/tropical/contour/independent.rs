@@ -89,8 +89,8 @@ fn compare(sim: Settings) {
             } else {
                 query.without_table()
             };
-            let quality_bound = query.take_quality_bound(&mut stats).unwrap();
-            let best = ContourSolver::new(&query, quality_bound, &stats)
+            let best = ContourSolver::new(&mut query, &mut stats)
+                .unwrap()
                 .exhaustive(None)
                 .finish(&mut stats)
                 .unwrap();
@@ -443,8 +443,8 @@ fn a_macro_too_long_for_its_duration_is_an_error() {
     let stop = AtomicFlag::new();
     let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
-    let quality_bound = query.take_quality_bound(&mut stats).unwrap();
-    let result = ContourSolver::new(&query, quality_bound, &stats)
+    let result = ContourSolver::new(&mut query, &mut stats)
+        .unwrap()
         .exhaustive(None)
         .finish(&mut stats);
     assert_eq!(

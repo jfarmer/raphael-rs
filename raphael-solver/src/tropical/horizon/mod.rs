@@ -41,7 +41,7 @@ const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this, unless
 /// the columns of its table are wide.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
-/// The number of cell updates (see `Plan::work`) that filling Contour's table does in the
+/// The number of cell updates (see `FittingPlan::work`) that filling Contour's table does in the
 /// time in which Horizon expands one label. This is the median of 476 crafts in a native build on
 /// a GitHub runner.
 const UPDATES_PER_LABEL: u64 = 3_900;

@@ -277,6 +277,7 @@ mod tests {
     use crate::tropical::{CheckedSettings, graph::Moves, tests::settings};
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
     use raphael_sim::{Action, Effects};
+    use std::num::NonZeroUsize;
 
     fn group(offset: i32) -> Group {
         Group::new(Effects::new(), Potential { phase: 0, offset })
@@ -419,7 +420,7 @@ mod tests {
                 .demand(i32::from(settings.max_progress()));
             let every_column = Strip::covering(0, target as usize);
             let plan = plan.with_strip(every_column).unwrap();
-            let plan = plan.fitting().ok().unwrap();
+            let plan = plan.fitting(NonZeroUsize::MIN).ok().unwrap();
             let table = Table::build(plan, &stop).ok().unwrap();
             for (layer, &limit) in table.blocks().zip(&limit) {
                 for row in layer.chunks(every_column.width()) {

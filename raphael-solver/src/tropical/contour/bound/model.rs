@@ -129,6 +129,11 @@ impl Credit {
 }
 
 impl Budget {
+    /// Whether no other budget has a finer grid or a tighter relaxation of the specialist actions.
+    pub(super) fn is_finest(&self) -> bool {
+        self.grid == Grid::FINEST && self.specialists == Specialists::Exact
+    }
+
     pub(super) fn new(sim: &Settings, grid: Grid, specialists: Specialists) -> Self {
         let repairs = Repair::options(sim);
         let mut best = Repair {
