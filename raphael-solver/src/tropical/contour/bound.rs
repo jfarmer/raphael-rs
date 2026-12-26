@@ -280,3 +280,7 @@ impl FrozenBound for Frozen<'_> {
 
 #[cfg(test)]
 mod tests;
+
+pub(in crate::tropical) fn report_tables(settings: crate::tropical::CraftSettings) {
+    plan::report_tables(settings);
+}

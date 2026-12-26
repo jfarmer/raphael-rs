@@ -216,6 +216,97 @@ fn fill(plan: &Plan, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
     Ok(values)
 }
 
+/// The cells of a sample of the rows, and how many values each way to compress them stores.
+#[derive(Clone, Copy, Default)]
+struct Repeats {
+    cells: u64,
+    rows: u64,
+    /// Runs of equal cells along progress.
+    runs: u64,
+    /// Cells that differ from the same cell one layer lower, or that start a group of 64 layers.
+    changes: u64,
+    /// The same if qualities are rounded up to a twentieth of the base quality.
+    rounded: u64,
+}
+
+impl std::ops::Add for Repeats {
+    type Output = Self;
+    fn add(self, o: Self) -> Self {
+        Self {
+            cells: self.cells + o.cells,
+            rows: self.rows + o.rows,
+            runs: self.runs + o.runs,
+            changes: self.changes + o.changes,
+            rounded: self.rounded + o.rounded,
+        }
+    }
+}
+
+/// Fill the layers without storing them, and print how repetitive they are.
+pub(super) fn report_repeats(plan: &Plan, name: &str) {
+    const SAMPLE: usize = 8;
+    let timer = web_time::Instant::now();
+    let strips = &plan.schedule.strips;
+    let sim_step = u32::from(plan.quality_step);
+    let round = |code: Code| match code.raw() {
+        code @ (0 | u16::MAX) => u32::from(code),
+        code => u32::from(code).next_multiple_of(sim_step),
+    };
+    let rows = plan.rows.filled.len();
+    let count = plan.sizes.longest_delay.get() + 1;
+    let mut recent: Vec<Vec<Code>> = (0..count).map(|_| Vec::new()).collect();
+    let mut sum = Repeats::default();
+    for (t, strip) in strips.iter().enumerate() {
+        recent.rotate_right(1);
+        let (layer, past) = recent.split_at_mut(1);
+        let layer = &mut layer[0];
+        let cells = rows * strip.width();
+        layer.reserve_exact(cells.saturating_sub(layer.len()));
+        layer.resize(cells, Code::CANNOT_FINISH);
+        fill_layer(plan, past, layer, t);
+        let (layer, past) = (&*layer, &*past);
+        sum = sum
+            + plan.rows.by_id[..plan.sizes.live[t]]
+                .par_iter()
+                .step_by(SAMPLE)
+                .map(|&row| {
+                    let row = usize::from(row);
+                    let cells = &layer[row * strip.width()..][..strip.width()];
+                    let mut n = Repeats {
+                        cells: cells.len() as u64,
+                        rows: 1,
+                        runs: 1,
+                        ..Repeats::default()
+                    };
+                    n.runs += cells
+                        .windows(2)
+                        .filter(|w| w[0].raw() != w[1].raw())
+                        .count() as u64;
+                    for (i, &cell) in cells.iter().enumerate() {
+                        let p = strip.lo() + i;
+                        let old = (t % 64 != 0 && strips[t - 1].contains(p)).then(|| {
+                            let width = strips[t - 1].width();
+                            past[0][row * width + p - strips[t - 1].lo()]
+                        });
+                        n.changes += u64::from(old.is_none_or(|old| old.raw() != cell.raw()));
+                        n.rounded += u64::from(old.is_none_or(|old| round(old) != round(cell)));
+                    }
+                    n
+                })
+                .reduce(Repeats::default, |a, b| a + b);
+    }
+    for (key, value) in [
+        ("sampled", sum.cells),
+        ("sampled_rows", sum.rows),
+        ("runs", sum.runs),
+        ("changes", sum.changes),
+        ("rounded", sum.rounded),
+    ] {
+        eprintln!("timer {name}:{key} {value}");
+    }
+    eprintln!("timer {name}:seconds {}", timer.elapsed().as_secs_f64());
+}
+
 // Fill each layer in a buffer from the layers before it, and store it in its block.
 fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<(), TableError> {
     let strips = &plan.schedule.strips;

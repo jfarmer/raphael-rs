@@ -18,6 +18,7 @@ pub(super) struct Plan {
     pub(super) rows: Rows,
     pub(super) sizes: LayerSizes,
     pub(super) blocks: Blocks,
+    pub(super) quality_step: u16,
 }
 
 /// A plan whose table has at most `TABLE_CELLS` cells. Only `Plan::fitting` creates one.
@@ -43,7 +44,12 @@ impl Plan {
             places,
             strips,
         };
-        Self::new(schedule, rows).ok_or(TableError::Refused(Refusal::TableTooLarge))
+        Self::new(schedule, rows)
+            .map(|plan| Self {
+                quality_step: sim.base_quality.div_ceil(20),
+                ..plan
+            })
+            .ok_or(TableError::Refused(Refusal::TableTooLarge))
     }
 
     fn new(schedule: Schedule, rows: Rows) -> Option<Self> {
@@ -54,6 +60,7 @@ impl Plan {
             rows,
             sizes,
             blocks,
+            quality_step: 1,
         })
     }
 
@@ -101,6 +108,13 @@ impl FittingPlan {
     /// cell at most once for each arc. This does not count the copies that `store` makes.
     fn work(&self) -> u64 {
         let Self(plan) = self;
+        plan.work()
+    }
+}
+
+impl Plan {
+    fn work(&self) -> u64 {
+        let plan = self;
         // The cells of a row in all layers up to each limit.
         let mut cells = Vec::with_capacity(plan.schedule.strips.len());
         let mut sum = 0;
@@ -269,8 +283,8 @@ fn exact_node_limit(
     let Some(plan) = layers.and_then(|layers| plan.with_blocks(layers)) else {
         return Ok(0);
     };
-    let nodes =
-        policy::table_cells() as u64 * priced.nodes.by_id().len() as u64 / plan.cells().max(1) as u64;
+    let nodes = policy::table_cells() as u64 * priced.nodes.by_id().len() as u64
+        / plan.cells().max(1) as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
 
@@ -301,7 +315,13 @@ fn choose<T>(
         let error = match Plan::for_graph(graph, grid, stop) {
             Ok(plan) => match accept(plan) {
                 Ok(accepted) => {
-                    eprintln!("timer grid:cp{}:w{}:layers{}:nodes{} 1", cp_step, progress_scale, 1, graph.nodes.by_id().len());
+                    eprintln!(
+                        "timer grid:cp{}:w{}:layers{}:nodes{} 1",
+                        cp_step,
+                        progress_scale,
+                        1,
+                        graph.nodes.by_id().len()
+                    );
                     return Ok(Some(accepted));
                 }
                 Err((error, plan)) => {
@@ -322,7 +342,13 @@ fn choose<T>(
             };
             match accept(planned) {
                 Ok(accepted) => {
-                    eprintln!("timer grid:cp{}:w{}:layers{}:nodes{} 1", policy::BLOCK_CP / largest, progress_scale, layers, graph.nodes.by_id().len());
+                    eprintln!(
+                        "timer grid:cp{}:w{}:layers{}:nodes{} 1",
+                        policy::BLOCK_CP / largest,
+                        progress_scale,
+                        layers,
+                        graph.nodes.by_id().len()
+                    );
                     return Ok(Some(accepted));
                 }
                 Err((error, refused)) => {
@@ -333,6 +359,51 @@ fn choose<T>(
         }
     }
     Ok(None)
+}
+
+/// Print the size of the tables with columns of 0.3 base progress, and how repetitive they are.
+pub(super) fn report_tables(settings: CraftSettings) {
+    let stop = AtomicFlag::new();
+    let priced = Specialists::priced(&settings.simulator_settings);
+    let mut plans = Vec::new();
+    for (name, specialists) in [("exact", Some(Specialists::Exact)), ("priced", priced)] {
+        let Some(specialists) = specialists else {
+            continue;
+        };
+        let Ok(graph) = Graph::compile(*settings, &stop, specialists, 2_000_000) else {
+            eprintln!("timer {name}:no_graph 1");
+            continue;
+        };
+        for cp_step in policy::QUANTA {
+            let grid = Grid {
+                cp_step,
+                progress_scale: policy::WIDTHS[0],
+            };
+            let name = format!("{name}:cp{cp_step}");
+            let Ok(plan) = Plan::for_graph(&graph, grid, &stop) else {
+                eprintln!("timer {name}:no_plan 1");
+                continue;
+            };
+            for (key, value) in [
+                ("nodes", graph.nodes.by_id().len()),
+                ("rows", plan.rows.filled.len()),
+                ("layers", plan.schedule.strips.len()),
+                ("cells", plan.blocks.stored_cells()),
+                ("buffer", plan.sizes.max_recent_live_cells),
+                ("work_billions", (plan.work() / 1_000_000_000) as usize),
+            ] {
+                eprintln!("timer {name}:{key} {value}");
+            }
+            plans.push((name, plan));
+        }
+    }
+    // The buffers of the fill must fit in the memory of the machine.
+    plans.sort_by_key(|(_, plan)| plan.sizes.max_recent_live_cells);
+    for (name, plan) in plans {
+        if plan.sizes.max_recent_live_cells < 4_500_000_000 {
+            super::table::report_repeats(&plan, &name);
+        }
+    }
 }
 
 /// Try the plans of each graph in order, until `accept` takes one.

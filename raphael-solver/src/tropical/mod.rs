@@ -89,6 +89,10 @@ impl<'a> TropicalSolver<'a> {
             &self.interrupt_signal,
             ProgressReporter::new(&*self.progress_callback),
         )?;
+        if std::env::var("PROBE_TABLES").is_ok() {
+            contour::report_tables(query.settings());
+            return Err(SolverException::Interrupted);
+        }
         let stats = &mut self.last_solve_runtime_stats;
         let horizon = if probe::has(128) {
             horizon::HorizonResult::Handoff
