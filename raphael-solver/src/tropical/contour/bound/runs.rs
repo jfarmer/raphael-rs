@@ -1,4 +1,7 @@
-use super::{row::Code, strip::Strip};
+use super::{
+    row::{Code, changes},
+    strip::{Strip, W},
+};
 use rayon::prelude::*;
 
 const COLUMNS: usize = u64::BITS as usize;
@@ -65,25 +68,35 @@ impl Runs {
 }
 
 fn add_row(row: &[Code], groups: &mut Vec<Group>, values: &mut Vec<Code>) {
-    let mut last = None;
-    for cells in row.chunks(COLUMNS) {
-        if last != Some(cells[0]) {
-            values.push(cells[0]);
+    let (blocks, tail) = row.as_chunks::<W>();
+    debug_assert!(tail.is_empty());
+    for (g, blocks) in blocks.chunks(COLUMNS / W).enumerate() {
+        let start = g * COLUMNS;
+        // The first cell of a row always starts a run.
+        let mut starts = u64::from(g == 0);
+        for (i, &cells) in blocks.iter().enumerate() {
+            let column = start + i * W;
+            let before = match column {
+                0 => {
+                    let [a, b, c, d, e, f, g, _] = cells;
+                    [a, a, b, c, d, e, f, g]
+                }
+                _ => *row[column - 1..].first_chunk().unwrap(),
+            };
+            starts |= u64::from(changes(cells, before)) << (i * W);
         }
-        let first = values.len() as u32 - 1;
-        let mut changes = 0u64;
-        for (i, pair) in cells.windows(2).enumerate() {
-            changes |= u64::from(pair[0] != pair[1]) << (i + 1);
-        }
-        let mut rest = changes;
-        while rest != 0 {
-            values.push(cells[rest.trailing_zeros() as usize]);
+        let first = values.len() as u32 + (starts & 1) as u32 - 1;
+        let cells = &row[start..];
+        let mut rest = starts;
+        values.extend((0..starts.count_ones()).map(|_| {
+            let cell = cells[rest.trailing_zeros() as usize];
             rest &= rest - 1;
-        }
+            cell
+        }));
+        let changes = starts & !1;
         groups.push(Group {
             changes: [changes as u32, (changes >> 32) as u32],
             first,
         });
-        last = cells.last().copied();
     }
 }

@@ -72,6 +72,13 @@ impl CodeBlock {
     }
 }
 
+/// A bit for each cell that differs from the cell before it.
+#[inline(always)]
+pub(super) fn changes(cells: [Code; W], before: [Code; W]) -> u8 {
+    let CodeBlock(before) = CodeBlock::load(before);
+    !CodeBlock::load(cells).0.simd_eq(before).to_bitmask() as u8
+}
+
 /// The codes for a target quality. A finish without more quality is `u16::MAX - target`,
 /// so that the target is `u16::MAX`. If the target is `u16::MAX`, that finish is 1 instead,
 /// because 0 is taken. Every bound below the target is then one point too high.
