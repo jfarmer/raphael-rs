@@ -100,7 +100,7 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(sim: &Settings, axis: Axis, heart: Heart) -> Self {
+    fn new(sim: &Settings, axis: Axis) -> Self {
         let base = match axis {
             Axis::Progress => sim.base_progress,
             Axis::Quality => sim.base_quality,
@@ -108,7 +108,11 @@ impl Grid {
         let mut grid = Self {
             axis,
             base: 3 * i32::from(base),
-            heart,
+            heart: if sim.is_action_allowed::<HeartAndSoul>() {
+                Heart::Priced
+            } else {
+                Heart::Exact
+            },
             rows: 0,
             stellar: sim.stellar_steady_hand_charges != 0,
             specialist: sim.is_action_allowed::<HeartAndSoul>()
@@ -245,10 +249,9 @@ impl Graph {
     fn compile(
         settings: CheckedSettings,
         axis: Axis,
-        heart: Heart,
         stop: &AtomicFlag,
     ) -> Result<Self, GraphError> {
-        let grid = Grid::new(&settings.simulator_settings, axis, heart);
+        let grid = Grid::new(&settings.simulator_settings, axis);
         let mut graph = Self::build(grid, settings, super::NODE_LIMIT, stop)?;
         let key = |e: &Edge| {
             (
@@ -272,6 +275,52 @@ impl Graph {
         }
         Ok(graph)
     }
+
+    /// The shape of the graph after `split_heart`.
+    fn split_shape(&self) -> Shape {
+        let Shape { nodes, width } = self.shape();
+        Shape {
+            nodes: 2 * nodes,
+            width,
+        }
+    }
+
+    /// Record in the nodes whether Heart and Soul was used. The first copy of each node still has
+    /// it. Each step that uses it leads to the second copy, which has every other step.
+    fn split_heart(&mut self) {
+        let count = self.edges.len();
+        let uses_heart = |e: &Edge| e.limited == Some(Limited::HeartAndSoul);
+        let spent = |NodeId(id)| NodeId(count + id);
+        self.nodes.relaxation.heart = Heart::Exact;
+        self.nodes
+            .add_copies(|e| e.with_heart_and_soul_available(false));
+        for id in 0..count {
+            self.tick.push(spent(self.tick[id]));
+            let row = &mut self.edges[id];
+            let mut copy = Moves::new();
+            for e in &mut row.single {
+                let child = spent(e.child);
+                if uses_heart(e) {
+                    e.child = child;
+                } else {
+                    copy.single.push(Edge { child, ..*e });
+                }
+            }
+            for pair in &mut row.either {
+                let after = pair.map(|e| Edge {
+                    child: spent(e.child),
+                    ..e
+                });
+                if pair.iter().any(uses_heart) {
+                    *pair = after;
+                } else {
+                    copy.either.push(after);
+                }
+            }
+            self.edges.push(copy);
+        }
+    }
+
     fn shape(&self) -> Shape {
         Shape {
             nodes: self.edges.len(),
@@ -419,8 +468,8 @@ impl PricePlan {
         (layers > usize::from(DEFAULT_HORIZON)).then_some(Self { layers })
     }
 
-    fn for_graph(g: &Graph) -> Option<Self> {
-        let bytes = g.shape().size()?.checked_mul(size_of::<MaxPlus<i32>>())?;
+    fn for_shape(shape: Shape) -> Option<Self> {
+        let bytes = shape.size()?.checked_mul(size_of::<MaxPlus<i32>>())?;
         Self::new(MAXIMUM_TABLE_BYTES / bytes)
     }
 
@@ -846,21 +895,16 @@ impl Bound {
         // The best three prices are where up to four cuts meet, and each table
         // supplies one cut. Without room for four, merge the states that differ
         // only in Heart and Soul and charge a price for its use instead.
-        let exact = match Graph::compile(*settings, axis, Heart::Exact, stop) {
-            Err(GraphError::Interrupted) => return Err(BoundError::Interrupted),
-            graph => graph.ok().and_then(|g| {
-                let plan = PricePlan::for_graph(&g)?;
-                (plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4).then_some((g, plan))
-            }),
-        };
-        let (g, plan) = match exact {
-            Some(exact) => exact,
-            None => {
-                let g = Graph::compile(*settings, axis, Heart::Priced, stop)?;
-                let plan = PricePlan::for_graph(&g).ok_or(BoundError::Unavailable)?;
-                (g, plan)
-            }
-        };
+        let mut g = Graph::compile(*settings, axis, stop)?;
+        let split = g.split_shape();
+        if g.nodes.relaxation.heart == Heart::Priced
+            && split.nodes <= super::NODE_LIMIT
+            && PricePlan::for_shape(split)
+                .is_some_and(|plan| plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4)
+        {
+            g.split_heart();
+        }
+        let plan = PricePlan::for_shape(g.shape()).ok_or(BoundError::Unavailable)?;
         let relaxation = g.nodes.relaxation;
         let (demand, reward) = relaxation.root(sim);
         let p = demand as usize;

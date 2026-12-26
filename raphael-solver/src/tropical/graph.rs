@@ -403,6 +403,21 @@ impl<R: Relaxation> Nodes<R> {
         }
     }
 
+    /// Add a copy of each node with `change` applied to its effects. The copies have the order of
+    /// the nodes, and `change` must not lead to a node that is already in the graph.
+    pub(super) fn add_copies(&mut self, change: impl Fn(Effects) -> Effects) {
+        for id in 0..self.index.by_id.len() {
+            let Node {
+                effects,
+                after_poor,
+            } = self.index.by_id[id];
+            self.index.get_or_insert(Node {
+                effects: change(effects),
+                after_poor,
+            });
+        }
+    }
+
     pub(super) fn by_id(&self) -> &[Node] {
         &self.index.by_id
     }

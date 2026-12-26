@@ -47,7 +47,11 @@ fn random_settings(rng: &mut StdRng) -> SolverSettings {
 
 fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Graph {
     let s = CheckedSettings::new(s).unwrap();
-    Graph::compile(s, axis, heart, &AtomicFlag::new()).unwrap()
+    let mut g = Graph::compile(s, axis, &AtomicFlag::new()).unwrap();
+    if heart == Heart::Exact && g.nodes.relaxation.heart == Heart::Priced {
+        g.split_heart();
+    }
+    g
 }
 
 /// Whether `Classes` excludes the progress and the quality of `s`.
