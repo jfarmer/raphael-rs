@@ -1468,25 +1468,30 @@ impl Plan {
         values: &mut [Code],
     ) -> Result<Result<(), Refusal>, SolverException> {
         let strips = &self.schedule.strips;
-        let mut recent = vec![Vec::new(); layout.window.len()];
-        let mut layer = Vec::new();
+        // One buffer for each layer that an arc can read, and one for the layer being filled. They
+        // are used in turn. Allocate each one once, so that they leave no gaps when they are freed.
+        let count = layout.window.len() + 1;
+        let mut recent = Vec::with_capacity(count);
+        for first in 0..count {
+            let widths = strips.iter().skip(first).step_by(count);
+            let widest = widths.map(|strip| strip.width()).max().unwrap_or(0);
+            let mut buffer = Vec::new();
+            if buffer.try_reserve_exact(self.rows.len() * widest).is_err() {
+                return Ok(Err(Refusal::OutOfMemory));
+            }
+            recent.push(buffer);
+        }
+        // The last buffer is always the next one to fill.
+        recent.reverse();
         for t in 0..strips.len() {
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
-            let cells = self.rows.len() * strips[t].width();
-            if layer
-                .try_reserve_exact(cells.saturating_sub(layer.len()))
-                .is_err()
-            {
-                return Ok(Err(Refusal::OutOfMemory));
-            }
-            layer.resize(cells, Code::CANNOT_FINISH);
+            let mut layer = recent.pop().unwrap_or_default();
+            layer.resize(self.rows.len() * strips[t].width(), Code::CANNOT_FINISH);
             self.fill_layer(&recent, &mut layer, t);
             self.store(&layout.blocks, values, &layer, t);
-            // The next layer replaces the oldest one.
-            recent.rotate_right(1);
-            std::mem::swap(&mut recent[0], &mut layer);
+            recent.insert(0, layer);
         }
         Ok(Ok(()))
     }
