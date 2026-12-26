@@ -1505,7 +1505,7 @@ impl Plan {
             for kept in [8, 16, 24, 32, 48, 64, 96] {
                 if kept < count {
                     let share = reads[..=kept].iter().sum::<u64>() as f64 / all as f64;
-                    shares += &format!(" {kept}:{share:.3f}/{}", mib(size(kept, false)));
+                    shares += &format!(" {kept}:{share:.3}/{}", mib(size(kept, false)));
                 }
             }
             println!(
