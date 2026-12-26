@@ -110,7 +110,8 @@ impl Grid {
             base: 3 * i32::from(base),
             heart,
             rows: 0,
-            stellar: sim.stellar_steady_hand_charges != 0,
+            stellar: sim.stellar_steady_hand_charges != 0
+                && std::env::var("PROBE_CHARGES").unwrap() != "exact",
             specialist: sim.is_action_allowed::<HeartAndSoul>()
                 || sim.is_action_allowed::<QuickInnovation>(),
         };
@@ -249,7 +250,8 @@ impl Graph {
         stop: &AtomicFlag,
     ) -> Result<Self, GraphError> {
         let grid = Grid::new(&settings.simulator_settings, axis, heart);
-        let mut graph = Self::build(grid, settings, super::NODE_LIMIT, stop)?;
+        let mut graph = Self::build(grid, settings, 8 * super::NODE_LIMIT, stop)?;
+        eprintln!("timer horizon_nodes {}", graph.edges.len());
         let key = |e: &Edge| {
             (
                 e.child,
