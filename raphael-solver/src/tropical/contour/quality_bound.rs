@@ -60,7 +60,9 @@ impl PooledQualityBound {
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         let sim = planned.settings().simulator_settings;
+        let clock = web_time::Instant::now();
         let (table, refusals) = planned.build(stop, stats)?;
+        let filled = clock.elapsed().as_secs_f64();
         if table.is_none() {
             log::warn!("Searching without a pooled bound: {refusals:?}");
         }
@@ -72,6 +74,10 @@ impl PooledQualityBound {
             }
             None => Ceiling::without_table(target),
         };
+        println!(
+            "FILL {filled:.3} root {} labels {}",
+            ceiling.upper, stats.expanded_labels
+        );
         Ok(Self {
             ceiling,
             table,

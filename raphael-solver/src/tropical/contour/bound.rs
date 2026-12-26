@@ -866,6 +866,16 @@ impl PlannedBound {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
         let mut first = Bound::select(settings, stop, |plan| Ok(Ok(plan)))?;
         let work = first.accepted.as_mut().map(|(graph, FittingPlan(plan))| {
+            let grid = plan.schedule.budget.grid;
+            println!(
+                "TABLE cp {} width {} layers {} exact {} work {} cells {}",
+                grid.cp_step,
+                grid.progress_scale,
+                plan.layout.blocks.layers,
+                graph.relaxation == Specialists::Exact,
+                plan.work(),
+                plan.layout.stored()
+            );
             // The rows hold what the fill needs. Only the check in tests reads the edges.
             if !cfg!(test) {
                 graph.edges = Vec::new();
@@ -1390,7 +1400,8 @@ impl Graph {
             Err(plan) => Ok(Err((Refusal::TableTooLarge, plan))),
         };
         let mut plans = Vec::with_capacity(policy::QUANTA.len());
-        for cp_step in policy::QUANTA {
+        let coarse = std::env::var("ORDER").is_ok_and(|order| order != "today");
+        for cp_step in policy::QUANTA.into_iter().skip(usize::from(coarse)) {
             let grid = Grid {
                 cp_step,
                 progress_scale,
@@ -1762,9 +1773,13 @@ impl Bound {
             _ => policy::GRAPH_LIMIT,
         };
         let exact = Graph::compile(settings, stop, Specialists::Exact, node_limit)?;
+        let wide = usize::from(std::env::var("ORDER").is_ok_and(|order| order == "wide"));
         let choices = [
-            (Some(exact), &policy::WIDTHS[..exact_widths]),
-            (priced, &policy::WIDTHS[..]),
+            (
+                Some(exact),
+                &policy::WIDTHS[wide..exact_widths.max(wide + 1)],
+            ),
+            (priced, &policy::WIDTHS[wide..]),
         ];
         let mut refusals = Refusals::default();
         for (graph, widths) in choices {
