@@ -84,9 +84,14 @@ jobs:
         mistake:
           - none
           - a use keeps the first copy
-          - a pair keeps the first copy
           - the second copy can use it
+          - the second copy can use it in a pair
+          - a step returns to the first copy
           - a tick returns to the first copy
+          - copies of the same nodes
+          - no node limit
+          - room for three prices
+          - room for five prices
     steps:
       - uses: actions/checkout@v7
         with:
