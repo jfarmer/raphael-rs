@@ -1,8 +1,8 @@
-name: Same work
+name: Rare cases
 
 on:
   push:
-    branches: ["experiment/same-work"]
+    branches: ["experiment/rare-run"]
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - run: |
           rustup toolchain install
-          for pair in new:8543e9be3853cf4cab3554046554c7389ee076e6; do
+          for pair in old:9892a981e69b507d0f3787cc7a3a0dd760e9569a new:fb720da545b9a5836fa84066f2c5416fb37cfedf; do
             name=${pair%%:*}
             git worktree add -q --detach "../$name" "${pair#*:}"
             mkdir -p "../$name/raphael-solver/examples"
@@ -31,15 +31,15 @@ jobs:
             cp "../$name/target/release/examples/due" "solve-$name"
           done
       - run: |
-          awk 'NR % 20 == ${{ matrix.shard }}' recipe-crafts.txt > crafts.txt
-          split -l 6 -a 4 crafts.txt part-
+          awk 'NR % 20 == ${{ matrix.shard }}' rare-crafts.txt > crafts.txt
+          split -l 1 -a 4 crafts.txt part-
           # The crafts are in random order, so the parts that run before the limit are a random sample.
           turn=0
           for part in part-*; do
-            if [ "$SECONDS" -gt 3000 ]; then echo "stopped at $part" >&2; break; fi
-            order="new"
+            if [ "$SECONDS" -gt 1200 ]; then echo "stopped at $part" >&2; break; fi
+            if [ $((turn % 2)) = 0 ]; then order="old new"; else order="new old"; fi
             for name in $order; do
-              "./solve-$name" "$name" "$part" >> recipes-${{ matrix.shard }}.jsonl || echo "$name failed in $part" >&2
+              "./solve-$name" "$name" "$part" >> recipes-${{ matrix.shard }}.jsonl 2>> cases-${{ matrix.shard }}.txt || echo "$name failed in $part" >&2
             done
             turn=$((turn + 1))
           done
@@ -48,4 +48,6 @@ jobs:
         if: always()
         with:
           name: recipes-${{ matrix.shard }}
-          path: recipes-${{ matrix.shard }}.jsonl
+          path: |
+            recipes-${{ matrix.shard }}.jsonl
+            cases-${{ matrix.shard }}.txt
