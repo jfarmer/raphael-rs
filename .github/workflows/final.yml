@@ -1,9 +1,9 @@
-name: Tropical final comparison
+name: Split Heart and Soul
 
 # Compares the commits in `native-bench/commits` (new, then old).
 on:
   push:
-    branches: ["bench/final"]
+    branches: ["bench/split-heart"]
 
 permissions:
   contents: read
@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -75,7 +75,7 @@ jobs:
           name: site
           path: web-bench/site
       - run: |
-          python3 final-bench/final.py web ${{ matrix.shard }} 10 web-${{ matrix.shard }}.jsonl | tail -n 40
+          python3 final-bench/split-heart.py web ${{ matrix.shard }} 10 web-${{ matrix.shard }}.jsonl | tail -n 40
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -100,40 +100,15 @@ jobs:
           path: native-bench
       - run: |
           chmod +x native-bench/new native-bench/old
-          python3 final-bench/final.py native ${{ matrix.shard }} 6 native-${{ matrix.shard }}.jsonl | tail -n 40
+          python3 final-bench/split-heart.py native ${{ matrix.shard }} 6 native-${{ matrix.shard }}.jsonl | tail -n 40
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: native-${{ matrix.shard }}
           path: native-${{ matrix.shard }}.jsonl
 
-  repeat:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: site
-          path: web-bench/site
-      - run: |
-          cp -r web-bench/site/old web-bench/site/again
-          python3 final-bench/final.py repeat ${{ matrix.shard }} repeat-${{ matrix.shard }}.jsonl
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: repeat-${{ matrix.shard }}
-          path: repeat-${{ matrix.shard }}.jsonl
-
   report:
-    needs: [web, native, repeat]
+    needs: [web, native]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -145,13 +120,12 @@ jobs:
           pattern: "*-[0-9]"
           merge-multiple: true
       - run: |
-          for x in web native repeat; do cat $x-*.jsonl > $x.jsonl; done
-          python3 final-bench/final.py report web.jsonl native.jsonl repeat.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
+          for x in web native; do cat $x-*.jsonl > $x.jsonl; done
+          python3 final-bench/split-heart.py report web.jsonl native.jsonl repeat.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: final
           path: |
             web.jsonl
             native.jsonl
-            repeat.jsonl
             report.md
