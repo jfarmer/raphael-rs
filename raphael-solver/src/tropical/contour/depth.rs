@@ -65,6 +65,19 @@ impl SearchState {
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         let sources = self.trace.record(&sources, |label| label.entry())?;
+        if matches!(pass.mode, SearchMode::Exhaustive(_)) {
+            let sim = &settings.simulator_settings;
+            let mut counts = std::collections::BTreeMap::new();
+            for label in sources.labels() {
+                let e = label.effects;
+                let left = (sim.max_progress - label.progress) / sim.base_progress / 10 * 10;
+                *counts.entry(format!("turns:{}:{}", e.stellar_steady_hand_charges(), e.stellar_steady_hand())).or_insert(0) += 1;
+                *counts.entry(format!("left:{left}")).or_insert(0) += 1;
+            }
+            for (name, count) in counts {
+                eprintln!("timer {name} {count}");
+            }
+        }
         let layer = LayerExpansion {
             expansion: Expansion {
                 settings,

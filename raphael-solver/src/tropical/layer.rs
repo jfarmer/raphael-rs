@@ -50,7 +50,13 @@ const _: () = assert!(KEY_FACTOR % 2 == 1);
 pub(super) struct EffectsKey(u64);
 
 impl EffectsKey {
-    pub fn new(effects: Effects) -> Self {
+    pub fn new(mut effects: Effects) -> Self {
+        if super::probe::has(1) {
+            effects.set_stellar_steady_hand_charges(0);
+        }
+        if super::probe::has(2) {
+            effects.set_stellar_steady_hand(0);
+        }
         Self(effects.into_bits().wrapping_mul(KEY_FACTOR))
     }
 

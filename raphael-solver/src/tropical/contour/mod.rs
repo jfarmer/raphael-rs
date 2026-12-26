@@ -156,7 +156,9 @@ impl Skyline for Label {
     fn covers(self, r: Self, ceiling: Ceiling) -> bool {
         let a = self.state();
         let b = r.state();
-        a.cp >= b.cp
+        a.effects.stellar_steady_hand_charges() >= b.effects.stellar_steady_hand_charges()
+            && a.effects.stellar_steady_hand() >= b.effects.stellar_steady_hand()
+            && a.cp >= b.cp
             && a.durability >= b.durability
             && a.quality >= b.quality
             && best_quality(a) >= best_quality(b)
@@ -247,13 +249,22 @@ impl<'a> ContourSolver<'a> {
             mode,
             floor: interval.floor,
         };
+        let name = match mode {
+            SearchMode::Proposal => "proposal".to_owned(),
+            SearchMode::Exhaustive(_) => format!("floor{}", interval.floor),
+        };
+        let (timer, before) = (web_time::Instant::now(), stats.expanded_labels);
+        eprintln!("timer upper {}", self.quality_bound.ceiling().upper());
         let state = interval.begin(
             self.query.settings(),
             self.quality_bound.ceiling(),
             incumbent,
             plan,
         )?;
-        state.exhaust(pass, stats)
+        let result = state.exhaust(pass, stats);
+        eprintln!("timer pass:{name} {}", timer.elapsed().as_secs_f64());
+        eprintln!("timer labels:{name} {}", stats.expanded_labels - before);
+        result
     }
 
     fn propose(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
@@ -285,7 +296,7 @@ impl<'a> ContourSolver<'a> {
                 .saturating_sub(span.get() - 1)
                 .max(capped(incumbent.as_ref(), cap))
         };
-        QualitySweep::new(self, span, floor, incumbent)
+        QualitySweep::new(self, span, crate::tropical::probe::floor().unwrap_or(floor), incumbent)
     }
 }
 

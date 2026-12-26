@@ -5,6 +5,9 @@ use super::*;
 pub(super) struct Breakpoints {
     ordinary: Vec<u16>,
     specialist: Vec<u16>,
+    /// The same two without Rapid Synthesis.
+    spent: [Vec<u16>; 2],
+    base: u16,
 }
 
 // Exclude the opener and Muscle Memory at lookup. All later progress
@@ -38,7 +41,7 @@ fn sample<A: ActionImpl>(sim: &Settings, durability: u16, increments: &mut Vec<u
     }
 }
 
-fn ordinary_gains(sim: &Settings) -> Vec<usize> {
+fn ordinary_gains(sim: &Settings, rapid: bool) -> Vec<usize> {
     let mut gains = Vec::new();
     sample::<BasicSynthesis>(sim, 100, &mut gains);
     sample::<CarefulSynthesis>(sim, 100, &mut gains);
@@ -46,7 +49,7 @@ fn ordinary_gains(sim: &Settings) -> Vec<usize> {
     sample::<PrudentSynthesis>(sim, 100, &mut gains);
     sample::<Groundwork>(sim, 5, &mut gains);
     sample::<Groundwork>(sim, 100, &mut gains);
-    if sim.stellar_steady_hand_charges != 0 {
+    if rapid && sim.stellar_steady_hand_charges != 0 {
         sample::<RapidSynthesis>(sim, 100, &mut gains);
     }
     gains
@@ -75,9 +78,18 @@ fn representatives(sums: &[bool]) -> Vec<u16> {
 impl Breakpoints {
     pub(super) fn new(settings: CheckedSettings) -> Self {
         let sim = &settings.simulator_settings;
+        let [ordinary, specialist] = Self::tables(sim, true);
+        Self {
+            ordinary,
+            specialist,
+            spent: Self::tables(sim, false),
+            base: sim.base_progress,
+        }
+    }
+    fn tables(sim: &Settings, rapid: bool) -> [Vec<u16>; 2] {
         let mut sums = vec![false; usize::from(sim.max_progress)];
         sums[0] = true;
-        for g in ordinary_gains(sim) {
+        for g in ordinary_gains(sim, rapid) {
             for x in g..sums.len() {
                 sums[x] |= sums[x - g];
             }
@@ -91,10 +103,7 @@ impl Breakpoints {
                 larger[x] |= sums[x - g];
             }
         }
-        Self {
-            ordinary,
-            specialist: representatives(&larger),
-        }
+        [ordinary, representatives(&larger)]
     }
     pub(super) fn round_down(&self, s: SimulationState) -> u16 {
         if s.effects.combo() == Combo::SynthesisBegin
@@ -102,6 +111,17 @@ impl Breakpoints {
             || s.effects.heart_and_soul_active()
         {
             return s.progress;
+        }
+        if crate::tropical::probe::has(8) {
+            let step = (3 * self.base).div_ceil(10);
+            return s.progress / step * step;
+        }
+        if crate::tropical::probe::has(4)
+            && s.effects.stellar_steady_hand_charges() == 0
+            && s.effects.stellar_steady_hand() == 0
+        {
+            let ids = &self.spent[usize::from(s.effects.heart_and_soul_available())];
+            return ids[usize::from(s.progress)];
         }
         let ids = if s.effects.heart_and_soul_available() {
             &self.specialist

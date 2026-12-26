@@ -24,6 +24,9 @@ pub(super) const BLOCK_CP: i32 = 6;
 // The graph, its schedules and most of the buffers of `table::fill_layers` are allocated in
 // addition to these cells.
 pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
+pub(super) fn table_cells() -> usize {
+    TABLE_CELLS * if crate::tropical::probe::has(64) { 3 } else { 1 }
+}
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.
 // Both were chosen by measurement.

@@ -80,7 +80,7 @@ impl Plan {
     }
 
     pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
-        if self.cells() <= policy::TABLE_CELLS {
+        if self.cells() <= policy::table_cells() {
             Ok(FittingPlan(self))
         } else {
             Err(Box::new(self))
@@ -270,7 +270,7 @@ fn exact_node_limit(
         return Ok(0);
     };
     let nodes =
-        policy::TABLE_CELLS as u64 * priced.nodes.by_id().len() as u64 / plan.cells().max(1) as u64;
+        policy::table_cells() as u64 * priced.nodes.by_id().len() as u64 / plan.cells().max(1) as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
 
@@ -300,7 +300,10 @@ fn choose<T>(
         };
         let error = match Plan::for_graph(graph, grid, stop) {
             Ok(plan) => match accept(plan) {
-                Ok(accepted) => return Ok(Some(accepted)),
+                Ok(accepted) => {
+                    eprintln!("timer grid:cp{}:w{}:layers{}:nodes{} 1", cp_step, progress_scale, 1, graph.nodes.by_id().len());
+                    return Ok(Some(accepted));
+                }
                 Err((error, plan)) => {
                     plans.push(*plan);
                     error
@@ -318,7 +321,10 @@ fn choose<T>(
                 break;
             };
             match accept(planned) {
-                Ok(accepted) => return Ok(Some(accepted)),
+                Ok(accepted) => {
+                    eprintln!("timer grid:cp{}:w{}:layers{}:nodes{} 1", policy::BLOCK_CP / largest, progress_scale, layers, graph.nodes.by_id().len());
+                    return Ok(Some(accepted));
+                }
                 Err((error, refused)) => {
                     refusals.0.push(error.refusal()?);
                     plan = *refused;
