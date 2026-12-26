@@ -269,8 +269,8 @@ fn exact_node_limit(
     let Some(plan) = layers.and_then(|layers| plan.with_blocks(layers)) else {
         return Ok(0);
     };
-    let nodes =
-        policy::table_cells() as u64 * priced.nodes.by_id().len() as u64 / plan.cells().max(1) as u64;
+    let nodes = policy::table_cells() as u64 * priced.nodes.by_id().len() as u64
+        / plan.cells().max(1) as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
 
@@ -301,7 +301,13 @@ fn choose<T>(
         let error = match Plan::for_graph(graph, grid, stop) {
             Ok(plan) => match accept(plan) {
                 Ok(accepted) => {
-                    eprintln!("timer grid:cp{}:w{}:layers{}:nodes{} 1", cp_step, progress_scale, 1, graph.nodes.by_id().len());
+                    eprintln!(
+                        "timer grid:cp{}:w{}:layers{}:nodes{} 1",
+                        cp_step,
+                        progress_scale,
+                        1,
+                        graph.nodes.by_id().len()
+                    );
                     return Ok(Some(accepted));
                 }
                 Err((error, plan)) => {
@@ -322,7 +328,13 @@ fn choose<T>(
             };
             match accept(planned) {
                 Ok(accepted) => {
-                    eprintln!("timer grid:cp{}:w{}:layers{}:nodes{} 1", policy::BLOCK_CP / largest, progress_scale, layers, graph.nodes.by_id().len());
+                    eprintln!(
+                        "timer grid:cp{}:w{}:layers{}:nodes{} 1",
+                        policy::BLOCK_CP / largest,
+                        progress_scale,
+                        layers,
+                        graph.nodes.by_id().len()
+                    );
                     return Ok(Some(accepted));
                 }
                 Err((error, refused)) => {
@@ -341,6 +353,42 @@ pub(super) fn select<T>(
     stop: &AtomicFlag,
     accept: impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
 ) -> Result<Selection<T>, SolverException> {
+    // For measurements: `priced:2` forces priced specialist actions, 2 CP layers and no blocks.
+    if let Ok(table) = std::env::var("PROBE_TABLE") {
+        let (specialists, cp_step) = table.split_once(':').unwrap();
+        let specialists = Specialists::priced(&settings.simulator_settings)
+            .filter(|_| specialists == "priced")
+            .unwrap_or(Specialists::Exact);
+        let graph = match Graph::compile(*settings, stop, specialists, 2_000_000) {
+            Ok(graph) => graph,
+            Err(error) => {
+                return Ok(Selection {
+                    accepted: None,
+                    refusals: Refusals(vec![error.refusal()?]),
+                });
+            }
+        };
+        let grid = Grid {
+            cp_step: cp_step.parse().unwrap(),
+            progress_scale: policy::WIDTHS[0],
+        };
+        let plan = Plan::for_graph(&graph, grid, stop)
+            .map_err(|error| (error, None))
+            .and_then(|plan| {
+                eprintln!("timer cells {}", plan.blocks.stored_cells());
+                accept(FittingPlan(plan)).map_err(|(error, plan)| (error, Some(plan)))
+            });
+        return Ok(match plan {
+            Ok(accepted) => Selection {
+                accepted: Some((graph.nodes, accepted)),
+                refusals: Refusals::default(),
+            },
+            Err((error, _)) => Selection {
+                accepted: None,
+                refusals: Refusals(vec![error.refusal()?]),
+            },
+        });
+    }
     let priced = Specialists::priced(&settings.simulator_settings)
         .map(|priced| Graph::compile(*settings, stop, priced, policy::GRAPH_LIMIT));
     let all_widths = widths(*settings)?;
