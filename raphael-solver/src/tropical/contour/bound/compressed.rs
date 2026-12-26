@@ -111,6 +111,19 @@ impl Extent {
         let cells = self.rows.checked_mul(LAYERS * self.strip.width())?;
         u32::try_from(cells).is_ok().then_some(cells)
     }
+
+    /// The bytes of this group if no cell changes after the first layer.
+    fn least_bytes(&self) -> usize {
+        self.rows * self.strip.width() * (size_of::<Changes>() + size_of::<Code>())
+    }
+}
+
+/// The least bytes that the groups from layer `first` on can take.
+fn least_bytes(plan: &Plan, first: usize) -> usize {
+    (first..plan.schedule.strips.len())
+        .step_by(LAYERS)
+        .map(|first| Extent::new(plan, first).least_bytes())
+        .sum()
 }
 
 /// The number of cells of the buffer of a `Compressor`. Return `None` if the plan has a group that
@@ -139,6 +152,9 @@ pub(super) struct Compressor<'a> {
 impl<'a> Compressor<'a> {
     pub(super) fn new(plan: &'a Plan, limit: usize) -> Result<Self, Refusal> {
         let cells = buffer_cells(plan).ok_or(Refusal::TableTooLarge)?;
+        if least_bytes(plan, 0) > limit {
+            return Err(Refusal::TableTooLarge);
+        }
         Ok(Self {
             plan,
             limit,
@@ -232,7 +248,8 @@ impl<'a> Compressor<'a> {
         let count = count as usize;
         let bytes = (self.done.bytes())
             .saturating_add(size_of_val(&changes[..]))
-            .saturating_add(count * size_of::<Code>());
+            .saturating_add(count * size_of::<Code>())
+            .saturating_add(least_bytes(self.plan, self.next));
         if bytes > self.limit {
             return Err(Refusal::TableTooLarge);
         }
