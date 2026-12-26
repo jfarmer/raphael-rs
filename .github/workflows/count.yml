@@ -1,7 +1,7 @@
 name: Compression along progress
 on:
   push:
-    branches: ["bench/along-progress"]
+    branches: ["bench/horizon-charges"]
 permissions:
   contents: read
 jobs:
