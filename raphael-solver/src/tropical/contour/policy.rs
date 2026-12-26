@@ -46,9 +46,11 @@ pub(super) const PROPOSAL: usize = 1_024;
 // Only optional work is bounded. A band whose labels were dropped restarts at the root.
 pub(super) const PROPOSAL_LABELS: usize = 1_800_000;
 pub(super) const PROPOSAL_PENDING: usize = 1_500_000;
-/// The number of cell updates (see `FinestPlan::work`) that filling the finest table does in the time in
-/// which Contour expands one label.
-pub(super) const UPDATES_PER_LABEL: u64 = 3_900;
+/// The number of cell updates (see `FinestPlan::work`) that filling the finest table does in the time
+/// in which Contour expands one label. This is the median of 12 crafts in a native build on a GitHub
+/// runner. It counts only crafts for which Contour expands at least a million labels, because the
+/// table is never due before that.
+pub(super) const UPDATES_PER_LABEL: u64 = 5_800;
 // See `BandPlan::limit`.
 pub(super) const KEPT_LABELS: usize = 10_000_000;
 
