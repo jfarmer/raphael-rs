@@ -33,19 +33,14 @@ jobs:
             native-bench/new
             native-bench/old
 
-  climb:
+  confirm:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        program: ["new"]
-        recipe: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-        include:
-          - { program: "old", recipe: 1 }
-          - { program: "old", recipe: 3 }
-          - { program: "old", recipe: 14 }
+        craft: [0, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,31 +49,9 @@ jobs:
         with:
           name: programs
           path: native-bench
-      - run: chmod +x native-bench/new native-bench/old && python3 native-bench/climb.py ${{ matrix.program }} ${{ matrix.recipe }} 1800 results-${{ matrix.program }}-${{ matrix.recipe }}.jsonl
+      - run: chmod +x native-bench/new native-bench/old && python3 native-bench/confirm.py ${{ matrix.craft }} results-${{ matrix.craft }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: results-${{ matrix.program }}-${{ matrix.recipe }}
+          name: results-${{ matrix.craft }}
           path: results-*.jsonl
-
-  report:
-    needs: [build, climb]
-    if: always() && needs.build.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: results-*
-          merge-multiple: true
-      - run: |
-          cat results-*.jsonl > climb.jsonl; wc -l climb.jsonl
-          python3 native-bench/report.py climb.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: climb
-          path: |
-            climb.jsonl
-            report.md
