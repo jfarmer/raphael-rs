@@ -1,34 +1,38 @@
-"""Counts the crafts without Heart and Soul where Horizon compiles its graph a second time, and times that graph.
+"""Counts the crafts where Horizon compiles its graph a second time, and times that graph.
 
 count.py run <shard> <shards> <output>, count.py report <results>...
-Takes all crafts of `crafts.csv`. The specialist crafts are solved with Quick Innovation alone.
+Takes the crafts of `solo.py` that are not in `crafts.csv` or have another mode. The specialist crafts are
+solved a second time without Heart and Soul.
 """
 import csv, json, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "web-bench"))
-import native
+import native, solo
 
 if sys.argv[1] == "run":
-    crafts = []
-    for x in csv.DictReader(open(HERE.parent / "web-bench/crafts.csv")):
-        *stats, mask = x["craft"].split(",")
-        crafts.append((x["recipe"], ",".join([*stats, "2" if mask == "3" else mask, "0", "0", "0"])))
+    catalog = {x["craft"] for x in csv.DictReader(open(HERE.parent / "web-bench/crafts.csv"))}
+    crafts = set()
+    for _, _, craft, mode in solo.plan("final"):
+        if mode or craft not in catalog:
+            values = solo.argument(craft, mode).split(",")
+            crafts.add(",".join(values))
+            values[8] = str(int(values[8]) & ~1)
+            crafts.add(",".join(values))
     with open(sys.argv[4], "w") as out:
-        for recipe, craft in crafts[int(sys.argv[2])::int(sys.argv[3])]:
-            out.write(json.dumps(dict(recipe=recipe, craft=craft) | native.solve("new", craft)) + "\n")
+        for craft in sorted(crafts)[int(sys.argv[2])::int(sys.argv[3])]:
+            out.write(json.dumps(dict(craft=craft) | native.solve("new", craft)) + "\n")
 else:
     rows = [json.loads(line) for path in sys.argv[2:] for line in open(path)]
-    print("| Specialist actions | crafts | not finished | second graph | its time, s | all time, s | share |\n|---|---|---|---|---|---|---|")
-    for mask, name in (("0", "none"), ("2", "Quick Innovation")):
-        mine = [x for x in rows if x["craft"].split(",")[8] == mask]
-        done = [x for x in mine if x["end"] == "finished"]
-        assert not any("second_graph_heart" in x["timers"] for x in done)
-        second = [x for x in done if "second_graph_no_heart" in x["timers"]]
-        a, b = sum(x["timers"]["second_graph_no_heart"] for x in second), sum(x["seconds"] for x in done)
-        print(f"| {name} | {len(mine)} | {len(mine) - len(done)} | {len(second)} | {a:.3f} | {b:.1f} | {100 * a / b:.2f}% |")
-        print()
-        for x in sorted(second, key=lambda x: -x["timers"]["second_graph_no_heart"])[:8]:
-            print(f"- `{x['craft']}` {x['recipe']}: {1000 * x['timers']['second_graph_no_heart']:.1f} ms of {x['seconds']:.2f} s")
-        print()
+    print("| Heart and Soul | crafts | not finished | second graph | its time, s | all time, s |\n|---|---|---|---|---|---|")
+    lists = []
+    for heart, name in ((1, "allowed"), (0, "not allowed")):
+        mine = [x for x in rows if int(x["craft"].split(",")[8]) & 1 == heart]
+        time = lambda x: sum(v for k, v in x.get("timers", {}).items() if k.startswith("second_graph"))
+        second = sorted((x for x in mine if time(x)), key=time, reverse=True)
+        print(f"| {name} | {len(mine)} | {sum(x['end'] != 'finished' for x in mine)} | {len(second)} | {sum(map(time, second)):.3f} | {sum(x.get('seconds', 0) for x in mine):.1f} |")
+        lists += second
+    print()
+    for x in lists:
+        print(f"- `{x['craft']}`: {1000 * time(x):.1f} ms of {x['seconds']:.2f} s")
