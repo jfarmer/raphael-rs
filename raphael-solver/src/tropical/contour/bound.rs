@@ -1027,6 +1027,88 @@ pub(super) struct Bound {
     table: Table,
 }
 
+/// 32 cells of a row.
+#[derive(Clone, Copy, Default)]
+struct Group {
+    /// A bit for each cell that differs from the cell before it. The first cell of a row always
+    /// has one.
+    changes: u32,
+    /// The number of values of the block before this group.
+    values: u32,
+}
+
+const GROUP: usize = u32::BITS as usize;
+
+/// The rows of a block. Runs of equal cells are stored as one value.
+#[derive(Default)]
+struct PackedBlock {
+    groups: Vec<Group>,
+    values: Vec<Code>,
+}
+
+/// Rows that one thread packs at a time.
+const PACKED_ROWS: usize = 64;
+
+impl PackedBlock {
+    /// `row` returns the cells of a row, which are `width` for each row.
+    fn pack<'a>(
+        width: usize,
+        rows: usize,
+        row: impl Fn(usize) -> &'a [Code] + Sync,
+    ) -> Result<Self, TableError> {
+        let parts: Vec<Self> = (0..rows.div_ceil(PACKED_ROWS))
+            .into_par_iter()
+            .map(|part| {
+                let mut packed = Self::default();
+                for i in part * PACKED_ROWS..rows.min((part + 1) * PACKED_ROWS) {
+                    let mut before = None;
+                    for cells in row(i)[..width].chunks(GROUP) {
+                        let mut group = Group {
+                            changes: 0,
+                            values: packed.values.len() as u32,
+                        };
+                        for (bit, &cell) in cells.iter().enumerate() {
+                            if before != Some(cell) {
+                                group.changes |= 1 << bit;
+                                packed.values.push(cell);
+                                before = Some(cell);
+                            }
+                        }
+                        packed.groups.push(group);
+                    }
+                }
+                packed
+            })
+            .collect();
+        let mut block = Self::default();
+        let groups = parts.iter().map(|part| part.groups.len()).sum();
+        let values = parts.iter().map(|part| part.values.len()).sum();
+        if u32::try_from(values).is_err()
+            || block.groups.try_reserve_exact(groups).is_err()
+            || block.values.try_reserve_exact(values).is_err()
+        {
+            return Err(Refusal::OutOfMemory.into());
+        }
+        for part in parts {
+            let start = block.values.len() as u32;
+            block.groups.extend(part.groups.iter().map(|group| Group {
+                values: start + group.values,
+                ..*group
+            }));
+            block.values.extend(part.values);
+        }
+        Ok(block)
+    }
+
+    #[inline(always)]
+    fn get(&self, width: usize, row: usize, column: usize) -> Code {
+        let group = self.groups[row * width.div_ceil(GROUP) + column / GROUP];
+        // The changes up to and including `column`.
+        let rank = (group.changes << (GROUP - 1 - column % GROUP)).count_ones();
+        self.values[(group.values + rank) as usize - 1]
+    }
+}
+
 struct Lookup {
     row: ActiveRow,
     demand: usize,
@@ -1055,6 +1137,25 @@ fn read_cell(
         return None;
     }
     let code = values[origin + usize::from(row.id) * width + (demand - lo)];
+    Some(earned + scale.quality(code)?)
+}
+
+/// Like `read_cell`.
+#[inline]
+fn read_packed(block: &PackedBlock, strip: Strip, cell: Lookup, scale: Scale) -> Option<u32> {
+    let (lo, width) = (strip.lo(), strip.width());
+    let Lookup {
+        row,
+        demand,
+        earned,
+    } = cell;
+    if demand < lo {
+        return Some(u32::from(scale.target));
+    }
+    if demand - lo >= width {
+        return None;
+    }
+    let code = block.get(width, usize::from(row.id), demand - lo);
     Some(earned + scale.quality(code)?)
 }
 
@@ -1610,16 +1711,13 @@ impl Plan {
         parallel_chunks(layer, strips[t].width(), &self.rows.filled, update);
     }
 
-    fn store(&self, values: &mut [Code], layer: &[Code], t: usize) {
-        let Blocks {
-            strips, origins, ..
-        } = &self.blocks;
-        let b = self.blocks.index(t);
+    /// Add layer `t` to `block`, which holds the cells of the block of `t`.
+    fn store(&self, block: &mut [Code], layer: &[Code], t: usize) {
+        let to = self.blocks.strips[self.blocks.index(t)];
         let strip = self.schedule.strips[t];
-        let skip = strip.lo() - strips[b].lo();
-        let block = &mut values[origins[b]..origins[b + 1]];
+        let skip = strip.lo() - to.lo();
         block
-            .par_chunks_mut(strips[b].width())
+            .par_chunks_mut(to.width())
             .zip(self.rows.by_id[..self.sizes.live[t]].par_iter())
             .with_min_len(policy::ROW_GRAIN)
             .for_each(|(dst, &row)| {
@@ -1629,7 +1727,9 @@ impl Plan {
     }
 
     // Fill each layer in a buffer from the layers before it, and store it in its block.
-    fn fill_layers(&self, stop: &AtomicFlag, values: &mut [Code]) -> Result<(), TableError> {
+    fn fill_layers(&self, stop: &AtomicFlag) -> Result<Vec<PackedBlock>, TableError> {
+        let mut packed = Vec::with_capacity(self.blocks.strips.len());
+        let mut block = Vec::new();
         let strips = &self.schedule.strips;
         let rows = self.rows.filled.len();
         // One buffer for each layer that an arc can read, and one for the layer being filled.
@@ -1655,27 +1755,40 @@ impl Plan {
             let layer = &mut layer[0];
             layer.resize(rows * strip.width(), Code::CANNOT_FINISH);
             self.fill_layer(past, layer, t);
-            self.store(values, layer, t);
+            let b = self.blocks.index(t);
+            if self.blocks.store_each_layer() {
+                packed.push(PackedBlock::pack(strip.width(), self.sizes.live[t], |i| {
+                    &layer[usize::from(self.rows.by_id[i]) * strip.width()..]
+                })?);
+                continue;
+            }
+            if block.is_empty() {
+                let cells = self.blocks.origins[b + 1] - self.blocks.origins[b];
+                if block.try_reserve_exact(cells).is_err() {
+                    return Err(Refusal::OutOfMemory.into());
+                }
+                block.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, cells));
+            }
+            self.store(&mut block, layer, t);
+            if t + 1 == strips.len() || self.blocks.index(t + 1) != b {
+                let width = self.blocks.strips[b].width();
+                packed.push(PackedBlock::pack(width, block.len() / width, |i| {
+                    &block[i * width..]
+                })?);
+                block.clear();
+            }
         }
-        Ok(())
+        Ok(packed)
     }
 }
 
 impl FittingPlan {
-    fn fill(&self, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
+    fn fill(&self, stop: &AtomicFlag) -> Result<Vec<PackedBlock>, TableError> {
         let Self(plan) = self;
         if stop.is_set() {
             return Err(TableError::Interrupted);
         }
-        let len = plan.blocks.stored_cells();
-        let mut values = Vec::new();
-        if values.try_reserve_exact(len).is_err() {
-            return Err(Refusal::OutOfMemory.into());
-        }
-        // Use all threads, because this is the first write to up to 1 GiB of memory.
-        values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
-        plan.fill_layers(stop, &mut values)?;
-        Ok(values)
+        plan.fill_layers(stop)
     }
 }
 
@@ -1685,7 +1798,7 @@ struct Table {
     schedule: Schedule,
     states: usize,
     blocks: Blocks,
-    values: Vec<Code>,
+    values: Vec<PackedBlock>,
 }
 
 impl Table {
@@ -1716,7 +1829,7 @@ impl Table {
         } else {
             schedule.strips[t]
         };
-        read_cell(&self.values, blocks.origins[b], strip, cell, schedule.scale)
+        read_packed(&self.values[b], strip, cell, schedule.scale)
     }
 }
 
@@ -1741,7 +1854,9 @@ impl Bound {
         debug_assert_eq!(nodes.by_id().len(), table.schedule.vertices.len());
         debug_assert_eq!(nodes.relaxation, table.schedule.budget.specialists);
         stats.bound_states = stats.bound_states.saturating_add(table.states);
-        stats.bound_values = stats.bound_values.saturating_add(table.values.len());
+        stats.bound_values = stats
+            .bound_values
+            .saturating_add(table.blocks.stored_cells());
         let bound = Self { nodes, table };
         #[cfg(test)]
         bound.check();
