@@ -4,7 +4,7 @@ use super::{
     ContourSolver, Label, LabelsByDepth, Statistics, Trace,
     expand::{Expansion, SearchMode},
     frontier::{Frontier, LayerExpansion, Remembered},
-    layers::{self, SortedLabels},
+    layers::{self, ExpandedLayer},
     policy,
 };
 use crate::SolverException;
@@ -26,7 +26,7 @@ pub(super) struct SearchState {
     pub saved: LabelsByDepth,
     pub trace: Trace,
     /// The last layer, if all its labels were expanded and the history does not contain them.
-    pub last: SortedLabels,
+    pub last: ExpandedLayer,
 }
 
 impl SearchState {
@@ -75,7 +75,10 @@ impl SearchState {
         let remembered = self.frontier.remember(depth, &sources)?;
         let flow = self.expand(pass, expansion, sources.as_slice(), stats)?;
         if remembered == Remembered::No {
-            self.last = sources;
+            self.last = ExpandedLayer {
+                depth,
+                labels: sources,
+            };
         }
         Ok(flow)
     }
@@ -140,7 +143,7 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
         floor: 0,
         lowest: 0,
     });
-    let sources = |depth, duration, last: &SortedLabels, history: Option<&Expanded>| {
+    let sources = |depth, duration, last: &ExpandedLayer, history: Option<&Expanded>| {
         let mut layer = Layer::default();
         let label = Label::from(LabelFields {
             state,
@@ -153,7 +156,7 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
         let queued = QueuedLayer { depth, layer };
         layers::into_sources(queued, cut, Ceiling::without_table(100), last, history).unwrap()
     };
-    let none = SortedLabels::default();
+    let none = ExpandedLayer::default();
     let slow = sources(3, 9, &none, None);
     let mut history = Expanded::new();
     history.add(3, &slow).unwrap();
@@ -165,5 +168,11 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
         );
     }
     assert_eq!(sources(3, 9, &none, Some(&history)).len(), 0);
-    assert_eq!(sources(4, 6, &slow, None).len(), 0);
+    let last = ExpandedLayer {
+        depth: 3,
+        labels: slow,
+    };
+    for (depth, left) in [(2, 1), (3, 1), (4, 0), (5, 1)] {
+        assert_eq!(sources(depth, 6, &last, None).len(), left, "{depth}");
+    }
 }

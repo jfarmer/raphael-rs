@@ -56,13 +56,20 @@ impl SortedLabels {
     }
 }
 
+/// The labels of one depth that were expanded.
+#[derive(Default)]
+pub(super) struct ExpandedLayer {
+    pub depth: u16,
+    pub labels: SortedLabels,
+}
+
 /// Return the labels that `cut` allows and no other label dominates. `last` and `history` hold
-/// labels that were expanded. `last` holds labels of the depth before this one.
+/// labels that were expanded.
 pub(super) fn into_sources(
     queued: QueuedLayer<Label>,
     cut: Cut,
     ceiling: Ceiling,
-    last: &SortedLabels,
+    last: &ExpandedLayer,
     history: Option<&Expanded>,
 ) -> Result<SortedLabels, TryReserveError> {
     let QueuedLayer { depth, mut layer } = queued;
@@ -70,7 +77,10 @@ pub(super) fn into_sources(
     let mut layer = layer.prune(depth, ceiling)?;
     let row = |depth| history.and_then(|history| history.rows.get(usize::from(depth)));
     let expanded = [
-        (Some(last), Steps::Fewer),
+        (
+            (last.depth + 1 == depth).then_some(&last.labels),
+            Steps::Fewer,
+        ),
         (depth.checked_sub(1).and_then(row), Steps::Fewer),
         (row(depth), Steps::Same(ceiling)),
     ];
@@ -275,7 +285,7 @@ fn groups_give_the_same_sources_as_one_sort() {
             lowest: 4,
         });
         let queued = QueuedLayer { depth: 1, layer };
-        let sources = into_sources(queued, cut, ceiling, &SortedLabels::default(), None)
+        let sources = into_sources(queued, cut, ceiling, &ExpandedLayer::default(), None)
             .unwrap()
             .into_vec();
         assert!(sources.is_sorted_by_key(Label::key));
@@ -317,20 +327,23 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
     // `for_each_group` uses several threads only for the second count.
     for count in [20_000_u32, 100_000] {
         let sources =
-            |depth, part: Option<u32>, last: &SortedLabels, history: Option<&Expanded>| {
+            |depth, part: Option<u32>, last: &ExpandedLayer, history: Option<&Expanded>| {
                 let mut layer = Layer::default();
                 (0..count)
                     .filter(|i| part.is_none_or(|part| i % 4 == part))
                     .for_each(|i| layer.push(label(i)).unwrap());
                 into_sources(QueuedLayer { depth, layer }, cut, ceiling, last, history).unwrap()
             };
-        let none = SortedLabels::default();
+        let none = ExpandedLayer::default();
         let mut history = Expanded::new();
         for (depth, part) in [(4, 1), (5, 2)] {
             let row = sources(depth, Some(part), &none, None);
             history.add(depth, &row).unwrap();
         }
-        let last = sources(4, Some(0), &none, None);
+        let last = ExpandedLayer {
+            depth: 4,
+            labels: sources(4, Some(0), &none, None),
+        };
         let left = sources(5, None, &last, Some(&history)).into_vec();
         assert!(left.is_sorted_by_key(Label::key));
         let mut parents: Vec<u32> = left.iter().map(|label| label.parent).collect();
