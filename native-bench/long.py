@@ -7,11 +7,7 @@ sys.path.insert(0, str(HERE.parent / "web-bench"))
 import native
 
 crafts = (HERE / "real.csv").read_text().split()
-VARIANTS = {
-    "today": ("today", {}),
-    "finer": ("finer", {"PROBE_ALONG": "lines"}),
-    "charges": ("charges", {"PROBE_ALONG": "changes", "PROBE_CHARGES": "exact"}),
-}
+VARIANTS = {"today": ("today", {}), "finer": ("finer", {}), "charges": ("charges", {})}
 with open(sys.argv[2], "w") as out:
     for craft in crafts[int(sys.argv[1])::20]:
         for name, (program, variables) in VARIANTS.items():
