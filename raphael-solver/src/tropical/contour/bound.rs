@@ -1527,63 +1527,50 @@ impl Plan {
         Ok(Ok(()))
     }
 
-    // Fill each layer in place, with its rows in the order of `FillRow`. Change them to the order of
-    // `RowId` when no later layer reads them.
+    // Fill each layer in place, with its rows in the order of `FillRow`.
     fn fill_all(
         &self,
         places: &Places,
         stop: &AtomicFlag,
         values: &mut [Code],
-    ) -> Result<Result<(), Refusal>, SolverException> {
+    ) -> Result<(), SolverException> {
         let origins = &self.layout.blocks.origins;
-        let count = self.schedule.strips.len();
         let longest = self.layout.window.len();
-        let mut spare = Vec::new();
-        if spare.try_reserve_exact(self.layout.widest()).is_err() {
-            return Ok(Err(Refusal::OutOfMemory));
-        }
-        spare.resize(self.layout.widest(), Code::CANNOT_FINISH);
         let mut live = Vec::new();
-        for t in 0..count + longest {
+        for t in 0..self.schedule.strips.len() {
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
-            if t < count {
-                places.update(&mut live, t);
-                let (past, rest) = values.split_at_mut(origins[t]);
-                let layers: Vec<_> = (t.saturating_sub(longest)..t)
-                    .rev()
-                    .map(|t| &past[origins[t]..origins[t + 1]])
-                    .collect();
-                let layer = &mut rest[..origins[t + 1] - origins[t]];
-                self.fill_layer(places, &layers, &live, layer, t);
-            }
-            if let Some(read) = t.checked_sub(longest)
-                && read < count
-            {
-                let layer = &mut values[origins[read]..origins[read + 1]];
-                self.sort_layer(places, layer, &mut spare, read);
-            }
+            places.update(&mut live, t);
+            let (past, rest) = values.split_at_mut(origins[t]);
+            let layers: Vec<_> = (t.saturating_sub(longest)..t)
+                .rev()
+                .map(|t| &past[origins[t]..origins[t + 1]])
+                .collect();
+            let layer = &mut rest[..origins[t + 1] - origins[t]];
+            self.fill_layer(places, &layers, &live, layer, t);
         }
-        Ok(Ok(()))
+        Ok(())
     }
 
-    // Change the rows of layer t from the order of `FillRow` to the order of `RowId`.
-    fn sort_layer(&self, places: &Places, layer: &mut [Code], spare: &mut [Code], t: usize) {
-        let width = self.schedule.strips[t].width();
-        let sorted = &mut spare[..layer.len()];
-        sorted
-            .par_chunks_mut(width)
-            .zip(self.fill_rows.par_iter())
-            .with_min_len(policy::ROW_GRAIN)
-            .for_each(|(dst, &row)| {
-                dst.copy_from_slice(&layer[places.position(t, row) * width..][..width]);
+    // Change the rows of each layer from the order of `FillRow` to the order of `RowId`.
+    fn sort_rows(&self, places: &Places, mut values: &mut [Code]) {
+        let mut layers = Vec::with_capacity(self.schedule.strips.len());
+        for (t, strip) in self.schedule.strips.iter().enumerate() {
+            let layer;
+            (layer, values) = values.split_at_mut(places.count(t) * strip.width());
+            layers.push((t, strip.width(), layer));
+        }
+        layers
+            .into_par_iter()
+            .for_each_init(Vec::new, |sorted, (t, width, layer)| {
+                sorted.clear();
+                for &row in &self.fill_rows[..places.count(t)] {
+                    let start = places.position(t, row) * width;
+                    sorted.extend_from_slice(&layer[start..][..width]);
+                }
+                layer.copy_from_slice(sorted);
             });
-        layer
-            .par_chunks_mut(width)
-            .zip(sorted.par_chunks(width))
-            .with_min_len(policy::ROW_GRAIN)
-            .for_each(|(dst, src)| dst.copy_from_slice(src));
     }
 
     fn fill(&self, stop: &AtomicFlag) -> Result<Result<Vec<Code>, Refusal>, SolverException> {
@@ -1602,12 +1589,10 @@ impl Plan {
         values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
         let limits: Vec<_> = self.rows.iter().map(|row| row.limit).collect();
         let places = Places::new(&limits);
-        let filled = if self.layout.blocks.store_each_layer() {
-            self.fill_all(&places, stop, &mut values)?
-        } else {
-            self.fill_blocks(layout, &places, stop, &mut values)?
-        };
-        if let Err(reason) = filled {
+        if self.layout.blocks.store_each_layer() {
+            self.fill_all(&places, stop, &mut values)?;
+            self.sort_rows(&places, &mut values);
+        } else if let Err(reason) = self.fill_blocks(layout, &places, stop, &mut values)? {
             return Ok(Err(reason));
         }
         Ok(Ok(values))
