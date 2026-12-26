@@ -406,6 +406,9 @@ impl<'a> HorizonSolver<'a> {
         // Tests start with a limit of zero. Every macro has a slow step, so the limit has to rise.
         let mut price_slow = cfg!(test);
         for horizon in lengths {
+            if query.cached_quality_bound().is_some_and(|x| !x.has_table()) {
+                eprintln!("CASE refused {horizon} {:?}", settings.simulator_settings);
+            }
             let stalled = stalled(&attempts, self.optional_bounds());
             let has_quality_bound = query.cached_quality_bound().is_some();
             if stalled && has_quality_bound {
@@ -503,6 +506,9 @@ impl<'a> HorizonSolver<'a> {
                         }
                     }
                     let due = best.is_none() && quality_bound_is_due(query, bound, stats)?;
+                    if best.is_some() && pending.exceeds_limit() && query.cached_quality_bound().is_none() {
+                        eprintln!("CASE solution {:?}", settings.simulator_settings);
+                    }
                     if due || pending.exceeds_limit() {
                         // A solution proves that the cap can be reached, so do not build the bound.
                         if best.is_none() {
