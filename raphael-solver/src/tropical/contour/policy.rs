@@ -1,9 +1,7 @@
-//! Performance choices. They determine work, memory and proposal quality.
+//! Performance choices. They determine work and memory.
 //! No test in this module can certify feasibility or optimality.
 
-use super::Label;
 use raphael_sim::TricksOfTheTrade;
-use std::cmp::Reverse;
 
 // The pooled table is the first one that fits in TABLE_CELLS. Widen the
 // progress columns only after trying the larger CP step, blocks of layers
@@ -35,41 +33,12 @@ const _: () = assert!(HEART_PRICE > TricksOfTheTrade::CP_RESTORE as i32);
 // its table is known.
 pub(super) const GRAPH_LIMIT: usize = 240_000;
 pub(super) const MAX_RELAXATIONS: usize = 65;
-pub(super) const PROPOSAL: usize = 1_024;
-// Only optional work is bounded. A band whose labels were dropped restarts at the root.
-pub(super) const PROPOSAL_LABELS: usize = 1_800_000;
-pub(super) const PROPOSAL_PENDING: usize = 1_500_000;
-// See `BandPlan::limit`.
-pub(super) const KEPT_LABELS: usize = 10_000_000;
 
 // Most actions spend durability in pairs of 5-point units. Half CP
 // prices can make these transitions integral. The bound independently
 // covers any overpayment for legal repairs.
 pub(super) fn price(n: i32, d: i32) -> (i32, i32) {
     ((2 * n + d / 2) / d, 2)
-}
-
-fn partition(v: &mut [Label], index: usize) {
-    v.select_nth_unstable_by_key(index, |x| {
-        (
-            Reverse(x.upper),
-            Reverse(x.quality),
-            Reverse(x.cp),
-            x.duration,
-        )
-    });
-}
-
-pub(super) fn propose(v: &mut Vec<Label>) {
-    if v.len() > PROPOSAL {
-        partition(v, PROPOSAL);
-        v.truncate(PROPOSAL);
-    }
-}
-
-// A narrower interval trades extra restarts for less speculation.
-pub(super) fn span(base_quality: u16) -> u16 {
-    base_quality.div_ceil(3)
 }
 
 // Each reduced budget layer is a barrier. Avoid waking workers for
@@ -80,4 +49,18 @@ pub(super) const ROW_GRAIN: usize = 16;
 // per stack. Align these steps on whole cells when possible.
 pub(super) fn phase(num: i32, stacks: u8) -> i32 {
     2 * num * i32::from(stacks)
+}
+
+fn setting(name: &str, default: usize) -> usize {
+    std::env::var(name).map_or(default, |value| value.parse().unwrap())
+}
+
+/// Temporary, for measurements.
+pub(super) fn first_width() -> usize {
+    setting("BEAM_WIDTH", 1)
+}
+
+/// Temporary, for measurements.
+pub(super) fn growth() -> usize {
+    setting("BEAM_GROWTH", 2)
 }

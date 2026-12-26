@@ -1,10 +1,9 @@
 //! Exact all-length optimization, including strict full-quality queries.
-//! A truncated proposal can supply a witness. Only an independent
-//! exhaustive search can return an optimal result.
+//! Each pass keeps a limited number of labels per length. The last pass is one that did not
+//! drop any label that could improve the result.
+mod beam;
 mod bound;
-mod depth;
 mod expand;
-mod frontier;
 mod layers;
 mod policy;
 mod progress;
@@ -12,9 +11,6 @@ mod quality_bound;
 
 #[cfg(test)]
 use std::cmp::Reverse;
-use std::collections::TryReserveError;
-use std::num::NonZeroU16;
-use std::ops::ControlFlow::{self, Break, Continue};
 
 use raphael_sim::*;
 use rayon::prelude::*;
@@ -29,17 +25,16 @@ use crate::{
     actions::ActionCombo,
     tropical::{
         Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
-        label_list::{LabelList, append},
+        label_list::append,
         layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, QueuedLayer},
         skyline::{self, Skyline},
         trace::{Entry, Recorded, Trace},
     },
     utils::ScopedTimer,
 };
+use beam::{Beam, Pass};
 pub(super) use bound::{ColumnWidth, PlannedBound};
-use expand::SearchMode;
-use frontier::{BandPlan, Frontier, LowerBands};
-use layers::LabelsByDepth;
+use layers::into_sources;
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -214,237 +209,58 @@ impl<'a> ContourSolver<'a> {
     ) -> Result<Candidate, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Contour");
         let solver = Self::new(query, stats)?;
-        // From here, only an exhaustive pass can issue a conclusion. The proposal is a
-        // separate call whose only useful output is a legal incumbent.
-        let incumbent = if query.settings().allow_non_max_quality_solutions
-            && solver.quality_bound.has_table()
-        {
-            let _timer = ScopedTimer::new("Tropical / Contour / Proposal");
-            solver.propose(stats)?
-        } else {
-            None
-        };
-        let best = {
-            let _timer = ScopedTimer::new("Tropical / Contour / Proof");
-            solver.exhaustive(incumbent).finish(stats)?
-        };
+        let best = solver.search(stats)?;
         if query.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
         best.ok_or(SolverException::NoSolution)
     }
 
-    fn search_interval(
-        &self,
-        interval: QualityInterval,
-        plan: Option<BandPlan>,
-        incumbent: Option<Candidate>,
-        mode: SearchMode<'_>,
-        stats: &mut Statistics,
-    ) -> Result<depth::SearchState, SolverException> {
-        let pass = depth::Pass {
-            solver: self,
-            mode,
-            floor: interval.floor,
-        };
-        let state = interval.begin(
-            self.query.settings(),
-            self.quality_bound.ceiling(),
-            incumbent,
-            plan,
-        )?;
-        state.exhaust(pass, stats)
-    }
-
-    fn propose(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-        let state = self.search_interval(
-            QualityInterval::root(0),
-            None,
-            None,
-            SearchMode::Proposal,
-            stats,
-        )?;
-        Ok(state.frontier.incumbent)
-    }
-
-    /// A strict request exhausts just the cap. Without a pooled bound,
-    /// one pass down to zero avoids repeatedly visiting the same labels.
-    fn exhaustive(self, incumbent: Option<Candidate>) -> QualitySweep<'a> {
+    /// Repeat the pass with a larger width until it is a proof.
+    fn search(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
         let settings = self.query.settings();
-        let span =
-            NonZeroU16::new(policy::span(settings.base_quality())).unwrap_or(NonZeroU16::MIN);
-        let cap = settings.max_quality();
-        let floor = if settings.required_quality() == cap {
-            cap
-        } else if !self.quality_bound.has_table() {
-            0
-        } else {
-            self.quality_bound
-                .ceiling()
-                .upper()
-                .saturating_sub(span.get() - 1)
-                .max(capped(incumbent.as_ref(), cap))
-        };
-        QualitySweep::new(self, span, floor, incumbent)
-    }
-}
-
-fn capped(incumbent: Option<&Candidate>, cap: u16) -> u16 {
-    match incumbent {
-        Some(candidate) => candidate.score.quality.min(cap),
-        None => 0,
-    }
-}
-
-enum Start {
-    Root,
-    Resume {
-        trace: Trace,
-        labels: LabelsByDepth,
-        lower: LowerBands,
-    },
-}
-
-struct QualityInterval {
-    floor: u16,
-    start: Start,
-}
-
-impl QualityInterval {
-    fn root(floor: u16) -> Self {
-        Self {
-            floor,
-            start: Start::Root,
-        }
-    }
-
-    fn begin(
-        self,
-        settings: CraftSettings,
-        ceiling: Ceiling,
-        incumbent: Option<Candidate>,
-        plan: Option<BandPlan>,
-    ) -> Result<depth::SearchState, TryReserveError> {
-        let mut pending = Pending::new();
-        let (trace, saved, lower) = if ceiling.upper() < self.floor {
-            // A rejected root supplies no coverage for the next interval.
-            (Trace::new(), LabelsByDepth::new(), None)
-        } else {
-            match self.start {
-                Start::Resume {
-                    trace,
-                    labels,
-                    lower,
-                } => (trace, labels, Some(lower)),
-                Start::Root => {
-                    pending.push(Label::from(LabelFields {
-                        state: SimulationState::new(&settings.simulator_settings),
-                        duration: 0,
-                        upper: ceiling.upper(),
-                        parent: 0,
-                        action: None,
-                    }))?;
-                    (
-                        Trace::new(),
-                        LabelsByDepth::new(),
-                        plan.map(|plan| LowerBands::new(self.floor, plan)),
-                    )
-                }
-            }
-        };
-        Ok(depth::SearchState {
-            frontier: Frontier {
-                pending,
-                incumbent,
-                lower,
+        let breakpoints = Breakpoints::new(*settings);
+        // A narrow pass finds a good macro, which excludes labels of the next pass. If full
+        // quality is required then the first macro that a pass finds is already the shortest.
+        // Without a table, all labels have the same upper bound, so no macro below full quality
+        // excludes any.
+        let narrow = settings.allow_non_max_quality_solutions && self.quality_bound.has_table();
+        let mut pass = Pass {
+            solver: self,
+            breakpoints: &breakpoints,
+            width: if narrow {
+                policy::first_width()
+            } else {
+                usize::MAX
             },
-            saved,
-            trace,
-        })
-    }
-}
-
-/// Search successively lower quality intervals until a full interval proves
-/// the incumbent optimal or all permitted scores have been exhausted.
-struct QualitySweep<'a> {
-    solver: ContourSolver<'a>,
-    breakpoints: Breakpoints,
-    plan: BandPlan,
-    interval: QualityInterval,
-    incumbent: Option<Candidate>,
-}
-
-impl<'a> QualitySweep<'a> {
-    fn new(
-        solver: ContourSolver<'a>,
-        span: NonZeroU16,
-        floor: u16,
-        incumbent: Option<Candidate>,
-    ) -> Self {
-        Self {
-            breakpoints: Breakpoints::new(*solver.query.settings()),
-            solver,
-            plan: BandPlan {
-                span,
-                limit: policy::KEPT_LABELS,
-            },
-            interval: QualityInterval::root(floor),
-            incumbent,
-        }
-    }
-
-    fn finish(mut self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
+        };
+        let mut incumbent = None;
         loop {
-            match self.advance(stats)? {
-                Continue(next) => self = next,
-                Break(best) => return Ok(best),
+            let before = stats.expanded_labels;
+            let beam = Beam::new(self.root(), incumbent)?.run(pass, stats)?;
+            let proof = beam.is_proof(pass);
+            incumbent = beam.incumbent;
+            log::debug!(
+                "beam {} {} {} {proof}",
+                pass.width,
+                stats.expanded_labels - before,
+                incumbent.as_ref().map_or(0, |best| best.score.quality),
+            );
+            if proof {
+                return Ok(incumbent);
             }
+            pass.width = pass.width.saturating_mul(policy::growth());
         }
     }
 
-    fn advance(
-        self,
-        stats: &mut Statistics,
-    ) -> Result<ControlFlow<Option<Candidate>, Self>, SolverException> {
-        let floor = self.interval.floor;
-        let settings = self.solver.query.settings();
-        let lower = (floor > 0 && settings.allow_non_max_quality_solutions)
-            .then(|| floor.saturating_sub(self.plan.span.get()));
-        let depth::SearchState {
-            frontier, trace, ..
-        } = self.solver.search_interval(
-            self.interval,
-            lower.is_some().then_some(self.plan),
-            self.incumbent,
-            SearchMode::Exhaustive(&self.breakpoints),
-            stats,
-        )?;
-        let incumbent = frontier.incumbent;
-        let Some(lower) = lower else {
-            return Ok(Break(incumbent));
-        };
-        let best = capped(incumbent.as_ref(), settings.max_quality());
-        if best >= floor {
-            return Ok(Break(incumbent));
-        }
-        // A failed pass has exhausted the portion above its floor. The first crossings
-        // saved for the band below it are complete. Their parents are entries of `trace`.
-        let start = match frontier.lower.and_then(LowerBands::next_band) {
-            Some((labels, lower)) => Start::Resume {
-                trace,
-                labels,
-                lower,
-            },
-            None => Start::Root,
-        };
-        Ok(Continue(Self {
-            interval: QualityInterval {
-                floor: lower.max(best),
-                start,
-            },
-            incumbent,
-            ..self
-        }))
+    fn root(&self) -> Label {
+        Label::from(LabelFields {
+            state: SimulationState::new(&self.query.settings().simulator_settings),
+            duration: 0,
+            upper: self.quality_bound.ceiling().upper(),
+            parent: 0,
+            action: None,
+        })
     }
 }
 
@@ -580,14 +396,12 @@ mod stellar {
         }
     }
 
-    // Force the upper pass to fail one point above the true optimum.
-    // A tied winner in the next interval may be discovered at a terminal
-    // in the first pass or need a saved nonterminal and its parent trace.
+    // Narrow passes drop the optimum, so the answer comes from a later pass.
     #[test]
-    fn next_interval_recovers_exact_scores_and_parent_paths() {
+    fn every_first_width_leads_to_the_same_score() {
         use Action::*;
         let stop = AtomicFlag::new();
-        let (mut saved_paths, mut restarts, mut resumes) = (0, 0, 0);
+        let mut repeated = 0;
         let actions = [
             BasicSynthesis,
             CarefulSynthesis,
@@ -622,74 +436,34 @@ mod stellar {
                 let Some(best) = exact(&settings, SimulationState::new(sim), bound) else {
                     continue;
                 };
-                // A real first floor never exceeds the root ceiling.
-                if bound.upper(SimulationState::new(sim)) <= Some(u32::from(best.0)) {
-                    continue;
-                }
                 let solver = ContourSolver::new(&query, &mut stats).unwrap();
-                let sweep = QualitySweep::new(solver, NonZeroU16::MIN, best.0 + 1, None);
-                let next = sweep
-                    .advance(&mut stats)
-                    .unwrap()
-                    .continue_value()
-                    .expect("first floor is infeasible");
-                let winner = &next.incumbent;
-                assert!(winner.as_ref().is_none_or(|w| w.score.quality <= best.0));
-                if winner.as_ref().is_none_or(|w| w.score.quality < best.0)
-                    && matches!(&next.interval.start, Start::Resume { labels, .. } if labels.has_labels())
-                {
-                    saved_paths += 1;
+                let breakpoints = Breakpoints::new(*query.settings());
+                let mut incumbent = None;
+                for width in 1.. {
+                    let pass = Pass {
+                        solver: &solver,
+                        breakpoints: &breakpoints,
+                        width,
+                    };
+                    let beam = Beam::new(solver.root(), incumbent).unwrap();
+                    let beam = beam.run(pass, &mut stats).unwrap();
+                    let proof = beam.is_proof(pass);
+                    incumbent = beam.incumbent;
+                    if proof {
+                        break;
+                    }
+                    let score = incumbent.as_ref().map(|w| w.score.rank(sim.max_quality));
+                    assert!(score <= Some(best));
+                    repeated += 1;
                 }
-                let winner = next
-                    .advance(&mut stats)
-                    .unwrap()
-                    .break_value()
-                    .unwrap()
-                    .unwrap();
+                let winner = incumbent.unwrap();
                 assert_eq!(winner.score.rank(sim.max_quality), best);
-                let replay = SimulationState::from_macro(sim, &winner.actions).unwrap();
-                assert!(replay.progress >= progress);
-                assert_eq!(replay.quality, best.3);
-                assert_eq!(winner.actions.len(), usize::from(best.1.0));
-                assert_eq!(
-                    winner
-                        .actions
-                        .iter()
-                        .map(|a| u16::from(a.time_cost()))
-                        .sum::<u16>(),
-                    best.2.0
-                );
-                // Several bands must fail before the optimum is reached.
-                for gap in [2, 5, 40] {
-                    if bound.upper(SimulationState::new(sim)) < Some(u32::from(best.0 + gap)) {
-                        continue;
-                    }
-                    let span = NonZeroU16::new(gap.div_ceil(4)).unwrap();
-                    // Small limits drop bands, so that later bands restart at the root.
-                    for limit in [0, 3, 20, policy::KEPT_LABELS] {
-                        let solver = ContourSolver::new(&query, &mut stats).unwrap();
-                        let mut sweep = QualitySweep::new(solver, span, best.0 + gap, None);
-                        sweep.plan.limit = limit;
-                        let winner = loop {
-                            match sweep.advance(&mut stats).unwrap() {
-                                Continue(next) => sweep = next,
-                                Break(winner) => break winner.unwrap(),
-                            }
-                            if matches!(sweep.interval.start, Start::Root) {
-                                restarts += 1;
-                            } else {
-                                resumes += 1;
-                            }
-                        };
-                        assert_eq!(winner.score.rank(sim.max_quality), best);
-                        assert!(crate::tropical::query::replay_valid(
-                            query.settings(),
-                            &winner
-                        ));
-                    }
-                }
+                assert!(crate::tropical::query::replay_valid(
+                    query.settings(),
+                    &winner
+                ));
             }
         }
-        assert!(saved_paths > 0 && restarts > 0 && resumes > 0);
+        assert!(repeated > 0);
     }
 }

@@ -1,4 +1,4 @@
-use super::expand::{Cut, Expansion, Limits};
+use super::expand::{Cut, Expansion};
 use super::*;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::ProgressReporter;
@@ -70,47 +70,6 @@ fn synthesis_only() -> SolverSettings {
     s.simulator_settings.allowed_actions = ActionMask::none().add(Action::BasicSynthesis);
     s.allow_non_max_quality_solutions = true;
     s
-}
-
-fn at_cap<'a>(query: &'a Query<'a>, span: NonZeroU16, stats: &mut Statistics) -> QualitySweep<'a> {
-    let solver = ContourSolver::new(query, stats).unwrap();
-    QualitySweep::new(solver, span, query.settings().max_quality(), None)
-}
-
-#[test]
-fn one_pass_saves_crossings_for_every_lower_interval() {
-    let stop = AtomicFlag::new();
-    let mut stats = Statistics::default();
-    let query = Query::new(synthesis_only(), &stop, ProgressReporter::new(&|_| {}))
-        .unwrap()
-        .without_table();
-    let first = at_cap(&query, NonZeroU16::new(5).unwrap(), &mut stats);
-    let next = first.advance(&mut stats).unwrap().continue_value().unwrap();
-    assert_eq!(next.interval.floor, 95);
-    assert!(matches!(next.interval.start, Start::Resume { .. }));
-    let last = next.advance(&mut stats).unwrap().continue_value().unwrap();
-    assert_eq!(last.interval.floor, 90);
-    assert!(matches!(last.interval.start, Start::Resume { .. }));
-    let winner = last.finish(&mut stats).unwrap().unwrap();
-    assert_eq!(winner.actions, [Action::BasicSynthesis]);
-}
-
-#[test]
-fn a_rejected_root_cannot_supply_crossings() {
-    let stop = AtomicFlag::new();
-    let mut stats = Statistics::default();
-    let query = Query::new(synthesis_only(), &stop, ProgressReporter::new(&|_| {})).unwrap();
-    assert_eq!(
-        query.quality_bound(&mut stats).unwrap().ceiling().upper(),
-        0
-    );
-    let first = at_cap(&query, NonZeroU16::new(100).unwrap(), &mut stats);
-    let restart = first.advance(&mut stats).unwrap().continue_value().unwrap();
-    assert_eq!(restart.interval.floor, 0);
-    assert!(matches!(restart.interval.start, Start::Root));
-    let winner = restart.finish(&mut stats).unwrap().unwrap();
-    assert_eq!(winner.actions, [Action::BasicSynthesis]);
-    assert_eq!(winner.score.quality, 0);
 }
 
 #[test]
@@ -199,7 +158,7 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
 }
 
 #[test]
-fn only_a_proposal_may_truncate_a_layer() {
+fn a_pass_that_drops_a_useful_label_is_not_a_proof() {
     let mut settings = synthesis_only();
     settings.simulator_settings.max_progress = 3000;
     settings.simulator_settings.max_durability = 5;
@@ -209,39 +168,28 @@ fn only_a_proposal_may_truncate_a_layer() {
         .without_table();
     let solver = ContourSolver::new(&query, &mut Statistics::default()).unwrap();
     let breakpoints = Breakpoints::new(*query.settings());
-    for (mode, expected) in [
-        (SearchMode::Proposal, policy::PROPOSAL),
-        (SearchMode::Exhaustive(&breakpoints), policy::PROPOSAL + 1),
-    ] {
-        // Distinct progress prevents dominance. Every action exhausts durability,
-        // so the expansion count measures exactly this single layer.
-        let mut state = QualityInterval::root(0)
-            .begin(query.settings(), solver.quality_bound.ceiling(), None, None)
-            .unwrap();
-        for progress in 1..=policy::PROPOSAL {
-            let root = Label::from(LabelFields {
-                state: SimulationState {
-                    progress: progress.try_into().unwrap(),
-                    ..SimulationState::new(&settings.simulator_settings)
-                },
-                duration: 0,
-                upper: settings.max_quality(),
-                parent: 0,
-                action: None,
-            });
-            state.frontier.pending.push(root).unwrap();
+    // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
+    // is expanded.
+    for (width, expected, proof) in [(9, 9, false), (10, 10, true), (usize::MAX, 10, true)] {
+        let mut beam = Beam::new(solver.root(), None).unwrap();
+        for progress in 1..10 {
+            let label = Label {
+                progress,
+                ..solver.root()
+            };
+            beam.pending.push(label).unwrap();
         }
+        let pass = Pass {
+            solver: &solver,
+            breakpoints: &breakpoints,
+            width,
+        };
         let mut stats = Statistics::default();
-        let result = state.exhaust(
-            depth::Pass {
-                solver: &solver,
-                mode,
-                floor: 0,
-            },
-            &mut stats,
+        let beam = beam.run(pass, &mut stats).unwrap();
+        assert_eq!(
+            (stats.expanded_labels, beam.is_proof(pass)),
+            (expected, proof)
         );
-        assert!(result.is_ok());
-        assert_eq!(stats.expanded_labels, expected);
     }
 }
 
@@ -270,6 +218,7 @@ fn expansion_matches_the_simulator() {
     let mut stats = Statistics::default();
     let quality_bound = query.quality_bound(&mut stats).unwrap();
     assert!(quality_bound.has_table());
+    let breakpoints = Breakpoints::new(*query.settings());
     let (mut kept, mut finished, mut possible) = (0, 0, 0);
     for _ in 0..300 {
         let mut labels = Vec::new();
@@ -301,26 +250,28 @@ fn expansion_matches_the_simulator() {
                 })
             }));
         }
-        let mut limits = [(); 3].map(|()| rng.random_range(0..=sim.max_quality));
-        limits.sort_unstable();
-        let [lowest, floor, incumbent] = limits;
+        let quality = rng.random_range(0..=sim.max_quality);
         // Many states have the same upper bound as the target.
-        let floor = *[floor, sim.max_quality].choose(&mut rng).unwrap();
+        let quality = *[quality, sim.max_quality].choose(&mut rng).unwrap();
         let (depth, best_steps) = (10, rng.random_range(10..14));
+        let best = Candidate {
+            score: Score {
+                quality,
+                steps: best_steps,
+                duration: 0,
+            },
+            actions: Vec::new(),
+        };
         let expansion = Expansion {
             settings: *query.settings(),
+            breakpoints: &breakpoints,
             depth,
-            cut: Cut::new(Limits {
-                incumbent: incumbent.min(floor),
-                best_steps,
-                floor,
-                lowest,
-            }),
+            cut: Cut::new(Some(&best), 0, sim.max_quality),
         };
         let mut expected = Vec::new();
         for (parent, label) in labels.iter().enumerate() {
             for action in FULL_SEARCH_ACTIONS {
-                let Ok(state) = use_action_combo(&settings, label.state(), action) else {
+                let Ok(mut state) = use_action_combo(&settings, label.state(), action) else {
                     continue;
                 };
                 let finishes = state.progress >= sim.max_progress;
@@ -333,8 +284,11 @@ fn expansion_matches_the_simulator() {
                 } else {
                     continue;
                 };
-                let repeats = upper == floor && depth + u16::from(action.steps()) >= best_steps;
-                if upper >= lowest.max(incumbent.min(floor)) && (finishes || !repeats) {
+                let repeats = upper == quality && depth + u16::from(action.steps()) >= best_steps;
+                if upper >= quality && (finishes || !repeats) {
+                    if !finishes {
+                        state.progress = breakpoints.round_down(state);
+                    }
                     finished += usize::from(finishes);
                     expected.push((state, parent as u32, action, upper));
                 }
@@ -342,7 +296,7 @@ fn expansion_matches_the_simulator() {
         }
         let mut trace = Trace::new();
         let recorded = trace.record(&labels, Label::entry).unwrap();
-        let result = (expansion.block(quality_bound, SearchMode::Proposal, &recorded)).unwrap();
+        let result = (expansion.block(quality_bound, &recorded)).unwrap();
         let result: Vec<_> = (result.concat().iter())
             .map(|v| (v.state(), v.parent, v.action.unwrap(), v.upper))
             .collect();
