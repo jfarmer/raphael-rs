@@ -5,26 +5,51 @@ on:
 permissions:
   contents: read
 jobs:
+  commits:
+    runs-on: ubuntu-latest
+    outputs:
+      commits: ${{ steps.read.outputs.commits }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        run: echo "commits=$(jq -Rnc '[inputs | select(test("^[0-9a-f]+$"))]' commits)" >> "$GITHUB_OUTPUT"
   lint:
+    needs: commits
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: ${{ fromJSON(needs.commits.outputs.commits) }}
+    env:
+      COMMIT: ${{ matrix.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - run: |
-          git checkout -q 564d0aede5c9e056254e41967ae711cfedadfdfd; cargo clippy -p raphael-solver --all-targets --message-format short -- -W clippy::pedantic -W clippy::nursery 2> lints.txt || true
-          git diff -U0 fa05bf1 564d0aede5c9e056254e41967ae711cfedadfdfd -- raphael-solver | awk '/^\+\+\+ b\//{f=substr($2,3)} /^@@/{split($3,a,/[+,]/); n=(a[3]==""?1:a[3]); for(i=0;i<n;i++) print f":"a[2]+i":"}' > added.txt
+          BASE=$(cat base); git checkout -q "$COMMIT"
+          cargo clippy -p raphael-solver --all-targets --message-format short -- -W clippy::pedantic -W clippy::nursery 2> lints.txt || true
+          git diff -M -U0 "$BASE" "$COMMIT" -- raphael-solver | awk '/^\+\+\+ b\//{f=substr($2,3)} /^@@/{split($3,a,/[+,]/); n=(a[3]==""?1:a[3]); for(i=0;i<n;i++) print f":"a[2]+i":"}' > added.txt
           echo "added lines: $(wc -l < added.txt), lints: $(wc -l < lints.txt)"
-          grep -c "contour/bound" lints.txt; grep "contour/bound.rs" lints.txt | head -5; echo LINTS; grep -F -f added.txt lints.txt | sort -u || true; echo END
+          echo LINTS; grep -F -f added.txt lints.txt | sort -u || true; echo END; grep '^error' lints.txt || true
   repository-checks:
+    needs: commits
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: ${{ fromJSON(needs.commits.outputs.commits) }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 564d0aede5c9e056254e41967ae711cfedadfdfd
-      - run: cargo clippy -p raphael-solver --all-features -- -Dwarnings
+          ref: ${{ matrix.commit }}
+      - run: cargo fmt --check
+      - if: always()
+        run: cargo clippy -p raphael-solver --all-features -- -Dwarnings
+      - if: always()
+        run: cargo clippy -p raphael-solver --all-targets -- -Dwarnings
       - if: always()
         run: cargo clippy --config ./.cargo/config_wasm.toml --package raphael-gui -- -Dwarnings
       - if: always()
