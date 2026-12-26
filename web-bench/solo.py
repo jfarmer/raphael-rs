@@ -80,7 +80,6 @@ def argument(craft, mode):
 
 
 def plan(seed):
-    return WITHOUT_TABLE
     crafts = list(csv.DictReader(open(bench.HERE / "crafts.csv")))
     out = [("hard", x["recipe"], x["craft"], 0) for x in crafts if x["bellwether"]]
     out += [("hard", "", craft, ADVERSARIAL_MODE) for craft in ADVERSARIAL]
@@ -97,7 +96,9 @@ def plan(seed):
         out.append((x["group"], x["crafter"], x["craft"], required + i % 2))
     for x in csv.DictReader(open(bench.HERE / "required_crafts.csv")):
         out.append((f"required, {x['answer']}", "", x["craft"], int(x["mode"])))
-    return out
+    # The crafts without a table that the old version solves within a minute.
+    solved = ("937,80,15210,", "1125,105,", "1450,55,", "1482,70,", "1213,80,", "1233,105,", "1297,45,", "1443,50,")
+    return out + [x for x in WITHOUT_TABLE if x[2].startswith(solved)]
 
 
 def run(shard, seed, output, versions):
