@@ -404,6 +404,7 @@ impl<'a> HorizonSolver<'a> {
             parent: 0,
             action: None,
         };
+        let timer = std::time::Instant::now();
         // Both budgets are empirical. Only work at shorter, exhausted
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
@@ -520,7 +521,11 @@ impl<'a> HorizonSolver<'a> {
                         && checks.quality_bound.is_none()
                         && (pending.exceeds_limit() || quality_bound_is_due(query, bound, stats)?)
                     {
+                        let searched = timer.elapsed().as_secs_f64();
+                        let predicted = 0.0;
+                        let fill = std::time::Instant::now();
                         let quality_bound = query.quality_bound(stats)?;
+                        println!("#due {searched:.5} {predicted:.5} {:.5} {} {}", fill.elapsed().as_secs_f64(), quality_bound.root_may_reach_cap(), pending.exceeds_limit());
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(HorizonResult::Handoff);
                         }
