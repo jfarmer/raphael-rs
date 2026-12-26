@@ -70,7 +70,7 @@ impl Plan {
 
     // The size that decides whether to fill this table. It does not count all memory of the buffers
     // of `fill_layers`: a higher count would refuse tables that fit in memory.
-    fn cells(&self) -> usize {
+    pub(super) fn cells(&self) -> usize {
         let stored = self.blocks.stored_cells();
         if self.blocks.store_each_layer() {
             stored
@@ -91,6 +91,19 @@ impl Plan {
 impl FittingPlan {
     pub(super) fn into_plan(self) -> Plan {
         self.0
+    }
+
+    pub(super) fn describe(&self) -> String {
+        let budget = self.0.schedule.budget;
+        format!(
+            "{:?} cp_step={} block={} width={} rows={} cells={}",
+            budget.specialists,
+            budget.grid.cp_step,
+            self.0.blocks.layers,
+            budget.grid.progress_scale,
+            self.0.rows.by_id.len(),
+            self.0.cells()
+        )
     }
 
     pub(super) fn column_width(&self) -> ColumnWidth {

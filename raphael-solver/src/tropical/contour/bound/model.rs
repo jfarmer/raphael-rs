@@ -149,6 +149,26 @@ impl Budget {
             specialists,
         }
     }
+    /// The budget with another price of durability, for a search that chooses its repairs first.
+    pub(super) fn weighted(self, num: i32) -> Self {
+        Self {
+            num,
+            credit: Credit::NONE,
+            ..self
+        }
+    }
+
+    /// What a set of repairs adds to the budget, in scaled units.
+    pub(super) fn gain(self, plan: Repair) -> i32 {
+        plan.units * self.num - plan.cp * self.den
+    }
+
+    pub(super) fn state_with(self, s: SimulationState, potential: Potential, gain: i32) -> i32 {
+        let mut account = self.account(s.effects, potential);
+        account.scaled += gain;
+        self.layer(i32::from(s.cp), i32::from(s.durability), account)
+    }
+
     // With m scaled units per cell, store floor((C + phi_i) / m).
     // Subtract floor((cost + phi_i - phi_j) / m) on each edge.
     // The difference is at least floor((C - cost + phi_j) / m),

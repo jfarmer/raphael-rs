@@ -212,12 +212,38 @@ fn fill(plan: &Plan, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
     }
     // Use all threads, because this is the first write to up to 1 GiB of memory.
     values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
-    fill_layers(plan, stop, &mut values)?;
+    fill_layers(plan, stop, |layer, t| store(plan, &mut values, layer, t))?;
+    Ok(values)
+}
+
+/// The value of the first row in each layer at `demand`. This does not store the table.
+pub(super) fn root_values(
+    plan: &Plan,
+    demand: usize,
+    stop: &AtomicFlag,
+) -> Result<Vec<Option<u32>>, TableError> {
+    let Schedule { strips, scale, .. } = &plan.schedule;
+    let root = usize::from(plan.rows.by_id[0]);
+    let mut values = Vec::with_capacity(strips.len());
+    fill_layers(plan, stop, |layer, t| {
+        let strip = strips[t];
+        values.push(if demand < strip.lo() {
+            Some(u32::from(scale.target))
+        } else if demand - strip.lo() >= strip.width() {
+            None
+        } else {
+            scale.quality(layer[root * strip.width() + demand - strip.lo()])
+        });
+    })?;
     Ok(values)
 }
 
 // Fill each layer in a buffer from the layers before it, and store it in its block.
-fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<(), TableError> {
+fn fill_layers(
+    plan: &Plan,
+    stop: &AtomicFlag,
+    mut finished: impl FnMut(&[Code], usize),
+) -> Result<(), TableError> {
     let strips = &plan.schedule.strips;
     let rows = plan.rows.filled.len();
     // One buffer for each layer that an arc can read, and one for the layer being filled.
@@ -243,7 +269,7 @@ fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<()
         let layer = &mut layer[0];
         layer.resize(rows * strip.width(), Code::CANNOT_FINISH);
         fill_layer(plan, past, layer, t);
-        store(plan, values, layer, t);
+        finished(layer, t);
     }
     Ok(())
 }

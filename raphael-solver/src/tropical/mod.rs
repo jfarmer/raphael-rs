@@ -106,5 +106,25 @@ impl<'a> TropicalSolver<'a> {
     }
 }
 
+/// Print the bound of the initial state for each price of durability and each set of repairs. For
+/// one experiment.
+pub fn report_repair_plans(settings: SolverSettings) {
+    let checked = CraftSettings::new(settings).unwrap();
+    let stop = AtomicFlag::new();
+    let planned = contour::PlannedBound::new(checked, &stop).unwrap();
+    println!("today_table {}", planned.describe());
+    let clock = std::time::Instant::now();
+    let bound =
+        contour::PooledQualityBound::build(planned, &stop, &mut Statistics::default()).unwrap();
+    let root = SimulationState::new(&settings.simulator_settings);
+    println!(
+        "today {:?} {:.2}",
+        bound.upper(root),
+        clock.elapsed().as_secs_f64()
+    );
+    drop(bound);
+    contour::report_root(checked, &stop);
+}
+
 #[cfg(test)]
 mod tests;

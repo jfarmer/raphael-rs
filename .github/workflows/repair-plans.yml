@@ -1,0 +1,58 @@
+name: Repair plans
+
+on:
+  push:
+    branches: ["experiment/repair-plans"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cd repair-plans && cargo build --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: repair-plans/target/release/repair-plans
+
+  root:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        craft:
+          - "431,80,12672,600,221,223,100,0,0,0"
+          - "773,70,9000,18700,309,296,100,0,0,0"
+          - "619,80,7400,26300,191,197,100,0,0,0"
+          - "619,80,4620,10680,191,197,100,0,0,0"
+          - "634,60,10890,5280,192,198,100,0,3,0"
+          - "788,70,11400,29800,325,335,100,0,3,0"
+          - "776,70,11400,29800,324,344,100,0,3,0"
+          - "619,80,6600,12000,191,197,100,0,0,0"
+          - "634,65,12000,32300,202,225,100,0,3,0"
+          - "636,60,7040,16308,323,328,100,0,0,0"
+          - "776,60,9500,26800,324,344,100,0,3,0"
+          - "636,55,9700,11600,308,290,100,0,0,0"
+          - "604,60,7800,12500,262,261,100,0,0,0"
+          - "604,50,10600,17100,262,261,100,0,0,0"
+          - "649,40,8500,19500,324,338,100,0,0,0"
+          - "619,70,9000,18700,191,197,100,0,0,0"
+          - "620,65,12000,32300,274,301,100,0,0,0"
+          - "770,25,8448,8160,185,221,100,0,3,1"
+          - "779,35,8000,22000,205,178,100,0,3,1"
+          - "768,50,9800,27900,237,208,100,0,3,1"
+          - "783,50,9800,27900,243,313,100,0,3,1"
+          - "781,65,12000,32300,331,173,100,0,3,1"
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+      - run: chmod +x repair-plans && /usr/bin/time -v ./repair-plans ${{ matrix.craft }}

@@ -108,6 +108,9 @@ pub(super) type Nodes = graph::Nodes<Specialists>;
 pub(super) struct Graph {
     pub(super) nodes: Nodes,
     edges: Vec<Moves<Edge>>,
+    /// The price of durability in half CP, and the most that a set of repairs adds to the budget
+    /// of the initial state.
+    pub(super) weight: Option<(i32, i32)>,
 }
 
 impl Graph {
@@ -130,7 +133,11 @@ impl Graph {
                 });
             }
         }
-        Ok(Self { nodes, edges })
+        Ok(Self {
+            nodes,
+            edges,
+            weight: None,
+        })
     }
 
     fn phases(&self, budget: Budget) -> Vec<i32> {
@@ -160,7 +167,12 @@ impl Graph {
     /// The schedule and the highest layer of each node, which is negative if the node has no row.
     fn budget_schedule(&self, grid: Grid) -> Option<(BudgetSchedule, Vec<i32>)> {
         let sim = &self.nodes.settings.simulator_settings;
-        let budget = Budget::new(sim, grid, self.nodes.relaxation);
+        let mut budget = Budget::new(sim, grid, self.nodes.relaxation);
+        let mut lift = 0;
+        if let Some((num, most)) = self.weight {
+            budget = budget.weighted(num);
+            lift = most;
+        }
         let phase = self.phases(budget);
         let costs = self.edge_costs(budget, &phase)?;
         let offset = costs.offsets()?;
@@ -168,7 +180,8 @@ impl Graph {
             phase: phase[0],
             offset: offset[0],
         };
-        let root_budget = usize::try_from(budget.state(SimulationState::new(sim), root)).ok()?;
+        let root_budget =
+            usize::try_from(budget.state_with(SimulationState::new(sim), root, lift)).ok()?;
         let schedule = BudgetSchedule {
             budget,
             phase,

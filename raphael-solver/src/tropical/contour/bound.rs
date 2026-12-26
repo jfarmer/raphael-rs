@@ -5,6 +5,7 @@ mod model;
 mod plan;
 mod reach;
 mod refusal;
+mod repair_plans;
 mod row;
 mod schedule;
 mod strip;
@@ -26,6 +27,7 @@ pub(in crate::tropical) use model::ColumnWidth;
 use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
+pub(in crate::tropical) use repair_plans::report_root;
 use schedule::{ActiveRow, Nodes, Place};
 use table::{Lookup, Table};
 use wide::i32x8;
@@ -44,6 +46,10 @@ impl PlannedBound {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
         let first = select(settings, stop, |plan| Ok(EstimatedPlan::new(plan)))?;
         Ok(Self { settings, first })
+    }
+
+    pub(in crate::tropical) fn describe(&self) -> String {
+        (self.first.accepted.as_ref()).map_or("none".into(), |(_, plan)| plan.fitting().describe())
     }
 
     pub(super) fn settings(&self) -> CraftSettings {
