@@ -114,7 +114,7 @@ impl Grid {
                 Heart::Exact
             },
             rows: 0,
-            stellar: sim.stellar_steady_hand_charges != 0,
+            stellar: false,
             specialist: sim.is_action_allowed::<HeartAndSoul>()
                 || sim.is_action_allowed::<QuickInnovation>(),
         };
@@ -252,7 +252,7 @@ impl Graph {
         stop: &AtomicFlag,
     ) -> Result<Self, GraphError> {
         let grid = Grid::new(&settings.simulator_settings, axis);
-        let mut graph = Self::build(grid, settings, super::NODE_LIMIT, stop)?;
+        let mut graph = Self::build(grid, settings, 8 * super::NODE_LIMIT, stop)?;
         let key = |e: &Edge| {
             (
                 e.child,
