@@ -2,6 +2,7 @@
 //! removed before expansion. Every child is strictly deeper.
 use super::{
     Candidate, ContourSolver, LabelsByDepth, Statistics, Trace,
+    bound::FinestPlan,
     expand::{Expansion, SearchMode},
     frontier::{Frontier, LayerExpansion},
     layers, policy,
@@ -26,13 +27,15 @@ pub(super) struct SearchState {
     pub trace: Trace,
 }
 
-/// Without the labels of an unfinished pass, no label can keep a bound of the old table.
 // A solve has at most one value of this type at a time, so its size does not matter.
 #[expect(clippy::large_enum_variant)]
 pub(super) enum PassEnd {
     Exhausted(SearchState),
-    /// The pass is not finished.
+    /// The search has cost as much as filling the table of `plan`. The labels of the pass are
+    /// dropped, although their bounds would still be valid. Both tables and the buffers are in
+    /// memory while the new table is filled, and the web build has no space for the labels too.
     FinestTableIsDue {
+        plan: FinestPlan,
         incumbent: Option<Candidate>,
     },
 }
@@ -50,7 +53,7 @@ impl SearchState {
         stats: &mut Statistics,
     ) -> Result<ControlFlow<()>, SolverException> {
         let solver = pass.solver;
-        let settings = *solver.query.settings();
+        let settings = *solver.request.settings();
         let cut = self
             .frontier
             .cut(settings.simulator_settings.max_quality, pass.floor);
@@ -84,7 +87,7 @@ impl SearchState {
             },
             mode: pass.mode,
             quality_bound: &solver.quality_bound,
-            stop: solver.query.stop(),
+            stop: solver.request.stop(),
         };
         layer.run(&sources, &self.trace, &mut self.frontier, stats)
     }
@@ -96,13 +99,14 @@ impl SearchState {
     ) -> Result<PassEnd, SolverException> {
         while self.waiting() {
             if matches!(pass.mode, SearchMode::Exhaustive(_))
-                && pass.solver.finest_table_is_due(stats)?
+                && let Some(plan) = pass.solver.take_due_plan(stats)?
             {
                 return Ok(PassEnd::FinestTableIsDue {
+                    plan,
                     incumbent: self.frontier.incumbent,
                 });
             }
-            if pass.solver.query.stop().is_set() {
+            if pass.solver.request.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
             match self.step(pass, stats) {
@@ -118,7 +122,7 @@ impl SearchState {
                     }
                 }
             }
-            pass.solver.query.report(stats.expanded_labels);
+            pass.solver.request.report(stats.expanded_labels);
         }
         Ok(PassEnd::Exhausted(self))
     }

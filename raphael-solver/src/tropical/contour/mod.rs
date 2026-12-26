@@ -10,7 +10,7 @@ mod policy;
 mod progress;
 mod quality_bound;
 
-use std::cell::OnceCell;
+use std::cell::Cell;
 #[cfg(test)]
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
@@ -29,7 +29,7 @@ use crate::{
     SolverException,
     actions::ActionCombo,
     tropical::{
-        Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
+        Candidate, CheckedSettings, CraftSettings, Query, Request, Score, Statistics, best_quality,
         label_list::{LabelList, append},
         layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, QueuedLayer},
         skyline::{self, Skyline},
@@ -199,59 +199,69 @@ impl Score {
 
 /// Start from the original state, even if Horizon has already built the bound.
 pub(super) struct ContourSolver<'a> {
-    query: &'a Query<'a>,
+    request: &'a Request<'a>,
     quality_bound: PooledQualityBound,
-    /// The plan of a tighter table. It is `None` if that table is refused.
-    finest: OnceCell<Option<FinestPlan>>,
-    /// The number of labels that Horizon had expanded.
+    finest: Cell<Finest>,
+    /// The number of labels that had been expanded before this solver. It expands the labels of
+    /// the proposal and of the proof.
     expanded_before: usize,
 }
 
+/// The plan of a table with a finer grid than the first one.
+// A solve has one value of this type, so its size does not matter.
+// Use `allow`, not `expect`, because clippy does not report this lint on 32-bit targets.
+#[allow(clippy::large_enum_variant)]
+enum Finest {
+    NotPlanned,
+    Planned(FinestPlan),
+    /// The plan was refused, or `take_due_plan` returned it.
+    Unavailable,
+}
+
 impl<'a> ContourSolver<'a> {
-    fn new(query: &'a Query<'a>, quality_bound: PooledQualityBound, stats: &Statistics) -> Self {
-        Self {
-            query,
+    fn new(query: &'a mut Query<'_>, stats: &mut Statistics) -> Result<Self, SolverException> {
+        let (request, quality_bound) = query.take_quality_bound(stats)?;
+        Ok(Self {
+            request,
             quality_bound,
-            finest: OnceCell::new(),
+            finest: Cell::new(Finest::NotPlanned),
             expanded_before: stats.expanded_labels,
-        }
+        })
     }
 
-    /// Whether this search has cost as much as filling the finest table.
-    fn finest_table_is_due(&self, stats: &Statistics) -> Result<bool, SolverException> {
-        let Some(cells) = self.quality_bound.cells_to_refine() else {
-            return Ok(false);
+    /// Return the plan of the finest table once this search has cost as much as filling it. This
+    /// returns a plan at most once.
+    fn take_due_plan(&self, stats: &Statistics) -> Result<Option<FinestPlan>, SolverException> {
+        let Some(cells) = self.quality_bound.cells_before_finest() else {
+            return Ok(None);
         };
+        debug_assert!(stats.expanded_labels >= self.expanded_before);
         let expanded = (stats.expanded_labels - self.expanded_before) as u64;
         let updates = expanded.saturating_mul(policy::UPDATES_PER_LABEL);
-        // Planning takes time too. The finest table has at least as many cells before it is
-        // compressed, and filling it updates each of them.
+        // Planning takes time too. The finest table usually has at least as many cells before it
+        // is compressed, and filling it updates each of them.
         if updates < cells as u64 {
-            return Ok(false);
+            return Ok(None);
         }
-        let plan = match self.finest.get() {
-            Some(plan) => plan,
-            None => {
-                let plan = FinestPlan::new(self.query.settings(), self.query.stop())?;
-                self.finest.get_or_init(|| plan)
-            }
+        let plan = match self.finest.replace(Finest::Unavailable) {
+            Finest::NotPlanned => FinestPlan::new(self.request.settings(), self.request.stop())?,
+            Finest::Planned(plan) => Some(plan),
+            Finest::Unavailable => None,
         };
-        Ok(plan.as_ref().is_some_and(|plan| updates >= plan.work()))
+        match plan {
+            Some(plan) if updates < plan.work() => {
+                self.finest.set(Finest::Planned(plan));
+                Ok(None)
+            }
+            plan => Ok(plan),
+        }
     }
 
-    /// Fill the finest table. This takes the solver, so no label keeps a bound of the old table.
-    fn refine(self, stats: &mut Statistics) -> Result<Self, SolverException> {
-        let Some(Some(plan)) = self.finest.into_inner() else {
-            return Ok(Self {
-                finest: OnceCell::from(None),
-                ..self
-            });
-        };
-        let sim = &self.query.settings().simulator_settings;
-        let stop = self.query.stop();
+    /// Fill the table of `plan`, and use it unless it is refused.
+    fn refine(self, plan: FinestPlan, stats: &mut Statistics) -> Result<Self, SolverException> {
+        let stop = self.request.stop();
         Ok(Self {
-            quality_bound: self.quality_bound.refine(plan, sim, stop, stats)?,
-            finest: OnceCell::from(None),
+            quality_bound: self.quality_bound.refine(plan, stop, stats)?,
             ..self
         })
     }
@@ -261,12 +271,11 @@ impl<'a> ContourSolver<'a> {
         stats: &mut Statistics,
     ) -> Result<Candidate, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Contour");
-        let quality_bound = query.take_quality_bound(stats)?;
-        let query: &'a Query<'_> = query;
-        let solver = Self::new(query, quality_bound, stats);
+        let solver = Self::new(query, stats)?;
+        let request = solver.request;
         // From here, only an exhaustive pass can issue a conclusion. The proposal is a
         // separate call whose only useful output is a legal incumbent.
-        let incumbent = if query.settings().allow_non_max_quality_solutions
+        let incumbent = if request.settings().allow_non_max_quality_solutions
             && solver.quality_bound.has_table()
         {
             let _timer = ScopedTimer::new("Tropical / Contour / Proposal");
@@ -278,7 +287,7 @@ impl<'a> ContourSolver<'a> {
             let _timer = ScopedTimer::new("Tropical / Contour / Proof");
             solver.exhaustive(incumbent).finish(stats)?
         };
-        if query.stop().is_set() {
+        if request.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
         best.ok_or(SolverException::NoSolution)
@@ -298,7 +307,7 @@ impl<'a> ContourSolver<'a> {
             floor: interval.floor,
         };
         let state = interval.begin(
-            self.query.settings(),
+            self.request.settings(),
             self.quality_bound.ceiling(),
             incumbent,
             plan,
@@ -316,14 +325,14 @@ impl<'a> ContourSolver<'a> {
         )?;
         Ok(match end {
             PassEnd::Exhausted(state) => state.frontier.incumbent,
-            PassEnd::FinestTableIsDue { incumbent } => incumbent,
+            PassEnd::FinestTableIsDue { incumbent, .. } => incumbent,
         })
     }
 
     /// A strict request exhausts just the cap. Without a pooled bound,
     /// one pass down to zero avoids repeatedly visiting the same labels.
     fn exhaustive(self, incumbent: Option<Candidate>) -> QualitySweep<'a> {
-        let settings = self.query.settings();
+        let settings = self.request.settings();
         let span =
             NonZeroU16::new(policy::span(settings.base_quality())).unwrap_or(NonZeroU16::MIN);
         let floor = self.first_floor(span, incumbent.as_ref());
@@ -331,7 +340,7 @@ impl<'a> ContourSolver<'a> {
     }
 
     fn first_floor(&self, span: NonZeroU16, incumbent: Option<&Candidate>) -> u16 {
-        let settings = self.query.settings();
+        let settings = self.request.settings();
         let cap = settings.max_quality();
         if settings.required_quality() == cap {
             cap
@@ -440,7 +449,7 @@ impl<'a> QualitySweep<'a> {
         incumbent: Option<Candidate>,
     ) -> Self {
         Self {
-            breakpoints: Breakpoints::new(*solver.query.settings()),
+            breakpoints: Breakpoints::new(*solver.request.settings()),
             solver,
             plan: BandPlan {
                 span,
@@ -465,7 +474,7 @@ impl<'a> QualitySweep<'a> {
         stats: &mut Statistics,
     ) -> Result<ControlFlow<Option<Candidate>, Self>, SolverException> {
         let floor = self.interval.floor;
-        let settings = self.solver.query.settings();
+        let settings = self.solver.request.settings();
         let lower = (floor > 0 && settings.allow_non_max_quality_solutions)
             .then(|| floor.saturating_sub(self.plan.span.get()));
         let end = self.solver.search_interval(
@@ -479,9 +488,10 @@ impl<'a> QualitySweep<'a> {
             frontier, trace, ..
         } = match end {
             PassEnd::Exhausted(state) => state,
-            PassEnd::FinestTableIsDue { incumbent } => {
-                let solver = self.solver.refine(stats)?;
-                // The passes before this one have exhausted the portion above `floor`.
+            PassEnd::FinestTableIsDue { plan, incumbent } => {
+                let solver = self.solver.refine(plan, stats)?;
+                // Start at the root, because the labels of the pass were dropped. The passes before
+                // it found nothing at or above their floors, so do not start above `floor`.
                 let first = solver.first_floor(self.plan.span, incumbent.as_ref());
                 return Ok(Continue(Self {
                     solver,
@@ -704,8 +714,7 @@ mod stellar {
                     continue;
                 }
                 let mut taken = query();
-                let quality_bound = taken.take_quality_bound(&mut stats).unwrap();
-                let solver = ContourSolver::new(&taken, quality_bound, &stats);
+                let solver = ContourSolver::new(&mut taken, &mut stats).unwrap();
                 let sweep = QualitySweep::new(solver, NonZeroU16::MIN, best.0 + 1, None);
                 let next = sweep
                     .advance(&mut stats)
@@ -747,8 +756,7 @@ mod stellar {
                     // Small limits drop bands, so that later bands restart at the root.
                     for limit in [0, 3, 20, policy::KEPT_LABELS] {
                         let mut taken = query();
-                        let quality_bound = taken.take_quality_bound(&mut stats).unwrap();
-                        let solver = ContourSolver::new(&taken, quality_bound, &stats);
+                        let solver = ContourSolver::new(&mut taken, &mut stats).unwrap();
                         let mut sweep = QualitySweep::new(solver, span, best.0 + gap, None);
                         sweep.plan.limit = limit;
                         let winner = loop {
