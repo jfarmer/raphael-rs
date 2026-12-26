@@ -108,3 +108,15 @@ impl<'a> TropicalSolver<'a> {
 
 #[cfg(test)]
 mod tests;
+
+/// Throwaway: the cost and the root bound of coarser tables.
+pub fn probe(
+    settings: SolverSettings,
+    grids: &[(i32, i32)],
+) -> Result<Vec<String>, SolverException> {
+    let stop = AtomicFlag::new();
+    let settings = CheckedSettings::new(settings)?;
+    let mut lines = vec![horizon::probe(settings, &stop)];
+    lines.extend(contour::probe(settings, &stop, grids)?);
+    Ok(lines)
+}

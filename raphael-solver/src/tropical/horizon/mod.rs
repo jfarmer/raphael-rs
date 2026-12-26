@@ -562,3 +562,24 @@ impl<'a> HorizonSolver<'a> {
 
 #[cfg(test)]
 pub(super) mod tests;
+
+static UPDATES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(super) fn probe(
+    settings: crate::tropical::CheckedSettings,
+    stop: &crate::AtomicFlag,
+) -> String {
+    UPDATES.store(0, std::sync::atomic::Ordering::Relaxed);
+    let timer = std::time::Instant::now();
+    let axis = Axis::select(&settings.simulator_settings);
+    let mut stats = Statistics::default();
+    let bound = Bound::build(HorizonSettings::new(settings), axis, stop, &mut stats);
+    let state = match &bound {
+        Ok(Ok(_)) => "built",
+        Ok(Err(_)) => "excluded",
+        Err(_) => "failed",
+    };
+    let updates = UPDATES.load(std::sync::atomic::Ordering::Relaxed);
+    let seconds = timer.elapsed().as_secs_f64();
+    format!(r#"{{"table":"horizon","state":"{state}","updates":{updates},"seconds":{seconds:.5}}}"#)
+}

@@ -2,6 +2,7 @@
 //! A truncated proposal can supply a witness. Only an independent
 //! exhaustive search can return an optimal result.
 mod bound;
+pub(super) use bound::probe;
 mod depth;
 mod expand;
 mod frontier;

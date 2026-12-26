@@ -698,6 +698,17 @@ impl PriceTable {
         if !Self::safe_length(self.radius, end) {
             return Err(BoundError::Unavailable);
         }
+        let arcs: usize = g
+            .edges
+            .iter()
+            .map(|x| x.single.len() + 2 * x.either.len() + 1)
+            .sum();
+        let row = arcs as f64 / g.edges.len() as f64;
+        let missing = (end + 1).saturating_sub(self.values.count());
+        super::UPDATES.fetch_add(
+            (row * (missing * self.values.size()) as f64) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         for k in self.values.count()..=end {
             if stop.is_set() {
                 return Err(BoundError::Interrupted);

@@ -1,0 +1,35 @@
+name: Coarse check
+
+on:
+  push:
+    branches: ["experiment/coarse-check"]
+
+permissions:
+  contents: read
+
+jobs:
+  time:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo build --release -p raphael-solver --example coarse
+          awk 'NR % 20 == ${{ matrix.shard }}' coarse-crafts.txt > crafts.txt
+          split -l 1 -a 4 crafts.txt part-
+          for part in part-*; do
+            if [ "$SECONDS" -gt 900 ]; then echo "stopped at $part" >&2; break; fi
+            timeout 120 target/release/examples/coarse "$part" >> coarse-${{ matrix.shard }}.jsonl || echo "failed: $(cat "$part")" >&2
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coarse-${{ matrix.shard }}
+          path: coarse-${{ matrix.shard }}.jsonl

@@ -1949,3 +1949,75 @@ impl Bound {
 
 #[cfg(test)]
 mod tests;
+
+pub(in crate::tropical) fn probe(
+    settings: CheckedSettings,
+    stop: &AtomicFlag,
+    grids: &[(i32, i32)],
+) -> Result<Vec<String>, SolverException> {
+    let mut lines = Vec::new();
+    let root = SimulationState::new(&settings.simulator_settings);
+    let target = settings.max_quality();
+    let show = |x: Option<u32>| x.map_or(-1, i64::from);
+    let timer = std::time::Instant::now();
+    let planned = PlannedBound::new(settings, stop)?;
+    let plan = timer.elapsed().as_secs_f64();
+    let work = planned.work().unwrap_or(0);
+    let timer = std::time::Instant::now();
+    let (today, _) = planned.build(stop, &mut Statistics::default())?;
+    let seconds = timer.elapsed().as_secs_f64();
+    let (state, upper) = today
+        .as_ref()
+        .map_or(("refused", 0), |x| ("built", show(x.upper(root))));
+    lines.push(format!(r#"{{"table":"today","state":"{state}","updates":{work},"plan":{plan:.5},"seconds":{seconds:.5},"upper":{upper},"target":{target}}}"#));
+    drop(today);
+    let priced = Specialists::priced(&settings.simulator_settings);
+    for (name, specialists) in [("exact", Some(Specialists::Exact)), ("priced", priced)] {
+        let Some(specialists) = specialists else {
+            continue;
+        };
+        let timer = std::time::Instant::now();
+        let Ok(mut graph) = Graph::compile(settings, stop, specialists, policy::GRAPH_LIMIT)?
+        else {
+            lines.push(format!(r#"{{"table":"{name}","state":"graph"}}"#));
+            continue;
+        };
+        let (compile, nodes) = (timer.elapsed().as_secs_f64(), graph.nodes().len());
+        for &(cp_step, progress_scale) in grids {
+            let timer = std::time::Instant::now();
+            let head = format!(
+                r#""table":"{name}","cp":{cp_step},"width":{progress_scale},"nodes":{nodes},"compile":{compile:.5}"#
+            );
+            let plan = match graph.plan(
+                Grid {
+                    cp_step,
+                    progress_scale,
+                },
+                stop,
+            )? {
+                Ok(plan) => plan,
+                Err(reason) => {
+                    lines.push(format!(r#"{{{head},"state":"{reason:?}"}}"#));
+                    continue;
+                }
+            };
+            let Ok(plan) = plan.fitting() else {
+                lines.push(format!(r#"{{{head},"state":"large"}}"#));
+                continue;
+            };
+            let work = plan.0.work();
+            let planning = timer.elapsed().as_secs_f64();
+            let timer = std::time::Instant::now();
+            let Ok(table) = Table::build(plan, stop)? else {
+                lines.push(format!(r#"{{{head},"state":"memory"}}"#));
+                continue;
+            };
+            let seconds = timer.elapsed().as_secs_f64();
+            let bound = Bound { graph, table };
+            let upper = show(bound.upper(root));
+            graph = bound.graph;
+            lines.push(format!(r#"{{{head},"state":"built","updates":{work},"plan":{planning:.5},"seconds":{seconds:.5},"upper":{upper}}}"#));
+        }
+    }
+    Ok(lines)
+}
