@@ -1,7 +1,7 @@
-name: Steady Hand probe
+name: Table sizes
 on:
   push:
-    branches: ["bench/steady"]
+    branches: ["bench/tables"]
 permissions:
   contents: read
 jobs:
@@ -18,11 +18,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: |
+          sudo fallocate -l 12G /mnt/more && sudo chmod 600 /mnt/more && sudo mkswap /mnt/more && sudo swapon /mnt/more
           set -eo pipefail
           cd native-bench
           git worktree add --detach source "$(sed -n 1p commits)"
           cargo build --release && cp target/release/native-bench new
-          python3 steady.py run ${{ matrix.shard }} 16 count-${{ matrix.shard }}.jsonl
+          python3 tables.py ${{ matrix.shard }} count-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         with:
           name: count-${{ matrix.shard }}
