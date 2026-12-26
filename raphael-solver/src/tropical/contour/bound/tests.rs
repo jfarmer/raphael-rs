@@ -533,20 +533,33 @@ mod priced_examples {
 }
 
 #[test]
-fn a_layout_whose_size_overflows_does_not_fit() {
-    let layout = |slot| Layout {
-        states: 0,
-        live: Vec::new(),
-        window: vec![slot; 2],
-        blocks: Blocks {
-            layers: 2.try_into().unwrap(),
-            strips: Vec::new(),
-            origins: vec![0],
-        },
+fn the_cells_of_recent_layers_do_not_wrap() {
+    let arc = Arc {
+        start: 2,
+        delay: 2.try_into().unwrap(),
+        child: FillRow(0),
+        gain: 0,
+        quality: 0,
     };
-    assert!(layout(1).fits());
-    // Two slots of this size add up to 0 if the sum wraps.
-    assert!(!layout(1 << (usize::BITS - 1)).fits());
+    let rows = Rows {
+        filled: vec![Row {
+            limit: 1,
+            group: reach::Group::new(Effects::new(), 0, 0),
+            arcs: Moves {
+                single: vec![arc],
+                either: Vec::new(),
+            },
+        }],
+        by_id: vec![FillRow(0)],
+    };
+    let cells = |width| {
+        let sizes = LayerSizes::new(&rows, &[Strip::unaligned(0, width); 2]).unwrap();
+        assert_eq!(sizes.longest_delay, 2);
+        sizes.recent_cells
+    };
+    assert_eq!(cells(W), 3 * W);
+    // Two layers of this size add up to 0 if the sum wraps.
+    assert_eq!(cells(1 << (usize::BITS - 1)), usize::MAX);
 }
 
 #[test]
