@@ -1,7 +1,7 @@
 name: Second graph count
 on:
   push:
-    branches: ["bench/frontier"]
+    branches: ["bench/ceiling"]
 permissions:
   contents: read
 jobs:
@@ -22,7 +22,7 @@ jobs:
           git worktree add --detach source "$(sed -n 1p commits)"
           python3 timers.py source
           cargo build --release && cp target/release/native-bench new
-          python3 frontier.py run ${{ matrix.shard }} 10 count-${{ matrix.shard }}.jsonl
+          python3 ceiling.py run ${{ matrix.shard }} 10 count-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         with:
           name: count-${{ matrix.shard }}
