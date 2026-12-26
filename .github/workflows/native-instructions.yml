@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        line: [1, 2, 3]
+        line: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,7 +23,7 @@ jobs:
           cd native-bench
           read -r name commit <<< "$(sed -n ${{ matrix.line }}p programs)"
           git worktree add --detach source "$commit"
-          cargo build --release
+          RUSTFLAGS=-Ctarget-cpu=x86-64-v2 cargo build --release
           mkdir bin && cp target/release/native-bench "bin/$name"
       - uses: actions/upload-artifact@v7
         with:
