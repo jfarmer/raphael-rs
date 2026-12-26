@@ -1,0 +1,91 @@
+name: Tropical native benchmark of each commit
+
+on:
+  push:
+    branches: ["bench/native-each"]
+
+permissions:
+  contents: read
+
+jobs:
+  programs:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: list
+        run: python3 -c 'import json; print("list=" + json.dumps([l.split() for l in open("native-bench/programs")]))' >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: programs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        program: ${{ fromJSON(needs.programs.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          cd native-bench
+          git worktree add --detach source ${{ matrix.program[1] }}
+          mkdir bin
+          cargo build --release && cp target/release/native-bench bin/${{ matrix.program[0] }}
+          export RUSTFLAGS="-C llvm-args=-align-all-functions=6 -C llvm-args=-align-all-nofallthru-blocks=5"
+          cargo build --release && cp target/release/native-bench bin/${{ matrix.program[0] }}-aligned
+          ls -l bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program-${{ matrix.program[0] }}
+          path: native-bench/bin
+
+  solve:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: program-*
+          merge-multiple: true
+          path: native-bench/bin
+      - run: chmod +x native-bench/bin/* && python3 native-bench/each.py each-${{ matrix.machine }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: each-${{ matrix.machine }}
+          path: each-${{ matrix.machine }}.jsonl
+
+  report:
+    needs: solve
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: each-*
+          merge-multiple: true
+      - run: python3 native-bench/each_report.py each-*.jsonl | tee report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: each
+          path: |
+            each-*.jsonl
+            report.md
