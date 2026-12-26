@@ -79,6 +79,25 @@ struct Grid {
     progress_scale: i32,
 }
 
+/// The values of `Grid::progress_scale` to try. After `policy::WIDTHS`, each one is twice as large
+/// as the one before. With the last one, the demand of `max_progress` is below `W`. A strip has at
+/// least `W` columns, so wider columns would not make the table smaller.
+///
+/// Two facts make formal verification easier. The loop ends, because `CheckedSettings` ensures that
+/// `base_progress` is positive. The products do not overflow, because they are at most
+/// `7 * 65_535 * 1250`.
+fn widths(settings: CheckedSettings) -> Vec<i32> {
+    let sim = &settings.simulator_settings;
+    let mut widths = policy::WIDTHS.to_vec();
+    let [.., mut width] = policy::WIDTHS;
+    while (W as i32 - 1) * i32::from(sim.base_progress) * width < 1000 * i32::from(sim.max_progress)
+    {
+        width *= 2;
+        widths.push(width);
+    }
+    widths
+}
+
 #[derive(Clone, Copy)]
 struct Budget {
     // Units are five durability points. Extra credit offsets repair overpricing.
@@ -1760,25 +1779,18 @@ impl Bound {
     ) -> Result<Selection<T>, SolverException> {
         let priced = Specialists::priced(&settings.simulator_settings)
             .map(|priced| Graph::compile(settings, stop, priced, policy::GRAPH_LIMIT));
-        // In measurements, wider columns cost more labels than pricing did.
-        let exact_widths = if priced.is_some() {
-            1
-        } else {
-            policy::WIDTHS.len()
-        };
-        let node_limit = match &priced {
-            Some(Ok(graph)) => graph.exact_node_limit(policy::WIDTHS[exact_widths - 1], stop)?,
+        let widths = widths(settings);
+        let (exact_widths, node_limit) = match &priced {
+            // In measurements, wider columns cost more labels than pricing did.
+            Some(Ok(graph)) => (&widths[..1], graph.exact_node_limit(widths[0], stop)?),
             Some(Err(error)) => {
                 error.refusal()?;
-                policy::GRAPH_LIMIT
+                (&widths[..], policy::GRAPH_LIMIT)
             }
-            None => policy::GRAPH_LIMIT,
+            None => (&widths[..], policy::GRAPH_LIMIT),
         };
         let exact = Graph::compile(settings, stop, Specialists::Exact, node_limit);
-        let choices = [
-            (Some(exact), &policy::WIDTHS[..exact_widths]),
-            (priced, &policy::WIDTHS[..]),
-        ];
+        let choices = [(Some(exact), exact_widths), (priced, &widths[..])];
         let mut refusals = Refusals::default();
         for (graph, widths) in choices {
             let graph = match graph {

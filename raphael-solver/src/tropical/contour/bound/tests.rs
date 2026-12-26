@@ -403,6 +403,7 @@ mod priced_examples {
             (1, policy::WIDTHS[0]),
             (2, policy::WIDTHS[1]),
             (2, policy::WIDTHS[2]),
+            (2, 2 * policy::WIDTHS[2]),
         ] {
             let grid = Grid {
                 cp_step,
@@ -569,49 +570,61 @@ fn only_blocks_of_several_layers_count_recent_layers() {
 
 #[test]
 fn tables_are_tried_from_the_tightest_until_one_is_accepted() {
-    let settings = settings(&[Action::BasicSynthesis, Action::HeartAndSoul]);
-    let priced = Specialists::priced(&settings.simulator_settings).unwrap();
-    let tried = RefCell::new(Vec::new());
-    let selection = Bound::select(
-        CheckedSettings::new(settings).unwrap(),
-        &AtomicFlag::new(),
-        |FittingPlan(plan)| {
-            let budget = plan.schedule.budget;
-            let layers = plan.blocks.layers.get();
-            let Grid {
-                cp_step,
-                progress_scale,
-            } = budget.grid;
-            let table = (budget.specialists, progress_scale, cp_step, layers);
-            tried.borrow_mut().push(table);
-            Err::<(), _>((Refusal::OutOfMemory.into(), Box::new(plan)))
-        },
-    )
-    .unwrap();
-    let mut expected = Vec::new();
-    for (specialists, width) in [
-        (Specialists::Exact, 300),
+    use Specialists::Exact;
+    let actions = [Action::BasicSynthesis, Action::HeartAndSoul];
+    let priced = Specialists::priced(&settings(&actions).simulator_settings).unwrap();
+    let only_exact = vec![(Exact, 300), (Exact, 625), (Exact, 1250), (Exact, 2500)];
+    let both = vec![
+        (Exact, 300),
         (priced, 300),
         (priced, 625),
         (priced, 1250),
-    ] {
-        for (cp_step, layers) in [
-            (1, 1),
-            (2, 1),
-            (1, 2),
-            (1, 3),
-            (1, 4),
-            (1, 5),
-            (1, 6),
-            (2, 2),
-            (2, 3),
-        ] {
-            expected.push((specialists, width, cp_step, layers));
+        (priced, 2500),
+    ];
+    for (actions, widths) in [(&actions[..1], only_exact), (&actions, both)] {
+        let mut settings = settings(actions);
+        let sim = &mut settings.simulator_settings;
+        // At a width of 1250 the progress needs 12 columns, so one wider table is tried. The
+        // durability is enough for the progress, so that a table is planned at every width.
+        (sim.base_progress, sim.max_progress, sim.max_durability) = (100, 1_500, 200);
+        let tried = RefCell::new(Vec::new());
+        let selection = Bound::select(
+            CheckedSettings::new(settings).unwrap(),
+            &AtomicFlag::new(),
+            |FittingPlan(plan)| {
+                let budget = plan.schedule.budget;
+                let layers = plan.blocks.layers.get();
+                let Grid {
+                    cp_step,
+                    progress_scale,
+                } = budget.grid;
+                let table = (budget.specialists, progress_scale, cp_step, layers);
+                tried.borrow_mut().push(table);
+                Err::<(), _>((Refusal::OutOfMemory.into(), Box::new(plan)))
+            },
+        )
+        .unwrap();
+        let mut expected = Vec::new();
+        for (specialists, width) in widths {
+            for (cp_step, layers) in [
+                (1, 1),
+                (2, 1),
+                (1, 2),
+                (1, 3),
+                (1, 4),
+                (1, 5),
+                (1, 6),
+                (2, 2),
+                (2, 3),
+            ] {
+                expected.push((specialists, width, cp_step, layers));
+            }
         }
+        let refusals = vec![Refusal::OutOfMemory; expected.len()];
+        assert_eq!(tried.into_inner(), expected);
+        assert!(selection.accepted.is_none());
+        assert_eq!(selection.refusals.0, refusals);
     }
-    assert_eq!(tried.into_inner(), expected);
-    assert!(selection.accepted.is_none());
-    assert_eq!(selection.refusals.0, vec![Refusal::OutOfMemory; 36]);
 }
 
 #[test]
@@ -682,6 +695,26 @@ fn the_cells_of_recent_layers_do_not_wrap() {
 }
 
 #[test]
+fn the_widths_double_until_the_columns_fit_in_one_block() {
+    let mut s = settings(&[Action::BasicSynthesis]);
+    for base in [1, 7, 300, u16::MAX] {
+        for max in [1, 6_600, u16::MAX] {
+            let sim = &mut s.simulator_settings;
+            (sim.base_progress, sim.max_progress) = (base, max);
+            let widths = widths(CheckedSettings::new(s).unwrap());
+            let columns =
+                |width: i32| (1000 * u64::from(max)).div_ceil(u64::from(base) * width as u64);
+            let (first, wider) = widths.split_at(policy::WIDTHS.len());
+            assert_eq!(first, policy::WIDTHS);
+            assert!(columns(widths[widths.len() - 1]) < W as u64);
+            for (before, &width) in widths[first.len() - 1..].iter().zip(wider) {
+                assert!(width == 2 * before && columns(*before) >= W as u64);
+            }
+        }
+    }
+}
+
+#[test]
 fn budget_and_demand_match_integer_division() {
     let mut rng = StdRng::seed_from_u64(0);
     let mut sim = settings(&[]).simulator_settings;
@@ -695,11 +728,15 @@ fn budget_and_demand_match_integer_division() {
         sim.allowed_actions = actions;
         for max_durability in [1, 10, 37, 100] {
             sim.max_durability = max_durability;
+            sim.base_progress = rng.random_range(1..=9999);
+            let mut s = settings(&[]);
+            s.simulator_settings = sim;
+            s.simulator_settings.max_progress = u16::MAX;
+            let widths = widths(CheckedSettings::new(s).unwrap());
             for (cp_step, progress_scale) in policy::QUANTA
                 .into_iter()
-                .flat_map(|q| policy::WIDTHS.map(|w| (q, w)))
+                .flat_map(|q| widths.iter().map(move |&w| (q, w)))
             {
-                sim.base_progress = rng.random_range(1..=9999);
                 let grid = Grid {
                     cp_step,
                     progress_scale,
