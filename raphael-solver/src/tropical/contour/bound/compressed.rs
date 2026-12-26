@@ -79,74 +79,68 @@ impl Compressed {
     }
 }
 
-/// Print how many values other ways to share or shorten them would store. For one experiment.
+/// Print how many values are left if a cell shares its list of values only with nearby cells. For
+/// one experiment.
 pub(super) fn report(cells: &Compressed) {
-    let mut cells_seen = 0;
-    for step in [1, 4, 8, 16, 64] {
-        let counts = cells.0.par_iter().map(|group| count(group, step));
-        let n = counts.reduce(|| [0; 7], |a, b| std::array::from_fn(|i| a[i] + b[i]));
-        let names = [
-            "cells",
-            "values",
-            "histories",
-            "history_values",
-            "list_values",
-            "steps_values",
-            "lists",
-        ];
-        for (name, n) in names.iter().zip(n) {
-            eprintln!("timer count_{step}_{name} {n}");
-        }
-        assert!(cells_seen == 0 || cells_seen == n[0]);
-        cells_seen = n[0];
+    let counts = cells.0.par_iter().map(count);
+    let n = counts.reduce(
+        || [0; 8],
+        |a, b| {
+            let mut sum: [u64; 8] = std::array::from_fn(|i| a[i] + b[i]);
+            sum[7] = a[7].max(b[7]);
+            sum
+        },
+    );
+    let names = [
+        "cells",
+        "values",
+        "left",
+        "six",
+        "row",
+        "eight_rows",
+        "group",
+        "longest_row",
+    ];
+    for (name, n) in names.iter().zip(n) {
+        eprintln!("timer count_{name} {n}");
     }
 }
 
-/// Count the values of a group if they are rounded up to a multiple of `step`.
-fn count(group: &Group, step: u16) -> [u64; 7] {
-    let round = |code: Code| match code.raw() {
-        0 => 0,
-        u16::MAX => u16::MAX,
-        raw => raw.div_ceil(step).saturating_mul(step).min(u16::MAX - 1),
-    };
-    let mut n = [0u64; 7];
-    let mut histories = rustc_hash::FxHashSet::default();
-    let mut lists = rustc_hash::FxHashSet::default();
-    let mut steps = rustc_hash::FxHashSet::default();
-    let mut own = Vec::new();
-    for cell in &group.changes {
-        own.clear();
-        let mut bits = 0u64;
-        let mut left = cell.bits();
-        let first = cell.first as usize;
-        for &value in &group.values[first..first + cell.count() as usize] {
-            let bit = left & left.wrapping_neg();
-            left ^= bit;
-            let value = round(value);
-            if own.last() != Some(&value) {
-                own.push(value);
-                bits |= bit;
+fn count(group: &Group) -> [u64; 8] {
+    let mut n = [0u64; 8];
+    let mut six = rustc_hash::FxHashSet::default();
+    let mut row = rustc_hash::FxHashSet::default();
+    let mut eight_rows = rustc_hash::FxHashSet::default();
+    let mut all = rustc_hash::FxHashSet::default();
+    for (i, cells) in group.changes.chunks_exact(group.strip.width()).enumerate() {
+        row.clear();
+        if i % 8 == 0 {
+            eight_rows.clear();
+        }
+        let mut left = None;
+        let mut row_values = 0;
+        for (column, cell) in cells.iter().enumerate() {
+            if column % 6 == 0 {
+                six.clear();
             }
+            let first = cell.first as usize;
+            let own = &group.values[first..first + cell.count() as usize];
+            let key = hash(0, own.iter().map(|code| code.raw()));
+            let len = own.len() as u64;
+            n[0] += 1;
+            n[1] += len;
+            n[2] += if left.replace(key) == Some(key) {
+                0
+            } else {
+                len
+            };
+            n[3] += if six.insert(key) { len } else { 0 };
+            row_values += if row.insert(key) { len } else { 0 };
+            n[5] += if eight_rows.insert(key) { len } else { 0 };
+            n[6] += if all.insert(key) { len } else { 0 };
         }
-        let len = own.len() as u64;
-        n[0] += 1;
-        n[1] += len;
-        if histories.insert(hash(bits, own.iter().copied())) {
-            n[2] += 1;
-            n[3] += len;
-        }
-        // The same values, at any layers.
-        if lists.insert(hash(0, own.iter().copied())) {
-            n[4] += len;
-            n[6] += 1;
-        }
-        // The same steps between the values, at any layers.
-        if steps.insert(hash(
-            0,
-            own.windows(2).map(|pair| pair[1].wrapping_sub(pair[0])),
-        )) {
-            n[5] += len - 1;
-        }
+        n[4] += row_values;
+        n[7] = n[7].max(row_values);
     }
     n
 }
