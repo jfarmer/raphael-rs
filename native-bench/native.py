@@ -22,7 +22,7 @@ CASE_REPEATS = 5
 
 def solve(version, craft):
     try:
-        done = subprocess.run([HERE / version, craft], capture_output=True, text=True, timeout=90)
+        done = subprocess.run([HERE / version, craft], capture_output=True, text=True, timeout=660)
     except subprocess.TimeoutExpired:
         return dict(end="no reply")
     if done.returncode:

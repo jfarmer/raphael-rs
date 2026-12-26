@@ -1,7 +1,7 @@
-name: Steady Hand probe
+name: Slow crafts
 on:
   push:
-    branches: ["bench/steady"]
+    branches: ["bench/slow-crafts"]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -21,8 +21,11 @@ jobs:
           set -eo pipefail
           cd native-bench
           git worktree add --detach source "$(sed -n 1p commits)"
-          cargo build --release && cp target/release/native-bench new
-          python3 steady.py run ${{ matrix.shard }} 16 count-${{ matrix.shard }}.jsonl
+          cargo build --release && cp target/release/native-bench probe
+          git -C source checkout -q "$(sed -n 2p commits)"
+          cargo build --release && cp target/release/native-bench finer
+          sudo fallocate -l 12G /mnt/more && sudo chmod 600 /mnt/more && sudo mkswap /mnt/more && sudo swapon /mnt/more
+          python3 long.py ${{ matrix.shard }} count-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         with:
           name: count-${{ matrix.shard }}

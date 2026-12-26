@@ -4,7 +4,7 @@ use raphael_sim::{Action, ActionMask, Settings, SimulationState};
 use raphael_solver::{AtomicFlag, SolverException, SolverSettings, TropicalSolver};
 use std::time::{Duration, Instant};
 
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(600);
 
 /// The CPU seconds of all threads and the peak resident bytes of this process.
 fn usage() -> (f64, u64) {
