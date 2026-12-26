@@ -1,10 +1,11 @@
 //! One pass over increasing primitive lengths. The current labels are
 //! removed before expansion. Every child is strictly deeper.
 use super::{
-    ContourSolver, LabelsByDepth, Statistics, Trace,
+    ContourSolver, Label, LabelsByDepth, Statistics, Trace,
     expand::{Expansion, SearchMode},
-    frontier::{Frontier, LayerExpansion},
-    layers, policy,
+    frontier::{Frontier, LayerExpansion, Remembered},
+    layers::{self, SortedLabels},
+    policy,
 };
 use crate::SolverException;
 use std::ops::ControlFlow::{self, Break};
@@ -24,6 +25,8 @@ pub(super) struct SearchState {
     pub frontier: Frontier,
     pub saved: LabelsByDepth,
     pub trace: Trace,
+    /// The last layer, if all its labels were expanded and the history does not contain them.
+    pub last: SortedLabels,
 }
 
 impl SearchState {
@@ -52,28 +55,46 @@ impl SearchState {
         }
         let mut queued = self.frontier.pending.advance();
         queued.layer.push_list(self.saved.take(depth))?;
-        let mut sources = layers::into_sources(queued, cut, solver.quality_bound.ceiling())?;
-        self.frontier
-            .admit(depth, &mut sources, solver.quality_bound.ceiling())?;
-        let mut sources = sources.into_vec();
+        let last = std::mem::take(&mut self.last);
+        let ceiling = solver.quality_bound.ceiling();
+        let sources = layers::into_sources(queued, cut, ceiling, &last, self.frontier.history())?;
+        drop(last);
+        let expansion = Expansion {
+            settings,
+            depth,
+            cut,
+        };
         if matches!(pass.mode, SearchMode::Proposal) {
+            let mut sources = sources.into_vec();
             policy::propose(&mut sources);
             if self.trace.len().saturating_add(sources.len()) > policy::PROPOSAL_LABELS {
                 return Ok(Break(()));
             }
+            return self.expand(pass, expansion, &sources, stats);
         }
+        let remembered = self.frontier.remember(depth, &sources)?;
+        let flow = self.expand(pass, expansion, sources.as_slice(), stats)?;
+        if remembered == Remembered::No {
+            self.last = sources;
+        }
+        Ok(flow)
+    }
+
+    fn expand(
+        &mut self,
+        pass: Pass<'_>,
+        expansion: Expansion,
+        sources: &[Label],
+        stats: &mut Statistics,
+    ) -> Result<ControlFlow<()>, SolverException> {
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        let sources = self.trace.record(&sources, |label| label.entry())?;
+        let sources = self.trace.record(sources, |label| label.entry())?;
         let layer = LayerExpansion {
-            expansion: Expansion {
-                settings,
-                depth,
-                cut,
-            },
+            expansion,
             mode: pass.mode,
-            quality_bound: solver.quality_bound,
-            stop: solver.query.stop(),
+            quality_bound: pass.solver.quality_bound,
+            stop: pass.solver.query.stop(),
         };
         layer.run(&sources, &self.trace, &mut self.frontier, stats)
     }
@@ -104,4 +125,45 @@ impl SearchState {
         }
         Ok(self)
     }
+}
+
+#[test]
+fn an_expanded_label_removes_labels_with_one_step_more() {
+    use super::{LabelFields, layers::Expanded, quality_bound::Ceiling};
+    use crate::tropical::{layer::Layer, layer::QueuedLayer, tests::settings};
+    use raphael_sim::{Action, SimulationState};
+
+    let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
+    let cut = super::expand::Cut::new(super::expand::Limits {
+        incumbent: 0,
+        best_steps: u16::MAX,
+        floor: 0,
+        lowest: 0,
+    });
+    let sources = |depth, duration, last: &SortedLabels, history: Option<&Expanded>| {
+        let mut layer = Layer::default();
+        let label = Label::from(LabelFields {
+            state,
+            duration,
+            upper: 100,
+            parent: 0,
+            action: None,
+        });
+        layer.push(label).unwrap();
+        let queued = QueuedLayer { depth, layer };
+        layers::into_sources(queued, cut, Ceiling::without_table(100), last, history).unwrap()
+    };
+    let none = SortedLabels::default();
+    let slow = sources(3, 9, &none, None);
+    let mut history = Expanded::new();
+    history.add(3, &slow).unwrap();
+    for (depth, left) in [(2, 1), (3, 1), (4, 0), (5, 1)] {
+        assert_eq!(
+            sources(depth, 6, &none, Some(&history)).len(),
+            left,
+            "{depth}"
+        );
+    }
+    assert_eq!(sources(3, 9, &none, Some(&history)).len(), 0);
+    assert_eq!(sources(4, 6, &slow, None).len(), 0);
 }

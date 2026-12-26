@@ -8,7 +8,10 @@ use crate::AtomicFlag;
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{self, Moves, NodeId};
-use crate::tropical::skyline::{self, Skyline};
+use crate::tropical::{
+    algebra::Monomial,
+    skyline::{self, Skyline},
+};
 use raphael_sim::{Effects, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
 use std::cmp::Reverse;
@@ -237,7 +240,7 @@ pub(super) struct Arc {
 // Every budget layer scans these arcs. Keep all fields packed.
 const _: () = assert!(size_of::<Arc>() == size_of::<FillRow>() + 4 * size_of::<u16>());
 
-impl Skyline for Arc {
+impl Skyline<3> for Arc {
     type Context = ();
 
     // Each run has one destination.
@@ -248,16 +251,14 @@ impl Skyline for Arc {
     // In this relaxation more budget and less remaining demand can only
     // increase the best suffix value. A larger positive gain also preserves
     // the terminal option. The real search must still try the original edges.
-    fn covers(self, b: Self, (): ()) -> bool {
-        self.delay <= b.delay
-            && self.start <= b.start
-            && self.added.gain >= b.added.gain
-            && self.added.quality >= b.added.quality
+    fn term(self, (): ()) -> Monomial<3> {
+        let [delay, start, gain] = [self.delay.get(), self.start, self.added.gain].map(i32::from);
+        Monomial::new(self.added.quality.into(), [-delay, -start, gain])
     }
 }
 
 fn covers_pair(a: &[Arc; 2], b: &[Arc; 2]) -> bool {
-    (a.iter().zip(b)).all(|(a, b)| a.same_run(*b) && a.covers(*b, ()))
+    (a.iter().zip(b)).all(|(a, b)| a.same_run(*b) && a.term(()).covers(b.term(())))
 }
 
 /// Keep `new` unless a kept pair covers it, and drop the kept pairs that it covers.
