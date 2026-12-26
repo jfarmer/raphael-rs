@@ -32,6 +32,7 @@ impl TableError {
 
 /// This only writes to the log. Formal verification treats it as a function without a body.
 pub(super) fn log_refused_finest(refusal: Refusal) {
+    eprintln!("timer finest_refused:{refusal:?} 1");
     log::info!("Keeping the first pooled bound, because the finest one is refused: {refusal:?}");
 }
 

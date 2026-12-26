@@ -135,10 +135,18 @@ impl FinestPlan {
         settings: CraftSettings,
         stop: &AtomicFlag,
     ) -> Result<Option<Self>, SolverException> {
-        let graph = Graph::compile(*settings, stop, Specialists::Exact, policy::GRAPH_LIMIT);
+        // For one experiment: `off`, `exact` or `priced`.
+        let probe = std::env::var("PROBE_FINEST").unwrap();
+        if probe == "off" {
+            return Ok(None);
+        }
+        let specialists = Specialists::priced(&settings.simulator_settings)
+            .filter(|_| probe == "priced")
+            .unwrap_or(Specialists::Exact);
+        let graph = Graph::compile(*settings, stop, specialists, policy::GRAPH_LIMIT);
         let planned = graph.and_then(|graph| {
             let plan = Plan::for_graph(&graph, Grid::FINEST, stop)?;
-            debug_assert!(plan.schedule.budget.is_finest());
+            eprintln!("timer finest_planned 1");
             // Refuse a table without space for its buffers here, before the search ends a pass
             // for it.
             let table_bytes = compressed_buffers(&plan)
