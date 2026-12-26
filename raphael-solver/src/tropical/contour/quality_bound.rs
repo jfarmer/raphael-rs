@@ -1,7 +1,7 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
     Effects, SimulationState, Statistics,
-    bound::{BuiltBound, Frozen, PlannedBound, Refusals},
+    bound::{BuiltBound, Crossing, Frozen, PlannedBound, Refusals},
 };
 use crate::tropical::bound_table::BoundTable;
 use crate::utils::ScopedTimer;
@@ -11,6 +11,7 @@ use std::num::NonZeroU8;
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
     bound: BuiltBound,
+    crossing: Option<Crossing>,
     /// Why better tables were not built.
     refusals: Refusals,
 }
@@ -66,11 +67,17 @@ impl PooledQualityBound {
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         let sim = planned.settings().simulator_settings;
+        let settings = planned.settings();
         let (bound, refusals) = planned.build(stop, stats)?;
+        let crossing = Crossing::new(settings);
         let target = sim.max_quality;
         let ceiling = match &bound {
             BuiltBound::Table(bound) => {
-                let root = bound.upper(SimulationState::new(&sim));
+                let state = SimulationState::new(&sim);
+                let mut root = bound.upper(state);
+                if let Some(crossing) = &crossing {
+                    root = root.min(crossing.upper(state));
+                }
                 Ceiling::from_root(target, root).ok_or(SolverException::NoSolution)?
             }
             BuiltBound::SearchWithoutTable => {
@@ -81,6 +88,7 @@ impl PooledQualityBound {
         Ok(Self {
             ceiling,
             bound,
+            crossing,
             refusals,
         })
     }
@@ -94,6 +102,7 @@ impl PooledQualityBound {
         Self {
             ceiling: Ceiling::without_table(target),
             bound: BuiltBound::SearchWithoutTable,
+            crossing: None,
             refusals: Refusals::table_too_large(),
         }
     }
@@ -112,6 +121,15 @@ impl PooledQualityBound {
 
     pub(super) fn ceiling(&self) -> Ceiling {
         self.ceiling
+    }
+
+    /// Lower `upper` to the bound for sets of repairs, if there is one.
+    #[inline]
+    pub(super) fn tighten(&self, state: SimulationState, upper: u16) -> Option<u16> {
+        match &self.crossing {
+            Some(crossing) => Some(crossing.upper(state)?.min(upper.into()) as u16),
+            None => Some(upper),
+        }
     }
 
     /// Return `None` if the state cannot finish.

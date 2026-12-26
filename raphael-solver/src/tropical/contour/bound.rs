@@ -27,8 +27,9 @@ pub(in crate::tropical) use model::ColumnWidth;
 use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
+pub(super) use repair_plans::Crossing;
 pub(in crate::tropical) use repair_plans::{
-    count, count_restart, report_count, report_root, start_count,
+    MODE, Mode, count, count_restart, report_count, report_root, start_count,
 };
 use schedule::{ActiveRow, Nodes, Place};
 use table::{Lookup, Table};
@@ -104,6 +105,9 @@ impl PlannedBound {
         stats: &mut Statistics,
     ) -> Result<(BuiltBound, Refusals), SolverException> {
         let Selection { accepted, refusals } = self.first;
+        if let Some(bound) = repair_plans::main_table(self.settings) {
+            return Ok((BuiltBound::Table(bound), refusals));
+        }
         let Some((nodes, plan)) = accepted else {
             return Ok((BuiltBound::SearchWithoutTable, refusals));
         };

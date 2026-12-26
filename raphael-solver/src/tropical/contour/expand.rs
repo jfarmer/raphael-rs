@@ -121,6 +121,10 @@ impl Expansion {
             if !self.cut.retain(upper, depth) {
                 return None;
             }
+            let upper = quality_bound.tighten(state, upper)?;
+            if !self.cut.retain(upper, depth) {
+                return None;
+            }
             if let SearchMode::Exhaustive(breakpoints) = mode {
                 state.progress = breakpoints.round_down(state);
             }

@@ -126,6 +126,15 @@ pub fn report_repair_plans(settings: SolverSettings) {
     contour::report_root(checked, &stop);
 }
 
+/// Choose the tables of every later solve. For one experiment.
+pub fn set_repair_plan_mode(main_cells: Option<usize>, plan_cells: Option<usize>) {
+    let mode = contour::Mode {
+        main_cells,
+        plan_cells,
+    };
+    assert!(contour::MODE.set(mode).is_ok());
+}
+
 /// Solve and count the labels that the bound with repairs chosen first would remove. For one
 /// experiment.
 pub fn count_repair_plans(

@@ -338,3 +338,164 @@ pub(in crate::tropical) fn report_root(settings: CraftSettings, stop: &AtomicFla
         }
     }
 }
+
+/// How `BuiltBound` is replaced in a timed solve.
+pub(in crate::tropical) struct Mode {
+    /// The most cells of an exact table that replaces today's.
+    pub main_cells: Option<usize>,
+    /// The most cells of each of the two tables for sets of repairs.
+    pub plan_cells: Option<usize>,
+}
+
+pub(in crate::tropical) static MODE: OnceLock<Mode> = OnceLock::new();
+
+fn exact_table(settings: CraftSettings, weight: Option<(i32, i32)>, cells: usize) -> Bound {
+    let stop = AtomicFlag::new();
+    let mut graph = Graph::compile(*settings, &stop, Specialists::Exact, 1_000_000).unwrap();
+    graph.weight = weight;
+    let grid = Grid {
+        cp_step: 1,
+        progress_scale: policy::WIDTHS[0],
+    };
+    let plan = Plan::for_graph(&graph, grid, &stop).unwrap();
+    let plan = plan.within(cells).expect("no block is large enough");
+    println!("mode_table {weight:?} {}", plan.describe());
+    let table = Table::build(plan, &stop)
+        .map_err(|(error, _)| error)
+        .unwrap();
+    Bound::new(graph.nodes, table, &mut Statistics::default())
+}
+
+pub(super) fn main_table(settings: CraftSettings) -> Option<Bound> {
+    let cells = MODE.get()?.main_cells?;
+    Some(exact_table(settings, None, cells))
+}
+
+/// Two tables, with a price of durability below and above that of the cheapest repair.
+pub(in crate::tropical::contour) struct Crossing {
+    low: Bound,
+    high: Bound,
+    /// For each CP, what each useful set of repairs that it can pay for adds to the budget of the
+    /// low and the high table. The first number falls and the second one rises.
+    gains: Vec<Vec<(i32, i32)>>,
+}
+
+impl Crossing {
+    pub(in crate::tropical::contour) fn new(settings: CraftSettings) -> Option<Self> {
+        let cells = MODE.get()?.plan_cells?;
+        let sim = &settings.simulator_settings;
+        let most_cp = i32::from(sim.max_cp) + 20;
+        let plans = repair_plans(sim, most_cp);
+        let table = |percent| {
+            let num = (cheapest(sim) * percent + 50) / 100;
+            let most = plans
+                .iter()
+                .map(|plan| plan.units * num - plan.cp * 2)
+                .max();
+            exact_table(settings, Some((num, most.unwrap())), cells)
+        };
+        let (low, high) = (table(75), table(125));
+        let gain = |bound: &Bound, plan| bound.table.schedule().budget.gain(plan);
+        let gains = (0..=most_cp).map(|cp| {
+            let mut gains: Vec<_> = (plans.iter())
+                .filter(|plan| plan.cp <= cp)
+                .map(|&plan| (gain(&low, plan), gain(&high, plan)))
+                .collect();
+            gains.sort_unstable_by(|a, b| b.cmp(a));
+            let mut most = i32::MIN;
+            gains.retain(|gain| {
+                let better = gain.1 > most;
+                most = most.max(gain.1);
+                better
+            });
+            gains
+        });
+        let gains = gains.collect();
+        Some(Self { low, high, gains })
+    }
+
+    /// Return `None` if the state cannot finish.
+    pub(in crate::tropical::contour) fn upper(&self, s: SimulationState) -> Option<u32> {
+        let heart = s.effects.heart_and_soul_available() || s.effects.heart_and_soul_active();
+        let gains = &self.gains[usize::from(s.cp) + 20 * usize::from(heart)];
+        let low = Reader::new(&self.low, s);
+        let high = Reader::new(&self.high, s);
+        // More budget never lowers a value. The largest of the smaller values is next to the
+        // first set for which the low table has the smaller one.
+        let mut best = None;
+        let (mut from, mut to) = (0, gains.len());
+        while from < to {
+            let middle = (from + to) / 2;
+            let (a, b) = (low.read(gains[middle].0), high.read(gains[middle].1));
+            best = best.max(a.min(b));
+            if a <= b {
+                to = middle;
+            } else {
+                from = middle + 1;
+            }
+        }
+        best
+    }
+}
+
+/// The values of one state in one table for each budget.
+struct Reader<'a> {
+    bound: &'a Bound,
+    /// The place, the scaled budget, the column and the quality of both cases.
+    cases: [Option<(super::schedule::Place, i32, usize, u32)>; 2],
+    unknown: bool,
+}
+
+impl<'a> Reader<'a> {
+    fn new(bound: &'a Bound, s: SimulationState) -> Self {
+        let (normal, poor) = WorstCase::split(s);
+        let budget = bound.table.schedule().budget;
+        let need = i32::from(bound.nodes.settings.simulator_settings.max_progress)
+            - i32::from(s.progress)
+            - i32::from(bound.nodes.muscle_memory(s.effects));
+        let demand = budget.demand(need) as usize;
+        let mut unknown = false;
+        let mut case = |case: WorstCase| {
+            let place = bound.locate(case.node(s.effects));
+            unknown |= place.is_none();
+            let place = place?;
+            Some((
+                place,
+                budget.scaled(s, place.potential),
+                demand,
+                case.earned(),
+            ))
+        };
+        let cases = [case(normal), poor.and_then(case)];
+        Self {
+            bound,
+            cases,
+            unknown,
+        }
+    }
+
+    fn read(&self, gain: i32) -> Option<u32> {
+        let budget = self.bound.table.schedule().budget;
+        let mut least = Some(u32::MAX);
+        for &(place, scaled, demand, earned) in self.cases.iter().flatten() {
+            let value = usize::try_from(budget.layer_of(scaled + gain, place.potential)).ok();
+            let value = value.and_then(|t| {
+                let row = place.row;
+                self.bound.table.read(
+                    t,
+                    Lookup {
+                        row,
+                        demand,
+                        earned,
+                    },
+                )
+            });
+            least = least.min(value);
+        }
+        if self.unknown {
+            let target = self.bound.table.schedule().scale.target;
+            return least.min(Some(target.into()));
+        }
+        least
+    }
+}

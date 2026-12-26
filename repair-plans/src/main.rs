@@ -1,3 +1,4 @@
+//! repair-plans <craft> time <million cells or -> <million cells or ->, or
 //! repair-plans <craft> [<best quality> <exact|priced> <CP step> <prices in percent> <million cells>], where the craft is cp,durability,progress,quality,base_progress,base_quality,level,stellar,flags,adversarial
 use raphael_sim::*;
 use raphael_solver::*;
@@ -30,6 +31,27 @@ fn main() {
         allow_non_max_quality_solutions: true,
     };
     let args: Vec<String> = std::env::args().skip(2).collect();
+    if let [time, main, plans] = &args[..] {
+        assert_eq!(time, "time");
+        let cells = |x: &str| x.parse::<usize>().ok().map(|x| x * 1_000_000);
+        set_repair_plan_mode(cells(main), cells(plans));
+        let clock = std::time::Instant::now();
+        let mut solver =
+            TropicalSolver::new(settings, Box::new(|_| {}), Box::new(|_| {}), AtomicFlag::new());
+        let actions = solver.solve().unwrap();
+        let seconds = clock.elapsed().as_secs_f64();
+        let sim = &settings.simulator_settings;
+        let end = SimulationState::from_macro(sim, &actions).unwrap();
+        let duration: u32 = actions.iter().map(|x| u32::from(x.time_cost())).sum();
+        let quality = end.quality.min(sim.max_quality);
+        let stats = solver.runtime_stats();
+        return println!(
+            "timed main={main} plans={plans} answer={quality},{},{duration} seconds={seconds:.2} expanded={} generated={}",
+            actions.len(),
+            stats.expanded_labels,
+            stats.generated_labels
+        );
+    }
     let [best, kind, cp_step, percents, cells] = &args[..] else {
         return report_repair_plans(settings);
     };

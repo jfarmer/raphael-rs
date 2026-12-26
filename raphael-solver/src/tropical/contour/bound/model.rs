@@ -163,6 +163,18 @@ impl Budget {
         plan.units * self.num - plan.cp * self.den
     }
 
+    /// The scaled units of `state`, before the offset.
+    pub(super) fn scaled(self, s: SimulationState, potential: Potential) -> i32 {
+        let account = self.account(s.effects, potential);
+        i32::from(s.cp) * self.den
+            + durability_units(i32::from(s.durability)) * self.num
+            + account.scaled
+    }
+
+    pub(super) fn layer_of(self, scaled: i32, potential: Potential) -> i32 {
+        scaled.div_euclid(self.grid.cp_step * self.den) + potential.offset
+    }
+
     pub(super) fn state_with(self, s: SimulationState, potential: Potential, gain: i32) -> i32 {
         let mut account = self.account(s.effects, potential);
         account.scaled += gain;

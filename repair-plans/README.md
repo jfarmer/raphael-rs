@@ -16,3 +16,13 @@ One extra price closes a median of 10%.
 Second question: how many of the labels that Tropical expands above the best quality would the bound
 remove? Prediction: the exact table alone removes most of what stock's bound removes on the five
 adversarial crafts, and the repairs remove another 20 to 40% of the rest on all ten crafts.
+
+Result of the second run (one of 64 labels): the prediction was wrong. A price of 75% of the cheapest
+repair together with 125% removes far more than either does alone, although 75% alone is poor: a set of
+repairs leaves either little CP or little durability. The gap at the initial state does not predict
+the labels removed. On the five adversarial crafts the exact table alone removes most of them.
+
+Third question: is a search with these bounds faster, counting the lookups and the extra fills?
+`modes.sh` times today's table, a full exact table, the two repair tables, both, and the repair
+tables with at most 1 GiB each. Prediction: the crafts above 3 s are at least twice as fast, and the
+crafts below 1 s are slower by the time to fill two tables.
