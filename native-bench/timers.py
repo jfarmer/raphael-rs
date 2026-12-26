@@ -1,15 +1,19 @@
-"""timers.py <source>: makes the solver print the time of each planning step of Contour's table."""
+"""timers.py <source>: makes the solver print the time of each planning step of Contour's table, and of
+the second graph of Horizon, separately for crafts with and without Heart and Soul."""
 import sys
 from pathlib import Path
 
-STEPS = [("offsets", "let offset = costs.offsets()?;"),
-         ("limits", "let hi = schedule.limits(&costs);"),
-         ("packing", "let filled = index.rows()?;"),
-         ("planning", "let index = self.reindex(grid)?;")]
+SCHEDULE = "contour/bound/schedule.rs"
+HORIZON = "horizon/bound.rs"
+STEPS = [(SCHEDULE, '"offsets"', "let offset = costs.offsets()?;"),
+         (SCHEDULE, '"limits"', "let hi = schedule.limits(&costs);"),
+         (SCHEDULE, '"packing"', "let filled = index.rows()?;"),
+         (SCHEDULE, '"planning"', "let index = self.reindex(grid)?;"),
+         (HORIZON, 'if sim.allowed_actions.has(Action::HeartAndSoul) { "second_graph_heart" } else { "second_graph_no_heart" }',
+          "let g = Graph::compile(*settings, axis, Heart::Priced, stop)?;")]
 
-path = Path(sys.argv[1]) / "raphael-solver/src/tropical/contour/bound/schedule.rs"
-text = path.read_text()
-for name, line in STEPS:
+for file, name, line in STEPS:
+    path = Path(sys.argv[1]) / "raphael-solver/src/tropical" / file
+    text = path.read_text()
     assert text.count(line) == 1, line
-    text = text.replace(line, f'let timer = web_time::Instant::now(); {line} eprintln!("timer {name} {{}}", timer.elapsed().as_secs_f64());')
-path.write_text(text)
+    path.write_text(text.replace(line, f'let timer = web_time::Instant::now(); {line} eprintln!("timer {{}} {{}}", {name}, timer.elapsed().as_secs_f64());'))
