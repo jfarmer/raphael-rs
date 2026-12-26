@@ -229,10 +229,14 @@ impl<'a> ContourSolver<'a> {
     }
 
     /// Replace the table by the finest one once this search has cost as much as filling that one.
-    /// Keep the first table if the finest one is refused. This tries to fill it at most once.
-    fn refine_if_due(&mut self, stats: &mut Statistics) -> Result<(), SolverException> {
+    /// Keep the first table if the finest one is refused. This tries to fill it at most once. Return
+    /// the bound if its table was replaced.
+    fn refine_if_due(
+        &mut self,
+        stats: &mut Statistics,
+    ) -> Result<Option<&PooledQualityBound>, SolverException> {
         let Some(first) = self.quality_bound.work_before_finest() else {
-            return Ok(());
+            return Ok(None);
         };
         debug_assert!(stats.expanded_labels >= self.expanded_before);
         let expanded = (stats.expanded_labels - self.expanded_before) as u64;
@@ -240,7 +244,7 @@ impl<'a> ContourSolver<'a> {
         // Planning takes time too. Filling the finest table usually takes at least as much work as
         // filling the first one.
         if updates < first {
-            return Ok(());
+            return Ok(None);
         }
         let plan = match mem::replace(&mut self.finest, Finest::Unavailable) {
             Finest::NotPlanned => FinestPlan::new(self.request.settings(), self.request.stop())?,
@@ -248,11 +252,13 @@ impl<'a> ContourSolver<'a> {
             Finest::Unavailable => None,
         };
         match plan {
-            Some(plan) if updates < plan.work() => self.finest = Finest::Planned(plan),
-            Some(plan) => (self.quality_bound).refine(plan, self.request.stop(), stats)?,
-            None => {}
+            Some(plan) if updates < plan.work() => {
+                self.finest = Finest::Planned(plan);
+                Ok(None)
+            }
+            Some(plan) => (self.quality_bound).refine(plan, self.request.stop(), stats),
+            None => Ok(None),
         }
-        Ok(())
     }
 
     pub(super) fn solve(

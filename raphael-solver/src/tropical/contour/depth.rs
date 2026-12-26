@@ -1,13 +1,18 @@
 //! One pass over increasing primitive lengths. The current labels are
 //! removed before expansion. Every child is strictly deeper.
 use super::{
-    ContourSolver, LabelsByDepth, Statistics, Trace,
+    ContourSolver, Label, LabelList, LabelsByDepth, PendingLabel, PooledQualityBound, Statistics,
+    Trace,
     expand::{Expansion, SearchMode},
     frontier::{Frontier, LayerExpansion},
     layers, policy,
 };
 use crate::SolverException;
-use std::ops::ControlFlow::{self, Break};
+use rayon::prelude::*;
+use std::{
+    collections::TryReserveError,
+    ops::ControlFlow::{self, Break},
+};
 
 /// The duration of a macro with more steps might not fit in a `u16`. No action takes more
 /// than 3 seconds.
@@ -17,6 +22,17 @@ const MAX_STEPS: u16 = u16::MAX / 3;
 pub(super) struct Pass<'a> {
     pub mode: SearchMode<'a>,
     pub floor: u16,
+}
+
+/// Also remove the labels that cannot finish.
+fn tighten(labels: &mut Vec<Label>, bound: &PooledQualityBound) {
+    labels.retain_mut(|label| match bound.upper(label.state()) {
+        Some(upper) => {
+            label.upper = upper.min(label.upper.into()) as u16;
+            true
+        }
+        None => false,
+    });
 }
 
 pub(super) struct SearchState {
@@ -29,6 +45,34 @@ impl SearchState {
     fn waiting(&self) -> bool {
         let pending = &self.frontier.pending;
         self.saved.reaches(pending.next_depth()) || pending.waiting()
+    }
+
+    /// Lower the upper bounds of the waiting labels to those of `bound`. A label can then belong
+    /// to a lower band.
+    fn tighten(&mut self, bound: &PooledQualityBound) -> Result<(), TryReserveError> {
+        let labels = self.frontier.take_all().chain(self.saved.take_all());
+        for (depth, mut list) in labels {
+            list.chunks
+                .par_iter_mut()
+                .for_each(|chunk| tighten(chunk, bound));
+            self.save_list(depth, list)?;
+        }
+        Ok(())
+    }
+
+    /// Each chunk is freed before the next one is copied.
+    fn save_list(&mut self, depth: u16, list: LabelList<Label>) -> Result<(), TryReserveError> {
+        for chunk in list.chunks {
+            self.save_all(depth, &chunk)?;
+        }
+        Ok(())
+    }
+
+    fn save_all(&mut self, depth: u16, labels: &[Label]) -> Result<(), TryReserveError> {
+        for &label in labels {
+            self.frontier.save(&mut self.saved, depth, label)?;
+        }
+        Ok(())
     }
 
     /// Expand the next layer. `Break` ends a proposal that reached its work limit.
@@ -84,9 +128,10 @@ impl SearchState {
         stats: &mut Statistics,
     ) -> Result<Self, SolverException> {
         while self.waiting() {
-            if matches!(pass.mode, SearchMode::Exhaustive(_)) {
-                // The labels keep the upper bounds of the first table, which are still valid.
-                solver.refine_if_due(stats)?;
+            if matches!(pass.mode, SearchMode::Exhaustive(_))
+                && let Some(bound) = solver.refine_if_due(stats)?
+            {
+                self.tighten(bound)?;
             }
             if solver.request.stop().is_set() {
                 return Err(SolverException::Interrupted);

@@ -88,17 +88,17 @@ impl PooledQualityBound {
         })
     }
 
-    /// Replace the table by the one of `plan`, or keep it if that one is refused. Both are in
-    /// memory until the new one is filled.
+    /// Replace the table by the one of `plan`, or keep it and return `None` if that one is refused.
+    /// Both are in memory until the new one is filled.
     pub(super) fn refine(
         &mut self,
         plan: FinestPlan,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<(), SolverException> {
+    ) -> Result<Option<&Self>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Finest Bound");
         let Some(bound) = Bound::build_finest(plan, stop, stats)? else {
-            return Ok(());
+            return Ok(None);
         };
         // Both are upper bounds. A finer grid can round some progress up by more.
         let Ceiling { target, upper } = Ceiling::of_table(&bound)?;
@@ -110,7 +110,7 @@ impl PooledQualityBound {
             bound: BuiltBound::Table(bound),
             refusals: Refusals::default(),
         };
-        Ok(())
+        Ok(Some(self))
     }
 
     /// The work of filling the table (see `FittingPlan::work`), unless it is already the one of a

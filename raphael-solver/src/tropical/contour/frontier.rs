@@ -9,7 +9,7 @@ use std::{
 use crate::{SolverException, actions::ActionCombo};
 
 use super::{
-    Candidate, Label, LabelsByDepth, Pending, Recorded, Score, Statistics, Trace,
+    Candidate, Label, LabelList, LabelsByDepth, Pending, Recorded, Score, Statistics, Trace,
     expand::{Cut, Expansion, Limits, SearchMode},
     layers::{Expanded, SortedLabels},
     policy,
@@ -104,6 +104,17 @@ impl LowerBands {
         Ok(())
     }
 
+    /// Take the labels of all bands with their depths. The bands are still kept.
+    fn take_all(&mut self) -> Vec<(u16, LabelList<Label>)> {
+        self.saved = 0;
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        self.bands
+            .iter_mut()
+            .flat_map(|band| band.take_all())
+            .collect()
+    }
+
     /// Take the labels of the highest band. The rest covers the bands below it.
     pub fn next_band(mut self) -> Option<(LabelsByDepth, Self)> {
         let labels = self.bands.pop_front()?;
@@ -120,6 +131,25 @@ pub(super) struct Frontier {
 }
 
 impl Frontier {
+    /// Take all labels with their depths.
+    pub fn take_all(&mut self) -> impl Iterator<Item = (u16, LabelList<Label>)> + use<> {
+        let lower = self.lower.as_mut().map(LowerBands::take_all);
+        self.pending.take_all().chain(lower.into_iter().flatten())
+    }
+
+    /// Save a label in the lower band of its upper bound, or in `current` if it is in none.
+    pub fn save(
+        &mut self,
+        current: &mut LabelsByDepth,
+        depth: u16,
+        label: Label,
+    ) -> Result<(), TryReserveError> {
+        match &mut self.lower {
+            Some(lower) if label.upper < lower.top => lower.save(depth, label),
+            _ => current.save(depth, label),
+        }
+    }
+
     // Once the incumbent reaches the floor, no lower interval follows.
     pub fn drop_unused(&mut self, cut: Cut) {
         if !cut.saves()

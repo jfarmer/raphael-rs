@@ -258,6 +258,13 @@ impl<L: PendingLabel + Send> Pending<L> {
         QueuedLayer { depth, layer }
     }
 
+    /// Take all labels with their depths.
+    pub fn take_all(&mut self) -> impl Iterator<Item = (u16, LabelList<L>)> + use<L> {
+        (self.next_depth..)
+            .zip(std::mem::take(&mut self.layers))
+            .flat_map(|(depth, layer)| layer.groups.map(|group| (depth, group)))
+    }
+
     pub fn exceeds_limit(&self) -> bool {
         self.count() > self.limit
     }
