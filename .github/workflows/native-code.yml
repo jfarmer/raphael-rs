@@ -1,0 +1,37 @@
+name: Native code comparison
+on:
+  push:
+    branches: ["experiment/native-code"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: compare (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86-64, os: ubuntu-latest, flags: "" }
+          - { name: x86-64 with AVX2, os: ubuntu-latest, flags: "-Ctarget-cpu=x86-64-v3" }
+          - { name: Apple Silicon, os: macos-latest, flags: "" }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Build both commits in the same directory
+        env:
+          RUSTFLAGS: ${{ matrix.flags }}
+        run: |
+          cp simd.py "$RUNNER_TEMP/"
+          for v in old new; do
+            git checkout -q "$(git show "$GITHUB_SHA:$v")"
+            cargo build --release --package raphael-cli --target-dir "$RUNNER_TEMP/target"
+            objdump -d --no-show-raw-insn "$RUNNER_TEMP/target/release/raphael-cli" > "$RUNNER_TEMP/$v.dis"
+          done
+      - name: Compare
+        run: cd "$RUNNER_TEMP" && python3 simd.py old.dis new.dis | tee -a "$GITHUB_STEP_SUMMARY" && gzip *.dis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dis-${{ matrix.name }}
+          path: ${{ runner.temp }}/*.dis.gz
