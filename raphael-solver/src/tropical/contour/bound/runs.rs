@@ -1,5 +1,5 @@
 use super::{
-    row::{Code, changes, to_front},
+    row::{Code, changed},
     strip::{Strip, W},
 };
 use rayon::prelude::*;
@@ -67,24 +67,29 @@ impl Runs {
     }
 }
 
+#[inline(never)]
 fn add_row(row: &[Code], groups: &mut Vec<Group>, values: &mut Vec<Code>) {
+    // The first cell always starts a run, and the group below does not count it.
+    values.push(row[0]);
+    let mut before = [row[0]; W + 1];
+    before[1..].copy_from_slice(&row[..W]);
+    let mut before: &[Code; W] = before.first_chunk().unwrap();
     let (blocks, tail) = row.as_chunks::<W>();
     debug_assert!(tail.is_empty());
-    // The cell before the block, and nothing before the first one, which always starts a run.
-    let mut last = None;
+    let mut next = row[W - 1..].windows(W).step_by(W);
     for blocks in blocks.chunks(COLUMNS / W) {
         let mut starts = 0u64;
-        // `to_front` writes a whole block, also after the last value.
+        // `changed` returns a whole block, also after the last value.
         let mut kept = [Code::CANNOT_FINISH; COLUMNS + W];
         let mut count = 0;
-        for (i, &cells) in blocks.iter().enumerate() {
-            let [a, b, c, d, e, f, g, h] = cells;
-            let set =
-                changes(cells, [last.unwrap_or(a), a, b, c, d, e, f, g]) | u8::from(last.is_none());
-            last = Some(h);
-            *kept[count..].first_chunk_mut().unwrap() = to_front(cells, set);
+        for (i, cells) in blocks.iter().enumerate() {
+            let (set, front) = changed(cells, before);
+            *kept[count..].first_chunk_mut().unwrap() = front;
             count += set.count_ones() as usize;
             starts |= u64::from(set) << (i * W);
+            if let Some(cells) = next.next() {
+                before = cells.first_chunk().unwrap();
+            }
         }
         let first = values.len() as u32 + (starts & 1) as u32 - 1;
         values.extend_from_slice(&kept[..count]);

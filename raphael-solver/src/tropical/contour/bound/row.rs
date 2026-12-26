@@ -73,13 +73,6 @@ impl CodeBlock {
     }
 }
 
-/// A bit for each cell that differs from the cell before it.
-#[inline(always)]
-pub(super) fn changes(cells: [Code; W], before: [Code; W]) -> u8 {
-    let CodeBlock(before) = CodeBlock::load(before);
-    !CodeBlock::load(cells).0.simd_eq(before).to_bitmask() as u8
-}
-
 /// For each set of cells, the bytes that move these cells to the front.
 static TO_FRONT: [[i8; 2 * W]; 1 << W] = {
     let mut all = [[0; 2 * W]; 1 << W];
@@ -99,20 +92,16 @@ static TO_FRONT: [[i8; 2 * W]; 1 << W] = {
     all
 };
 
-/// Move the cells of `set` to the front, in the same order. The cells after them have no meaning.
+/// Compare each cell with the cell in the same place of `before`. Return a bit for each cell that
+/// differs, and these cells at the front in the same order. The cells after them have no meaning.
 #[inline(always)]
-pub(super) fn to_front(cells: [Code; W], set: u8) -> [Code; W] {
-    let bytes = cells.map(|Code(code)| code.to_le_bytes().map(|byte| byte as i8));
-    let bytes = i8x16::new(std::array::from_fn(|i| bytes[i / 2][i % 2]));
-    let moved = bytes
-        .swizzle_relaxed(i8x16::new(TO_FRONT[usize::from(set)]))
-        .to_array();
-    std::array::from_fn(|i| {
-        Code(u16::from_le_bytes([
-            moved[2 * i] as u8,
-            moved[2 * i + 1] as u8,
-        ]))
-    })
+pub(super) fn changed(cells: &[Code; W], before: &[Code; W]) -> (u8, [Code; W]) {
+    let CodeBlock(before) = CodeBlock::load(*before);
+    let CodeBlock(cells) = CodeBlock::load(*cells);
+    let set = !cells.simd_eq(before).to_bitmask() as u8;
+    let bytes: i8x16 = bytemuck::cast(cells);
+    let moved = bytes.swizzle_relaxed(i8x16::new(TO_FRONT[usize::from(set)]));
+    (set, CodeBlock(bytemuck::cast(moved)).store())
 }
 
 /// The codes for a target quality. A finish without more quality is `u16::MAX - target`,
