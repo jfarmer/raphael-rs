@@ -345,6 +345,8 @@ pub(in crate::tropical) struct Mode {
     pub main_cells: Option<usize>,
     /// Whether to compress that table.
     pub compress: bool,
+    /// Whether to keep today's table until the search has cost as much as the exact one.
+    pub when_due: bool,
     /// The most cells of each of the two tables for sets of repairs.
     pub plan_cells: Option<usize>,
 }
@@ -376,6 +378,48 @@ fn exact_table(settings: CraftSettings, weight: Option<(i32, i32)>, cells: usize
         table.bytes()
     );
     Bound::new(graph.nodes, table, &mut Statistics::default())
+}
+
+/// The plan of the compressed exact table that can replace today's table during the search.
+pub(in crate::tropical) struct FinerPlan {
+    nodes: super::Nodes,
+    plan: super::plan::EstimatedPlan,
+}
+
+impl FinerPlan {
+    /// Return `None` if the mode does not use this table.
+    pub(in crate::tropical::contour) fn new(settings: CraftSettings) -> Option<Self> {
+        MODE.get().filter(|mode| mode.when_due)?;
+        let clock = std::time::Instant::now();
+        let stop = AtomicFlag::new();
+        let graph = Graph::compile(*settings, &stop, Specialists::Exact, 1_000_000).ok()?;
+        let grid = Grid {
+            cp_step: 1,
+            progress_scale: policy::WIDTHS[0],
+        };
+        let plan = Plan::for_graph(&graph, grid, &stop).ok()?;
+        let plan = super::plan::EstimatedPlan::new(plan.within(usize::MAX)?);
+        println!("finer_planned seconds={:.2}", clock.elapsed().as_secs_f64());
+        Some(Self {
+            nodes: graph.nodes,
+            plan,
+        })
+    }
+
+    pub(in crate::tropical::contour) fn work(&self) -> u64 {
+        self.plan.work()
+    }
+
+    pub(in crate::tropical::contour) fn build(self) -> Bound {
+        let clock = std::time::Instant::now();
+        let table = Table::build_compressed(self.plan.into_fitting(), &AtomicFlag::new());
+        println!(
+            "mode_filled seconds={:.2} bytes={}",
+            clock.elapsed().as_secs_f64(),
+            table.bytes()
+        );
+        Bound::new(self.nodes, table, &mut Statistics::default())
+    }
 }
 
 pub(super) fn main_table(settings: CraftSettings) -> Option<Bound> {
@@ -536,6 +580,7 @@ pub(in crate::tropical) fn check_compression(settings: CraftSettings) {
     let mode = Mode {
         main_cells: None,
         compress: true,
+        when_due: false,
         plan_cells: None,
     };
     assert!(MODE.set(mode).is_ok());

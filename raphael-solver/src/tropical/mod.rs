@@ -137,10 +137,16 @@ pub fn check_table_compression(settings: SolverSettings) {
 }
 
 /// Choose the tables of every later solve. For one experiment.
-pub fn set_repair_plan_mode(main_cells: Option<usize>, compress: bool, plan_cells: Option<usize>) {
+pub fn set_repair_plan_mode(
+    main_cells: Option<usize>,
+    compress: bool,
+    when_due: bool,
+    plan_cells: Option<usize>,
+) {
     let mode = contour::Mode {
         main_cells,
         compress,
+        when_due,
         plan_cells,
     };
     assert!(contour::MODE.set(mode).is_ok());

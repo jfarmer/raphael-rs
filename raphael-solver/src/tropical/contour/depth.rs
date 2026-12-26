@@ -25,6 +25,8 @@ pub(super) struct SearchState {
     pub frontier: Frontier,
     pub saved: LabelsByDepth,
     pub trace: Trace,
+    /// Whether the search stopped because a better table is due.
+    pub finer_is_due: bool,
 }
 
 impl SearchState {
@@ -105,6 +107,13 @@ impl SearchState {
                 }
             }
             pass.solver.query.report(stats.expanded_labels);
+            if self.waiting()
+                && matches!(pass.mode, SearchMode::Exhaustive(_))
+                && pass.solver.finer_is_due(stats)
+            {
+                self.finer_is_due = true;
+                break;
+            }
         }
         Ok(self)
     }

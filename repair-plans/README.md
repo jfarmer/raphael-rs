@@ -45,3 +45,18 @@ the full table. The fill takes 20 to 50% longer. The rest of the solve takes 10 
 and all five stay at least three times as fast as today.
 
 Stop if the slower lookups cost more than the better bound saves, or if the peak memory cannot fit the web build.
+
+Fifth run: the table of the five slow crafts takes 0.9 to 1.3 GiB, and they take 13 to 39 s instead of 65 to 200 s. The
+fill takes 23 to 48% longer than without compression. The rest of the solve is faster, not slower as predicted.
+Built from the start, the table makes 681,50 take 7 s instead of 2.5 s.
+
+# Build the compressed table once it is due
+
+Contour starts with today's table. Once its expanded labels have cost as much as filling the exact table would
+(`UPDATES_PER_LABEL`, as in Horizon), it builds the exact table and starts again from the initial state. It keeps the best
+macro, and it does not search the qualities again that earlier passes have exhausted.
+
+Predictions: 681,50, 788,70 and all crafts below 2 s never build the table and take as long as today. The five slow crafts take
+5 to 12 s longer than with the table from the start. No random craft takes more than about twice as long as today. All answers
+are the same. The peak memory of the slow crafts is about 0.5 GiB higher than with the table from the start, because
+today's table stays in memory.

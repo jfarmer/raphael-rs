@@ -1,12 +1,14 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
     Effects, SimulationState, Statistics,
-    bound::{BuiltBound, Crossing, Frozen, PlannedBound, Refusals},
+    bound::{Bound, BuiltBound, Crossing, FinerPlan, Frozen, PlannedBound, Refusals},
 };
 use crate::tropical::bound_table::BoundTable;
+use crate::tropical::query::CraftSettings;
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use std::num::NonZeroU8;
+use std::sync::{Mutex, OnceLock};
 
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
@@ -14,6 +16,28 @@ pub(in crate::tropical) struct PooledQualityBound {
     crossing: Option<Crossing>,
     /// Why better tables were not built.
     refusals: Refusals,
+    /// The work of filling the first table.
+    work: u64,
+    finer: Finer,
+}
+
+/// A better table that replaces the first one once the search has cost as much as filling it.
+struct Finer {
+    settings: CraftSettings,
+    /// It is made once the search has cost as much as the first table, because the better table
+    /// costs more than that. It is `None` if there is no better table.
+    plan: OnceLock<Option<(u64, Mutex<Option<FinerPlan>>)>>,
+    bound: OnceLock<(Bound, Ceiling)>,
+}
+
+impl Finer {
+    fn new(settings: CraftSettings) -> Self {
+        Self {
+            settings,
+            plan: OnceLock::new(),
+            bound: OnceLock::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -68,6 +92,7 @@ impl PooledQualityBound {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         let sim = planned.settings().simulator_settings;
         let settings = planned.settings();
+        let work = planned.work().unwrap_or(0);
         let (bound, refusals) = planned.build(stop, stats)?;
         let crossing = Crossing::new(settings);
         let target = sim.max_quality;
@@ -90,6 +115,8 @@ impl PooledQualityBound {
             bound,
             crossing,
             refusals,
+            work,
+            finer: Finer::new(settings),
         })
     }
 
@@ -115,12 +142,38 @@ impl PooledQualityBound {
         }
     }
 
+    /// Whether `updates`, the work of the search, is as much as filling the better table.
+    pub(super) fn finer_is_due(&self, updates: u64) -> bool {
+        if updates < self.work || self.finer.bound.get().is_some() || !self.has_table() {
+            return false;
+        }
+        let plan = self.finer.plan.get_or_init(|| {
+            let plan = FinerPlan::new(self.finer.settings)?;
+            (plan.work() > self.work).then(|| (plan.work(), Mutex::new(Some(plan))))
+        });
+        plan.as_ref().is_some_and(|(work, _)| updates >= *work)
+    }
+
+    /// Replace the first table. Labels must not keep bounds of the first table after this.
+    pub(super) fn build_finer(&self) -> Result<(), SolverException> {
+        let plan = self.finer.plan.get().and_then(Option::as_ref);
+        let plan = plan.and_then(|(_, plan)| plan.lock().unwrap().take());
+        let bound = plan.expect("`finer_is_due` made the plan").build();
+        let sim = &self.finer.settings.simulator_settings;
+        let root = bound.upper(SimulationState::new(sim));
+        let ceiling =
+            Ceiling::from_root(self.ceiling.target, root).ok_or(SolverException::NoSolution)?;
+        let _ = self.finer.bound.set((bound, ceiling));
+        Ok(())
+    }
+
     pub(in crate::tropical) fn has_table(&self) -> bool {
         matches!(self.bound, BuiltBound::Table(_))
     }
 
     pub(super) fn ceiling(&self) -> Ceiling {
-        self.ceiling
+        let finer = self.finer.bound.get();
+        finer.map_or(self.ceiling, |(_, ceiling)| *ceiling)
     }
 
     /// Lower `upper` to the bound for sets of repairs, if there is one.
@@ -135,6 +188,9 @@ impl PooledQualityBound {
     /// Return `None` if the state cannot finish.
     #[inline]
     pub(in crate::tropical) fn upper(&self, state: SimulationState) -> Option<u32> {
+        if let Some((bound, _)) = self.finer.bound.get() {
+            return bound.upper(state);
+        }
         match &self.bound {
             BuiltBound::Table(bound) => bound.upper(state),
             BuiltBound::SearchWithoutTable => Some(u32::from(self.ceiling.target)),
@@ -155,6 +211,9 @@ impl<'a> BoundTable for &'a PooledQualityBound {
     type Frozen = Frozen<'a>;
 
     fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a>> {
+        if let Some((bound, _)) = self.finer.bound.get() {
+            return bound.freeze(effects);
+        }
         match &self.bound {
             BuiltBound::Table(bound) => bound.freeze(effects),
             BuiltBound::SearchWithoutTable => None,

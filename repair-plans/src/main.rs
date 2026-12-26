@@ -41,8 +41,12 @@ fn main() {
         assert_eq!(time, "time");
         let cells = |x: &str| x.parse::<usize>().ok().map(|x| x * 1_000_000);
         let compress = main == "compressed";
-        let main_cells = if compress { Some(usize::MAX) } else { cells(main) };
-        set_repair_plan_mode(main_cells, compress, cells(plans));
+        let main_cells = match main.as_str() {
+            "compressed" => Some(usize::MAX),
+            "due" => None,
+            _ => cells(main),
+        };
+        set_repair_plan_mode(main_cells, compress, main == "due", cells(plans));
         let clock = std::time::Instant::now();
         let mut solver =
             TropicalSolver::new(settings, Box::new(|_| {}), Box::new(|_| {}), AtomicFlag::new());

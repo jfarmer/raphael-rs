@@ -202,13 +202,22 @@ impl Score {
 pub(super) struct ContourSolver<'a> {
     query: &'a Query<'a>,
     quality_bound: &'a PooledQualityBound,
+    /// The labels that Horizon had expanded.
+    expanded_before: usize,
 }
 
 impl<'a> ContourSolver<'a> {
+    fn finer_is_due(&self, stats: &Statistics) -> bool {
+        let expanded = (stats.expanded_labels - self.expanded_before) as u64;
+        self.quality_bound
+            .finer_is_due(expanded.saturating_mul(crate::tropical::horizon::UPDATES_PER_LABEL))
+    }
+
     fn new(query: &'a Query<'a>, stats: &mut Statistics) -> Result<Self, SolverException> {
         Ok(Self {
             query,
             quality_bound: query.quality_bound(stats)?,
+            expanded_before: stats.expanded_labels,
         })
     }
 
@@ -365,6 +374,7 @@ impl QualityInterval {
             },
             saved,
             trace,
+            finer_is_due: false,
         })
     }
 }
@@ -416,7 +426,10 @@ impl<'a> QualitySweep<'a> {
         let lower = (floor > 0 && settings.allow_non_max_quality_solutions)
             .then(|| floor.saturating_sub(self.plan.span.get()));
         let depth::SearchState {
-            frontier, trace, ..
+            frontier,
+            trace,
+            finer_is_due,
+            ..
         } = self.solver.search_interval(
             self.interval,
             lower.is_some().then_some(self.plan),
@@ -424,6 +437,26 @@ impl<'a> QualitySweep<'a> {
             SearchMode::Exhaustive(&self.breakpoints),
             stats,
         )?;
+        if finer_is_due {
+            let incumbent = frontier.incumbent;
+            drop((frontier.pending, frontier.lower, trace));
+            println!("finer_due expanded={}", stats.expanded_labels);
+            self.solver.quality_bound.build_finer()?;
+            let ceiling = self.solver.quality_bound.ceiling().upper();
+            // The passes before this one have exhausted the qualities above this interval.
+            // If full quality is required then the floor has to stay at the cap.
+            let start = if settings.allow_non_max_quality_solutions {
+                ceiling.saturating_sub(self.plan.span.get() - 1).min(floor)
+            } else {
+                floor
+            };
+            let best = capped(incumbent.as_ref(), settings.max_quality());
+            return Ok(Continue(Self {
+                interval: QualityInterval::root(start.max(best)),
+                incumbent,
+                ..self
+            }));
+        }
         let incumbent = frontier.incumbent;
         let Some(lower) = lower else {
             return Ok(Break(incumbent));
