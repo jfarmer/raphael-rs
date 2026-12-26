@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - run: |
           rustup toolchain install
-          for pair in new:947a5731a8722f27cd4cecc99cace36cb16c8597; do
+          for pair in new:0cc68d7a4fd82c01ac57bfb2fe4a2b86aed276e1; do
             name=${pair%%:*}
             git worktree add -q --detach "../$name" "${pair#*:}"
             mkdir -p "../$name/raphael-solver/examples"
