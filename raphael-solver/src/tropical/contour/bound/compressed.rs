@@ -72,7 +72,7 @@ impl Compressed {
         self.0.iter().map(|group| group.values.len()).sum()
     }
 
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         let bytes =
             |group: &Group| size_of_val(&group.changes[..]) + size_of_val(&group.values[..]);
         self.0.iter().map(bytes).sum()

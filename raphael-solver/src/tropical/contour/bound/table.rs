@@ -3,6 +3,7 @@ use super::{
     plan::{Blocks, FittingPlan, Plan},
     refusal::{Refusal, TableError},
     row::{Code, OutcomeRow, Scale, SourceRow, combine, raise_to_smaller, relax_strip},
+    runs::Runs,
     schedule::{ActiveRow, Arc, FillRow, Row, Schedule},
     strip::{Strip, W},
 };
@@ -35,6 +36,13 @@ enum Cells {
     },
     /// Each layer on its own.
     Compressed(Compressed),
+    /// The same, compressed along progress.
+    Runs(Vec<Runs>),
+}
+
+/// For one experiment: whether the finest table is compressed along progress.
+fn along_progress() -> bool {
+    std::env::var("PROBE_ALONG").unwrap() == "progress"
 }
 
 impl Table {
@@ -61,9 +69,38 @@ impl Table {
         limit: usize,
         stop: &AtomicFlag,
     ) -> Result<Self, TableError> {
-        let mut compressor = Compressor::new(&plan, limit)?;
-        fill_layers(&plan, stop, |layer| compressor.push(layer))?;
-        let cells = Cells::Compressed(compressor.finish());
+        let clock = std::time::Instant::now();
+        let (cells, bytes) = if along_progress() {
+            let mut layers = Vec::with_capacity(plan.schedule.strips.len());
+            let mut bytes = 0;
+            fill_layers(&plan, stop, |layer| {
+                let live = plan.rows.by_id[..plan.sizes.live[layer.t]].par_iter();
+                let runs = Runs::new(layer.strip, live.map(|&row| layer.row(row)));
+                bytes += runs.bytes();
+                if bytes > limit {
+                    eprintln!("timer refused_after_layers {}", layer.t);
+                    eprintln!("timer all_layers {}", plan.schedule.strips.len());
+                    return Err(Refusal::TableTooLarge);
+                }
+                layers.push(runs);
+                Ok(())
+            })?;
+            (Cells::Runs(layers), bytes)
+        } else {
+            let mut compressor = Compressor::new(&plan, limit)?;
+            fill_layers(&plan, stop, |layer| {
+                let t = layer.t;
+                compressor.push(layer).inspect_err(|_| {
+                    eprintln!("timer refused_after_layers {t}");
+                    eprintln!("timer all_layers {}", plan.schedule.strips.len());
+                })
+            })?;
+            let cells = compressor.finish();
+            let bytes = cells.bytes();
+            (Cells::Compressed(cells), bytes)
+        };
+        eprintln!("timer table_bytes {bytes}");
+        eprintln!("timer fill_seconds {}", clock.elapsed().as_secs_f64());
         Ok(Self {
             schedule: plan.schedule,
             states: plan.sizes.states,
@@ -76,7 +113,7 @@ impl Table {
     pub(super) fn is_finest(&self) -> bool {
         let each_layer = match &self.cells {
             Cells::Blocks { blocks, .. } => blocks.store_each_layer(),
-            Cells::Compressed(_) => true,
+            Cells::Compressed(_) | Cells::Runs(_) => true,
         };
         each_layer && self.schedule.budget.is_finest()
     }
@@ -89,6 +126,7 @@ impl Table {
         match &self.cells {
             Cells::Blocks { values, .. } => values.len(),
             Cells::Compressed(cells) => cells.stored_cells(),
+            Cells::Runs(layers) => layers.iter().map(Runs::stored_cells).sum(),
         }
     }
 
@@ -138,6 +176,11 @@ impl Table {
             Cells::Compressed(cells) => {
                 let code = |row, column| cells.get(t, row, column);
                 read_cell(code, schedule.strips[t], cell, schedule.scale)
+            }
+            Cells::Runs(layers) => {
+                let strip = schedule.strips[t];
+                let code = |row, column| layers[t].cell(row, column - strip.lo());
+                read_cell(code, strip, cell, schedule.scale)
             }
         }
     }
@@ -312,7 +355,11 @@ fn recent_cells(plan: &Plan) -> impl Iterator<Item = Option<usize>> {
 
 /// The memory in bytes of the buffers of `build_compressed`.
 pub(super) fn compressed_buffers(plan: &Plan) -> Option<usize> {
-    let mut cells = compressed::buffer_cells(plan)?;
+    let mut cells = if along_progress() {
+        0
+    } else {
+        compressed::buffer_cells(plan)?
+    };
     for buffer in recent_cells(plan) {
         cells = cells.checked_add(buffer?)?;
     }

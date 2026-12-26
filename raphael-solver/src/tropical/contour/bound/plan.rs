@@ -135,10 +135,16 @@ impl FinestPlan {
         settings: CraftSettings,
         stop: &AtomicFlag,
     ) -> Result<Option<Self>, SolverException> {
-        let graph = Graph::compile(*settings, stop, Specialists::Exact, policy::GRAPH_LIMIT);
+        // For one experiment: always price the specialist actions.
+        let specialists =
+            Specialists::priced(&settings.simulator_settings).unwrap_or(Specialists::Exact);
+        let graph = Graph::compile(*settings, stop, specialists, policy::GRAPH_LIMIT);
         let planned = graph.and_then(|graph| {
             let plan = Plan::for_graph(&graph, Grid::FINEST, stop)?;
-            debug_assert!(plan.schedule.budget.is_finest());
+            eprintln!(
+                "timer buffer_bytes {}",
+                compressed_buffers(&plan).unwrap_or(0)
+            );
             // Refuse a table without space for its buffers here, before any time is spent on it.
             let table_bytes = compressed_buffers(&plan)
                 .and_then(|buffers| policy::FILL_BYTES.checked_sub(buffers))
