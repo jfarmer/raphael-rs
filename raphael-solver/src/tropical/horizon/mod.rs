@@ -523,7 +523,14 @@ impl<'a> HorizonSolver<'a> {
                         && (pending.exceeds_limit()
                             || quality_bound_is_due(query, bound, stats, timer.elapsed())?)
                     {
+                        let searched = timer.elapsed().as_secs_f64();
+                        let cost = bound.fill_cost();
+                        let predicted = query.quality_bound_work()?.map_or(0.0, |work| {
+                            work as f64 * cost.time.as_secs_f64() / cost.bytes as f64
+                        });
+                        let fill = std::time::Instant::now();
                         let quality_bound = query.quality_bound(stats)?;
+                        println!("#due {searched:.5} {predicted:.5} {:.5} {} {}", fill.elapsed().as_secs_f64(), quality_bound.root_may_reach_cap(), pending.exceeds_limit());
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(HorizonResult::Handoff);
                         }
