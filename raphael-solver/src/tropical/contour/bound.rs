@@ -1751,20 +1751,19 @@ impl Bound {
         let priced = Specialists::priced(&settings.simulator_settings)
             .map(|priced| Graph::compile(settings, stop, priced, policy::GRAPH_LIMIT))
             .transpose()?;
+        let sim = &settings.simulator_settings;
+        let wider = policy::wider(sim.base_progress, sim.max_progress);
+        let widths: Vec<_> = policy::WIDTHS.into_iter().chain(wider).collect();
         // In measurements, wider columns cost more labels than pricing did.
-        let exact_widths = if priced.is_some() {
-            1
-        } else {
-            policy::WIDTHS.len()
-        };
+        let exact_widths = if priced.is_some() { 1 } else { widths.len() };
         let node_limit = match &priced {
-            Some(Ok(graph)) => graph.exact_node_limit(policy::WIDTHS[exact_widths - 1], stop)?,
+            Some(Ok(graph)) => graph.exact_node_limit(widths[exact_widths - 1], stop)?,
             _ => policy::GRAPH_LIMIT,
         };
         let exact = Graph::compile(settings, stop, Specialists::Exact, node_limit)?;
         let choices = [
-            (Some(exact), &policy::WIDTHS[..exact_widths]),
-            (priced, &policy::WIDTHS[..]),
+            (Some(exact), &widths[..exact_widths]),
+            (priced, &widths[..]),
         ];
         let mut refusals = Refusals::default();
         for (graph, widths) in choices {

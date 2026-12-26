@@ -11,6 +11,16 @@ use std::cmp::Reverse;
 // Widths are in thousandths of base progress. Most actions are a multiple
 // of the first. Rapid Synthesis is a multiple of the other two.
 pub(super) const WIDTHS: [i32; 3] = [300, 625, 1250];
+/// The widths to try after `WIDTHS`, each twice as wide as the one before. With the last one, a
+/// single column covers `max_progress`.
+pub(super) fn wider(base_progress: u16, max_progress: u16) -> impl Iterator<Item = i32> {
+    let [.., widest] = WIDTHS;
+    let covers = move |width| i32::from(base_progress) * width >= 1000 * i32::from(max_progress);
+    std::iter::successors(Some(widest), move |&width| {
+        (!covers(width)).then_some(2 * width)
+    })
+    .skip(1)
+}
 // CP per budget layer. Try whole CP first.
 pub(super) const QUANTA: [i32; 2] = [1, 2];
 // Largest CP span of a stored block. A lookup in a block can round the
