@@ -1,0 +1,64 @@
+name: Shared check tests
+
+on:
+  push:
+    branches: ["experiment/shared-check-ci"]
+
+permissions:
+  contents: read
+
+jobs:
+  vectors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+          export CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=0
+          git worktree add ../base 74b080b
+          cp -r finer-bench ../base/
+          (cd ../base/finer-bench && cargo build --release) &
+          (cd finer-bench && cargo build --release)
+          wait
+          python3 finer-bench/count_vectors.py ../base/finer-bench/target/release/finer-bench finer-bench/target/release/finer-bench
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          cargo +1.92.0 check -p raphael-solver
+          cargo clippy -p raphael-solver -- -Dwarnings
+          rustup target add wasm32-unknown-unknown
+          cargo clippy -p raphael-solver --target wasm32-unknown-unknown -- -Dwarnings
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - "--lib tropical::contour"
+          - "--lib tropical::horizon"
+          - "--lib -- --skip tropical::contour --skip tropical::horizon"
+          - "--tests --exclude-lib"
+          - "--doc"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          PART: ${{ matrix.part }}
+        run: |
+          if [ "$PART" = "--tests --exclude-lib" ]; then PART="--test *"; fi
+          set -f
+          cargo test -p raphael-solver $PART
