@@ -255,7 +255,17 @@ impl<'a> ContourSolver<'a> {
     ) -> Result<Option<&PooledQualityBound>, SolverException> {
         let updates = self.expanded.saturating_mul(policy::UPDATES_PER_LABEL);
         // The work of the largest fill that is due.
-        let due = updates / policy::SEARCH_PER_FILL;
+        let due = if std::env::var_os("FORCE").is_some() {
+            u64::MAX
+        } else {
+            updates / policy::SEARCH_PER_FILL
+        };
+        let state = match &self.finest {
+            Finest::NotPlanned { first_work } => format!("first {first_work}"),
+            Finest::Planned(plan) => format!("finest {}", plan.work()),
+            Finest::Unavailable => "unavailable".into(),
+        };
+        log::debug!("beam due {due} {state}");
         let plan = match mem::replace(&mut self.finest, Finest::Unavailable) {
             // Planning takes time too. Filling the finest table usually takes at least as much work
             // as filling the first one.
@@ -275,7 +285,16 @@ impl<'a> ContourSolver<'a> {
                 Ok(None)
             }
             Some(plan) => {
-                (self.quality_bound).refine(plan, beam.bytes(), self.request.stop(), stats)
+                let (work, start) = (plan.work(), std::time::Instant::now());
+                let bound =
+                    self.quality_bound
+                        .refine(plan, beam.bytes(), self.request.stop(), stats);
+                log::debug!(
+                    "beam fill {work} {:.3} {}",
+                    start.elapsed().as_secs_f64(),
+                    matches!(bound, Ok(Some(_)))
+                );
+                bound
             }
             None => Ok(None),
         }

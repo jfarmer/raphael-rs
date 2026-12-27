@@ -2,23 +2,12 @@ name: Beam with the finer table
 
 on:
   push:
-    branches: ["experiment/beam-finer"]
+    branches: ["experiment/beam-finer-why"]
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo clippy -p raphael-solver --all-targets -- -Dwarnings
-      - run: cargo test --release -p raphael-solver --no-fail-fast
-        if: always()
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -31,14 +20,8 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
-          for v in old:5242a056 beam:origin/experiment/beam-3 finer:origin/perf/finer-table; do
-            n=${v%%:*}; git worktree add ../$n ${v#*:}; mkdir -p ../$n/raphael-solver/examples
-            cp raphael-solver/examples/due.rs ../$n/raphael-solver/examples/
-            (cd ../$n && cargo build --release -p raphael-solver --example due)
-            cp ../$n/target/release/examples/due bin/$n
-          done
           cargo build --release -p raphael-solver --example due
-          cp target/release/examples/due bin/new
+          cp target/release/examples/due bin/new; cp bin/new bin/force
       - uses: actions/upload-artifact@v7
         with:
           name: programs
