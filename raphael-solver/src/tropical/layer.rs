@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use super::label_list::{LabelList, append};
 use crate::actions::ActionCombo;
 
-const GROUPS: usize = 16;
+pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
 
 /// Sorting copies a group. The groups have similar sizes, so the extra memory is about a
@@ -16,7 +16,7 @@ const _: () = assert!(GROUPS.is_power_of_two());
 const GROUPS_AT_ONCE: usize = 4;
 
 /// Most layers are small. Giving their groups to other threads would take longer than the work.
-const SMALL_LAYER: usize = 1 << 15;
+pub(super) const SMALL_LAYER: usize = 1 << 15;
 
 /// Fewer waiting labels than this are not pruned before their layer is taken.
 const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
@@ -55,7 +55,7 @@ impl EffectsKey {
     }
 
     /// The highest bits of the key.
-    fn group(self) -> usize {
+    pub fn group(self) -> usize {
         (self.0 >> (u64::BITS - GROUPS.ilog2())) as usize
     }
 }
@@ -90,24 +90,6 @@ pub(super) struct PrunedLayer<L> {
 impl<L: PendingLabel + Send> Layer<L> {
     pub fn push(&mut self, label: L) -> Result<(), TryReserveError> {
         self.groups[EffectsKey::new(label.effects()).group()].push(label)
-    }
-
-    /// Add the labels of `list`. Each chunk is freed before the next one is copied.
-    ///
-    /// Aeneas cannot translate a loop with `?` inside another loop or before other code, so
-    /// `push_list` and `push_all` have one loop each and only return `Ok(())` after it.
-    pub fn push_list(&mut self, list: LabelList<L>) -> Result<(), TryReserveError> {
-        for chunk in list.chunks {
-            self.push_all(&chunk)?;
-        }
-        Ok(())
-    }
-
-    fn push_all(&mut self, labels: &[L]) -> Result<(), TryReserveError> {
-        for &label in labels {
-            self.push(label)?;
-        }
-        Ok(())
     }
 
     // The closure makes formal verification easier than a method path does.
@@ -173,18 +155,6 @@ impl<L: PendingLabel + Send> Layer<L> {
 }
 
 impl<L> PrunedLayer<L> {
-    /// `f` may only remove labels.
-    pub fn for_each_group(&mut self, f: impl Fn(&mut Vec<L>) + Send + Sync)
-    where
-        L: Send,
-    {
-        if self.groups.iter().map(Vec::len).sum::<usize>() <= SMALL_LAYER {
-            self.groups.iter_mut().for_each(f);
-        } else {
-            self.groups.par_iter_mut().for_each(f);
-        }
-    }
-
     pub fn into_groups(self) -> [Vec<L>; GROUPS] {
         self.groups
     }
@@ -249,7 +219,7 @@ impl<L: PendingLabel + Send> Pending<L> {
 
     // The closure makes formal verification easier than a method path does.
     #[expect(clippy::redundant_closure_for_method_calls)]
-    pub fn count(&self) -> usize {
+    fn count(&self) -> usize {
         self.layers.iter().map(|layer| layer.count()).sum()
     }
 
