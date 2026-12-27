@@ -11,6 +11,9 @@ use crate::{
 const CP: u16 = 1000;
 const DURABILITY: u16 = 100;
 
+/// Actions with a price for each use. The remaining uses are not part of `ReducedState`.
+pub const PRICED_USES: [LimitedUse; 1] = [LimitedUse::StellarSteadyHand];
+
 /// What an action or a macro gains and spends.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ResourceUsage {
@@ -20,6 +23,8 @@ pub struct ResourceUsage {
     pub durability: i32,
     /// Number of durability-restoring steps.
     pub restoration_steps: i32,
+    /// Number of uses of each action in `PRICED_USES`.
+    pub limited_uses: [i32; PRICED_USES.len()],
 }
 
 impl std::ops::AddAssign for ResourceUsage {
@@ -28,6 +33,9 @@ impl std::ops::AddAssign for ResourceUsage {
         self.cp += other.cp;
         self.durability += other.durability;
         self.restoration_steps += other.restoration_steps;
+        for (uses, other_uses) in self.limited_uses.iter_mut().zip(other.limited_uses) {
+            *uses += other_uses;
+        }
     }
 }
 
@@ -58,6 +66,11 @@ impl ReducedState {
         effects.set_manipulation(0);
         // Make it so that QuickInnovation can be used an arbitrary amount of times instead of just once.
         effects.set_quick_innovation_available(true);
+
+        // The remaining uses of these actions are credited when a state is looked up.
+        for limited_use in PRICED_USES {
+            effects = effects.with_remaining_uses(limited_use, 1);
+        }
 
         // Make the effect of GreatStrides last forever.
         // This decreases the number of unique states as now the effect only has 2 possible states instead of [0,3].
@@ -144,6 +157,10 @@ impl ReducedState {
                     cp: i32::from(state.cp) - i32::from(child.cp),
                     durability: i32::from((state.durability - child.durability).div_ceil(5)),
                     restoration_steps: 0,
+                    limited_uses: PRICED_USES.map(|limited_use| {
+                        let mut actions = action.actions().iter();
+                        i32::from(actions.any(|action| action.limited_use() == Some(limited_use)))
+                    }),
                 };
                 Some((action.steps(), child, usage))
             })

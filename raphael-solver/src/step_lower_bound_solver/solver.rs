@@ -11,7 +11,7 @@ use raphael_sim::*;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::state::{ReducedState, ResourceUsage};
+use super::state::{PRICED_USES, ReducedState, ResourceUsage};
 
 const MAX_PRICE_UPDATES: usize = 10;
 
@@ -31,6 +31,8 @@ struct Prices {
     durability: i32,
     /// The best score of any action that restores durability, or 0 for doing nothing.
     restoration_score: i32,
+    /// Price of one use of each action in `PRICED_USES`.
+    limited_uses: [i32; PRICED_USES.len()],
 }
 
 impl Prices {
@@ -42,12 +44,15 @@ impl Prices {
             cp,
             durability,
             restoration_score,
+            limited_uses: [0; PRICED_USES.len()],
         }
     }
 
     fn score(&self, usage: &ResourceUsage) -> i32 {
+        let limited_uses = std::iter::zip(usage.limited_uses, self.limited_uses);
         usage.quality - usage.cp * self.cp - usage.durability * self.durability
             + usage.restoration_steps * self.restoration_score
+            - limited_uses.map(|(uses, price)| uses * price).sum::<i32>()
     }
 
     /// The price of the resources that `state` has.
@@ -63,7 +68,15 @@ impl Prices {
         } else {
             0
         };
-        i32::from(state.cp) * self.cp + durability * self.durability + trained_perfection
+        let limited_uses = std::iter::zip(PRICED_USES, self.limited_uses)
+            .map(|(limited_use, price)| {
+                i32::from(state.effects.remaining_uses(limited_use)) * price
+            })
+            .sum::<i32>();
+        i32::from(state.cp) * self.cp
+            + durability * self.durability
+            + trained_perfection
+            + limited_uses
     }
 }
 
@@ -197,25 +210,48 @@ impl<'alloc> StepLbSolver<'alloc> {
     fn next_prices(&self, macros: &[ResourceUsage], step_budget: NonZeroU8) -> Prices {
         let context = &self.context;
         let base_quality = i32::from(context.settings.base_quality());
-        (0..=200)
-            .step_by(2)
-            .flat_map(|cp| {
-                (0..=2000)
-                    .step_by(10)
-                    .map(move |durability| (cp, durability))
-            })
-            .map(|(cp_permille, durability_permille)| {
-                Prices::new(
-                    cp_permille * base_quality / 1000,
-                    durability_permille * base_quality / 1000,
-                    &context.restorations,
-                )
-            })
-            .min_by_key(|prices| {
-                let best_score = macros.iter().map(|usage| prices.score(usage)).max();
-                best_score.unwrap_or(0) + prices.credit(&context.initial_state, step_budget)
-            })
-            .unwrap_or_default()
+        let best_score = |prices: &Prices| {
+            let best_score = macros.iter().map(|usage| prices.score(usage)).max();
+            best_score.unwrap_or(0) + prices.credit(&context.initial_state, step_budget)
+        };
+        let mut prices = context.prices;
+        loop {
+            let old_score = best_score(&prices);
+            // Change the prices of CP and durability first and then each other price, because there
+            // are too many combinations to try all of them.
+            let limited_uses = prices.limited_uses;
+            prices = (0..=200)
+                .step_by(2)
+                .flat_map(|cp| {
+                    (0..=2000)
+                        .step_by(10)
+                        .map(move |durability| (cp, durability))
+                })
+                .map(|(cp_permille, durability_permille)| Prices {
+                    limited_uses,
+                    ..Prices::new(
+                        cp_permille * base_quality / 1000,
+                        durability_permille * base_quality / 1000,
+                        &context.restorations,
+                    )
+                })
+                .min_by_key(best_score)
+                .unwrap_or_default();
+            for i in 0..PRICED_USES.len() {
+                prices = (0..=20_000)
+                    .step_by(20)
+                    .map(|permille| {
+                        let mut prices = prices;
+                        prices.limited_uses[i] = permille * base_quality / 1000;
+                        prices
+                    })
+                    .min_by_key(best_score)
+                    .unwrap_or_default();
+            }
+            if best_score(&prices) >= old_score {
+                return prices;
+            }
+        }
     }
 
     /// Extends the precomputed state space so that all states reachable within `total_budget`

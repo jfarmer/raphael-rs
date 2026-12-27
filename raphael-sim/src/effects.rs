@@ -90,24 +90,30 @@ impl Effects {
         !matches!(self.special_quality_state(), SpecialQualityState::Forbidden)
     }
 
+    pub const fn remaining_uses(self, limited_use: LimitedUse) -> u8 {
+        match limited_use {
+            LimitedUse::TrainedPerfection => self.trained_perfection_available() as u8,
+            LimitedUse::HeartAndSoul => self.heart_and_soul_available() as u8,
+            LimitedUse::QuickInnovation => self.quick_innovation_available() as u8,
+            LimitedUse::StellarSteadyHand => self.stellar_steady_hand_charges(),
+        }
+    }
+
+    #[must_use]
+    pub const fn with_remaining_uses(self, limited_use: LimitedUse, uses: u8) -> Self {
+        match limited_use {
+            LimitedUse::TrainedPerfection => self.with_trained_perfection_available(uses != 0),
+            LimitedUse::HeartAndSoul => self.with_heart_and_soul_available(uses != 0),
+            LimitedUse::QuickInnovation => self.with_quick_innovation_available(uses != 0),
+            LimitedUse::StellarSteadyHand => self.with_stellar_steady_hand_charges(uses),
+        }
+    }
+
     /// Removes one use of a limited action. Returns `None` if there are no remaining uses.
     #[must_use]
     pub(crate) fn spend(self, limited_use: LimitedUse) -> Option<Self> {
-        match limited_use {
-            LimitedUse::TrainedPerfection => self
-                .trained_perfection_available()
-                .then_some(self.with_trained_perfection_available(false)),
-            LimitedUse::HeartAndSoul => self
-                .heart_and_soul_available()
-                .then_some(self.with_heart_and_soul_available(false)),
-            LimitedUse::QuickInnovation => self
-                .quick_innovation_available()
-                .then_some(self.with_quick_innovation_available(false)),
-            LimitedUse::StellarSteadyHand => self
-                .stellar_steady_hand_charges()
-                .checked_sub(1)
-                .map(|charges| self.with_stellar_steady_hand_charges(charges)),
-        }
+        let remaining_uses = self.remaining_uses(limited_use).checked_sub(1)?;
+        Some(self.with_remaining_uses(limited_use, remaining_uses))
     }
 
     #[must_use]
