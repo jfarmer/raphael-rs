@@ -352,7 +352,9 @@ fn expansion_matches_the_simulator() {
         let mut bound = Bound::build(settings, axis, &stop, &mut stats)
             .unwrap()
             .unwrap();
-        let mut layers = bound.prepare(11, &stop, &mut stats).unwrap();
+        let mut layers = bound
+            .prepare(11.try_into().unwrap(), &stop, &mut stats)
+            .unwrap();
         let (mut kept, mut finished, mut possible) = (0, 0, 0);
         for remaining in (1..=11u8).rev() {
             let bound = layers.next_layer(0).unwrap();
@@ -399,20 +401,22 @@ fn expansion_matches_the_simulator() {
                         let Some(after) = bound.after(action.steps().try_into().unwrap()) else {
                             continue;
                         };
+                        let is_last = action.steps() == remaining;
+                        assert_eq!(matches!(after, Child::Last), is_last);
                         let Ok(state) = use_action_combo(&settings, label.state, action) else {
                             continue;
                         };
-                        let left = if after.is_end() {
-                            let capped =
-                                state.progress >= max_progress && state.quality >= max_quality;
-                            capped.then_some(0)
-                        } else if state.is_final(&sim) {
-                            None
-                        } else {
-                            after.least_slow_left(state)
+                        let left = match after {
+                            Child::Last => {
+                                let capped =
+                                    state.progress >= max_progress && state.quality >= max_quality;
+                                capped.then_some(0)
+                            }
+                            Child::Unfinished(_) if state.is_final(&sim) => None,
+                            Child::Unfinished(bound) => bound.least_slow_left(state),
                         };
                         if let Some(left) = left {
-                            finished += usize::from(after.is_end());
+                            finished += usize::from(is_last);
                             let slow_steps = label.slow_steps + action.slow_steps();
                             expected.push((state, slow_steps, slow_steps + left, i as u32, action));
                         }
@@ -490,7 +494,9 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     let mut bound = Bound::build(horizon, Axis::Quality, &stop, &mut stats)
         .unwrap()
         .unwrap();
-    let mut layers = bound.prepare(5, &stop, &mut stats).unwrap();
+    let mut layers = bound
+        .prepare(5.try_into().unwrap(), &stop, &mut stats)
+        .unwrap();
     let layer = layers.next_layer(0).unwrap();
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let work = query.quality_bound_work().unwrap().unwrap();
