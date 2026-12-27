@@ -37,7 +37,7 @@ pub fn start(craft: &str) {
         base_quality: values[5],
         job_level: values[6] as u8,
         allowed_actions,
-        adversarial: false,
+        adversarial: values.get(9) == Some(&1),
         backload_progress: false,
         stellar_steady_hand_charges: values[7] as u8,
     };

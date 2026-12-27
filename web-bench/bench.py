@@ -13,7 +13,7 @@ VERSIONS = ("stock", "tropical")
 CRAFTERS = 12
 RANDOM_CRAFTS = 36
 BELLWETHER_RUNS = 3
-LIMIT = 60
+LIMIT = 360
 
 replies, logs, arrived = {}, {}, threading.Condition()
 

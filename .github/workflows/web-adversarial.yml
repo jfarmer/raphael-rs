@@ -1,8 +1,8 @@
-name: All recipes in Chrome
+name: Adversarial sample in Chrome
 
 on:
   push:
-    branches: ["bench/all-recipes-web"]
+    branches: ["bench/adversarial-web"]
 
 permissions:
   contents: read
@@ -50,7 +50,7 @@ jobs:
   trial:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,9 +67,8 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 16
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -79,7 +78,7 @@ jobs:
           name: site
           path: web-bench/site
       - name: Solve
-        run: python3 web-bench/all_recipes.py ${{ matrix.part }} 40 results-${{ matrix.part }}.jsonl
+        run: python3 web-bench/all_recipes.py ${{ matrix.part }} 20 results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -95,8 +94,8 @@ jobs:
         with:
           pattern: results-*
           merge-multiple: true
-      - run: cat results-*.jsonl > web-all.jsonl
+      - run: cat results-*.jsonl > web-adversarial.jsonl
       - uses: actions/upload-artifact@v7
         with:
-          name: web-all
-          path: web-all.jsonl
+          name: web-adversarial
+          path: web-adversarial.jsonl
