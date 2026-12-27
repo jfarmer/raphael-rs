@@ -4,7 +4,7 @@ import json, os, subprocess, sys
 part, parts = int(sys.argv[1]), int(sys.argv[2])
 VERSIONS = {
     name: (f"../{folder}/target/release/examples/due_base", {})
-    for name, folder in [("base", "base"), ("again", "base"), ("search", "search"), ("poly", "poly")]
+    for name, folder in [("base", "base"), ("again", "base"), ("first", "first"), ("final", "final")]
 }
 crafts = [(name, craft) for name in ("fresh", "easy", "c10", "normal")
           for craft in open(f"bench/{name}.txt").read().split()][part::parts]
