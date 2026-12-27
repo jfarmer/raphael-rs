@@ -100,6 +100,7 @@ impl<'a> TropicalSolver<'a> {
             horizon::HorizonResult::Solved(candidate) => candidate,
             horizon::HorizonResult::Handoff => {
                 query.drop_bound_if_out_of_memory();
+                log::debug!("beam contour labels {} live {} peak {}", stats.expanded_labels, crate::LIVE.load(std::sync::atomic::Ordering::Relaxed), crate::STEP_PEAK.swap(0, std::sync::atomic::Ordering::Relaxed));
                 ContourSolver::solve(&query, stats)?
             }
         };
