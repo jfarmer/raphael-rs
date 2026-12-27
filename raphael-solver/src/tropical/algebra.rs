@@ -67,9 +67,25 @@ where
 /// An affine expression evaluated at fixed prices. The powers record signed
 /// resource balances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Monomial<const N: usize> {
-    pub coefficient: i32,
-    pub powers: [i32; N],
+pub(super) struct Monomial<const N: usize, T = i32> {
+    pub coefficient: T,
+    pub powers: [T; N],
+}
+
+impl<const N: usize, T> Monomial<N, T> {
+    /// Return the numerator at a common positive price denominator. The
+    /// result type selects the accumulator width before any multiplication.
+    #[inline]
+    pub fn eval<P, V>(self, prices: [P; N], denominator: P) -> MaxPlus<V>
+    where
+        V: From<T> + Mul<P, Output = V> + Add<Output = V>,
+    {
+        let terms = self.powers.into_iter().zip(prices);
+        MaxPlus(terms.fold(
+            V::from(self.coefficient) * denominator,
+            |value, (power, price)| value + V::from(power) * price,
+        ))
+    }
 }
 
 impl<const N: usize> Monomial<N> {
@@ -111,19 +127,6 @@ impl<const N: usize> Monomial<N> {
             *power = power.checked_add(other)?;
         }
         Some(product)
-    }
-
-    /// Return the numerator at a common positive price denominator. The
-    /// price type selects the accumulator width before any multiplication.
-    pub fn eval<T>(self, prices: [T; N], denominator: T) -> MaxPlus<T>
-    where
-        T: From<i32> + Mul<Output = T> + AddAssign,
-    {
-        let mut value = T::from(self.coefficient) * denominator;
-        for (power, price) in self.powers.into_iter().zip(prices) {
-            value += T::from(power) * price;
-        }
-        MaxPlus(value)
     }
 }
 
@@ -187,7 +190,7 @@ impl<const N: usize> Mul<Binomial<N>> for Monomial<N> {
 
 impl<const N: usize> Binomial<N> {
     pub fn eval(self, prices: [i32; N], denominator: i32) -> MaxPlus<i32> {
-        let [a, b] = self.0.map(|m| m.eval(prices, denominator));
+        let [a, b] = self.0.map(|m| m.eval::<_, i32>(prices, denominator));
         a + b
     }
 }
@@ -216,7 +219,7 @@ fn evaluating_a_choice_commutes_with_relaxation() {
         ([6, 42, 168], 2724),
         ([6, 42, 180], 2724),
     ] {
-        let best = path.eval(prices, 1);
+        let best = path.eval::<_, i32>(prices, 1);
         let value = relax(best, best, trade.eval(prices, 1));
         assert_eq!(value, polynomial.eval(prices, 1));
         assert_eq!(value, MaxPlus(expected));

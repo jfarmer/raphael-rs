@@ -1,8 +1,8 @@
-name: Check every price table
+name: One budget formula
 
 on:
   push:
-    branches: ["experiment/all-prices"]
+    branches: ["experiment/one-budget"]
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - run: |
           rustup show active-toolchain || rustup toolchain install
-          git worktree add ../base 5e8d1db6
+          git worktree add ../base dff07d35
           mkdir -p ../base/raphael-solver/examples
           cp raphael-solver/examples/due_base.rs ../base/raphael-solver/examples/
           (cd ../base && cargo build --release -p raphael-solver --example due_base)

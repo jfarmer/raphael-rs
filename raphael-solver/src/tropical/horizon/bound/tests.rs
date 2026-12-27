@@ -1,7 +1,7 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::tropical::{CraftSettings, horizon::Label, tests::settings};
+use crate::tropical::{CraftSettings, graph::Node, horizon::Label, tests::settings};
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
@@ -351,7 +351,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
 
         let table = PriceTable::new(&g, 2, price, &mut Statistics::default()).unwrap();
         // Two remaining steps allow only one more Manipulation tick.
-        let budget = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
+        let expected = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
         for (available, active, bonus) in [
             (true, false, (12 - tick).max(0)),
             (false, true, 12),
@@ -360,7 +360,9 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             let mut state = state;
             state.effects.set_trained_perfection_available(available);
             state.effects.set_trained_perfection_active(active);
-            assert_eq!(table.credit(state, 2).0, budget + bonus);
+            let (cp, durability) = (i32::from(state.cp), i32::from(state.durability));
+            let budget = budget(cp, durability, state.effects, 2);
+            assert_eq!(table.credit(budget, state.effects).0, expected + bonus);
         }
     }
 }
