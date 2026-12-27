@@ -1,5 +1,5 @@
 use crate::SolverException;
-use crate::tropical::graph::GraphError;
+use crate::tropical::{graph::GraphError, reach::ReachError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refusal {
@@ -41,6 +41,16 @@ impl From<GraphError> for TableError {
         match error {
             GraphError::Interrupted => Self::Interrupted,
             GraphError::TooLarge => Self::Refused(Refusal::GraphTooLarge),
+        }
+    }
+}
+
+impl From<ReachError> for TableError {
+    fn from(error: ReachError) -> Self {
+        match error {
+            ReachError::Interrupted => Self::Interrupted,
+            ReachError::TooLarge => Self::Refused(Refusal::TableTooLarge),
+            ReachError::OutOfMemory => Self::Refused(Refusal::OutOfMemory),
         }
     }
 }

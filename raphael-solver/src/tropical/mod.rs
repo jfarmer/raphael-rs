@@ -9,10 +9,12 @@ mod label_list;
 mod layer;
 mod number;
 mod query;
+mod reach;
 mod repair;
 mod shared_action;
 mod skyline;
 mod state_block;
+mod strip;
 mod trace;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};

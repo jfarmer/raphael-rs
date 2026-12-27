@@ -4,10 +4,10 @@ use super::{
     refusal::{Refusal, Refusals, TableError},
     row::Scale,
     schedule::{Graph, Nodes, Rows, Schedule},
-    strip::Strip,
 };
 use crate::tropical::CraftSettings;
 use crate::tropical::contour::policy;
+use crate::tropical::strip::Strip;
 use crate::{AtomicFlag, SolverException};
 use std::num::{NonZeroU16, NonZeroUsize};
 
@@ -380,11 +380,10 @@ mod tests {
         model::Potential,
         row::Added,
         schedule::{Arc, FillRow, Group, Row},
-        strip::W,
         tests::small_plan,
     };
     use super::*;
-    use crate::tropical::{Statistics, graph::Moves, tests::settings};
+    use crate::tropical::{Statistics, graph::Moves, strip::W, tests::settings};
     use raphael_sim::{Action, ActionMask, Effects};
     use std::cell::RefCell;
 
