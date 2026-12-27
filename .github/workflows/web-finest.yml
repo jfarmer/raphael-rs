@@ -1,15 +1,15 @@
-name: Adversarial sample in Chrome
+name: One finest table in Chrome
 
 on:
   push:
-    branches: ["bench/adversarial-web"]
+    branches: ["bench/finest-web"]
 
 permissions:
   contents: read
 
 env:
-  STOCK: 56b4ee063581817dff4df335da1b58231e8ef2df
-  TROPICAL: 5afe9067beee4b7e06f66972b6c6f0ed2566f7aa
+  NOW: 5e8d1db6
+  FINEST: c282f7a034af9a031d4e7956c5cb29782a864af8
   WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
   WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
   BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
@@ -37,10 +37,10 @@ jobs:
       - name: Build both versions
         run: |
           rustup toolchain install
-          git worktree add web-bench/source "$STOCK"
-          web-bench/build.sh stock
-          git -C web-bench/source checkout "$TROPICAL"
-          web-bench/build.sh tropical
+          git worktree add web-bench/source "$NOW"
+          web-bench/build.sh now
+          git -C web-bench/source checkout "$FINEST"
+          web-bench/build.sh finest
       - uses: actions/upload-artifact@v7
         with:
           name: site
@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -78,7 +78,7 @@ jobs:
           name: site
           path: web-bench/site
       - name: Solve
-        run: python3 web-bench/all_recipes.py ${{ matrix.part }} 20 results-${{ matrix.part }}.jsonl
+        run: python3 web-bench/all_recipes.py ${{ matrix.part }} 10 results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -94,8 +94,8 @@ jobs:
         with:
           pattern: results-*
           merge-multiple: true
-      - run: cat results-*.jsonl > web-adversarial.jsonl
+      - run: cat results-*.jsonl > web-finest.jsonl
       - uses: actions/upload-artifact@v7
         with:
-          name: web-adversarial
-          path: web-adversarial.jsonl
+          name: web-finest
+          path: web-finest.jsonl

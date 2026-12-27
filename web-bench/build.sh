@@ -1,8 +1,8 @@
 #!/bin/sh
-# build.sh <stock|tropical>: builds that solver from `source` for the browser into `site/<stock|tropical>`.
+# build.sh <name>: builds the Tropical solver from `source` for the browser into `site/<name>`.
 set -eu
 cd "$(dirname "$0")"
-cargo build --release --features "$1" --config ../.cargo/config_wasm.toml
+cargo build --release --features tropical --config ../.cargo/config_wasm.toml
 wasm-bindgen --target web --no-typescript --keep-lld-exports --out-dir "site/$1" \
     target/wasm32-unknown-unknown/release/web_bench.wasm
 wasm-opt -O2 --enable-threads --enable-bulk-memory --enable-simd --enable-mutable-globals \

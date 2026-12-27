@@ -1,7 +1,7 @@
-"""all_recipes.py <part> <parts> <output>: solves its part of `adversarial_crafts.txt` once with stock and once with Tropical in headless Chrome.
+"""all_recipes.py <part> <parts> <output>: solves its part of `finest_crafts.txt` once with each version in headless Chrome.
 all_recipes.py trial: solves a few crafts with both, and fails unless all solves finish with equal answers.
 
-Every solve opens a new Chrome with an empty profile, as in `bench.py`. `adversarial_crafts.txt` is in random order.
+Every solve opens a new Chrome with an empty profile, as in `bench.py`. `finest_crafts.txt` is one craft for each line.
 """
 import http.server, json, os, sys, threading
 
@@ -14,16 +14,16 @@ def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bench.Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     # The first start of Chrome on a machine is slow, so its result is not kept.
-    bench.solve(server.server_port, "tropical", TRIAL[0], 1)
+    bench.solve(server.server_port, "finest", TRIAL[0], 1)
     if sys.argv[1] == "trial":
         for craft in TRIAL:
             replies = {version: bench.solve(server.server_port, version, craft, 1) for version in bench.VERSIONS}
             print(craft, replies, flush=True)
             assert all(x["end"] == "finished" for x in replies.values())
-            assert replies["stock"]["answers"] == replies["tropical"]["answers"]
+            assert replies["now"]["answers"] == replies["finest"]["answers"]
         return
     part, parts = int(sys.argv[1]), int(sys.argv[2])
-    crafts = (bench.HERE / "adversarial_crafts.txt").read_text().split()[part::parts]
+    crafts = (bench.HERE / "finest_crafts.txt").read_text().split()[part::parts]
     machine = dict(cpu=bench.cpu(), cpus=os.cpu_count())
     with open(sys.argv[3], "w") as out:
         for i, craft in enumerate(crafts):

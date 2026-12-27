@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
-VERSIONS = ("stock", "tropical")
+VERSIONS = ("now", "finest")
 CRAFTERS = 12
 RANDOM_CRAFTS = 36
 BELLWETHER_RUNS = 3

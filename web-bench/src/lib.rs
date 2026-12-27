@@ -43,7 +43,7 @@ pub fn start(craft: &str) {
     };
     let solver_settings = SolverSettings {
         simulator_settings: settings,
-        allow_non_max_quality_solutions: true,
+        allow_non_max_quality_solutions: values.get(10) != Some(&1),
     };
     let interrupt = INTERRUPT.get_or_init(AtomicFlag::new).clone();
     RESULT.lock().unwrap().clear();
