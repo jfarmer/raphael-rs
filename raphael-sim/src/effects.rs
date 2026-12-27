@@ -90,6 +90,15 @@ impl Effects {
         !matches!(self.special_quality_state(), SpecialQualityState::Forbidden)
     }
 
+    pub const fn remaining_uses(self, limited_use: LimitedUse) -> u8 {
+        match limited_use {
+            LimitedUse::TrainedPerfection => self.trained_perfection_available() as u8,
+            LimitedUse::HeartAndSoul => self.heart_and_soul_available() as u8,
+            LimitedUse::QuickInnovation => self.quick_innovation_available() as u8,
+            LimitedUse::StellarSteadyHand => self.stellar_steady_hand_charges(),
+        }
+    }
+
     /// Removes one use of a limited action. Returns `None` if there are no remaining uses.
     #[must_use]
     pub(crate) fn spend(self, limited_use: LimitedUse) -> Option<Self> {

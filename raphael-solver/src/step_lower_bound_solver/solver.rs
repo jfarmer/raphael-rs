@@ -11,7 +11,7 @@ use raphael_sim::*;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::state::{ReducedState, ResourceUsage};
+use super::state::{ReducedState, ResourceUsage, priced};
 
 const MAX_PRICE_UPDATES: usize = 10;
 
@@ -31,6 +31,7 @@ struct Prices {
     durability: i32,
     /// The best score of any action that restores durability, or 0 for doing nothing.
     restoration_score: i32,
+    uses: [i32; 3],
 }
 
 impl Prices {
@@ -42,12 +43,16 @@ impl Prices {
             cp,
             durability,
             restoration_score,
+            uses: [0; 3],
         }
     }
 
     fn score(&self, usage: &ResourceUsage) -> i32 {
         usage.quality - usage.cp * self.cp - usage.durability * self.durability
             + usage.restoration_steps * self.restoration_score
+            - (usage.uses.iter().zip(self.uses))
+                .map(|(n, price)| n * price)
+                .sum::<i32>()
     }
 
     /// The price of the resources that `state` has.
@@ -63,7 +68,10 @@ impl Prices {
         } else {
             0
         };
-        i32::from(state.cp) * self.cp + durability * self.durability + trained_perfection
+        let uses = (priced().iter().zip(self.uses))
+            .map(|(&x, price)| i32::from(state.effects.remaining_uses(x)) * price)
+            .sum::<i32>();
+        i32::from(state.cp) * self.cp + durability * self.durability + trained_perfection + uses
     }
 }
 
@@ -197,6 +205,53 @@ impl<'alloc> StepLbSolver<'alloc> {
     fn next_prices(&self, macros: &[ResourceUsage], step_budget: NonZeroU8) -> Prices {
         let context = &self.context;
         let base_quality = i32::from(context.settings.base_quality());
+        let worst = |prices: &Prices| {
+            let best_score = macros.iter().map(|usage| prices.score(usage)).max();
+            best_score.unwrap_or(0) + prices.credit(&context.initial_state, step_budget)
+        };
+        // Prototype: change one group of prices at a time until nothing improves.
+        if !priced().is_empty() {
+            let mut best = context.prices;
+            for _ in 0..8 {
+                let old = best;
+                let uses = best.uses;
+                let candidates = (0..=200).step_by(2).flat_map(|cp| {
+                    (0..=2000)
+                        .step_by(10)
+                        .map(move |durability| (cp, durability))
+                });
+                let candidates = candidates.map(|(cp, durability)| Prices {
+                    uses,
+                    ..Prices::new(
+                        cp * base_quality / 1000,
+                        durability * base_quality / 1000,
+                        &context.restorations,
+                    )
+                });
+                best = [best]
+                    .into_iter()
+                    .chain(candidates)
+                    .min_by_key(worst)
+                    .unwrap();
+                for i in 0..priced().len() {
+                    let from = best;
+                    let candidates = (0..=20_000).step_by(20).map(|price| {
+                        let mut prices = from;
+                        prices.uses[i] = price * base_quality / 1000;
+                        prices
+                    });
+                    best = [best]
+                        .into_iter()
+                        .chain(candidates)
+                        .min_by_key(worst)
+                        .unwrap();
+                }
+                if best == old {
+                    break;
+                }
+            }
+            return best;
+        }
         (0..=200)
             .step_by(2)
             .flat_map(|cp| {

@@ -1256,6 +1256,16 @@ impl Combo {
 }
 
 impl Action {
+    pub const fn limited_use(self) -> Option<LimitedUse> {
+        match self {
+            Self::TrainedPerfection => TrainedPerfection::LIMITED_USE,
+            Self::HeartAndSoul => HeartAndSoul::LIMITED_USE,
+            Self::QuickInnovation => QuickInnovation::LIMITED_USE,
+            Self::StellarSteadyHand => StellarSteadyHand::LIMITED_USE,
+            _ => None,
+        }
+    }
+
     pub const fn time_cost(self) -> u8 {
         match self {
             Self::BasicSynthesis => 3,

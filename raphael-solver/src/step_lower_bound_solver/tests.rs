@@ -143,3 +143,32 @@ fn consistency(max_durability: u16, allowed_actions: ActionMask) {
         check_consistency(solver_settings, Some(prices));
     }
 }
+
+#[test_case::test_matrix([1, 2], [20, 60], [false, true])]
+fn consistency_with_priced_uses(mode: u8, max_durability: u16, backload_progress: bool) {
+    use crate::step_lower_bound_solver::state::TEST_MODE;
+    TEST_MODE.with(|m| m.set(Some(mode)));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(3)
+        .start_handler(move |_| TEST_MODE.with(|m| m.set(Some(mode))))
+        .build()
+        .unwrap();
+    let simulator_settings = Settings {
+        max_progress: 2000,
+        max_quality: 4000,
+        max_durability,
+        max_cp: 500,
+        base_progress: 100,
+        base_quality: 100,
+        job_level: 100,
+        allowed_actions: WITH_SPECIALIST_ACTIONS,
+        adversarial: false,
+        backload_progress,
+        stellar_steady_hand_charges: 2,
+    };
+    let solver_settings = SolverSettings {
+        simulator_settings,
+        allow_non_max_quality_solutions: true,
+    };
+    pool.install(|| check_consistency(solver_settings, None));
+}

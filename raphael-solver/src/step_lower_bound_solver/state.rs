@@ -20,6 +20,35 @@ pub struct ResourceUsage {
     pub durability: i32,
     /// Number of durability-restoring steps.
     pub restoration_steps: i32,
+    /// Uses of each priced `LimitedUse`.
+    pub uses: [i32; 3],
+}
+
+/// Prototype: which limited uses have a price. 0 is none, 1 is Quick Innovation, 2 is all.
+pub fn mode() -> u8 {
+    #[cfg(test)]
+    if let Some(mode) = TEST_MODE.with(|m| m.get()) {
+        return mode;
+    }
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| std::env::var("PRICED").map_or(0, |x| x.parse().unwrap()))
+}
+
+#[cfg(test)]
+thread_local! { pub static TEST_MODE: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) }; }
+
+pub const PRICED: [LimitedUse; 3] = [
+    LimitedUse::QuickInnovation,
+    LimitedUse::HeartAndSoul,
+    LimitedUse::StellarSteadyHand,
+];
+
+pub fn priced() -> &'static [LimitedUse] {
+    match mode() {
+        0 => &[],
+        1 => &PRICED[..1],
+        _ => &PRICED,
+    }
 }
 
 impl std::ops::AddAssign for ResourceUsage {
@@ -28,6 +57,9 @@ impl std::ops::AddAssign for ResourceUsage {
         self.cp += other.cp;
         self.durability += other.durability;
         self.restoration_steps += other.restoration_steps;
+        for (a, b) in self.uses.iter_mut().zip(other.uses) {
+            *a += b;
+        }
     }
 }
 
@@ -58,6 +90,10 @@ impl ReducedState {
         effects.set_manipulation(0);
         // Make it so that QuickInnovation can be used an arbitrary amount of times instead of just once.
         effects.set_quick_innovation_available(true);
+        if mode() >= 2 {
+            effects.set_heart_and_soul_available(true);
+            effects.set_stellar_steady_hand_charges(1);
+        }
 
         // Make the effect of GreatStrides last forever.
         // This decreases the number of unique states as now the effect only has 2 possible states instead of [0,3].
@@ -114,6 +150,7 @@ impl ReducedState {
         settings: &SolverSettings,
     ) -> impl Iterator<Item = (u8, SimulationState, ResourceUsage)> {
         let state = self.to_state();
+        let priced = priced();
         // Without enough durability the efficiency of Groundwork is halved and the synthesis ends.
         let low_durability_state = SimulationState {
             durability: 10,
@@ -139,7 +176,14 @@ impl ReducedState {
             )])
             .filter_map(|(state, action)| {
                 let child = use_action_combo(settings, state, action).ok()?;
+                let mut uses = [0; 3];
+                for limited_use in action.actions().iter().filter_map(|a| a.limited_use()) {
+                    if let Some(i) = priced.iter().position(|&x| x == limited_use) {
+                        uses[i] += 1;
+                    }
+                }
                 let usage = ResourceUsage {
+                    uses,
                     quality: i32::from(child.quality),
                     cp: i32::from(state.cp) - i32::from(child.cp),
                     durability: i32::from((state.durability - child.durability).div_ceil(5)),
