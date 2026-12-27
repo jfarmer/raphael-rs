@@ -2,13 +2,20 @@ name: Contour with a beam
 
 on:
   push:
-    branches: ["experiment/beam-4-measure"]
+    branches: ["experiment/beam-4-merge"]
 
 permissions:
   contents: read
 
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        command:
+          - cargo clippy -p raphael-solver --all-targets -- -Dwarnings
+          - cargo test --release -p raphael-solver --no-fail-fast
+          - cargo test -p raphael-solver --no-fail-fast
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -16,9 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo clippy -p raphael-solver --all-targets -- -Dwarnings
-      - run: cargo test --release -p raphael-solver --no-fail-fast
-        if: always()
+      - run: ${{ matrix.command }}
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -31,7 +36,7 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
-          git worktree add ../old 8f578d6
+          git worktree add ../old 157ca07
           mkdir -p ../old/raphael-solver/examples
           cp raphael-solver/examples/due.rs ../old/raphael-solver/examples/
           (cd ../old && cargo build --release -p raphael-solver --example due) & a=$!
