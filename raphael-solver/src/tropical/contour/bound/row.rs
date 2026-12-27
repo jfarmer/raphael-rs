@@ -1,4 +1,4 @@
-use super::strip::{Lanes, Strip, W};
+use crate::tropical::strip::{Lanes, Strip, W};
 use std::ops::Range;
 
 /// A cell of the table: whether the craft can finish from a state, and an upper bound on
