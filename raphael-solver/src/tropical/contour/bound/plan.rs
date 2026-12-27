@@ -455,12 +455,15 @@ mod eight_tests {
             let graph =
                 Graph::compile(*settings, &stop, Specialists::Exact, policy::GRAPH_LIMIT).unwrap();
             let build = |step, compressed| {
-                let plan = Plan::for_graph(&graph, Grid::FINEST, step, &stop).unwrap();
+                let mut plan = Plan::for_graph(&graph, Grid::FINEST, step, &stop).unwrap();
+                assert!(plan.rows.at_once);
+                plan.rows.at_once = step != 1;
                 let plan = if compressed { plan.compressed() } else { plan.in_blocks(NonZeroUsize::MIN) };
                 Table::build(plan.ok().unwrap(), &stop).ok().unwrap()
             };
             let old = build(1, false);
-            let plan = Plan::for_graph(&graph, Grid::FINEST, 1, &stop).unwrap();
+            let mut plan = Plan::for_graph(&graph, Grid::FINEST, 1, &stop).unwrap();
+            plan.rows.at_once = false;
             let all = Strip::covering(0, plan.schedule.budget.demand(1900) as usize);
             // The cells that a walk from the root reaches.
             let size = all.width();
