@@ -2,7 +2,7 @@ name: One kind of storage
 
 on:
   push:
-    branches: ["experiment/one-storage"]
+    branches: ["experiment/one-storage-charges"]
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
   run:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
