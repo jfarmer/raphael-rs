@@ -15,7 +15,9 @@ use super::{
     graph::{BoundError, NodeId},
     label_list::append,
     layer::{Pending, PendingLabel, PrunedLayer},
+    reversed,
     shared_action::SharedAction,
+    sort_key,
     trace::{Entry, Recorded, Trace},
 };
 use crate::{
@@ -113,12 +115,17 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
     // makes formal verification easier.
     debug_assert!(depth <= MAX_HORIZON.into());
     labels.par_sort_unstable_by_key(|x| {
+        let (effects, progress, durability) = x.key();
+        let state = &x.state;
         (
-            x.key(),
-            Reverse(x.state.cp),
-            x.duration,
-            Reverse(x.state.quality),
-            Reverse(x.state.unreliable_quality),
+            effects,
+            sort_key([progress, durability, reversed(state.cp), x.duration]),
+            sort_key([
+                0,
+                0,
+                reversed(state.quality),
+                reversed(state.unreliable_quality),
+            ]),
         )
     });
     // Every action waits two or three seconds. best[t] includes all
