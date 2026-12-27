@@ -258,11 +258,11 @@ impl LayerExpansion<'_> {
             if self.stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
-            let batches = self
+            let batches = crate::tropical::clock::time("expand", || self
                 .expansion
-                .block(self.quality_bound, self.mode, &block)?;
+                .block(self.quality_bound, self.mode, &block))?;
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
-            frontier.collect(self.expansion, trace, &batches, stats)?;
+            crate::tropical::clock::time("collect", || frontier.collect(self.expansion, trace, &batches, stats))?;
             if matches!(self.mode, SearchMode::Proposal)
                 && frontier.pending.count() > policy::PROPOSAL_PENDING
             {
@@ -271,7 +271,7 @@ impl LayerExpansion<'_> {
             if frontier.pending.exceeds_limit() {
                 // A label that is dominated now cannot lead to a better result than the label
                 // that dominates it, so it does not have to wait until its layer is taken.
-                frontier.pending.prune(self.quality_bound.ceiling())?;
+                crate::tropical::clock::time("pending", || frontier.pending.prune(self.quality_bound.ceiling()))?;
             }
             // Do this after `prune`, so that the labels that it removed do not count.
             frontier.shrink_lower();

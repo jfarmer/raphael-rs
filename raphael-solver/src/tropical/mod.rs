@@ -5,6 +5,7 @@ mod bound_table;
 mod contour;
 mod graph;
 mod horizon;
+mod clock;
 mod label_list;
 mod layer;
 mod number;

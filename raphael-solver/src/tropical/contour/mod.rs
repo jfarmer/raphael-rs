@@ -222,7 +222,7 @@ impl<'a> ContourSolver<'a> {
     fn new(query: &'a Query<'a>, stats: &mut Statistics) -> Result<Self, SolverException> {
         Ok(Self {
             query,
-            quality_bound: query.quality_bound(stats)?,
+            quality_bound: crate::tropical::clock::time("table", || query.quality_bound(stats))?,
         })
     }
 
@@ -249,6 +249,7 @@ impl<'a> ContourSolver<'a> {
         if query.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
+        crate::tropical::clock::report("end");
         best.ok_or(SolverException::NoSolution)
     }
 

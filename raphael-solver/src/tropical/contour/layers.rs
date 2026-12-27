@@ -1,5 +1,5 @@
 //! The labels that Contour saves for lower quality intervals and the history of expanded ones.
-use crate::tropical::skyline::{Kept, Skyline};
+use crate::tropical::{clock, skyline::{Kept, Skyline}};
 use std::collections::TryReserveError;
 
 use super::{
@@ -73,8 +73,9 @@ pub(super) fn into_sources(
     history: Option<&Expanded>,
 ) -> Result<SortedLabels, TryReserveError> {
     let QueuedLayer { depth, mut layer } = queued;
-    layer.retain(|label| cut.eligible(label.upper, depth));
-    let mut layer = layer.prune(depth, ceiling)?;
+    clock::count(&clock::QUEUED, layer.count());
+    clock::time("cut", || layer.retain(|label| cut.eligible(label.upper, depth)));
+    let mut layer = clock::time("prune", || layer.prune(depth, ceiling))?;
     let row = |depth| history.and_then(|history| history.rows.get(usize::from(depth)));
     let expanded = [
         (
@@ -84,14 +85,19 @@ pub(super) fn into_sources(
         (depth.checked_sub(1).and_then(row), Steps::Fewer),
         (row(depth), Steps::Same(ceiling)),
     ];
-    layer.for_each_group(|labels| {
+    for (old, _) in expanded {
+        clock::count(&clock::OLD, old.map_or(0, SortedLabels::len));
+    }
+    clock::time("compare", || layer.for_each_group(|labels| {
         for (old, steps) in expanded {
             if let Some(old) = old {
                 old.remove_covered(labels, steps);
             }
         }
-    });
-    SortedLabels::join(layer)
+    }));
+    let sources = clock::time("join", || SortedLabels::join(layer))?;
+    clock::count(&clock::LEFT, sources.len());
+    Ok(sources)
 }
 
 /// Add empty rows until `rows` has the index `row`.

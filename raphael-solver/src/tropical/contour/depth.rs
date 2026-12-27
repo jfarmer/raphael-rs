@@ -54,7 +54,7 @@ impl SearchState {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
         let mut queued = self.frontier.pending.advance();
-        queued.layer.push_list(self.saved.take(depth))?;
+        crate::tropical::clock::time("requeue", || queued.layer.push_list(self.saved.take(depth)))?;
         let last = std::mem::take(&mut self.last);
         let ceiling = solver.quality_bound.ceiling();
         let sources = layers::into_sources(queued, cut, ceiling, &last, self.frontier.history())?;
@@ -72,7 +72,8 @@ impl SearchState {
             }
             return self.expand(pass, expansion, &sources, stats);
         }
-        let remembered = self.frontier.remember(depth, &sources)?;
+        let remembered = crate::tropical::clock::time("history", || self.frontier.remember(depth, &sources))?;
+        crate::tropical::clock::count(&crate::tropical::clock::EXPANDED, sources.len());
         let flow = self.expand(pass, expansion, sources.as_slice(), stats)?;
         if remembered == Remembered::No {
             self.last = ExpandedLayer {
@@ -92,7 +93,7 @@ impl SearchState {
     ) -> Result<ControlFlow<()>, SolverException> {
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        let sources = self.trace.record(sources, |label| label.entry())?;
+        let sources = crate::tropical::clock::time("trace", || self.trace.record(sources, |label| label.entry()))?;
         let layer = LayerExpansion {
             expansion,
             mode: pass.mode,
