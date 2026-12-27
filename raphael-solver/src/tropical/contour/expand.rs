@@ -4,90 +4,72 @@
 use std::collections::TryReserveError;
 
 use super::{
-    CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded, bound::Frozen,
-    progress::Breakpoints,
+    Candidate, CheckedSettings, ContourSolver, Label, LabelFields, PooledQualityBound, Recorded,
+    bound::Frozen, progress::Breakpoints,
 };
 use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
 
 /// Labels that one task expands.
 const BATCH: usize = 128;
 
+/// Which labels can still improve the best macro so far.
 #[derive(Clone, Copy)]
 pub(super) struct Cut {
     threshold: u16,
     best_steps: u16,
-    min_upper_to_keep: u16,
-}
-
-/// What `Cut::new` needs.
-pub(super) struct Limits {
-    /// The quality of the best macro so far.
-    pub incumbent: u16,
-    /// Its number of steps, if it reaches `floor`.
-    pub best_steps: u16,
-    pub floor: u16,
-    /// The lowest upper bound that is saved for a lower interval, or `floor` when none is
-    /// saved.
-    pub lowest: u16,
 }
 
 impl Cut {
-    pub fn new(limits: Limits) -> Self {
-        let Limits {
-            incumbent,
-            best_steps,
-            floor,
-            lowest,
-        } = limits;
-        debug_assert!(lowest <= floor);
-        Self {
-            threshold: incumbent.max(floor),
-            best_steps,
-            min_upper_to_keep: incumbent.max(lowest),
-        }
-    }
-
-    /// Whether a live child can be saved for a lower interval.
-    pub fn saves(self) -> bool {
-        self.min_upper_to_keep < self.threshold
-    }
-
-    /// Live children with this upper bound wait for a lower interval.
-    pub fn defers(self, upper: u16) -> bool {
-        upper < self.threshold
+    pub fn new(incumbent: Option<&Candidate>, required_quality: u16, cap: u16) -> Self {
+        // A finish below the required quality is not kept, so it is never the incumbent.
+        incumbent.map_or(
+            Self {
+                threshold: required_quality,
+                best_steps: u16::MAX,
+            },
+            |best| Self {
+                threshold: best.score.quality.min(cap),
+                best_steps: best.score.steps,
+            },
+        )
     }
 
     pub fn eligible(self, upper: u16, depth: u16) -> bool {
         upper >= self.threshold && (upper > self.threshold || depth < self.best_steps)
     }
+}
 
-    // Live children below the threshold can still seed a lower interval.
-    fn retain(self, upper: u16, depth: u16) -> bool {
-        upper >= self.min_upper_to_keep && (upper != self.threshold || depth < self.best_steps)
+#[derive(Clone, Copy)]
+pub(super) struct Expansion<'a> {
+    settings: CheckedSettings,
+    breakpoints: &'a Breakpoints,
+    quality_bound: &'a PooledQualityBound,
+    depth: u16,
+    cut: Cut,
+}
+
+impl<'a> Expansion<'a> {
+    pub fn new(solver: &'a ContourSolver<'_>, depth: u16, cut: Cut) -> Self {
+        Self {
+            settings: *solver.query.settings(),
+            breakpoints: &solver.breakpoints,
+            quality_bound: solver.quality_bound,
+            depth,
+            cut,
+        }
     }
-}
 
-#[derive(Clone, Copy)]
-pub(super) enum SearchMode<'a> {
-    /// Use exact progress but allow truncation to find an incumbent quickly.
-    Proposal,
-    /// Preserve all completions, rounding progress to equivalent breakpoints.
-    Exhaustive(&'a Breakpoints),
-}
+    pub fn settings(&self) -> &CheckedSettings {
+        &self.settings
+    }
 
-#[derive(Clone, Copy)]
-pub(super) struct Expansion {
-    pub settings: CheckedSettings,
-    pub depth: u16,
-    pub cut: Cut,
-}
+    pub fn depth(&self) -> u16 {
+        self.depth
+    }
 
-impl Expansion {
     #[inline]
     fn child(
         self,
-        quality_bound: &PooledQualityBound,
-        mode: SearchMode<'_>,
         source: &Label,
         parent: u32,
         shared: &SharedAction<Frozen<'_>>,
@@ -100,30 +82,28 @@ impl Expansion {
                 return None;
             }
             let upper = sim.max_quality.min(state.quality);
-            if upper < self.cut.min_upper_to_keep {
+            if upper < self.cut.threshold {
                 return None;
             }
             upper
         } else {
             let bound = upper.map_or_else(
-                || quality_bound.upper(state),
+                || self.quality_bound.upper(state),
                 |upper| u32::try_from(upper).ok(),
             );
             // Two bounds above the target can differ, because only `state` saturates.
             debug_assert_eq!(
                 bound.map(|bound| bound.min(source.upper.into())),
-                quality_bound
+                self.quality_bound
                     .upper(state)
                     .map(|bound| bound.min(source.upper.into()))
             );
             let upper = bound?.min(source.upper.into()) as u16;
             let depth = self.depth + u16::from(shared.steps().get());
-            if !self.cut.retain(upper, depth) {
+            if !self.cut.eligible(upper, depth) {
                 return None;
             }
-            if let SearchMode::Exhaustive(breakpoints) = mode {
-                state.progress = breakpoints.round_down(state);
-            }
+            state.progress = self.breakpoints.round_down(state);
             upper
         };
         Some(Label::from(LabelFields {
@@ -137,34 +117,22 @@ impl Expansion {
 
     // Position in the trace is determined by the source, independently
     // of Rayon scheduling and of how many children preceding labels emit.
-    fn batch(
-        self,
-        quality_bound: &PooledQualityBound,
-        mode: SearchMode<'_>,
-        sources: &Recorded<'_, Label>,
-    ) -> Result<Vec<Label>, TryReserveError> {
+    fn batch(self, sources: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
         bound_table::expand(
             &self.settings,
             sources,
-            quality_bound,
-            self.cut.min_upper_to_keep.into(),
-            |source, parent, shared, upper| {
-                self.child(quality_bound, mode, source, parent, shared, upper)
-            },
+            self.quality_bound,
+            self.cut.threshold.into(),
+            |source, parent, shared, upper| self.child(source, parent, shared, upper),
         )
     }
 
-    pub fn block(
-        self,
-        quality_bound: &PooledQualityBound,
-        mode: SearchMode<'_>,
-        sources: &Recorded<'_, Label>,
-    ) -> Result<Vec<Vec<Label>>, TryReserveError> {
+    pub fn block(self, sources: &Recorded<'_, Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
         use rayon::prelude::*;
 
         sources
             .par_chunks(BATCH)
-            .map(|batch| self.batch(quality_bound, mode, &batch))
+            .map(|batch| self.batch(&batch))
             .collect()
     }
 }
