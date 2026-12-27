@@ -1,4 +1,4 @@
-use super::{CheckedSettings, bound_table::BoundTable};
+use super::{CheckedSettings, bound_table::BoundTable, number::Number};
 use std::num::NonZeroU8;
 
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
@@ -19,12 +19,85 @@ pub(super) struct StateChange<P> {
     pub cp: i16,
     pub durability: i16,
     pub progress: u16,
-    pub quality: u16,
+    pub quality: QualityChange,
     pub effects: Effects,
     /// What the table of a bound needs besides the states.
     pub frozen: Option<P>,
     min_durability_before: u16,
     pub max_durability_after: u16,
+}
+
+/// How an action changes `quality` and `unreliable_quality`.
+#[derive(Clone, Copy)]
+pub(super) struct QualityChange {
+    gain: u16,
+    /// `None` without adversarial mode. `unreliable_quality` is then always 0.
+    unreliable: Option<UnreliableChange>,
+}
+
+/// What adversarial mode adds to a `QualityChange`. `u` is the `unreliable_quality` of the state.
+#[derive(Clone, Copy)]
+struct UnreliableChange {
+    /// The quality also increases by `min(u, most_recovered)`.
+    most_recovered: u16,
+    /// `u` becomes `loss + earlier * u`, or 0 if that is negative. `loss` is 0 if `earlier` is
+    /// `Kept`, so the result fits in `u16`.
+    loss: u16,
+    earlier: Earlier,
+}
+
+/// What an action does with the `unreliable_quality` from before it. The value is the factor of
+/// that quality.
+#[derive(Clone, Copy)]
+#[repr(i8)]
+enum Earlier {
+    Subtracted = -1,
+    Dropped = 0,
+    Kept = 1,
+}
+
+impl QualityChange {
+    /// `without` is the state after the action if `u` and the quality were 0 before. `with_most` is
+    /// the same if `u` was `u16::MAX`, or `None` without adversarial mode. Return `None` if these
+    /// two states do not fit the form. They are enough, because every action keeps `u`, drops it or
+    /// subtracts it from a new loss.
+    fn find(without: SimulationState, with_most: Option<SimulationState>) -> Option<Self> {
+        let gain = without.quality;
+        let Some(with) = with_most else {
+            return Some(Self {
+                gain,
+                unreliable: None,
+            });
+        };
+        let loss = without.unreliable_quality;
+        let earlier = match with.unreliable_quality {
+            after if after == loss => Earlier::Dropped,
+            0 => Earlier::Subtracted,
+            u16::MAX if loss == 0 => Earlier::Kept,
+            _ => return None,
+        };
+        Some(Self {
+            gain,
+            unreliable: Some(UnreliableChange {
+                most_recovered: with.quality - gain,
+                loss,
+                earlier,
+            }),
+        })
+    }
+
+    /// Return the `quality` and the `unreliable_quality` after the action. The quality can be above
+    /// `u16::MAX`.
+    #[inline]
+    pub fn apply<N: Number>(self, quality: N, unreliable: N) -> (N, N) {
+        let quality = quality + i32::from(self.gain);
+        let Some(change) = self.unreliable else {
+            return (quality, unreliable);
+        };
+        let recovered = unreliable.at_most(change.most_recovered.into());
+        let left = unreliable * change.earlier as i32 + i32::from(change.loss);
+        (quality + recovered, left.at_least(0))
+    }
 }
 
 /// A state after an action and, if they are known, the frozen values of the action.
@@ -79,8 +152,7 @@ impl<P> SharedAction<P> {
         run: usize,
         table: impl BoundTable<Frozen = P>,
     ) -> impl Iterator<Item = Self> {
-        let has_unreliable_quality = settings.simulator_settings.adversarial;
-        let share = run >= MIN_SHARED_RUN && !has_unreliable_quality;
+        let share = run >= MIN_SHARED_RUN;
         FULL_SEARCH_ACTIONS.into_iter().filter_map(move |action| {
             let steps = NonZeroU8::new(action.steps())?;
             let change = if share {
@@ -111,28 +183,37 @@ impl<P> SharedAction<P> {
             let progress = state.progress.saturating_add(change.progress);
             if state.durability >= change.min_durability_before && progress < sim.max_progress {
                 let durability = state.durability.saturating_add_signed(change.durability);
+                let (quality, unreliable_quality) = (change.quality).apply(
+                    i32::from(state.quality),
+                    i32::from(state.unreliable_quality),
+                );
                 let result = SimulationState {
                     cp,
                     durability: durability.min(change.max_durability_after),
                     progress,
-                    quality: state.quality.saturating_add(change.quality),
-                    unreliable_quality: state.unreliable_quality,
+                    quality: quality.min(u16::MAX.into()) as u16,
+                    unreliable_quality: unreliable_quality as u16,
                     effects: change.effects,
                 };
                 debug_assert_eq!(use_action_combo(settings, state, self.action), Ok(result));
                 return Some(Child {
                     state: result,
-                    frozen: change.frozen.as_ref(),
+                    frozen: self.frozen(),
                 });
             }
         }
-        use_action_combo(settings, state, self.action)
-            .ok()
-            .map(Child::from)
+        // The effects of an unfinished child depend only on the action and `state.effects`. Trained
+        // Eye is the exception, and it has no `StateChange`.
+        Some(Child {
+            state: use_action_combo(settings, state, self.action).ok()?,
+            frozen: self.frozen(),
+        })
     }
 }
 
 impl<P> StateChange<P> {
+    /// Return an error if no state with `effects` can use the action, and `None` if only the
+    /// simulator can apply it.
     fn find(
         settings: &CheckedSettings,
         effects: Effects,
@@ -167,6 +248,21 @@ impl<P> StateChange<P> {
             Ok(state) if !state.is_final(&roomy.simulator_settings) => state,
             _ => return Ok(None),
         };
+        let with_most = if settings.simulator_settings.adversarial {
+            let with_most = SimulationState {
+                unreliable_quality: u16::MAX,
+                ..before
+            };
+            match use_action_combo(&roomy, with_most, action) {
+                Ok(state) => Some(state),
+                Err(_) => return Ok(None),
+            }
+        } else {
+            None
+        };
+        let Some(quality) = QualityChange::find(after, with_most) else {
+            return Ok(None);
+        };
         let durability = after.durability.wrapping_sub(PLENTY).cast_signed();
         let restored_by_manipulation = if effects.manipulation() == 0 {
             0
@@ -178,7 +274,7 @@ impl<P> StateChange<P> {
             cp: after.cp.wrapping_sub(PLENTY).cast_signed(),
             durability,
             progress: after.progress,
-            quality: after.quality,
+            quality,
             effects: after.effects,
             frozen: freeze(after.effects),
             min_durability_before: durability_cost + 1,
@@ -231,7 +327,7 @@ mod tests {
             base_quality: rng.random_range(1..=14_316),
             job_level: *[1, 10, 11, 60, 90, 100, 100, 100].choose(rng).unwrap(),
             allowed_actions: ActionMask::all(),
-            adversarial: rng.random_ratio(1, 10),
+            adversarial: rng.random(),
             backload_progress: rng.random(),
             stellar_steady_hand_charges: 0,
         };
@@ -257,7 +353,8 @@ mod tests {
             progress: rng.random_range(0..sim.max_progress),
             quality: rng.random(),
             unreliable_quality: if sim.adversarial {
-                rng.random_range(0..500)
+                let most = *[500, u16::MAX].choose(rng).unwrap();
+                rng.random_range(0..=most)
             } else {
                 0
             },
@@ -268,6 +365,7 @@ mod tests {
     #[test]
     fn shared_actions_match_the_simulator() {
         let mut rng = StdRng::seed_from_u64(0);
+        let (mut subtracted, mut dropped, mut kept) = (0, 0, 0);
         for _ in 0..1000 {
             let settings = random_settings(&mut rng);
             let sim = &settings.simulator_settings;
@@ -279,6 +377,12 @@ mod tests {
                     .map(|_| random_state(&mut rng, &settings, effects))
                     .collect();
                 for change in actions.iter().filter_map(|a| a.change.as_ref()) {
+                    match change.quality.unreliable.map(|change| change.earlier) {
+                        Some(Earlier::Subtracted) => subtracted += 1,
+                        Some(Earlier::Dropped) => dropped += 1,
+                        Some(Earlier::Kept) => kept += 1,
+                        None => {}
+                    }
                     let limit = sim.max_progress.saturating_sub(change.progress);
                     let enough = change.min_durability_before;
                     for progress in [limit.saturating_sub(1), limit] {
@@ -318,5 +422,10 @@ mod tests {
                 effects = child;
             }
         }
+        // Without a `StateChange` the simulator gives the same states, only slower.
+        assert!(
+            subtracted > 0 && dropped > 0 && kept > 0,
+            "{subtracted} {dropped} {kept}"
+        );
     }
 }

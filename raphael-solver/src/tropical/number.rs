@@ -12,6 +12,8 @@ pub(super) trait Number:
 {
     fn at_least(self, bound: i32) -> Self;
 
+    fn at_most(self, bound: i32) -> Self;
+
     /// `self / divisor`, rounded down. `self` is not negative, `divisor` is positive, and the
     /// result is below 2^22.
     fn quotient(self, divisor: i32) -> Self;
@@ -24,6 +26,11 @@ impl Number for i32 {
     }
 
     #[inline(always)]
+    fn at_most(self, bound: i32) -> Self {
+        self.min(bound)
+    }
+
+    #[inline(always)]
     fn quotient(self, divisor: i32) -> Self {
         self / divisor
     }
@@ -33,6 +40,11 @@ impl Number for i32x8 {
     #[inline(always)]
     fn at_least(self, bound: i32) -> Self {
         self.max(Self::splat(bound))
+    }
+
+    #[inline(always)]
+    fn at_most(self, bound: i32) -> Self {
+        self.min(Self::splat(bound))
     }
 
     // There is no vector division of integers. The two conversions and the division each have a
