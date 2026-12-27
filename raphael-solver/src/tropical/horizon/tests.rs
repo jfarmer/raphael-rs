@@ -212,6 +212,7 @@ fn cp_sweep_matches_pairwise_dominance() {
             .map(|i| {
                 let mut state = SimulationState::new(&sim);
                 state.progress = (i % 3) as u16;
+                state.durability = 5 + (i % 2) as u16;
                 state.cp = ((i * 11) % 49) as u16;
                 state.quality = if i % 67 == 0 {
                     u16::MAX
@@ -229,8 +230,20 @@ fn cp_sweep_matches_pairwise_dominance() {
             })
             .collect();
         labels.extend_from_within(..79);
+        let copies = labels.len();
+        labels.extend_from_within(..79);
+        for label in &mut labels[copies..] {
+            label.state.unreliable_quality += 1;
+        }
         let all = labels.clone();
         prune(&mut labels, depth.into());
+        assert!(labels.is_sorted_by_key(|x| (
+            x.key(),
+            Reverse(x.state.cp),
+            x.duration,
+            Reverse(x.state.quality),
+            Reverse(x.state.unreliable_quality),
+        )));
         for x in all {
             assert!(labels.iter().any(|y| x.key() == y.key() && y.covers(&x)));
         }
