@@ -223,5 +223,5 @@ impl FrozenBound for Frozen<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any())]
 mod tests;

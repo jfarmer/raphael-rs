@@ -3,11 +3,10 @@
 use super::{
     plan::Plan,
     refusal::Refusal,
-    row::Code,
-    strip::{Strip, W},
-    table::{FilledLayer, filled, resize, with_capacity},
+    row::{Code, CodeBlock},
+    strip::{Lanes, Strip, W},
+    table::{self, Filled, with_capacity},
 };
-use crate::tropical::contour::policy;
 use rayon::prelude::*;
 use std::ops::Range;
 
@@ -19,7 +18,7 @@ pub(super) const LAYERS: usize = u64::BITS as usize;
 #[derive(Clone, Copy)]
 struct Changes {
     bits: [u32; 2],
-    /// The index in `Group::values` of the value in the first layer.
+    /// The index in the list of `Group::values` of the value in the first layer.
     first: u32,
 }
 
@@ -36,10 +35,6 @@ impl Changes {
         u64::from(high) << 32 | u64::from(low)
     }
 
-    fn count(self) -> u32 {
-        self.bits().count_ones()
-    }
-
     /// The index in `Group::values` of the value in a layer.
     #[inline]
     fn index(self, layer: usize) -> usize {
@@ -54,7 +49,18 @@ struct Group {
     strip: Strip,
     /// For each row that is live in the first layer, in the order of `RowId`, and each column.
     changes: Vec<Changes>,
-    values: Vec<Code>,
+    /// The values of each `PART` rows.
+    values: Vec<Box<[Code]>>,
+}
+
+impl Group {
+    fn count(&self) -> usize {
+        self.values.iter().map(|values| values.len()).sum()
+    }
+
+    fn bytes(&self) -> usize {
+        group_bytes(self.changes.len(), self.count())
+    }
 }
 
 pub(super) struct Compressed(Vec<Group>);
@@ -65,17 +71,15 @@ impl Compressed {
     pub(super) fn get(&self, t: usize, row: usize, column: usize) -> Code {
         let group = &self.0[t / LAYERS];
         let cell = row * group.strip.width() + (column - group.strip.lo());
-        group.values[group.changes[cell].index(t % LAYERS)]
+        group.values[row / PART][group.changes[cell].index(t % LAYERS)]
     }
 
     pub(super) fn stored_cells(&self) -> usize {
-        self.0.iter().map(|group| group.values.len()).sum()
+        self.0.iter().map(Group::count).sum()
     }
 
     fn bytes(&self) -> usize {
-        (self.0.iter())
-            .map(|group| group_bytes(group.changes.len(), group.values.len()))
-            .sum()
+        self.0.iter().map(Group::bytes).sum()
     }
 }
 
@@ -110,13 +114,6 @@ impl Extent {
         }
     }
 
-    /// The number of cells of the buffer for this group. Return `None` if a `Changes` might not be
-    /// able to store the index of each value.
-    fn cells(&self) -> Option<usize> {
-        let cells = self.rows.checked_mul(LAYERS * self.strip.width())?;
-        u32::try_from(cells).is_ok().then_some(cells)
-    }
-
     /// The bytes of this group if no cell changes after the first layer.
     fn least_bytes(&self) -> usize {
         let cells = self.rows.saturating_mul(self.strip.width());
@@ -132,176 +129,119 @@ pub(super) fn least_bytes(plan: &Plan, first: usize) -> usize {
         .fold(0, usize::saturating_add)
 }
 
-/// The number of cells of the buffer of a `Compressor`. Return `None` if the plan has a group that
-/// is too large.
-pub(super) fn buffer_cells(plan: &Plan) -> Option<usize> {
-    let mut most = 0;
-    for first in (0..plan.schedule.strips.len()).step_by(LAYERS) {
-        most = most.max(Extent::new(plan, first).cells()?);
-    }
-    Some(most)
-}
+/// The number of rows whose values are in one list.
+const PART: usize = 64;
 
 /// Collects the layers of a table, starting with layer 0.
 pub(super) struct Compressor<'a> {
     plan: &'a Plan,
     /// The most bytes that the table can take.
     limit: usize,
-    /// The next layer.
-    next: usize,
-    group: Extent,
-    /// For each row of the group, the cells of all its layers.
-    buffer: Vec<Code>,
     done: Compressed,
 }
 
 impl<'a> Compressor<'a> {
     pub(super) fn new(plan: &'a Plan, limit: usize) -> Result<Self, Refusal> {
-        let cells = buffer_cells(plan).ok_or(Refusal::TableTooLarge)?;
+        let groups = plan.schedule.strips.len().div_ceil(LAYERS);
         Ok(Self {
             plan,
             limit,
-            next: 0,
-            group: Extent::new(plan, 0),
-            buffer: with_capacity(cells)?,
-            done: Compressed(with_capacity(plan.schedule.strips.len().div_ceil(LAYERS))?),
+            done: Compressed(with_capacity(groups)?),
         })
     }
 
     /// Call this after the last layer.
     pub(super) fn finish(self) -> Compressed {
-        debug_assert_eq!(self.next, self.plan.schedule.strips.len());
         self.done
     }
 
-    pub(super) fn push(&mut self, layer: FilledLayer<'_>) -> Result<(), Refusal> {
-        let FilledLayer { t, strip, .. } = layer;
-        debug_assert_eq!(t, self.next);
-        self.next = t + 1;
-        if t == self.group.layers.end {
-            self.group = Extent::new(self.plan, t);
+    /// Call this after each filled block.
+    pub(super) fn push(&mut self, filled: &Filled) -> Result<(), Refusal> {
+        let plan = self.plan;
+        let next = filled.layers(plan, filled.last).end;
+        if next % LAYERS != 0 && next != plan.schedule.strips.len() {
+            return Ok(());
         }
-        let width = self.group.strip.width();
-        let index = t - self.group.layers.start;
-        if index == 0 {
-            resize(
-                &mut self.buffer,
-                self.group.rows * LAYERS * width,
-                Code::CANNOT_FINISH,
-            );
-        }
-        let start = strip.lo() - self.group.strip.lo();
-        let end = start + strip.width();
-        let Plan { rows, sizes, .. } = self.plan;
-        self.buffer
-            .par_chunks_mut(LAYERS * width)
-            .zip(&rows.by_id[..sizes.live[t]])
-            .with_min_len(policy::ROW_GRAIN)
-            .for_each(|(layers, &row)| {
-                let (before, rest) = layers.split_at_mut(index * width);
-                let cells = &mut rest[..width];
-                cells[start..end].copy_from_slice(layer.row(row));
-                // Lookups in this layer do not read the columns outside its strip. Without a
-                // change they need no space.
-                if index == 0 {
-                    cells[..start].fill(Code::CANNOT_FINISH);
-                    cells[end..].fill(Code::CANNOT_FINISH);
-                } else {
-                    let before = &before[(index - 1) * width..];
-                    cells[..start].copy_from_slice(&before[..start]);
-                    cells[end..].copy_from_slice(&before[end..]);
-                }
-            });
-        if self.next == self.group.layers.end {
-            self.finish_group()?;
-        }
-        Ok(())
-    }
-
-    fn finish_group(&mut self) -> Result<(), Refusal> {
-        let Extent {
-            ref layers,
-            rows,
-            strip,
-        } = self.group;
-        let width = strip.width();
-        let live = &self.plan.sizes.live[layers.clone()];
-        let mut changes = filled(rows * width, Changes::new(1, 0))?;
-        changes
-            .par_chunks_mut(width)
-            .zip(self.buffer.par_chunks(LAYERS * width))
+        let extent = Extent::new(plan, self.done.0.len() * LAYERS);
+        let width = extent.strip.width();
+        let live = &plan.sizes.live[extent.layers.clone()];
+        let step = plan.rows.step;
+        let blocks = extent.layers.start / step..filled.last + 1;
+        let mut changes = table::filled(extent.rows * width, Changes::new(1, 0))?;
+        let values: Vec<Box<[Code]>> = changes
+            .par_chunks_mut(PART * width)
+            .zip(plan.rows.by_id[..extent.rows].par_chunks(PART))
             .enumerate()
-            .with_min_len(policy::ROW_GRAIN)
-            .for_each(|(row, (changes, layers))| {
-                let layers = &layers[..width * live.partition_point(|&live| row < live)];
-                for (i, changes) in changes.chunks_mut(W).enumerate() {
-                    let bits = changed_layers(layers, width, i * W);
-                    for (changes, bits) in changes.iter_mut().zip(bits) {
-                        *changes = Changes::new(bits, 0);
+            .map(|(part, (changes, rows))| {
+                let mut values = Vec::with_capacity(PART * width * 4);
+                let mut sources = Vec::with_capacity(blocks.len());
+                for ((i, changes), &row) in changes.chunks_mut(width).enumerate().zip(rows) {
+                    let row_id = part * PART + i;
+                    let live = live.partition_point(|&live| row_id < live);
+                    sources.clear();
+                    for (first, block) in (0..live).step_by(step).zip(blocks.clone()) {
+                        let (strip, cells) = filled.row(plan, block, row);
+                        let count = step.min(live - first);
+                        sources.push((strip, &cells[..count * strip.width()]));
+                    }
+                    for (i, changes) in changes.chunks_mut(W).enumerate() {
+                        let column = extent.strip.lo() + i * W;
+                        let bits = changed_layers(&sources, step, column);
+                        for (i, (changes, bits)) in changes.iter_mut().zip(bits).enumerate() {
+                            *changes = Changes::new(bits, values.len() as u32);
+                            let mut bits = bits;
+                            while bits != 0 {
+                                let layer = bits.trailing_zeros() as usize;
+                                let (strip, cells) = sources[layer / step];
+                                values.push(if strip.contains(column) {
+                                    let row = layer % step * strip.width();
+                                    cells[row + column - strip.lo() + i]
+                                } else {
+                                    Code::CANNOT_FINISH
+                                });
+                                bits &= bits - 1;
+                            }
+                        }
                     }
                 }
-            });
-        // This fits in a `u32`, because `Extent::cells` checked the number of buffered cells.
-        let mut count = 0;
-        for changes in &mut changes {
-            changes.first = count;
-            count += changes.count();
-        }
-        let count = count as usize;
+                values.into_boxed_slice()
+            })
+            .collect();
+        let group = Group {
+            strip: extent.strip,
+            changes,
+            values,
+        };
         let bytes = (self.done.bytes())
-            .saturating_add(group_bytes(changes.len(), count))
-            .saturating_add(least_bytes(self.plan, self.next));
+            .saturating_add(group.bytes())
+            .saturating_add(least_bytes(plan, next));
         if bytes > self.limit {
             return Err(Refusal::TableTooLarge);
         }
-        let mut values = filled(count, Code::CANNOT_FINISH)?;
-        // The values of each row.
-        let mut parts = with_capacity(rows)?;
-        let mut rest = &mut values[..];
-        for changes in changes.chunks(width) {
-            let count = changes.iter().map(|changes| changes.count() as usize).sum();
-            let (part, others) = rest.split_at_mut(count);
-            parts.push(part);
-            rest = others;
-        }
-        parts
-            .into_par_iter()
-            .zip(changes.par_chunks(width))
-            .zip(self.buffer.par_chunks(LAYERS * width))
-            .with_min_len(policy::ROW_GRAIN)
-            .for_each(|((values, changes), layers)| {
-                let mut values = values.iter_mut();
-                for (column, changes) in changes.iter().enumerate() {
-                    let mut bits = changes.bits();
-                    for value in values.by_ref().take(changes.count() as usize) {
-                        *value = layers[bits.trailing_zeros() as usize * width + column];
-                        bits &= bits - 1;
-                    }
-                }
-            });
-        self.done.0.push(Group {
-            strip,
-            changes,
-            values,
-        });
+        self.done.0.push(group);
         Ok(())
     }
 }
 
 /// For each of the `W` columns from `column`, a bit for each layer that differs from the one
-/// before it. The bit of the first layer is always set.
-fn changed_layers(layers: &[Code], width: usize, column: usize) -> [u64; W] {
+/// before it. The bit of the first layer is always set. Each source has the layers of a block. A
+/// block without the columns has no changes.
+fn changed_layers(sources: &[(Strip, &[Code])], step: usize, column: usize) -> [u64; W] {
     let mut bits = [1; W];
-    let read = |layer: usize| -> &[Code; W] {
-        let (cells, _) = layers[layer * width + column..]
-            .split_first_chunk()
-            .unwrap();
-        cells
-    };
-    for layer in 1..layers.len() / width {
-        let (before, cells) = (read(layer - 1), read(layer));
-        for i in 0..W {
-            bits[i] |= u64::from(cells[i] != before[i]) << layer;
+    let mut before = CodeBlock::load([Code::CANNOT_FINISH; W]);
+    for (block, (strip, cells)) in sources.iter().enumerate() {
+        if !strip.contains(column) {
+            continue;
+        }
+        let mut changed = Lanes::splat(0);
+        for (layer, cells) in cells.chunks_exact(strip.width()).enumerate() {
+            let (cells, _) = cells[column - strip.lo()..].split_first_chunk().unwrap();
+            let cells = CodeBlock::load(*cells);
+            changed |= cells.differs(before, Lanes::splat(1 << layer));
+            before = cells;
+        }
+        for (bits, changed) in bits.iter_mut().zip(changed.to_array()) {
+            *bits |= u64::from(changed) << (block * step);
         }
     }
     bits

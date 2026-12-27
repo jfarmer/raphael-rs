@@ -410,7 +410,7 @@ mod tests {
                 cp_step: rng.random_range(1..=2),
                 progress_scale: policy::WIDTHS[0],
             };
-            let plan = match Plan::for_graph(&graph, grid, &stop) {
+            let plan = match Plan::for_graph(&graph, grid, 1, &stop) {
                 Err(TableError::NoSolution) => continue,
                 plan => plan.unwrap(),
             };

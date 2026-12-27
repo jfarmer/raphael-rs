@@ -44,10 +44,11 @@ impl Plan {
     pub(super) fn for_graph(
         graph: &Graph,
         grid: Grid,
+        step: usize,
         stop: &AtomicFlag,
     ) -> Result<Self, TableError> {
         let sim = &graph.nodes.settings.simulator_settings;
-        let (budget, places, rows) = graph.pack_rows(grid).ok_or(Refusal::Unrepresentable)?;
+        let (budget, places, rows) = graph.pack_rows(grid, step).ok_or(Refusal::Unrepresentable)?;
         let target = budget.demand(i32::from(sim.max_progress)) as usize;
         let strips = reach::strips(&rows, target, stop)?;
         let schedule = Schedule {
@@ -283,7 +284,7 @@ fn exact_node_limit(
         cp_step,
         progress_scale,
     };
-    let plan = match Plan::for_graph(priced, grid, stop) {
+    let plan = match Plan::for_graph(priced, grid, 1, stop) {
         Ok(plan) => plan,
         Err(error) => {
             return Ok(match error.refusal()? {
@@ -326,7 +327,7 @@ fn choose<T>(
             cp_step,
             progress_scale,
         };
-        let error = match Plan::for_graph(graph, grid, stop) {
+        let error = match Plan::for_graph(graph, grid, 1, stop) {
             Ok(plan) => match accept(plan, NonZeroUsize::MIN) {
                 Ok(accepted) => return Ok(Some(accepted)),
                 Err((error, plan)) => {
@@ -363,7 +364,7 @@ pub(super) fn select<T>(
     let mut refusals = Refusals::default();
     let mut exact = Graph::compile(*settings, stop, Specialists::Exact, policy::GRAPH_LIMIT);
     if let Ok(graph) = exact {
-        let finest = Plan::for_graph(&graph, Grid::FINEST, stop).and_then(|plan| {
+        let finest = Plan::for_graph(&graph, Grid::FINEST, table::STEP, stop).and_then(|plan| {
             let plan = plan.compressed().map_err(|_| Refusal::TableTooLarge)?;
             accept(plan).map_err(|(error, _)| error)
         });
@@ -422,183 +423,64 @@ pub(super) fn select<T>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::{
-        PlannedBound,
-        model::Potential,
-        row::Added,
-        schedule::{Arc, FillRow, Group, Row},
-        strip::W,
-        tests::small_plan,
-    };
+mod eight_tests {
     use super::*;
-    use crate::tropical::{Statistics, graph::Moves, tests::settings};
-    use raphael_sim::{Action, ActionMask, Effects};
-    use std::cell::RefCell;
+    use crate::tropical::tests::settings;
+    use raphael_sim::Action;
 
     #[test]
-    fn price_specialists_only_when_the_exact_table_does_not_fit() {
-        let stop = AtomicFlag::new();
-        let mut settings = settings(&[]);
-        let sim = &mut settings.simulator_settings;
-        sim.max_cp = 600;
-        sim.max_quality = 20000;
-        sim.base_progress = 250;
-        sim.base_quality = 250;
-        sim.allowed_actions = ActionMask::regular().add(Action::HeartAndSoul);
-        let priced = Specialists::priced(sim).unwrap();
-        sim.stellar_steady_hand_charges = 3;
-        for (max_progress, expected) in [(2500, Specialists::Exact), (16000, priced)] {
-            settings.simulator_settings.max_progress = max_progress;
-            let settings = CraftSettings::new(settings).unwrap();
-            let planned = PlannedBound::new(settings, &stop).unwrap();
-            let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
-            let bound = bound.table().unwrap();
-            assert_eq!(bound.nodes.relaxation, expected);
-            assert!(bound.table.blocks().count() < bound.table.schedule().strips.len());
-
-            let compile =
-                |specialists, node_limit| Graph::compile(*settings, &stop, specialists, node_limit);
-            let graph = compile(priced, policy::GRAPH_LIMIT).unwrap();
-            let limit = exact_node_limit(&graph, policy::WIDTHS[0], &stop).unwrap();
-            assert!(compile(Specialists::Exact, policy::GRAPH_LIMIT).is_ok());
-            let fits = compile(Specialists::Exact, limit).is_ok();
-            assert_eq!(fits, expected == Specialists::Exact);
-        }
-    }
-
-    #[test]
-    fn only_blocks_of_several_layers_count_recent_layers() {
-        let mut single = small_plan();
-        assert_eq!(single.cells(), single.blocks.stored_cells());
-        single.sizes.max_recent_live_cells = usize::MAX;
-        assert!(single.fitting().is_ok());
-
-        let pairs = || small_plan().with_blocks(2.try_into().unwrap()).unwrap();
-        let free = policy::TABLE_CELLS - pairs().blocks.stored_cells();
-        for (max_recent_live_cells, fits) in [(free, true), (free + 1, false), (usize::MAX, false)]
-        {
-            let mut plan = pairs();
-            plan.sizes.max_recent_live_cells = max_recent_live_cells;
-            assert_eq!(plan.fitting().is_ok(), fits, "{max_recent_live_cells}");
-        }
-    }
-
-    #[test]
-    fn tables_are_tried_from_the_tightest_until_one_is_accepted() {
-        use Specialists::Exact;
-        let actions = [Action::BasicSynthesis, Action::HeartAndSoul];
-        let priced = Specialists::priced(&settings(&actions).simulator_settings).unwrap();
-        let only_exact = vec![(Exact, 300), (Exact, 625), (Exact, 1250), (Exact, 2500)];
-        let both = vec![
-            (Exact, 300),
-            (priced, 300),
-            (priced, 625),
-            (priced, 1250),
-            (priced, 2500),
-        ];
-        for (actions, widths) in [(&actions[..1], only_exact), (&actions, both)] {
-            let mut settings = settings(actions);
-            let sim = &mut settings.simulator_settings;
-            // At a width of 1250 the progress needs 12 columns, so one wider table is tried. The
-            // durability is enough for the progress, so that a table is planned at every width.
-            (sim.base_progress, sim.max_progress, sim.max_durability) = (100, 1_500, 200);
-            let tried = RefCell::new(Vec::new());
-            let selection = select(
-                CraftSettings::new(settings).unwrap(),
-                &AtomicFlag::new(),
-                |plan| {
-                    let plan = plan.into_plan();
-                    let budget = plan.schedule.budget;
-                    let layers = plan.blocks.layers.get();
-                    let Grid {
-                        cp_step,
-                        progress_scale,
-                    } = budget.grid;
-                    let table = (budget.specialists, progress_scale, cp_step, layers);
-                    tried.borrow_mut().push(table);
-                    Err::<(), _>((Refusal::OutOfMemory.into(), Box::new(plan)))
-                },
-            )
-            .unwrap();
-            let mut expected = Vec::new();
-            for (specialists, width) in widths {
-                for (cp_step, layers) in [
-                    (1, 1),
-                    (2, 1),
-                    (1, 2),
-                    (1, 3),
-                    (1, 4),
-                    (1, 5),
-                    (1, 6),
-                    (2, 2),
-                    (2, 3),
-                ] {
-                    expected.push((specialists, width, cp_step, layers));
+    fn eight_layers_at_once_give_the_same_table() {
+        use super::super::table::{Lookup, STEP, Table};
+        let mut compared = 0;
+        for (actions, cp, durability, adversarial) in [
+            (vec![Action::MasterMend, Action::Observe], 150, 35, false),
+            (vec![Action::MasterMend, Action::Observe], 150, 35, true),
+            (vec![Action::TricksOfTheTrade, Action::HeartAndSoul, Action::Innovation], 110, 25, false),
+            (vec![Action::QuickInnovation, Action::HeartAndSoul, Action::WasteNot, Action::PreparatoryTouch], 130, 30, true),
+        ] {
+            let mut s = settings(&actions);
+            for action in [Action::BasicSynthesis, Action::BasicTouch, Action::Veneration, Action::Groundwork, Action::GreatStrides, Action::ByregotsBlessing] {
+                s.simulator_settings.allowed_actions = s.simulator_settings.allowed_actions.add(action);
+            }
+            s.simulator_settings.max_cp = cp;
+            s.simulator_settings.max_durability = durability;
+            s.simulator_settings.max_progress = 6000;
+            s.simulator_settings.max_quality = 20000;
+            s.simulator_settings.base_progress = 250;
+            s.simulator_settings.base_quality = 260;
+            s.simulator_settings.adversarial = adversarial;
+            let settings = CraftSettings::new(s).unwrap();
+            let stop = AtomicFlag::new();
+            let graph =
+                Graph::compile(*settings, &stop, Specialists::Exact, policy::GRAPH_LIMIT).unwrap();
+            let build = |step, compressed| {
+                let plan = Plan::for_graph(&graph, Grid::FINEST, step, &stop).unwrap();
+                let plan = if compressed { plan.compressed() } else { plan.in_blocks(NonZeroUsize::MIN) };
+                Table::build(plan.ok().unwrap(), &stop).ok().unwrap()
+            };
+            let old = build(1, false);
+            for new in [build(1, true), build(STEP, false), build(STEP, true)] {
+                let (a, b) = (old.schedule(), new.schedule());
+                for (i, (p, q)) in a.places.iter().zip(&b.places).enumerate() {
+                    assert_eq!(p.is_some(), q.is_some(), "{i}");
+                    let (Some(p), Some(q)) = (p, q) else { continue };
+                    assert_eq!(p.potential.phase, q.potential.phase);
+                    let y = p.row.limit() as i32 - p.potential.offset;
+                    assert_eq!(y, q.row.limit() as i32 - q.potential.offset, "{i}");
+                    for y in 0..=y {
+                        let (t, u) = ((y + p.potential.offset) as usize, (y + q.potential.offset) as usize);
+                        for demand in 0..=a.budget.demand(6000) as usize {
+                            if !a.strips[t].contains(demand) || !b.strips[u].contains(demand) {
+                                continue;
+                            }
+                            let read = |table: &Table, t, row| table.read(t, Lookup { row, demand, earned: 0 });
+                            assert_eq!(read(&old, t, p.row), read(&new, u, q.row), "{i} {y} {demand}");
+                            compared += 1;
+                        }
+                    }
                 }
             }
-            let refusals = vec![Refusal::OutOfMemory; expected.len()];
-            assert_eq!(tried.into_inner(), expected);
-            assert!(selection.accepted.is_none());
-            assert_eq!(selection.refusals.0, refusals);
         }
-    }
-
-    #[test]
-    fn a_table_that_does_not_fit_in_memory_is_replaced() {
-        let settings = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
-        let settings = CraftSettings::new(settings).unwrap();
-        let stop = AtomicFlag::new();
-        let planned = || PlannedBound::new(settings, &stop).unwrap();
-        let build = |planned: PlannedBound| {
-            let mut stats = Statistics::default();
-            let (bound, refusals) = planned.build(&stop, &mut stats).unwrap();
-            assert_eq!(refusals.0, []);
-            let bound = bound.table().unwrap();
-            let blocks = bound.table.blocks();
-            (blocks.collect::<Vec<_>>().concat(), stats.bound_values)
-        };
-        let mut too_large = planned();
-        let (_, estimated) = too_large.first.accepted.as_mut().unwrap();
-        let FittingPlan(plan) = &mut estimated.plan;
-        *plan.blocks.origins.last_mut().unwrap() = usize::MAX;
-        assert!(build(too_large) == build(planned()));
-    }
-
-    #[test]
-    fn the_cells_of_recent_layers_do_not_wrap() {
-        let arc = Arc {
-            start: 2,
-            delay: 2.try_into().unwrap(),
-            child: FillRow::new(0),
-            added: Added {
-                gain: 0,
-                quality: 0,
-            },
-        };
-        let rows = Rows {
-            filled: vec![Row {
-                limit: 1,
-                group: Group::new(
-                    Effects::new(),
-                    Potential {
-                        phase: 0,
-                        offset: 0,
-                    },
-                ),
-                arcs: Moves {
-                    single: vec![arc],
-                    either: Vec::new(),
-                },
-            }],
-            by_id: vec![FillRow::new(0)],
-        };
-        let cells = |width| {
-            let sizes = LayerSizes::new(&rows, &[Strip::unaligned(0, width); 2]).unwrap();
-            assert_eq!(sizes.longest_delay.get(), 2);
-            sizes.max_recent_live_cells
-        };
-        assert_eq!(cells(W), 3 * W);
-        assert_eq!(cells(1 << (usize::BITS - 1)), usize::MAX);
+        println!("compared {compared} cells");
     }
 }

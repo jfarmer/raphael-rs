@@ -54,12 +54,16 @@ struct EdgeCost {
     child: u32,
     /// The budget layers that the edge uses, before the offsets of its two nodes.
     layers: i32,
+    /// Whether the edge costs neither CP nor durability. These edges have no cycle.
+    free: bool,
 }
 
 /// The costs of the edges of node `i` are `costs[origins[i]..origins[i + 1]]`.
 struct EdgeCosts {
     costs: Vec<EdgeCost>,
     origins: Vec<usize>,
+    /// The least delay of the edges that are not free.
+    step: i32,
 }
 
 impl EdgeCosts {
@@ -76,7 +80,8 @@ impl EdgeCosts {
         // can only increase it if no positive-delay schedule exists.
         let mut best = offset[i];
         for e in self.of(NodeId(i)) {
-            best = best.max(offset[e.child as usize] + 1 - e.layers);
+            let least = if e.free { 1 } else { self.step };
+            best = best.max(offset[e.child as usize] + least - e.layers);
         }
         best
     }
@@ -91,6 +96,28 @@ impl EdgeCosts {
             }
         }
         changed
+    }
+
+    /// For each node, the most edges with a delay below `step` on a walk from it.
+    fn near_depth(&self, offset: &[i32]) -> Vec<u8> {
+        let mut depth = vec![0; self.node_count()];
+        loop {
+            let mut changed = false;
+            for i in (0..self.node_count()).rev() {
+                for e in self.of(NodeId(i)) {
+                    let child = e.child as usize;
+                    if delay(offset[i], e.layers, offset[child]) < self.step
+                        && depth[i] <= depth[child]
+                    {
+                        depth[i] = depth[child] + 1;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return depth;
+            }
+        }
     }
 
     fn offsets(&self) -> Option<Vec<i32>> {
@@ -144,7 +171,7 @@ impl Graph {
         phase
     }
 
-    fn edge_costs(&self, budget: Budget, phase: &[i32]) -> Option<EdgeCosts> {
+    fn edge_costs(&self, budget: Budget, phase: &[i32], step: i32) -> Option<EdgeCosts> {
         let mut costs = Vec::with_capacity(self.edges.iter().map(|e| e.iter().count()).sum());
         let mut origins = vec![0];
         for (i, edges) in self.edges.iter().enumerate() {
@@ -153,19 +180,24 @@ impl Graph {
                 costs.push(EdgeCost {
                     child: u32::try_from(child).ok()?,
                     layers: budget.cost(e.cp, e.dur, phase[i] - phase[child]),
+                    free: e.cp == 0 && e.dur == 0,
                 });
             }
             origins.push(costs.len());
         }
-        Some(EdgeCosts { costs, origins })
+        Some(EdgeCosts {
+            costs,
+            origins,
+            step,
+        })
     }
 
     /// The schedule and the highest layer of each node, which is negative if the node has no row.
-    fn budget_schedule(&self, grid: Grid) -> Option<(BudgetSchedule, Vec<i32>)> {
+    fn budget_schedule(&self, grid: Grid, step: usize) -> Option<(BudgetSchedule, Vec<i32>, Vec<u8>)> {
         let sim = &self.nodes.settings.simulator_settings;
         let budget = Budget::new(sim, grid, self.nodes.relaxation);
         let phase = self.phases(budget);
-        let costs = self.edge_costs(budget, &phase)?;
+        let costs = self.edge_costs(budget, &phase, i32::try_from(step).ok()?)?;
         let offset = costs.offsets()?;
         let root = Potential {
             phase: phase[0],
@@ -179,11 +211,12 @@ impl Graph {
             root_budget,
         };
         let hi = schedule.limits(&costs);
-        Some((schedule, hi))
+        let depth = costs.near_depth(&schedule.offset);
+        Some((schedule, hi, depth))
     }
 
-    fn reindex(&self, grid: Grid) -> Option<RowIndex<'_>> {
-        let (budget_schedule, hi) = self.budget_schedule(grid)?;
+    fn reindex(&self, grid: Grid, step: usize) -> Option<RowIndex<'_>> {
+        let (budget_schedule, hi, depth) = self.budget_schedule(grid, step)?;
         let active = BudgetSchedule::active(&hi);
         let places = budget_schedule.places(&active)?;
         // All delays are positive, so the root is the unique maximal row.
@@ -194,8 +227,12 @@ impl Graph {
         let mut filled: Vec<_> = active.into_iter().map(|(node, _)| node).collect();
         filled.sort_unstable_by_key(|&NodeId(i)| {
             let node = self.nodes.by_id()[i];
-            (node.after_poor, node.effects)
+            (depth[i], node.after_poor, node.effects)
         });
+        let mut levels = Vec::new();
+        for part in filled.chunk_by(|&NodeId(a), &NodeId(b)| depth[a] == depth[b]) {
+            levels.push(part.len());
+        }
         let mut by_id = vec![FillRow(0); filled.len()];
         for (row, &NodeId(i)) in (0..).zip(&filled) {
             by_id[usize::from(places[i]?.row.id)] = FillRow(row);
@@ -203,22 +240,34 @@ impl Graph {
         Some(RowIndex {
             graph: self,
             budget_schedule,
+            levels,
             filled,
             by_id,
             places,
         })
     }
 
-    pub(super) fn pack_rows(&self, grid: Grid) -> Option<(Budget, Vec<Option<Place>>, Rows)> {
-        let index = self.reindex(grid)?;
+    pub(super) fn pack_rows(
+        &self,
+        grid: Grid,
+        step: usize,
+    ) -> Option<(Budget, Vec<Option<Place>>, Rows)> {
+        let index = self.reindex(grid, step)?;
         let filled = index.rows()?;
         let RowIndex {
             budget_schedule: BudgetSchedule { budget, .. },
             places,
             by_id,
+            levels,
             ..
         } = index;
-        Some((budget, places, Rows { filled, by_id }))
+        let rows = Rows {
+            filled,
+            by_id,
+            step,
+            levels,
+        };
+        Some((budget, places, rows))
     }
 
     #[cfg(test)]
@@ -295,6 +344,11 @@ pub(super) struct Row {
 }
 
 pub(super) struct Rows {
+    /// The number of layers that are filled at once.
+    pub(super) step: usize,
+    /// The number of rows of each level. In the layers that are filled at once, a row reads only
+    /// rows of the levels before its own.
+    pub(super) levels: Vec<usize>,
     /// Indexed by `FillRow`.
     pub(super) filled: Vec<Row>,
     /// Indexed by `RowId`. The first one is the root. The limits of these rows never increase.
@@ -423,6 +477,7 @@ impl BudgetSchedule {
 struct RowIndex<'a> {
     graph: &'a Graph,
     budget_schedule: BudgetSchedule,
+    levels: Vec<usize>,
     /// The node of each `FillRow`.
     filled: Vec<NodeId>,
     /// Indexed by `RowId`.
@@ -563,8 +618,9 @@ mod tests {
     fn a_sufficient_offset_is_one_with_a_positive_delay() {
         for layers in -3..=4 {
             let costs = EdgeCosts {
-                costs: vec![EdgeCost { child: 1, layers }],
+                costs: vec![EdgeCost { child: 1, layers, free: false }],
                 origins: vec![0, 1, 1],
+                step: 1,
             };
             for parent in 0..6 {
                 for child in 0..6 {
@@ -599,8 +655,9 @@ mod tests {
                     };
                     let layers = budget.cost(cp, dur, phase[0] - phase[1]);
                     let costs = EdgeCosts {
-                        costs: vec![EdgeCost { child: 1, layers }],
+                        costs: vec![EdgeCost { child: 1, layers, free: false }],
                         origins: vec![0, 1, 1],
+                        step: 1,
                     };
                     assert_eq!(layers < 0, cp < 0);
                     for child_offset in [0, 3] {
@@ -621,6 +678,7 @@ mod tests {
                                 places: budget_schedule.places(&active).unwrap(),
                                 by_id: (0..active.len() as u32).map(FillRow).collect(),
                                 budget_schedule,
+                                levels: vec![active.len()],
                                 filled: active.iter().map(|&(node, _)| node).collect(),
                             };
                             match index.pack(index.places[0].unwrap(), &edge).unwrap() {

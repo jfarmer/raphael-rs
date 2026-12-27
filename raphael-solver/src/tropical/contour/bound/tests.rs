@@ -256,7 +256,7 @@ pub(super) fn small_plan() -> Plan {
         cp_step: 1,
         progress_scale: policy::WIDTHS[0],
     };
-    Plan::for_graph(&graph, grid, &stop).unwrap()
+    Plan::for_graph(&graph, grid, 1, &stop).unwrap()
 }
 
 #[test]

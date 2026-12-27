@@ -33,11 +33,11 @@ impl Code {
 }
 
 #[derive(Clone, Copy)]
-struct CodeBlock(Lanes);
+pub(super) struct CodeBlock(Lanes);
 
 impl CodeBlock {
     #[inline(always)]
-    fn load(codes: [Code; W]) -> Self {
+    pub(super) fn load(codes: [Code; W]) -> Self {
         Self(Lanes::new(codes.map(|Code(code)| code)))
     }
 
@@ -54,6 +54,12 @@ impl CodeBlock {
     #[inline(always)]
     fn min(self, other: Self) -> Self {
         Self(self.0.min(other.0))
+    }
+
+    /// A bit for each code that differs from the one in `other`.
+    #[inline(always)]
+    pub(super) fn differs(self, other: Self, bit: Lanes) -> Lanes {
+        !self.0.simd_eq(other.0) & bit
     }
 
     /// `Code::before` for each code.
@@ -203,36 +209,41 @@ pub(super) struct SourceRow<'a> {
     pub(super) cells: &'a [Code],
 }
 
+/// Raise each cell to what the action reaches, for consecutive layers of one row. All layers of `dst` have the strip `to`, and
+/// all layers of `src` have the strip `from`.
 #[inline(always)]
-pub(super) fn relax_strip(
+pub(super) fn relax_layers(
     dst: &mut [Code],
     to: Strip,
-    row: SourceRow<'_>,
+    src: &[Code],
+    from: Strip,
     added: Added,
     finish: Code,
 ) {
-    let from = row.strip;
-    // Lets the compiler remove the bounds checks below.
-    let (dst, src) = (&mut dst[..to.width()], &row.cells[..from.width()]);
     let Added { gain, quality } = added;
+    let layers = dst
+        .chunks_exact_mut(to.width())
+        .zip(src.chunks_exact(from.width()));
     if gain == 0 {
         // The low of an earlier layer is never above `to.lo()`.
-        let skip = std::cmp::min(to.lo() - from.lo(), src.len());
-        combine(dst, &src[skip..], quality);
+        let skip = std::cmp::min(to.lo() - from.lo(), from.width());
+        for (dst, src) in layers {
+            combine(dst, &src[skip..], quality);
+        }
         return;
     }
     let Window { head, start, size } = window(to, from, gain);
-    let best = prefix_code(row, quality, finish);
-    let mut j = 0;
-    while j < head {
-        dst[j] = dst[j].max(best);
-        j += 1;
+    for (dst, cells) in layers {
+        let best = prefix_code(SourceRow { strip: from, cells }, quality, finish);
+        for cell in &mut dst[..head] {
+            *cell = cell.max(best);
+        }
+        combine(
+            &mut dst[head..head + size],
+            &cells[start..start + size],
+            quality,
+        );
     }
-    combine(
-        &mut dst[head..head + size],
-        &src[start..start + size],
-        quality,
-    );
 }
 
 /// One outcome of a touch, for the row that `fill_either` raises. `block` reads it from the

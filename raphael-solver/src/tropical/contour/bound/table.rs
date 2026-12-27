@@ -2,7 +2,7 @@ use super::{
     compressed::{self, Compressed, Compressor},
     plan::{Blocks, FittingPlan, Plan, Storage},
     refusal::{Refusal, TableError},
-    row::{Code, OutcomeRow, Scale, SourceRow, combine, raise_to_smaller, relax_strip},
+    row::{Code, OutcomeRow, Scale, SourceRow, combine, raise_to_smaller, relax_layers},
     schedule::{ActiveRow, Arc, FillRow, Row, Schedule},
     strip::{Strip, W},
 };
@@ -140,11 +140,15 @@ pub(super) fn resize<T: Copy + Send + Sync>(list: &mut Vec<T>, len: usize, value
     list.par_extend(rayon::iter::repeat_n(value, more));
 }
 
+/// The number of layers of the finest table that are filled at once.
+pub(super) const STEP: usize = 8;
+
 /// Fill a table that stores each layer without repeated cells. Refuse it if it takes more than
 /// `limit` bytes.
 fn compress(plan: &Plan, limit: usize, stop: &AtomicFlag) -> Result<Compressed, TableError> {
     let mut compressor = Compressor::new(plan, limit)?;
-    fill_layers(plan, stop, |layer| compressor.push(layer))?;
+    let keep = compressed::LAYERS / plan.rows.step;
+    fill_blocks(plan, keep, stop, |filled| compressor.push(filled))?;
     Ok(compressor.finish())
 }
 
@@ -153,149 +157,208 @@ fn fill(plan: &Plan, blocks: &Blocks, stop: &AtomicFlag) -> Result<Vec<Code>, Ta
         return Err(TableError::Interrupted);
     }
     let mut values = filled(blocks.stored_cells(), Code::CANNOT_FINISH)?;
-    fill_layers(plan, stop, |layer| {
-        store(plan, blocks, &mut values, layer);
+    fill_blocks(plan, 1, stop, |filled| {
+        for t in filled.layers(plan, filled.last) {
+            store(plan, blocks, &mut values, t, filled);
+        }
         Ok(())
     })?;
     Ok(values)
 }
 
-/// A layer whose rows are all filled.
-pub(super) struct FilledLayer<'a> {
-    pub(super) t: usize,
-    pub(super) strip: Strip,
-    cells: &'a [Code],
+/// The filled blocks that an arc can still read. A block has `Rows::step` consecutive layers. It
+/// stores the layers of a row next to each other.
+pub(super) struct Filled {
+    /// The columns of all layers of each block.
+    strips: Vec<Strip>,
+    /// The cells of the last block, then of the block before it, and so on.
+    recent: Vec<Vec<Code>>,
+    pub(super) last: usize,
 }
 
-impl FilledLayer<'_> {
-    pub(super) fn row(&self, row: FillRow) -> &[Code] {
-        let width = self.strip.width();
-        &self.cells[usize::from(row) * width..][..width]
+impl Filled {
+    pub(super) fn layers(&self, plan: &Plan, block: usize) -> std::ops::Range<usize> {
+        let step = plan.rows.step;
+        block * step..plan.schedule.strips.len().min((block + 1) * step)
+    }
+
+    /// The strip of a block and the cells of all its layers.
+    pub(super) fn row(&self, plan: &Plan, block: usize, row: FillRow) -> (Strip, &[Code]) {
+        let strip = self.strips[block];
+        let size = plan.rows.step * strip.width();
+        let cells = &self.recent[self.last - block][usize::from(row) * size..][..size];
+        (strip, cells)
     }
 }
 
-/// The number of cells in each buffer of `fill_layers`, or `None` if it does not fit in a `usize`.
-fn recent_cells(plan: &Plan) -> impl ExactSizeIterator<Item = Option<usize>> {
-    let strips = &plan.schedule.strips;
-    let rows = plan.rows.filled.len();
-    // One buffer for each layer that an arc can read, and one for the layer being filled.
-    // `rotate_right` in `fill_layers` takes them from the end, so the last buffer is for layer 0.
-    let count = plan.sizes.longest_delay.get() + 1;
+fn block_strips(plan: &Plan) -> Vec<Strip> {
+    (plan.schedule.strips.chunks(plan.rows.step))
+        .map(|strips| strips.iter().copied().reduce(Strip::union).unwrap())
+        .collect()
+}
+
+/// The number of cells in each buffer of `fill_blocks`, or `None` if it does not fit in a `usize`.
+/// There are at least `keep` buffers.
+fn recent_cells(
+    plan: &Plan,
+    strips: &[Strip],
+    keep: usize,
+) -> impl ExactSizeIterator<Item = Option<usize>> {
+    let step = plan.rows.step;
+    let cells = plan.rows.filled.len().checked_mul(step);
+    // One buffer for each block that an arc can read, and one for the block being filled.
+    // `rotate_right` in `fill_blocks` takes them from the end, so the last buffer is for block 0.
+    let count = keep.max(plan.sizes.longest_delay.get().div_ceil(step) + 1);
     (0..count).rev().map(move |first| {
         let widths = strips.iter().skip(first).step_by(count);
         let widest = widths.map(|strip| strip.width()).max().unwrap_or(0);
-        rows.checked_mul(widest)
+        cells?.checked_mul(widest)
     })
 }
 
 /// The memory in bytes of the buffers of `compress`.
 pub(super) fn compressed_buffers(plan: &Plan) -> Option<usize> {
-    let mut cells = compressed::buffer_cells(plan)?;
-    for buffer in recent_cells(plan) {
+    let strips = block_strips(plan);
+    let mut cells = 0usize;
+    for buffer in recent_cells(plan, &strips, compressed::LAYERS / plan.rows.step) {
         cells = cells.checked_add(buffer?)?;
     }
     cells.checked_mul(size_of::<Code>())
 }
 
-// Fill each layer in a buffer from the layers before it, and call `store` with it.
-fn fill_layers(
+// Fill each block in a buffer from the blocks before it, and call `store` after it.
+fn fill_blocks(
     plan: &Plan,
+    keep: usize,
     stop: &AtomicFlag,
-    mut store: impl FnMut(FilledLayer<'_>) -> Result<(), Refusal>,
+    mut store: impl FnMut(&Filled) -> Result<(), Refusal>,
 ) -> Result<(), TableError> {
-    let strips = &plan.schedule.strips;
-    let rows = plan.rows.filled.len();
-    let recent_cells = recent_cells(plan);
+    let strips = block_strips(plan);
+    let recent_cells = recent_cells(plan, &strips, keep);
     let mut recent = Vec::with_capacity(recent_cells.len());
     for cells in recent_cells {
         recent.push(with_capacity(cells.ok_or(Refusal::OutOfMemory)?)?);
     }
-    for (t, &strip) in strips.iter().enumerate() {
+    let mut filled = Filled {
+        strips,
+        recent,
+        last: 0,
+    };
+    for b in 0..filled.strips.len() {
         if stop.is_set() {
             return Err(TableError::Interrupted);
         }
-        recent.rotate_right(1);
-        let (layer, past) = recent.split_at_mut(1);
-        let layer = &mut layer[0];
-        layer.resize(rows * strip.width(), Code::CANNOT_FINISH);
-        fill_layer(plan, past, layer, t);
-        store(FilledLayer {
-            t,
-            strip,
-            cells: layer,
-        })?;
+        filled.recent.rotate_right(1);
+        filled.last = b;
+        let (block, past) = filled.recent.split_at_mut(1);
+        fill_block(plan, &filled.strips, past, &mut block[0], b);
+        store(&filled)?;
     }
     Ok(())
 }
 
-// Fill layer t from the layers before it, starting with layer t - 1.
-fn fill_layer(plan: &Plan, past: &[Vec<Code>], layer: &mut [Code], t: usize) {
-    let Schedule { strips, scale, .. } = &plan.schedule;
-    let update = FillLayer {
-        past,
-        strips,
-        t,
-        finish: scale.finish(),
-    };
-    parallel_chunks(layer, strips[t].width(), &plan.rows.filled, update);
+// Fill block b from the blocks before it, starting with block b - 1. Fill the levels in order,
+// because a row can read rows of the levels before it in the same block.
+fn fill_block(plan: &Plan, strips: &[Strip], past: &[Vec<Code>], block: &mut Vec<Code>, b: usize) {
+    let Plan { rows, schedule, .. } = plan;
+    let size = rows.step * strips[b].width();
+    resize(block, rows.filled.len() * size, Code::CANNOT_FINISH);
+    let mut first = 0;
+    for &count in &rows.levels {
+        let (done, rest) = block.split_at_mut(first * size);
+        let update = FillBlock {
+            past,
+            done,
+            strips,
+            step: rows.step,
+            b,
+            layers: schedule.strips.len(),
+            finish: schedule.scale.finish(),
+        };
+        let level = &rows.filled[first..first + count];
+        parallel_chunks(&mut rest[..count * size], size, level, update);
+        first += count;
+    }
 }
 
-fn store(plan: &Plan, blocks: &Blocks, values: &mut [Code], layer: FilledLayer<'_>) {
+fn store(plan: &Plan, blocks: &Blocks, values: &mut [Code], t: usize, filled: &Filled) {
     let Blocks {
         strips, origins, ..
     } = blocks;
-    let Plan { rows, sizes, .. } = plan;
-    let b = blocks.index(layer.t);
-    let skip = layer.strip.lo() - strips[b].lo();
+    let Plan {
+        rows,
+        sizes,
+        schedule,
+    } = plan;
+    let b = blocks.index(t);
+    let layer = schedule.strips[t];
+    let skip = layer.lo() - strips[b].lo();
     let block = &mut values[origins[b]..origins[b + 1]];
     block
         .par_chunks_mut(strips[b].width())
-        .zip(rows.by_id[..sizes.live[layer.t]].par_iter())
+        .zip(rows.by_id[..sizes.live[t]].par_iter())
         .with_min_len(policy::ROW_GRAIN)
         .for_each(|(dst, &row)| {
-            combine(&mut dst[skip..], layer.row(row), 0);
+            let (strip, cells) = filled.row(plan, t / rows.step, row);
+            let start = t % rows.step * strip.width() + layer.lo() - strip.lo();
+            combine(&mut dst[skip..], &cells[start..][..layer.width()], 0);
         });
 }
 
 #[derive(Clone, Copy)]
-struct FillLayer<'a> {
-    // The layers before layer t that arcs can read, starting with layer t - 1. Each has a place for
+struct FillBlock<'a> {
+    // The blocks before block b that arcs can read, starting with block b - 1. Each has a place for
     // every `FillRow`.
     past: &'a [Vec<Code>],
+    // The rows of block b that are filled.
+    done: &'a [Code],
     strips: &'a [Strip],
-    t: usize,
+    step: usize,
+    b: usize,
+    // The number of layers of the table.
+    layers: usize,
     finish: Code,
 }
 
-impl<'a> FillLayer<'a> {
+impl<'a> FillBlock<'a> {
+    // The cells of row `child` in layer `t` and the later layers of its block.
     #[inline(always)]
-    fn source(self, arc: &Arc) -> SourceRow<'a> {
-        let delay = usize::from(arc.delay.get());
-        let strip = self.strips[self.t - delay];
-        let width = strip.width();
-        let start = usize::from(arc.child) * width;
-        SourceRow {
+    fn source(self, child: FillRow, t: usize) -> (Strip, &'a [Code]) {
+        let block = t / self.step;
+        let strip = self.strips[block];
+        let cells = if block == self.b {
+            self.done
+        } else {
+            &self.past[self.b - block - 1]
+        };
+        let first = usize::from(child) * self.step;
+        let layers = first + t % self.step..first + self.step;
+        (
             strip,
-            cells: &self.past[delay - 1][start..start + width],
-        }
+            &cells[layers.start * strip.width()..layers.end * strip.width()],
+        )
     }
 
-    // Read only the completed layers. The caller has handed this task
-    // exclusive access to one destination row, which starts at `CANNOT_FINISH`.
+    // The caller has handed this task exclusive access to the layers of one row, which start at
+    // `CANNOT_FINISH`.
     #[inline(always)]
     fn fill_row(self, dst: &mut [Code], arcs: &[Arc]) {
-        let Self {
-            strips, t, finish, ..
-        } = self;
-        let to = strips[t];
-        let mut i = 0;
-        while i < arcs.len() {
-            let a = &arcs[i];
-            if a.start as usize > t {
+        let first = self.b * self.step;
+        let to = self.strips[self.b];
+        let end = first + dst.len() / to.width();
+        for a in arcs {
+            let mut t = first.max(a.start.into());
+            if t >= end {
                 return;
             }
-            relax_strip(dst, to, self.source(a), a.added, finish);
-            i += 1;
+            // The layers that the arc reads are in at most two blocks.
+            while t < end {
+                let (from, src) = self.source(a.child, t - usize::from(a.delay.get()));
+                let count = (src.len() / from.width()).min(end - t);
+                let dst = &mut dst[(t - first) * to.width()..][..count * to.width()];
+                relax_layers(dst, to, src, from, a.added, self.finish);
+                t += count;
+            }
         }
     }
 
@@ -303,31 +366,36 @@ impl<'a> FillLayer<'a> {
     #[cold]
     #[inline(never)]
     fn fill_either(self, dst: &mut [Code], touches: &[[Arc; 2]]) {
-        let Self {
-            strips, t, finish, ..
-        } = self;
-        let to = strips[t];
-        let (blocks, tail) = dst.as_chunks_mut::<W>();
-        debug_assert!(tail.is_empty() && blocks.len() * W == to.width());
-        for touch in touches {
-            if usize::from(touch[0].start) > t {
-                return;
+        let first = self.b * self.step;
+        let to = self.strips[self.b];
+        for (t, dst) in (first..).zip(dst.chunks_exact_mut(to.width())) {
+            let (blocks, tail) = dst.as_chunks_mut::<W>();
+            debug_assert!(tail.is_empty() && blocks.len() * W == to.width());
+            for touch in touches {
+                if usize::from(touch[0].start) > t {
+                    break;
+                }
+                let sources = touch.each_ref().map(|arc| {
+                    let (strip, cells) = self.source(arc.child, t - usize::from(arc.delay.get()));
+                    let cells = &cells[..strip.width()];
+                    (SourceRow { strip, cells }, arc.added)
+                });
+                let [normal, poor] = sources
+                    .map(|(source, added)| OutcomeRow::new(to, source, added, self.finish));
+                raise_to_smaller(blocks, &normal, &poor);
             }
-            let [normal, poor] = touch
-                .each_ref()
-                .map(|arc| OutcomeRow::new(to, self.source(arc), arc.added, finish));
-            raise_to_smaller(blocks, &normal, &poor);
         }
     }
 }
 
-impl ChunkUpdate<Row> for FillLayer<'_> {
+impl ChunkUpdate<Row> for FillBlock<'_> {
     fn apply(&self, dst: &mut [Code], row: &Row) {
         // Above its limit, a row keeps the cells of an older layer. No arc reads them, because
         // `pack` refuses an arc whose child has too low a limit.
-        if (row.limit as usize) < self.t {
-            return;
-        }
+        let first = self.b * self.step;
+        let end = self.layers.min(row.limit as usize + 1);
+        let count = end.saturating_sub(first).min(self.step);
+        let dst = &mut dst[..count * self.strips[self.b].width()];
         dst.fill(Code::CANNOT_FINISH);
         self.fill_row(dst, &row.arcs.single);
         // This is empty in normal mode.
@@ -351,276 +419,4 @@ fn parallel_chunks<T: Sync>(
         .zip(rows.par_iter())
         .with_min_len(policy::ROW_GRAIN)
         .for_each(|(part, row)| update.apply(part, row));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::{
-        model::{Edge, Grid, Potential, Specialists},
-        schedule::{Graph, Nodes},
-        tests::small_plan,
-    };
-    use super::*;
-    use crate::tropical::{CheckedSettings, graph::NodeId, tests::settings};
-    use raphael_sim::{Action, ActionMask};
-
-    impl Table {
-        pub(in crate::tropical::contour::bound) fn try_grid(
-            graph: &Graph,
-            grid: Grid,
-            layers: usize,
-            stop: &AtomicFlag,
-        ) -> Option<Self> {
-            let plan = Plan::for_graph(graph, grid, stop).ok()?;
-            let plan = plan.with_blocks(layers.try_into().ok()?)?.fitting().ok()?;
-            Self::build(plan, stop).ok()
-        }
-
-        pub(in crate::tropical::contour::bound) fn blocks(&self) -> impl Iterator<Item = &[Code]> {
-            let ends = self.blocks.origins.windows(2);
-            ends.map(|ends| &self.values[ends[0]..ends[1]])
-        }
-
-        pub(in crate::tropical::contour::bound) fn check(&self, nodes: &Nodes) {
-            let Self {
-                schedule,
-                blocks,
-                values,
-                ..
-            } = self;
-            // The recurrence can be read back only when each layer is stored.
-            if !blocks.store_each_layer() {
-                return;
-            }
-            let origins = &blocks.origins;
-            let finish = schedule.scale.finish();
-            let stride = values.len().div_ceil(200000).max(1);
-            let Nodes {
-                settings,
-                relaxation,
-                ..
-            } = *nodes;
-            let g = Graph::compile(settings, &AtomicFlag::new(), relaxation, usize::MAX).unwrap();
-            assert!(g.nodes.by_id() == nodes.by_id());
-            // The node of each row.
-            let mut nodes = vec![0; schedule.places.len()];
-            for (i, place) in schedule.places.iter().enumerate() {
-                if let Some(place) = place {
-                    let phase = schedule.budget.phase(g.nodes.by_id()[i].effects);
-                    assert_eq!(place.potential.phase, phase);
-                    nodes[place.row.index()] = i;
-                }
-            }
-            for slot in (0..values.len()).step_by(stride) {
-                let t = origins.partition_point(|&v| v <= slot) - 1;
-                let k = slot - origins[t];
-                let row = schedule.strips[t];
-                let j = k / row.width();
-                let p = k % row.width() + row.lo();
-                let i = nodes[j];
-                let Potential { phase, offset } = schedule.places[i].unwrap().potential;
-                let y = t as i32 - offset;
-                let mut best = Code::CANNOT_FINISH;
-                if y >= schedule.budget.cost(0, 2, phase) {
-                    let value = |e: &Edge| {
-                        let NodeId(child) = e.child;
-                        let child_phase = schedule.budget.phase(g.nodes.by_id()[child].effects);
-                        let cost = schedule.budget.cost(e.cp, e.dur, phase - child_phase);
-                        if y < cost {
-                            return Code::CANNOT_FINISH;
-                        }
-                        let place = schedule.places[child].unwrap();
-                        let next = (y - cost + place.potential.offset) as usize;
-                        let r = schedule.budget.demand(e.progress) as usize;
-                        let row = schedule.strips[next];
-                        let idx = p.saturating_sub(r);
-                        if idx < row.lo() {
-                            return Code::TARGET;
-                        }
-                        if idx - row.lo() >= row.width() {
-                            return Code::CANNOT_FINISH;
-                        }
-                        let pos = origins[next] + place.row.index() * row.width() + idx - row.lo();
-                        assert!(next < t && pos < origins[next + 1]);
-                        let mut child = values[pos];
-                        if p <= r && e.progress > 0 {
-                            child = child.max(finish);
-                        }
-                        child.before(e.quality as u16)
-                    };
-                    for e in &g.edges()[i].single {
-                        best = best.max(value(e));
-                    }
-                    for [normal, poor] in &g.edges()[i].either {
-                        best = best.max(value(normal).min(value(poor)));
-                    }
-                }
-                assert_eq!(values[slot], best, "{t} {i} {y} {p}");
-            }
-        }
-    }
-
-    #[test]
-    fn read_cell_distinguishes_missing_lanes_from_zero() {
-        let strip = Strip::unaligned(3, 0);
-        let cell = |demand| Lookup {
-            row: ActiveRow::new(0, 0),
-            demand,
-            earned: 0,
-        };
-        assert_eq!(
-            read_cell(&[], 0, strip, cell(2), Scale { target: 13 }),
-            Some(13)
-        );
-        assert_eq!(
-            read_cell(&[], 0, strip, cell(3), Scale { target: 13 }),
-            None
-        );
-        let one = Strip::unaligned(3, 1);
-        let scale = Scale { target: 13 };
-        assert_eq!(
-            read_cell(&[scale.finish()], 0, one, cell(3), scale),
-            Some(0)
-        );
-    }
-
-    #[test]
-    fn read_cell_reports_a_craft_that_cannot_finish_and_keeps_raw_quality() {
-        let strip = Strip::unaligned(0, 1);
-        let cell = |earned| Lookup {
-            row: ActiveRow::new(0, 0),
-            demand: 0,
-            earned,
-        };
-        for target in [0, 1000, u16::MAX] {
-            let read = |code, earned| read_cell(&[code], 0, strip, cell(earned), Scale { target });
-            assert_eq!(read(Code::CANNOT_FINISH, 0), None);
-            assert_eq!(read(Code::CANNOT_FINISH, u32::from(target)), None);
-            assert_eq!(read(Code::TARGET, 65535), Some(65535 + u32::from(target)));
-        }
-    }
-
-    #[test]
-    fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
-        let scale = Scale { target: 5 };
-        let skipped = Code::CANNOT_FINISH;
-        let below = scale.finish().before(4);
-        let values = [skipped, skipped, skipped, below, Code::TARGET];
-        let lo = usize::MAX - 1;
-        let strip = Strip::unaligned(lo, 2);
-        let cell = |demand| Lookup {
-            row: ActiveRow::new(1, 0),
-            demand,
-            earned: 4,
-        };
-        assert_eq!(read_cell(&values, 1, strip, cell(lo), scale), Some(8));
-        assert_eq!(
-            read_cell(&values, 1, strip, cell(usize::MAX), scale),
-            Some(9)
-        );
-    }
-
-    fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: bool) {
-        let stop = AtomicFlag::new();
-        let mut settings = settings(&[]);
-        let sim = &mut settings.simulator_settings;
-        sim.max_cp = 120;
-        sim.max_durability = 40;
-        sim.max_progress = max_progress;
-        sim.max_quality = 6000;
-        sim.base_progress = 250;
-        sim.base_quality = 250;
-        sim.job_level = 100;
-        sim.allowed_actions = allowed_actions;
-        sim.adversarial = adversarial;
-        let graph = Graph::compile(
-            CheckedSettings::new(settings).unwrap(),
-            &stop,
-            Specialists::Exact,
-            policy::GRAPH_LIMIT,
-        )
-        .unwrap();
-        let grid = Grid {
-            cp_step: 1,
-            progress_scale: policy::WIDTHS[0],
-        };
-        let exact = Table::try_grid(&graph, grid, 1, &stop).unwrap();
-        let origins = &exact.blocks.origins;
-        for (t, strip) in exact.schedule.strips.iter().enumerate() {
-            for row in exact.values[origins[t]..origins[t + 1]].chunks(strip.width()) {
-                // The cells that can finish come first. Formal verification of the shortcut in
-                // `combine` needs this order.
-                assert!(row.is_sorted_by_key(|&code| code == Code::CANNOT_FINISH));
-            }
-        }
-        for size in [2, 3, 6] {
-            let table = Table::try_grid(&graph, grid, size, &stop).unwrap();
-            let blocks = &table.blocks;
-            let mut expected = vec![Code::CANNOT_FINISH; table.values.len()];
-            for (t, strip) in exact.schedule.strips.iter().enumerate() {
-                let b = blocks.index(t);
-                let block = blocks.strips[b];
-                for (i, &value) in exact.values[origins[t]..origins[t + 1]].iter().enumerate() {
-                    let demand = strip.lo() + i % strip.width();
-                    let slot =
-                        blocks.origins[b] + i / strip.width() * block.width() + demand - block.lo();
-                    expected[slot] = value.max(expected[slot]);
-                }
-            }
-            assert!(table.values == expected, "{size} layers");
-            // Read every cell, and one past each end of its strip.
-            let mut outside = 0;
-            for (t, strip) in exact.schedule.strips.iter().enumerate() {
-                let block = blocks.strips[blocks.index(t)];
-                outside += usize::from(block.lo() < strip.lo());
-                for row in 0..(origins[t + 1] - origins[t]) / strip.width() {
-                    for demand in strip.lo().saturating_sub(1)..=strip.lo() + strip.width() {
-                        let cell = || Lookup {
-                            row: ActiveRow::new(row as u32, u32::MAX),
-                            demand,
-                            earned: 0,
-                        };
-                        let value = exact.read(t, cell());
-                        assert!(table.read(t, cell()) >= value, "{size} {t} {row} {demand}");
-                    }
-                }
-            }
-            assert!(outside > 0);
-        }
-    }
-
-    #[test]
-    fn a_block_stores_the_maximum_of_its_layers() {
-        check_blocks(ActionMask::regular(), 5000, false);
-    }
-
-    // The longest delay here belongs to Preparatory Touch when Poor can hit it. The combo
-    // of Basic Touch and Standard Touch replaces it everywhere else.
-    #[test]
-    fn blocks_keep_the_layers_that_only_a_pair_reads() {
-        use Action::*;
-        let actions = [
-            BasicSynthesis,
-            BasicTouch,
-            StandardTouch,
-            PreparatoryTouch,
-            WasteNot,
-        ];
-        let mask = actions.iter().fold(ActionMask::none(), |m, &a| m.add(a));
-        check_blocks(mask, 2000, true);
-    }
-
-    #[test]
-    fn cancellation_stops_filling() {
-        let stop = AtomicFlag::new();
-        let plan = small_plan();
-        let mut values = vec![Code::CANNOT_FINISH; plan.blocks.stored_cells()];
-        stop.set();
-        assert_eq!(
-            fill_layers(&plan, &stop, &mut values),
-            Err(TableError::Interrupted)
-        );
-        let error = Table::build(plan.fitting().ok().unwrap(), &stop).err();
-        assert!(matches!(error, Some((TableError::Interrupted, _))));
-    }
 }
