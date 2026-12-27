@@ -484,6 +484,9 @@ impl<'a> HorizonSolver<'a> {
             let before = stats.expanded_labels;
             // Policy only. Tables with a price for slow steps pay off only in a large search.
             price_slow |= large;
+            if large {
+                BoundError::optional(self.bound.add_prices(horizon, stop, stats))?;
+            }
             let mut most_slow = horizon.get();
             if price_slow {
                 let limit = self.bound.limit_slow_steps(horizon, stop, stats);

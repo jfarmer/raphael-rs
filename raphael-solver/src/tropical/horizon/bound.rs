@@ -47,6 +47,9 @@ const OVERDRAWN_UNITS: i32 = 1;
 /// The most units that Trained Perfection saves.
 const PERFECTION_UNITS: i32 = 4;
 const MAXIMUM_PRICES: usize = 12;
+/// The number of tables that a large search has room for, even if they take more than
+/// `MAXIMUM_TABLE_BYTES`. The first price is always zero, so its table excludes few states.
+const LARGE_SEARCH_PRICES: usize = 3;
 /// The most tables with a price for slow steps.
 const SLOW_PRICES: usize = 3;
 /// The most tables without that price that are kept beside them. In measurements, more tables cost
@@ -484,12 +487,17 @@ impl PriceDomain {
 #[derive(Clone, Copy)]
 struct PricePlan {
     layers: usize,
+    /// `price_limit` is at least this, even if the tables then have more than `layers` layers.
+    least_prices: usize,
 }
 
 impl PricePlan {
     fn new(layers: usize) -> Option<Self> {
         // Every price includes the zero-length layer.
-        (layers > usize::from(DEFAULT_HORIZON)).then_some(Self { layers })
+        (layers > usize::from(DEFAULT_HORIZON)).then_some(Self {
+            layers,
+            least_prices: 0,
+        })
     }
 
     fn for_shape(shape: Shape) -> Option<Self> {
@@ -509,7 +517,8 @@ impl PricePlan {
 
     // The number of prices whose tables all fit when they reach length `end`.
     fn price_limit(self, end: usize) -> usize {
-        MAXIMUM_PRICES.min(self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1))
+        let room = self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1);
+        room.clamp(self.least_prices, MAXIMUM_PRICES)
     }
 
     // Keep every original price through the default horizon. Beyond it,
@@ -531,6 +540,41 @@ struct PriceTables {
 impl PriceTables {
     fn full(&self, end: usize) -> bool {
         self.tables.len() >= self.plan.price_limit(end)
+    }
+
+    /// The prices that the cuts of all tables propose for length `k`. `upper` is the least value
+    /// of the root in the tables. Return `None` if new prices cannot lower it.
+    fn next_price(&self, domain: &PriceDomain, k: usize, upper: i32) -> Option<Prices> {
+        let sim = &self.g.nodes.settings.simulator_settings;
+        let root = SimulationState::new(sim);
+        let (demand, _) = self.g.nodes.relaxation.root(sim);
+        // Preserve price order, including ties between supporting cuts.
+        let mut cuts = Vec::new();
+        let mut insert = |mut cut: Term| {
+            // The price of slow steps is zero here, so cuts that differ only in them are equal.
+            cut.powers[SLOW] = 0;
+            if !cuts.contains(&cut) {
+                cuts.push(cut);
+            }
+        };
+        for table in &self.tables {
+            for cut in table.cuts(&self.g, root, k, demand as usize) {
+                insert(cut);
+            }
+        }
+        let lower = domain.lower(&cuts).ok()?;
+        let den = i128::from(lower.denominator);
+        let hi = i128::from(upper.max(0)) * den;
+        let gap = hi - i128::from(lower.level) * i128::from(UNIT);
+        // In adversarial mode the value is not convex in the prices. The cuts still
+        // propose prices, but `lower` can exceed the bound.
+        debug_assert!(gap >= 0 || sim.adversarial);
+        if gap <= i128::from(TOLERANCE) * den * i128::from(UNIT) {
+            return None;
+        }
+        let next = domain.prices(lower)?;
+        let known = self.tables.iter().any(|table| table.price == next);
+        (!known).then_some(next)
     }
 
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
@@ -992,38 +1036,9 @@ impl Bound {
                     }
                 }
             };
-            // Preserve price order, including ties between supporting cuts.
-            let mut cuts = Vec::new();
-            let mut insert = |mut cut: Term| {
-                // The price of slow steps is zero here, so cuts that differ only in them are equal.
-                cut.powers[SLOW] = 0;
-                if !cuts.contains(&cut) {
-                    cuts.push(cut);
-                }
-            };
-            for table in &prices.tables {
-                for cut in table.cuts(&prices.g, root, current, p) {
-                    insert(cut);
-                }
-            }
-            let Ok(lower) = domain.lower(&cuts) else {
+            let Some(next) = prices.next_price(&domain, current, upper) else {
                 break;
             };
-            let den = i128::from(lower.denominator);
-            let hi = i128::from(upper.max(0)) * den;
-            let gap = hi - i128::from(lower.level) * i128::from(UNIT);
-            // In adversarial mode the value is not convex in the prices. The cuts still
-            // propose prices, but `lower` can exceed the bound.
-            debug_assert!(gap >= 0 || sim.adversarial);
-            if gap <= i128::from(TOLERANCE) * den * i128::from(UNIT) {
-                break;
-            }
-            let Some(next) = domain.prices(lower) else {
-                break;
-            };
-            if prices.tables.iter().any(|table| table.price == next) {
-                break;
-            }
             price = next;
             // The first price is enough for easy crafts. For the others, check whether a macro of
             // any length can reach the cap before building more tables.
@@ -1053,6 +1068,45 @@ impl Bound {
             prices,
             candidate_lengths: current as u8..=last_candidate_length,
         }))
+    }
+
+    /// Make room for `LARGE_SEARCH_PRICES` tables, and fill it with the prices that the cuts at
+    /// length `steps` propose.
+    pub(super) fn add_prices(
+        &mut self,
+        steps: NonZeroU8,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<(), BoundError> {
+        let k = usize::from(steps.get());
+        let prices = &mut self.prices;
+        prices.plan.least_prices = LARGE_SEARCH_PRICES;
+        // `next_price` does not count slow steps, so it cannot use tables with a price for them.
+        if prices.full(k) || prices.price_slow_steps() {
+            return Ok(());
+        }
+        let sim = prices.g.nodes.settings.simulator_settings;
+        let relaxation = prices.g.nodes.relaxation;
+        let domain = PriceDomain::new(&sim, relaxation.heart, SlowPrice::Zero)
+            .map_err(|Unsolved| BoundError::Unavailable)?;
+        let root = SimulationState::new(&sim);
+        let (demand, reward) = relaxation.root(&sim);
+        while prices.tables.len() < LARGE_SEARCH_PRICES {
+            prices.extend_to(k, stop, stats, |_| true)?;
+            let values = prices.tables.iter();
+            let values = values.map(|table| table.upper(root, k, NodeId(0), demand as usize));
+            let upper = values.min().unwrap_or(NEG);
+            if upper < reward * UNIT {
+                break;
+            }
+            let Some(price) = prices.next_price(&domain, k, upper) else {
+                break;
+            };
+            if prices.add(k, price, stats).is_none() {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Build the tables with a price for slow steps if there are none. Return a first limit for
