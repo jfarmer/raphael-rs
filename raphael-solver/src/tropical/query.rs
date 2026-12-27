@@ -100,11 +100,9 @@ impl<'a> ProgressReporter<'a> {
     }
 }
 
-/// One admission and one optional pooled build per solve, or two builds if the
-/// first ran out of memory. Rayon tasks borrow the finished table, never the
-/// cell or the caller's progress callback.
-/// Assigning settings or installing a different screen outside this module
-/// must fail to compile, even when both calls happen to use the same cap.
+/// The settings of one solve and the quality bound that Horizon and Contour share. The bound is
+/// built at most once, or twice if the first build ran out of memory. The fields are private, so
+/// other modules cannot combine the bound with other settings.
 pub(super) struct Query<'a> {
     settings: CraftSettings,
     stop: &'a AtomicFlag,

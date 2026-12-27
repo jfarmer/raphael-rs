@@ -4,7 +4,74 @@ use super::{
     schedule::Graph,
     *,
 };
-use crate::tropical::{CheckedSettings, tests::settings};
+use crate::tropical::{CheckedSettings, Query, contour::policy, tests::settings};
+
+impl PlannedBound {
+    /// A plan for the first table with wide columns.
+    pub(in crate::tropical) fn with_wide_columns(self, stop: &AtomicFlag) -> Self {
+        let first = select(self.settings, stop, |plan| match plan.column_width() {
+            ColumnWidth::Narrow => Err((
+                refusal::Refusal::TableTooLarge.into(),
+                Box::new(plan.into_plan()),
+            )),
+            ColumnWidth::Wide => Ok(EstimatedPlan::new(plan)),
+        })
+        .unwrap();
+        assert!(first.accepted.is_some());
+        Self {
+            settings: self.settings,
+            first,
+        }
+    }
+
+    pub(in crate::tropical) fn without_memory(mut self) -> Self {
+        self.first.refusals.0.push(refusal::Refusal::OutOfMemory);
+        self
+    }
+}
+
+impl BuiltBound {
+    pub(super) fn table(self) -> Option<Bound> {
+        match self {
+            Self::Table(bound) => Some(bound),
+            Self::SearchWithoutTable => None,
+        }
+    }
+}
+
+impl Bound {
+    pub(in crate::tropical::contour) fn build(
+        query: &Query<'_>,
+        stats: &mut Statistics,
+    ) -> Option<Self> {
+        let planned = PlannedBound::new(query.settings(), query.stop()).ok()?;
+        planned.build(query.stop(), stats).ok()?.0.table()
+    }
+
+    pub(in crate::tropical::contour) fn coarse(
+        query: &Query<'_>,
+        progress_scale: i32,
+        stats: &mut Statistics,
+    ) -> Option<Self> {
+        let graph = schedule::Graph::compile(
+            *query.settings(),
+            query.stop(),
+            model::Specialists::Exact,
+            policy::GRAPH_LIMIT,
+        )
+        .ok()?;
+        let table = Table::try_grid(
+            &graph,
+            model::Grid {
+                cp_step: 2,
+                progress_scale,
+            },
+            1,
+            query.stop(),
+        )?;
+        Some(Self::new(graph.nodes, table, stats))
+    }
+}
 
 mod priced_examples {
     use super::*;

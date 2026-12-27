@@ -25,7 +25,6 @@ use raphael_sim::{Action, SimulationState};
 pub struct Statistics {
     pub generated_labels: usize,
     pub expanded_labels: usize,
-    pub bound_states: usize,
     pub bound_values: usize,
 }
 

@@ -2,7 +2,7 @@
 //!
 //! For each length the real simulator determines legality. Relaxed remaining
 //! rewards can reject a prefix, but only an exhausted layer can win.
-//! Withdrawing from a length delegates the entire query to the all-lengths proof.
+//! If Horizon gives up at a length, Contour solves the whole craft from the start.
 mod bound;
 mod deferred;
 mod durability;
@@ -322,7 +322,7 @@ impl<'a> HorizonSolver<'a> {
         let stop = query.stop();
         let sim = &settings.simulator_settings;
         let axis = Axis::select(sim);
-        let timer = ScopedTimer::new("Tropical / Horizon / Envelope");
+        let timer = ScopedTimer::new("Tropical / Horizon / Bound");
         let bound = BoundError::optional(Bound::build(horizon_settings, axis, stop, stats))?;
         drop(timer);
         let cap_required = settings.required_quality() == sim.max_quality;
