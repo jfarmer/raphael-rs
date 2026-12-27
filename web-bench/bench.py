@@ -1,19 +1,16 @@
-"""bench.py <crafter number> <seed> <output>: solves crafts with two versions of stock in headless Chrome.
+"""bench.py <job> <output>: solves the crafts of one job in `rounds.json` in headless Chrome.
 
-Takes 12 random crafts of one crafter and its share of the bellwethers from `crafts.csv`. Every solve
-opens a new Chrome with an empty profile. Writes one JSON line for each version of each craft.
+Each round of a craft solves it with every version in a random order on one machine. The rounds of
+a craft are on different machines. Every solve opens a new Chrome with an empty profile.
 """
-import csv, http.server, json, os, platform, random, shutil, signal, subprocess, sys, tempfile, threading, time
+import http.server, json, os, platform, random, shutil, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
 VERSIONS = ("base", "new", "base-again")
-CRAFTERS = 12
-RANDOM_CRAFTS = 12
-BELLWETHER_RUNS = 1
-LIMIT = 60
+LIMIT = 90
 
 replies, logs, arrived = {}, {}, threading.Condition()
 
@@ -84,26 +81,22 @@ def cpu():
     return names[0] if names else platform.processor()
 
 
-def main(crafter, seed, output):
-    crafts = list(csv.DictReader(open(HERE / "crafts.csv")))
-    mine = [x for x in crafts if x["crafter"] == list(dict.fromkeys(x["crafter"] for x in crafts))[crafter]]
-    rng = random.Random(f"{seed} {crafter}")
-    plan = [(x, "random", 0) for x in rng.sample(mine, RANDOM_CRAFTS)]
-    bellwethers = [x for x in crafts if x["bellwether"]][crafter::CRAFTERS]
-    plan += [(x, "bellwether", run) for run in range(BELLWETHER_RUNS) for x in bellwethers]
+def main(job, output):
+    plan = json.load(open(HERE / "rounds.json"))[job]
+    rng = random.Random(job)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    machine = dict(cpu=cpu(), cpus=os.cpu_count(), seed=seed)
+    machine = dict(cpu=cpu(), cpus=os.cpu_count(), job=job)
     # The first start of Chrome on a machine is slow, so its result is not kept.
-    solve(server.server_port, "new", mine[0]["craft"])
+    solve(server.server_port, "new", plan[0][0])
     with open(output, "w") as out:
-        for i, (x, group, run) in enumerate(plan):
-            for version in VERSIONS[i % 3 :] + VERSIONS[: i % 3]:
-                reply = solve(server.server_port, version, x["craft"])
-                out.write(json.dumps(dict(x, group=group, run=run, version=version, **reply, **machine)) + "\n")
+        for i, (craft, round) in enumerate(plan):
+            for place, version in enumerate(rng.sample(VERSIONS, len(VERSIONS))):
+                reply = solve(server.server_port, version, craft)
+                out.write(json.dumps(dict(craft=craft, round=round, place=place, version=version, **reply, **machine)) + "\n")
                 out.flush()
-                print(f"{i + 1}/{len(plan)} {group} {version:8} {x['recipe']}: {reply['end']} {[round(s, 3) for s in reply['seconds']]}", flush=True)
+                print(f"{i + 1}/{len(plan)} {version:10} {craft}: {reply['end']} {reply['seconds']}", flush=True)
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]), sys.argv[2], sys.argv[3])
+    main(int(sys.argv[1]), sys.argv[2])
