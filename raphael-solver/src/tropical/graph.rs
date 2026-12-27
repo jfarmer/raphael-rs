@@ -5,7 +5,7 @@ use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, TricksOfTheTrade};
 use rustc_hash::FxHashMap;
-use wide::{CmpGt, i32x8};
+use wide::{CmpGt, CmpLt, i32x8};
 
 const CP: u16 = 2000;
 const DUR: u16 = 100;
@@ -193,7 +193,8 @@ impl<T> Cases<T> {
     }
 
     /// The smaller value of the cases of each state. `value` gets the quality that the case has
-    /// earned. The cases are those of `WorstCase::split`.
+    /// earned, and is negative if the case excludes the state. The cases are those of
+    /// `WorstCase::split`.
     #[inline]
     pub(super) fn least(&self, states: &StatesAfter, value: impl Fn(&T, i32x8) -> i32x8) -> i32x8 {
         let normal = value(&self.normal, states.quality + states.unreliable_quality);
@@ -201,7 +202,8 @@ impl<T> Cases<T> {
             return normal;
         };
         let has_poor = states.unreliable_quality.simd_gt(i32x8::ZERO);
-        if !has_poor.any() {
+        let excluded = normal.simd_lt(i32x8::ZERO);
+        if !(has_poor & !excluded).any() {
             return normal;
         }
         has_poor.blend(normal.min(value(poor, states.quality)), normal)
