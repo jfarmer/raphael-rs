@@ -192,15 +192,6 @@ impl<T> Cases<T> {
         })
     }
 
-    #[inline]
-    pub(super) fn get(&self, case: WorstCase) -> Option<&T> {
-        if case.after_poor {
-            self.poor.as_ref()
-        } else {
-            Some(&self.normal)
-        }
-    }
-
     /// The smaller value of the cases of each state. `value` gets the quality that the case has
     /// earned. The cases are those of `WorstCase::split`.
     #[inline]
