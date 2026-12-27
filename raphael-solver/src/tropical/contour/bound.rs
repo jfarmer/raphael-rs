@@ -72,6 +72,11 @@ impl PlannedBound {
         let Some((nodes, plan)) = accepted else {
             return Ok((BuiltBound::SearchWithoutTable, refusals));
         };
+        log::debug!(
+            "beam table compressed {} refused {:?}",
+            plan.fitting().is_compressed(),
+            refusals.0
+        );
         let error = match Table::build(plan.into_fitting(), stop) {
             Ok(table) => {
                 let bound = Bound::new(nodes, table, stats);
@@ -79,7 +84,8 @@ impl PlannedBound {
             }
             Err((error, _)) => error,
         };
-        error.refusal()?;
+        let refusal = error.refusal()?;
+        log::debug!("beam table refused while filling {refusal:?}");
         // There was not enough memory for this table, or it has too many different cells. Fill the
         // first one that fits. This compiles the graphs again.
         drop(nodes);
