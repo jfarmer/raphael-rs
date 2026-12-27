@@ -1,7 +1,7 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::tropical::{CraftSettings, horizon::Label, tests::settings};
+use crate::tropical::{CraftSettings, graph::Node, horizon::Label, tests::settings};
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
@@ -351,7 +351,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
 
         let table = PriceTable::new(&g, 2, price, &mut Statistics::default()).unwrap();
         // Two remaining steps allow only one more Manipulation tick.
-        let budget = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
+        let expected = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
         for (available, active, bonus) in [
             (true, false, (12 - tick).max(0)),
             (false, true, 12),
@@ -360,8 +360,34 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             let mut state = state;
             state.effects.set_trained_perfection_available(available);
             state.effects.set_trained_perfection_active(active);
-            assert_eq!(table.credit(state, 2).0, budget + bonus);
+            let credit = table.credit(state.into(), state.effects, 2);
+            assert_eq!(credit.0, expected + bonus);
         }
+    }
+}
+
+#[test]
+fn credit_counts_only_effects_that_the_state_has() {
+    let settings = settings(&[Action::BasicSynthesis]);
+    let g = graph(settings, Axis::Progress, Heart::Priced);
+    let price = Prices {
+        dur: 3,
+        heart: 7,
+        ..Prices::default()
+    };
+    let table = PriceTable::new(&g, 2, price, &mut Statistics::default()).unwrap();
+    let mut state = SimulationState::new(&settings.simulator_settings);
+    state.durability = 0;
+    // A state may overdraw its durability by one unit.
+    for (manipulation, heart, k, expected) in [
+        (0, false, 6, 3),
+        (3, false, 6, 3 * (1 + 3)),
+        (3, false, 3, 3 * (1 + 2)),
+        (0, true, 6, 3 + 7),
+    ] {
+        state.effects.set_manipulation(manipulation);
+        state.effects.set_heart_and_soul_available(heart);
+        assert_eq!(table.credit(state.into(), state.effects, k).0, expected);
     }
 }
 
