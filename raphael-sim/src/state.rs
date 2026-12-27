@@ -81,9 +81,19 @@ impl SimulationState {
         condition: Condition,
     ) -> Result<Self, ActionError> {
         self.check_common_preconditions::<A>(settings, condition)?;
-        A::precondition(self, settings, condition)?;
 
         let mut state = *self;
+
+        if let Some(limited_use) = A::LIMITED_USE {
+            state.effects = state
+                .effects
+                .spend(limited_use)
+                .ok_or(ActionError::NoRemainingUses)?;
+        }
+
+        // Don't move this above the `LIMITED_USE` check. Quick Innovation also has a precondition,
+        // and checking it first takes slightly longer when there are no remaining uses.
+        A::precondition(self, settings, condition)?;
 
         if A::base_durability_cost(&state, settings) != 0 {
             state.durability = state
