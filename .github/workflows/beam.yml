@@ -26,6 +26,12 @@ jobs:
           wait $a
           cp target/release/examples/due bin/new
           cp ../old/target/release/examples/due bin/old
+          export RUSTFLAGS="-C target-cpu=x86-64-v2"
+          (cd ../old && cargo build --release -p raphael-solver --example due) & a=$!
+          cargo build --release -p raphael-solver --example due
+          wait $a
+          cp target/release/examples/due bin/new2
+          cp ../old/target/release/examples/due bin/old2
       - uses: actions/upload-artifact@v7
         with:
           name: programs
