@@ -2,7 +2,7 @@ name: Arithmetic of the fill
 
 on:
   push:
-    branches: ["experiment/fill-floor"]
+    branches: ["experiment/fill-kernel-time"]
 
 permissions:
   contents: read
@@ -20,8 +20,12 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
+          git worktree add ../old origin/experiment/fill-floor
+          (cd ../old && cargo build --release -p raphael-solver --example due) & a=$!
           cargo build --release -p raphael-solver --example due
+          wait $a
           cp target/release/examples/due bin/new
+          cp ../old/target/release/examples/due bin/old
       - uses: actions/upload-artifact@v7
         with:
           name: programs

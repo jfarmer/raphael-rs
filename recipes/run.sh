@@ -1,8 +1,8 @@
 #!/bin/bash
 set -uo pipefail
 mkdir -p out; lscpu | grep -E "Model name|L1d|L2|L3|Thread|Core" | tee out/cpu
-for t in 4 2 1; do for hot in all 8; do
-  export RAYON_NUM_THREADS=$t
-  if [ $hot = all ]; then HOT=99999999 bin/new $t recipes/0.txt > out/$t.all; else HOT=$hot bin/new $t recipes/0.txt > out/$t.$hot; fi
+export RAYON_NUM_THREADS=4
+for v in old new new old; do for hot in 99999999 8; do
+  HOT=$hot bin/$v $v recipes/0.txt >> out/$v.$hot
 done; done
 wc -l out/*
