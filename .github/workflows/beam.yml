@@ -2,7 +2,7 @@ name: Contour with a beam
 
 on:
   push:
-    branches: ["experiment/beam-4-merge"]
+    branches: ["experiment/beam-4-exact"]
 
 permissions:
   contents: read
@@ -36,7 +36,7 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
-          git worktree add ../old 157ca07
+          git worktree add ../old 05120b8
           mkdir -p ../old/raphael-solver/examples
           cp raphael-solver/examples/due.rs ../old/raphael-solver/examples/
           (cd ../old && cargo build --release -p raphael-solver --example due) & a=$!
