@@ -542,14 +542,20 @@ impl PriceTables {
         self.tables.len() >= self.plan.price_limit(end)
     }
 
-    /// The prices that the cuts of all tables propose for length `k`. `upper` is the least value
-    /// of the root in the tables. Return `None` if new prices cannot lower it.
-    fn next_price(&self, domain: &PriceDomain, k: usize, upper: i32) -> Option<Prices> {
+    /// Add the cuts of all tables at length `k` to `cuts`, and return the prices that they propose.
+    /// `upper` is the least value of the root in the tables. Return `None` if new prices cannot
+    /// lower it.
+    fn next_price(
+        &self,
+        domain: &PriceDomain,
+        cuts: &mut Vec<Term>,
+        k: usize,
+        upper: i32,
+    ) -> Option<Prices> {
         let sim = &self.g.nodes.settings.simulator_settings;
         let root = SimulationState::new(sim);
         let (demand, _) = self.g.nodes.relaxation.root(sim);
         // Preserve price order, including ties between supporting cuts.
-        let mut cuts = Vec::new();
         let mut insert = |mut cut: Term| {
             // The price of slow steps is zero here, so cuts that differ only in them are equal.
             cut.powers[SLOW] = 0;
@@ -562,7 +568,7 @@ impl PriceTables {
                 insert(cut);
             }
         }
-        let lower = domain.lower(&cuts).ok()?;
+        let lower = domain.lower(cuts).ok()?;
         let den = i128::from(lower.denominator);
         let hi = i128::from(upper.max(0)) * den;
         let gap = hi - i128::from(lower.level) * i128::from(UNIT);
@@ -1036,7 +1042,7 @@ impl Bound {
                     }
                 }
             };
-            let Some(next) = prices.next_price(&domain, current, upper) else {
+            let Some(next) = prices.next_price(&domain, &mut Vec::new(), current, upper) else {
                 break;
             };
             price = next;
@@ -1070,9 +1076,9 @@ impl Bound {
         }))
     }
 
-    /// Make room for `LARGE_SEARCH_PRICES` tables, and fill it with the prices that the cuts at
-    /// length `steps` propose.
-    pub(super) fn add_prices(
+    /// Choose the prices again for length `steps`. The new tables replace the oldest ones once there
+    /// are as many as before, but at least `LARGE_SEARCH_PRICES`.
+    pub(super) fn choose_prices(
         &mut self,
         steps: NonZeroU8,
         stop: &AtomicFlag,
@@ -1081,17 +1087,18 @@ impl Bound {
         let k = usize::from(steps.get());
         let prices = &mut self.prices;
         prices.plan.least_prices = LARGE_SEARCH_PRICES;
+        let most = prices.tables.len().max(LARGE_SEARCH_PRICES);
         // `next_price` does not count slow steps, so it cannot use tables with a price for them.
-        if prices.full(k) || prices.price_slow_steps() {
-            return Ok(());
-        }
+        // `limit_slow_steps` builds them again.
+        prices.tables.retain(|table| table.price.slow == 0);
         let sim = prices.g.nodes.settings.simulator_settings;
         let relaxation = prices.g.nodes.relaxation;
         let domain = PriceDomain::new(&sim, relaxation.heart, SlowPrice::Zero)
             .map_err(|Unsolved| BoundError::Unavailable)?;
         let root = SimulationState::new(&sim);
         let (demand, reward) = relaxation.root(&sim);
-        while prices.tables.len() < LARGE_SEARCH_PRICES {
+        let mut cuts = Vec::new();
+        for _ in 0..MAXIMUM_PRICES {
             prices.extend_to(k, stop, stats, |_| true)?;
             let values = prices.tables.iter();
             let values = values.map(|table| table.upper(root, k, NodeId(0), demand as usize));
@@ -1099,14 +1106,17 @@ impl Bound {
             if upper < reward * UNIT {
                 break;
             }
-            let Some(price) = prices.next_price(&domain, k, upper) else {
+            let Some(price) = prices.next_price(&domain, &mut cuts, k, upper) else {
                 break;
             };
+            if prices.full(k) || prices.tables.len() >= most {
+                prices.tables.remove(0);
+            }
             if prices.add(k, price, stats).is_none() {
                 break;
             }
         }
-        Ok(())
+        prices.extend_to(k, stop, stats, |_| true)
     }
 
     /// Build the tables with a price for slow steps if there are none. Return a first limit for
