@@ -3,11 +3,11 @@ use super::{
     refusal::{Refusal, TableError},
     row::{Code, OutcomeRow, Scale, SourceRow, combine, raise_to_smaller, relax_strip},
     schedule::{ActiveRow, Arc, Row, Schedule},
-    strip::{Strip, W},
 };
 use crate::AtomicFlag;
 use crate::tropical::Statistics;
 use crate::tropical::contour::policy;
+use crate::tropical::strip::{Strip, W};
 use rayon::prelude::*;
 
 // A filled table. Only `build` creates one, so the cells always have the layout

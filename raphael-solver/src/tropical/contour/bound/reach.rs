@@ -1,270 +1,38 @@
-//! The most progress of a walk within a budget. It limits the columns that a table needs.
-//!
-//! Rows that differ only in effects on quality are merged, because there are far fewer of those.
-//! A merged row has the moves of all its rows, so the result can be too high but never too low.
-//! Formal verification therefore does not depend on which rows are merged.
-use super::{
-    refusal::{Refusal, TableError},
-    schedule::Rows,
-    strip::{Lanes, Strip, W},
-};
+//! The columns that each layer of the table needs.
+use super::{refusal::TableError, schedule::Rows};
 use crate::AtomicFlag;
 use crate::tropical::contour::policy;
 use crate::tropical::{
-    algebra::Monomial,
-    skyline::{self, Skyline},
+    reach::{Merged, Move, Reach, ReachError},
+    strip::Strip,
 };
-use rayon::prelude::*;
-use rustc_hash::FxHashMap;
-use std::num::NonZeroU16;
 
-/// An `Arc` without its quality.
-#[derive(Clone, Copy)]
-struct Move {
-    child: usize,
-    gain: u16,
-    delay: NonZeroU16,
-    start: u16,
-}
-
-impl Skyline<2> for Move {
-    type Context = ();
-
-    fn same_run(self, other: Self) -> bool {
-        self.child == other.child
-    }
-
-    fn term(self, (): ()) -> Monomial<2> {
-        let [delay, start] = [self.delay.get(), self.start].map(i32::from);
-        Monomial::new(self.gain.into(), [-delay, -start])
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Walk {
-    /// A walk that led to a state and used the budget. `start` does not apply, because each action
-    /// also had the budget that is left in that state.
-    ToState,
-    /// A walk that begins in a state with the budget.
-    FromState,
-}
-
-impl Walk {
-    /// The least budget with which the walk can make this move.
-    fn need(self, m: Move) -> usize {
-        match self {
-            Self::ToState => m.delay.get().into(),
-            Self::FromState => m.delay.get().max(m.start).into(),
-        }
-    }
-}
-
-/// The moves of each merged row. The first row contains the root.
-struct Merged(Vec<Vec<Move>>);
-
-impl Merged {
-    fn new(rows: &Rows) -> Self {
-        let mut index = FxHashMap::default();
-        let mut ids = vec![0; rows.filled.len()];
-        for &row in &rows.by_id {
-            let row = usize::from(row);
-            let next = index.len();
-            ids[row] = *index.entry(rows.filled[row].group).or_insert(next);
-        }
-        let mut merged = vec![Vec::new(); index.len()];
-        for (row, &id) in rows.filled.iter().zip(&ids) {
-            for arc in row.arcs.iter() {
-                let child = ids[usize::from(arc.child)];
-                // Skip a move that adds no progress and stays in the same row.
-                if arc.added.gain != 0 || child != id {
-                    merged[id].push(Move {
-                        child,
-                        gain: arc.added.gain,
-                        delay: arc.delay,
-                        start: arc.start,
-                    });
-                }
-            }
-        }
-        merged.par_iter_mut().for_each(|moves| {
-            moves.sort_unstable_by_key(|m| m.child);
-            let kept = skyline::remove_covered(moves, ());
-            moves.truncate(kept);
-        });
-        Self(merged)
-    }
-
-    /// Compute the most progress of a walk from each row with each budget.
-    fn fill(&self, walk: Walk, table: &mut Values, stop: &AtomicFlag) -> Result<(), TableError> {
-        table.reset();
-        for t in (0..table.stride - W).step_by(W) {
-            if stop.is_set() {
-                return Err(TableError::Interrupted);
-            }
-            // A move with a delay below `W` reads this block. Every delay is positive, so each
-            // round completes at least one more budget, and the last round changes nothing.
-            loop {
-                let mut changed = false;
-                // Most moves lead to a later row, so going backwards needs fewer rounds.
-                for (i, moves) in self.0.iter().enumerate().rev() {
-                    let at = table.position(i, t);
-                    let old = table.block(at);
-                    let new = moves.iter().fold(old, |best, &m| {
-                        let need = walk.need(m);
-                        if need >= t + W {
-                            return best;
-                        }
-                        let from = table.position(m.child, t) - usize::from(m.delay.get());
-                        let mut after = table.block(from).saturating_add(Lanes::splat(m.gain));
-                        if need > t {
-                            let mut valid = after.to_array();
-                            valid[..need - t].fill(0);
-                            after = Lanes::new(valid);
-                        }
-                        best.max(after)
-                    });
-                    if new != old {
-                        table.values[at..at + W].copy_from_slice(&new.to_array());
-                        changed = true;
-                    }
-                }
-                if !changed {
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// A value for each budget of each merged row. Each row begins with an unused block, so that a
-/// read from up to `W - 1` places before budget 0 stays inside the row.
-///
-/// Keeping `stride` with the values makes formal verification easier, because every position
-/// depends on it.
-struct Values {
-    stride: usize,
-    len: usize,
-    values: Vec<u16>,
-}
-
-impl Values {
-    fn new(rows: usize, h: usize) -> Result<Self, Refusal> {
-        let stride = (h + 1).next_multiple_of(W) + W;
-        let len = (rows.checked_mul(stride))
-            .filter(|&len| len <= policy::TABLE_CELLS)
-            .ok_or(Refusal::TableTooLarge)?;
-        let mut values = Vec::new();
-        (values.try_reserve_exact(len)).map_err(|_| Refusal::OutOfMemory)?;
-        Ok(Self {
-            stride,
-            len,
-            values,
+fn reach(rows: &Rows, stop: &AtomicFlag) -> Result<Reach, ReachError> {
+    let ids = rows.by_id.iter().map(|&row| usize::from(row));
+    let groups = ids.map(|row| (row, rows.filled[row].group));
+    let moves = rows.filled.iter().enumerate().flat_map(|(row, filled)| {
+        filled.arcs.iter().map(move |arc| {
+            let m = Move {
+                child: arc.child.into(),
+                gain: arc.added.gain,
+                delay: arc.delay,
+                start: arc.start,
+            };
+            (row, m)
         })
-    }
-
-    fn reset(&mut self) {
-        self.values.clear();
-        self.values.resize(self.len, 0);
-    }
-
-    fn position(&self, row: usize, t: usize) -> usize {
-        row * self.stride + W + t
-    }
-
-    fn block(&self, at: usize) -> Lanes {
-        let block = self.values[at..].first_chunk();
-        Lanes::new(*block.expect("a position is at least `W` before the end"))
-    }
-
-    /// The values of each row from budget 0.
-    fn rows(&self) -> impl Iterator<Item = &[u16]> {
-        self.values.chunks_exact(self.stride).map(|row| &row[W..])
-    }
+    });
+    let h = rows.filled[usize::from(rows.by_id[0])].limit as usize;
+    Reach::new(&Merged::new(groups, moves), h, policy::TABLE_CELLS, stop)
 }
 
-/// An upper limit on progress. `u16::MAX` means that there is no limit.
-///
-/// The type makes formal verification easier, because only `within` interprets the number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Most(u16);
-
-impl Most {
-    /// The part of `target` that the limit allows.
-    fn within(self, target: usize) -> usize {
-        match self.0 {
-            u16::MAX => target,
-            value => target.min(value.into()),
-        }
-    }
-}
-
-/// The most progress with each budget up to the budget of the root.
-struct Reach {
-    from_root: Vec<Most>,
-    from_any: Vec<Most>,
-    /// The most progress of a macro. The last value of `from_root` can be higher, because
-    /// `Walk::ToState` ignores `Arc::start`.
-    of_macro: Most,
-}
-
-impl Reach {
-    fn new(rows: &Rows, stop: &AtomicFlag) -> Result<Self, TableError> {
-        let h = rows.filled[usize::from(rows.by_id[0])].limit as usize;
-        let merged = Merged::new(rows);
-        let mut table = Values::new(merged.0.len(), h)?;
-        merged.fill(Walk::ToState, &mut table, stop)?;
-        let start = table.position(0, 0);
-        let from_root = (table.values[start..=start + h].iter())
-            .map(|&value| Most(value))
-            .collect();
-        merged.fill(Walk::FromState, &mut table, stop)?;
-        let of_macro = Most(table.values[start + h]);
-        let mut from_any = vec![0; h + 1];
-        for row in table.rows() {
-            for (most, &value) in from_any.iter_mut().zip(row) {
-                *most = value.max(*most);
-            }
-        }
-        Ok(Self {
-            from_root,
-            from_any: from_any.into_iter().map(Most).collect(),
-            of_macro,
-        })
-    }
-
-    /// The columns of the layer with budget `t`. A state in this layer still needs at least
-    /// `target` minus the most progress made before it. It cannot finish if it needs more than
-    /// the most progress that is still possible.
-    fn strip(&self, t: usize, target: usize) -> Strip {
-        let made = self.from_root[self.from_root.len() - 1 - t];
-        Strip::covering(
-            target - made.within(target),
-            self.from_any[t].within(target),
-        )
-    }
-}
-
-/// The columns of each layer up to the budget of the root. The first column never decreases from
-/// one layer to the next.
-///
-/// Return `NoSolution` if `Reach` shows that no macro makes the progress of `target`. The limits of
-/// `Reach` can be too high, so the table can still show this for other crafts.
+/// The columns of each layer, or `NoSolution` if no macro makes the progress of `target`.
 pub(super) fn strips(
     rows: &Rows,
     target: usize,
     stop: &AtomicFlag,
 ) -> Result<Vec<Strip>, TableError> {
-    let reach = Reach::new(rows, stop)?;
-    if reach.of_macro.within(target) < target {
-        return Err(TableError::NoSolution);
-    }
-    let strips: Vec<_> = (0..reach.from_any.len())
-        .map(|t| reach.strip(t, target))
-        .collect();
-    // `relax_strip` subtracts the first column of an earlier layer from that of a later one.
-    debug_assert!(strips.is_sorted_by_key(|strip| strip.lo()));
-    Ok(strips)
+    let strips = reach(rows, stop)?.strips(target);
+    strips.ok_or(TableError::NoSolution)
 }
 
 #[cfg(test)]
@@ -312,77 +80,6 @@ mod tests {
         Rows { filled, by_id }
     }
 
-    fn reach(rows: &Rows) -> Reach {
-        Reach::new(rows, &AtomicFlag::new()).unwrap()
-    }
-
-    /// One budget and one row at a time.
-    fn reference(rows: &[Row], walk: Walk) -> Vec<Vec<u16>> {
-        let h = rows[0].limit as usize;
-        let mut most = vec![vec![0u16; rows.len()]; h + 1];
-        for t in 0..=h {
-            for (i, row) in rows.iter().enumerate() {
-                for arc in row.arcs.iter() {
-                    let delay = arc.delay.get();
-                    let need = match walk {
-                        Walk::ToState => delay,
-                        Walk::FromState => delay.max(arc.start),
-                    };
-                    if usize::from(need) <= t {
-                        let after = most[t - usize::from(delay)][usize::from(arc.child)];
-                        most[t][i] = most[t][i].max(after.saturating_add(arc.added.gain));
-                    }
-                }
-            }
-        }
-        most
-    }
-
-    #[test]
-    fn the_limit_is_exact_and_merging_rows_only_raises_it() {
-        let mut rng = StdRng::seed_from_u64(1);
-        for _ in 0..200 {
-            let n = rng.random_range(1..=12);
-            let h = rng.random_range(0..=70);
-            let mut random_arc = || {
-                let (child, gain) = (rng.random_range(0..n), rng.random_range(0..=9));
-                let (delay, start) = (rng.random_range(1..=20), rng.random_range(0..=30));
-                arc(child, gain, delay, start)
-            };
-            let filled = (0..n)
-                .map(|i| Row {
-                    limit: h,
-                    group: group(i as i32),
-                    arcs: Moves {
-                        single: vec![random_arc(), random_arc()],
-                        either: vec![[random_arc(), random_arc()]],
-                    },
-                })
-                .collect();
-            let mut rows = rows(filled);
-            let from_root = reference(&rows.filled, Walk::ToState);
-            let from_root: Vec<_> = from_root.iter().map(|row| Most(row[0])).collect();
-            let from_any = reference(&rows.filled, Walk::FromState);
-            let of_macro = Most(from_any[h as usize][0]);
-            let from_any: Vec<_> = (from_any.iter())
-                .map(|row| Most(*row.iter().max().unwrap()))
-                .collect();
-
-            let exact = reach(&rows);
-            assert_eq!(exact.from_root, from_root);
-            assert_eq!(exact.from_any, from_any);
-            assert_eq!(exact.of_macro, of_macro);
-
-            for row in &mut rows.filled {
-                row.group = group(rng.random_range(0..3));
-            }
-            let merged = reach(&rows);
-            assert!(merged.from_root.iter().zip(from_root).all(|(&a, b)| a >= b));
-            assert!(merged.from_any.iter().zip(from_any).all(|(&a, b)| a >= b));
-            assert!(merged.of_macro >= of_macro);
-        }
-    }
-
     // The limit is compared before `strip` rounds it to `W` columns, which would hide small
     // mistakes.
     #[test]
@@ -415,7 +112,7 @@ mod tests {
                 plan => plan.unwrap(),
             };
             tables += 1;
-            let limit = reach(&plan.rows).from_any;
+            let reach = reach(&plan.rows, &stop).unwrap();
 
             let target = plan
                 .schedule
@@ -425,39 +122,15 @@ mod tests {
             let plan = plan.with_strip(every_column).unwrap();
             let plan = plan.fitting().ok().unwrap();
             let table = Table::build(plan, &stop).ok().unwrap();
-            for (layer, &limit) in table.blocks().zip(&limit) {
+            for (t, layer) in table.blocks().enumerate() {
+                let limit = reach.last_column(t, every_column.width());
                 for row in layer.chunks(every_column.width()) {
                     let last = row.iter().rposition(|&code| code != Code::CANNOT_FINISH);
-                    assert!(last.is_none_or(|column| column <= limit.within(every_column.width())));
+                    assert!(last.is_none_or(|column| column <= limit));
                 }
             }
         }
         assert!(tables > 0);
-    }
-
-    #[test]
-    fn a_strip_covers_the_columns_between_the_two_limits() {
-        let reach = Reach {
-            from_root: [0, 8, 24, 40].map(Most).to_vec(),
-            from_any: [0, 40, 48, 72].map(Most).to_vec(),
-            of_macro: Most(72),
-        };
-        let strips = [0, 1, 2, 3].map(|t| {
-            let strip = reach.strip(t, 50);
-            strip.lo()..strip.lo() + strip.width()
-        });
-        // The demands are 10, 26 to 40, 42 to 48 and 50.
-        assert_eq!(strips, [8..16, 24..48, 40..56, 48..56]);
-    }
-
-    #[test]
-    fn an_action_before_a_state_can_need_more_budget_than_the_walk_used() {
-        let reach = reach(&rows(vec![row(10, vec![arc(0, 50, 2, 10)])]));
-        assert_eq!(reach.from_root[..5], [0, 0, 50, 50, 100].map(Most));
-        assert_eq!(reach.from_any[9..], [0, 50].map(Most));
-        assert_eq!(reach.of_macro, Most(50));
-        // One action uses 2 of the 10 units and lowers the demand from 70 to 20.
-        assert!(reach.strip(8, 70).contains(20));
     }
 
     #[test]
@@ -468,12 +141,6 @@ mod tests {
         assert!(strips(&rows, 250, &stop).is_ok());
         let result = strips(&rows, 251, &stop);
         assert!(matches!(result, Err(TableError::NoSolution)));
-    }
-
-    #[test]
-    fn a_saturated_limit_keeps_every_column() {
-        let strip = reach(&rows(vec![row(4, vec![arc(0, 40_000, 1, 1)])])).strip(2, 70_000);
-        assert!(strip.contains(0) && strip.contains(70_000));
     }
 
     #[test]
