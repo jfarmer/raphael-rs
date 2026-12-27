@@ -15,7 +15,6 @@ use super::{
     length_table::{LengthTable, Shape},
 };
 use crate::AtomicFlag;
-use crate::actions::ActionCombo;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
     bound_table::{BoundTable, Finished, FrozenBound},
@@ -168,7 +167,7 @@ impl Relaxation for Grid {
             synthesis: step.synthesis,
             cp: step.cp,
             dur: step.dur,
-            limited: Limited::used_by(step.action),
+            limited: step.limited_use(),
             slow: step.action.slow_steps().into(),
             reward,
         }
@@ -183,28 +182,9 @@ struct Edge {
     synthesis: bool,
     cp: i32,
     dur: i32,
-    limited: Option<Limited>,
+    limited: Option<LimitedUse>,
     slow: i32,
     reward: i32,
-}
-
-/// An action with a limited number of uses. No step uses two of them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Limited {
-    HeartAndSoul,
-    QuickInnovation,
-    SteadyHand,
-}
-
-impl Limited {
-    fn used_by(action: ActionCombo) -> Option<Self> {
-        action.actions().iter().find_map(|action| match action {
-            Action::HeartAndSoul => Some(Self::HeartAndSoul),
-            Action::QuickInnovation => Some(Self::QuickInnovation),
-            Action::StellarSteadyHand => Some(Self::SteadyHand),
-            _ => None,
-        })
-    }
 }
 
 // Powers are signed balances of CP, five-point durability units, ticks,
@@ -220,7 +200,7 @@ const S: Term = Term::variable(SLOW);
 
 impl Edge {
     fn term(&self) -> Term {
-        let heart = i32::from(self.limited == Some(Limited::HeartAndSoul));
+        let heart = i32::from(self.limited == Some(LimitedUse::HeartAndSoul));
         Term::new(self.reward, [-self.cp, -self.dur, 0, -heart, -self.slow])
     }
 }
@@ -331,7 +311,7 @@ impl Graph {
     /// to a second copy.
     fn split_heart(&mut self) {
         let count = self.edges.len();
-        let uses_heart = |e: &Edge| e.limited == Some(Limited::HeartAndSoul);
+        let uses_heart = |e: &Edge| e.limited == Some(LimitedUse::HeartAndSoul);
         let spent = |NodeId(id)| NodeId(count + id);
         self.nodes.relaxation.heart = Heart::Exact;
         self.nodes
