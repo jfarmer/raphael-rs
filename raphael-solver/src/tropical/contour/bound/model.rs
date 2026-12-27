@@ -1,5 +1,4 @@
 use super::strip::W;
-use crate::actions::ActionCombo;
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{NodeId, Outcome, Relaxation, Step};
@@ -248,21 +247,17 @@ impl Specialists {
         }
     }
 
-    fn charge(self, action: ActionCombo) -> i32 {
+    fn charge(self, step: Step) -> i32 {
         if self == Self::Exact {
             return 0;
         }
         // Backloaded progress clears Quick Innovation without using it.
         // Only the activating action incurs a charge.
-        action
-            .actions()
-            .iter()
-            .map(|a| match a {
-                Action::HeartAndSoul => policy::HEART_PRICE,
-                Action::QuickInnovation => policy::INNOVATION_PRICE,
-                _ => 0,
-            })
-            .sum()
+        match step.limited_use() {
+            Some(LimitedUse::HeartAndSoul) => policy::HEART_PRICE,
+            Some(LimitedUse::QuickInnovation) => policy::INNOVATION_PRICE,
+            _ => 0,
+        }
     }
 }
 
@@ -293,7 +288,7 @@ impl Relaxation for Specialists {
     fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Edge {
         Edge {
             child: outcome.child,
-            cp: step.cp + self.charge(step.action),
+            cp: step.cp + self.charge(step),
             progress: step.progress,
             dur: step.dur,
             quality: i32::from(outcome.quality),

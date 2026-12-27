@@ -3,7 +3,9 @@
 use super::{CheckedSettings, best_quality, state_block::StatesAfter};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
-use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, TricksOfTheTrade};
+use raphael_sim::{
+    Action, Combo, Effects, LimitedUse, Settings, SimulationState, TricksOfTheTrade,
+};
 use rustc_hash::FxHashMap;
 use wide::{CmpGt, CmpLt, i32x8};
 
@@ -255,6 +257,20 @@ pub(super) struct Step {
     pub(super) dur: i32,
     pub(super) progress: i32,
     pub(super) synthesis: bool,
+}
+
+impl Step {
+    /// The limited use that the step spends. Trained Perfection is left out. `Nodes::key` clears
+    /// it, because each bound accounts for it separately.
+    pub(super) fn limited_use(self) -> Option<LimitedUse> {
+        let actions = self.action.actions().iter();
+        let mut uses = actions
+            .filter_map(|action| action.limited_use())
+            .filter(|&limited_use| limited_use != LimitedUse::TrainedPerfection);
+        let limited_use = uses.next();
+        debug_assert!(uses.next().is_none(), "{:?} spends two", self.action);
+        limited_use
+    }
 }
 
 /// The differences between the graphs of the two bounds.

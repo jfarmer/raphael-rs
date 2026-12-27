@@ -1176,7 +1176,7 @@ pub enum ActionError {
 }
 
 /// The actions that can only be used a limited number of times per synthesis.
-#[derive(EnumIter, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(EnumIter, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LimitedUse {
     TrainedPerfection,
     HeartAndSoul,
