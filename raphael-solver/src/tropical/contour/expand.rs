@@ -91,7 +91,8 @@ impl<'a> Expansion<'a> {
                 || self.quality_bound.upper(state),
                 |upper| u32::try_from(upper).ok(),
             );
-            // Two bounds above the target can differ, because only `state` saturates.
+            // Two bounds above the target can differ, because only `state` saturates and only
+            // `Bound::upper` uses the target for a case without a row.
             debug_assert_eq!(
                 bound.map(|bound| bound.min(source.upper.into())),
                 self.quality_bound

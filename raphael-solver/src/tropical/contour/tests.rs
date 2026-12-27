@@ -159,6 +159,11 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
 
 #[test]
 fn expansion_matches_the_simulator() {
+    check_expansion(false);
+    check_expansion(true);
+}
+
+fn check_expansion(adversarial: bool) {
     let mut rng = StdRng::seed_from_u64(0);
     let sim = Settings {
         max_cp: 200,
@@ -169,7 +174,7 @@ fn expansion_matches_the_simulator() {
         base_quality: 200,
         job_level: 100,
         allowed_actions: ActionMask::all(),
-        adversarial: false,
+        adversarial,
         backload_progress: false,
         stellar_steady_hand_charges: 0,
     };
@@ -202,6 +207,11 @@ fn expansion_matches_the_simulator() {
                     durability: rng.random_range(1..=sim.max_durability),
                     progress: rng.random_range(0..sim.max_progress),
                     quality: rng.random_range(0..=sim.max_quality * 5 / 4),
+                    unreliable_quality: if adversarial && rng.random() {
+                        rng.random_range(0..500)
+                    } else {
+                        0
+                    },
                     ..state
                 };
                 let upper = rng.random_range(0..=sim.max_quality);

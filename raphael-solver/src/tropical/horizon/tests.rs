@@ -285,9 +285,12 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
 #[test]
 fn expansion_matches_the_simulator() {
     let mut rng = StdRng::seed_from_u64(0);
-    for (axis, max_progress, max_quality) in
-        [(Axis::Progress, 2000, 5000), (Axis::Quality, 6000, 1500)]
-    {
+    for (axis, max_progress, max_quality, adversarial) in [
+        (Axis::Progress, 2000, 5000, false),
+        (Axis::Quality, 6000, 1500, false),
+        (Axis::Progress, 2000, 5000, true),
+        (Axis::Quality, 6000, 1500, true),
+    ] {
         let sim = Settings {
             max_cp: 400,
             max_durability: 40,
@@ -297,7 +300,7 @@ fn expansion_matches_the_simulator() {
             base_quality: 200,
             job_level: 100,
             allowed_actions: ActionMask::all(),
-            adversarial: false,
+            adversarial,
             backload_progress: false,
             stellar_steady_hand_charges: 0,
         };
@@ -333,6 +336,11 @@ fn expansion_matches_the_simulator() {
                             durability: rng.random_range(1..=sim.max_durability),
                             progress: rng.random_range(0..max_progress),
                             quality: rng.random_range(0..=max_quality * 5 / 4),
+                            unreliable_quality: if adversarial && rng.random() {
+                                rng.random_range(0..500)
+                            } else {
+                                0
+                            },
                             ..state
                         },
                         duration: 2 * (11 - u16::from(remaining)) + 3,

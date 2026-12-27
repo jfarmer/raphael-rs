@@ -17,6 +17,7 @@ pub(super) struct StateBlock {
     pub durability: i32x8,
     pub progress: i32x8,
     pub quality: i32x8,
+    pub unreliable_quality: i32x8,
     pub kept: [u64; Self::LEN],
 }
 
@@ -28,6 +29,7 @@ pub(super) struct StatesAfter {
     pub durability: i32x8,
     pub progress: i32x8,
     pub quality: i32x8,
+    pub unreliable_quality: i32x8,
 }
 
 impl StateBlock {
@@ -47,6 +49,7 @@ impl StateBlock {
                 durability: i32x8::ZERO,
                 progress: i32x8::ZERO,
                 quality: i32x8::ZERO,
+                unreliable_quality: i32x8::ZERO,
                 kept: [(1 << actions.len()) - 1; Self::LEN],
             };
             for (i, state) in labels.iter().map(&state).enumerate() {
@@ -54,6 +57,7 @@ impl StateBlock {
                 block.durability.as_mut_array()[i] = i32::from(state.durability);
                 block.progress.as_mut_array()[i] = i32::from(state.progress);
                 block.quality.as_mut_array()[i] = i32::from(state.quality);
+                block.unreliable_quality.as_mut_array()[i] = i32::from(state.unreliable_quality);
             }
             block
         }));
@@ -63,11 +67,14 @@ impl StateBlock {
     pub fn after<P>(&self, change: &StateChange<P>, max_cp: i32) -> StatesAfter {
         let durability = self.durability + i32::from(change.durability);
         let max_durability = i32x8::splat(change.max_durability_after.into());
+        let (quality, unreliable_quality) =
+            (change.quality).apply(self.quality, self.unreliable_quality);
         StatesAfter {
             cp: (self.cp + i32::from(change.cp)).min(i32x8::splat(max_cp)),
             durability: durability.min(max_durability).at_least(0),
             progress: self.progress + i32::from(change.progress),
-            quality: self.quality + i32::from(change.quality),
+            quality,
+            unreliable_quality,
         }
     }
 

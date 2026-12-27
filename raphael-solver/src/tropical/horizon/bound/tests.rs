@@ -846,9 +846,15 @@ fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
     s.simulator_settings.allowed_actions = ActionMask::all();
     s.simulator_settings.max_progress = 2000;
     s.simulator_settings.max_quality = 2000;
-    let sim = s.simulator_settings;
-    let checked = CheckedSettings::new(s).unwrap();
-    for axis in [Axis::Progress, Axis::Quality] {
+    for (axis, adversarial) in [
+        (Axis::Progress, false),
+        (Axis::Quality, false),
+        (Axis::Progress, true),
+        (Axis::Quality, true),
+    ] {
+        s.simulator_settings.adversarial = adversarial;
+        let sim = s.simulator_settings;
+        let checked = CheckedSettings::new(s).unwrap();
         let g = graph(s, axis, Heart::Priced);
         let price = PriceDomain::new(&sim, Heart::Priced, SlowPrice::Zero)
             .unwrap()
@@ -885,6 +891,11 @@ fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
                         durability: rng.random_range(1..=sim.max_durability),
                         progress: rng.random_range(0..sim.max_progress),
                         quality: rng.random_range(0..sim.max_quality),
+                        unreliable_quality: if adversarial && rng.random() {
+                            rng.random_range(0..500)
+                        } else {
+                            0
+                        },
                         ..state
                     },
                     duration: 0,
@@ -909,7 +920,12 @@ fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
                             && !child.is_final(&sim)
                         {
                             let expected = after.least_slow_left(child.into()).is_some();
-                            assert_eq!(upper >= 0, expected, "{axis:?} {:?}", shared.action());
+                            assert_eq!(
+                                upper >= 0,
+                                expected,
+                                "{axis:?} {adversarial} {:?}",
+                                shared.action()
+                            );
                             live += usize::from(expected);
                             total += 1;
                         }
