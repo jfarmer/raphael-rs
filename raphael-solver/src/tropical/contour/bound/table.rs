@@ -151,6 +151,10 @@ pub(super) fn resize<T: Copy + Send + Sync>(list: &mut Vec<T>, len: usize, value
     list.par_extend(rayon::iter::repeat_n(value, more));
 }
 
+static HOT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    std::env::var("HOT").map_or(usize::MAX, |rows| rows.parse().unwrap())
+});
+
 /// The number of layers of the finest table that are filled at once.
 pub(super) const STEP: usize = 8;
 
@@ -160,6 +164,9 @@ fn compress(plan: &Plan, limit: usize, stop: &AtomicFlag) -> Result<Compressed, 
     let mut compressor = Compressor::new(plan, limit)?;
     let keep = compressed::LAYERS / plan.rows.step;
     fill_blocks(plan, keep, stop, |filled| compressor.push(filled))?;
+    if std::env::var("HOT").is_ok() {
+        return Err(TableError::Interrupted);
+    }
     Ok(compressor.finish())
 }
 
@@ -250,6 +257,7 @@ fn fill_blocks(
     for cells in recent_cells {
         recent.push(with_capacity(cells.ok_or(Refusal::OutOfMemory)?)?);
     }
+    let mut times = [0.0; 2];
     let mut filled = Filled {
         strips,
         recent,
@@ -262,9 +270,25 @@ fn fill_blocks(
         filled.recent.rotate_right(1);
         filled.last = b;
         let (block, past) = filled.recent.split_at_mut(1);
+        let start = std::time::Instant::now();
         fill_block(plan, &filled.strips, past, &mut block[0], b);
+        times[0] += start.elapsed().as_secs_f64();
+        let start = std::time::Instant::now();
         store(&filled)?;
+        times[1] += start.elapsed().as_secs_f64();
     }
+    let arcs: u64 = (plan.rows.filled.iter())
+        .flat_map(|row| row.arcs.single.iter().map(|arc| u64::from(row.limit) + 1 - u64::from(arc.start)))
+        .sum();
+    let width: usize = filled.strips.iter().map(|strip| strip.width()).sum();
+    log::debug!(
+        "beam floor fill {:.3} store {:.3} rows {} layers {} arcs {arcs} blocks {} width {width}",
+        times[0],
+        times[1],
+        plan.rows.filled.len(),
+        plan.schedule.strips.len(),
+        filled.strips.len()
+    );
     Ok(())
 }
 
@@ -342,7 +366,8 @@ impl<'a> FillBlock<'a> {
         } else {
             &self.past[self.b - block - 1]
         };
-        let first = usize::from(child) * self.step;
+        let child = usize::from(child) % *HOT;
+        let first = child * self.step;
         let layers = first + t % self.step..first + self.step;
         (
             strip,

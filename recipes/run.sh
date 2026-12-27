@@ -1,12 +1,8 @@
 #!/bin/bash
-# run.sh <shard>: solve each part of the list with each version, in rotating order.
 set -uo pipefail
-export RAYON_NUM_THREADS=4; i=$1; mkdir -p out parts; split -l 25 -d "recipes/$i.txt" parts/p
-run() { "bin/$1" "$1" "$2" >> "out/$i.$1" || echo "$1 $2 failed" >> "out/$i.errors"; }
-n=0
-for p in parts/p*; do
-  case $((n%3)) in 0) order="old one new";; 1) order="one new old";; *) order="new old one";; esac
-  for v in $order; do run $v "$p"; done
-  n=$((n+1))
-done
-wc -l out/*; cat out/*.errors 2>/dev/null; true
+mkdir -p out; lscpu | grep -E "Model name|L1d|L2|L3|Thread|Core" | tee out/cpu
+for t in 4 2 1; do for hot in all 256; do
+  export RAYON_NUM_THREADS=$t
+  if [ $hot = all ]; then HOT=99999999 bin/new $t recipes/0.txt > out/$t.all; else HOT=$hot bin/new $t recipes/0.txt > out/$t.$hot; fi
+done; done
+wc -l out/*

@@ -1,8 +1,8 @@
-name: Eight layers at a time
+name: Arithmetic of the fill
 
 on:
   push:
-    branches: ["experiment/eight-layers-check"]
+    branches: ["experiment/fill-floor"]
 
 permissions:
   contents: read
@@ -20,19 +20,8 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
-          for v in old=5e8d1db6 one=173fc90f; do
-            git worktree add "../${v%=*}" "${v#*=}"
-            mkdir -p "../${v%=*}/raphael-solver/examples"
-            cp raphael-solver/examples/due.rs "../${v%=*}/raphael-solver/examples/"
-          done
-          pids=()
-          for d in "$PWD" ../old ../one; do
-            (cd "$d" && cargo build --release -p raphael-solver --example due) & pids+=($!)
-          done
-          for p in "${pids[@]}"; do wait "$p"; done
+          cargo build --release -p raphael-solver --example due
           cp target/release/examples/due bin/new
-          cp ../old/target/release/examples/due bin/old
-          cp ../one/target/release/examples/due bin/one
       - uses: actions/upload-artifact@v7
         with:
           name: programs
@@ -44,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@v7
         with:
