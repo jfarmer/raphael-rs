@@ -348,8 +348,14 @@ fn fill_layers(
     let recent_cells = recent_cells(plan);
     let mut recent = Vec::with_capacity(recent_cells.len());
     for cells in recent_cells {
-        recent.push(with_capacity(cells.ok_or(Refusal::OutOfMemory)?)?);
+        recent.push(Recent {
+            cells: with_capacity(cells.ok_or(Refusal::OutOfMemory)?)?,
+            changed: filled(rows, true)?,
+        });
     }
+    let mut work = Work::default();
+    let start = std::time::Instant::now();
+    let mut storing = std::time::Duration::ZERO;
     for (t, &strip) in strips.iter().enumerate() {
         if stop.is_set() {
             return Err(TableError::Interrupted);
@@ -357,19 +363,58 @@ fn fill_layers(
         recent.rotate_right(1);
         let (layer, past) = recent.split_at_mut(1);
         let layer = &mut layer[0];
-        layer.resize(rows * strip.width(), Code::CANNOT_FINISH);
-        fill_layer(plan, past, layer, t);
+        layer
+            .cells
+            .resize(rows * strip.width(), Code::CANNOT_FINISH);
+        work = work.add(fill_layer(plan, past, layer, t));
+        let filled = std::time::Instant::now();
         store(FilledLayer {
             t,
             strip,
-            cells: layer,
+            cells: &layer.cells,
         })?;
+        storing += filled.elapsed();
     }
+    log::debug!(
+        "beam delta fill {:.3} store {:.3} rows {} changed {} arcs {} read {}",
+        (start.elapsed() - storing).as_secs_f64(),
+        storing.as_secs_f64(),
+        work.rows,
+        work.changed,
+        work.arcs,
+        work.read
+    );
     Ok(())
 }
 
+/// A layer that later layers can read.
+struct Recent {
+    cells: Vec<Code>,
+    /// Whether each row differs from the same row in the layer before.
+    changed: Vec<bool>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Work {
+    rows: u64,
+    changed: u64,
+    arcs: u64,
+    read: u64,
+}
+
+impl Work {
+    fn add(self, other: Self) -> Self {
+        Self {
+            rows: self.rows + other.rows,
+            changed: self.changed + other.changed,
+            arcs: self.arcs + other.arcs,
+            read: self.read + other.read,
+        }
+    }
+}
+
 // Fill layer t from the layers before it, starting with layer t - 1.
-fn fill_layer(plan: &Plan, past: &[Vec<Code>], layer: &mut [Code], t: usize) {
+fn fill_layer(plan: &Plan, past: &[Recent], layer: &mut Recent, t: usize) -> Work {
     let Schedule { strips, scale, .. } = &plan.schedule;
     let update = FillLayer {
         past,
@@ -377,7 +422,14 @@ fn fill_layer(plan: &Plan, past: &[Vec<Code>], layer: &mut [Code], t: usize) {
         t,
         finish: scale.finish(),
     };
-    parallel_chunks(layer, strips[t].width(), &plan.rows.filled, update);
+    layer
+        .cells
+        .par_chunks_mut(strips[t].width())
+        .zip(&mut layer.changed)
+        .zip(plan.rows.filled.par_iter().enumerate())
+        .with_min_len(policy::ROW_GRAIN)
+        .map(|((dst, changed), (i, row))| update.apply(dst, changed, i, row))
+        .reduce(Work::default, Work::add)
 }
 
 fn store(plan: &FittingPlan, values: &mut [Code], layer: FilledLayer<'_>) {
@@ -402,7 +454,7 @@ fn store(plan: &FittingPlan, values: &mut [Code], layer: FilledLayer<'_>) {
 struct FillLayer<'a> {
     // The layers before layer t that arcs can read, starting with layer t - 1. Each has a place for
     // every `FillRow`.
-    past: &'a [Vec<Code>],
+    past: &'a [Recent],
     strips: &'a [Strip],
     t: usize,
     finish: Code,
@@ -417,14 +469,28 @@ impl<'a> FillLayer<'a> {
         let start = usize::from(arc.child) * width;
         SourceRow {
             strip,
-            cells: &self.past[delay - 1][start..start + width],
+            cells: &self.past[delay - 1].cells[start..start + width],
         }
+    }
+
+    /// Whether the arc can raise a cell above its value in layer `t - 1`. That layer has read the
+    /// layer before the one that the arc reads now.
+    #[inline(always)]
+    fn is_new(self, arc: &Arc) -> bool {
+        if usize::from(arc.start) == self.t {
+            return true;
+        }
+        let delay = usize::from(arc.delay.get());
+        let t = self.t - delay;
+        self.past[delay - 1].changed[usize::from(arc.child)]
+            // The columns below a strip count as `TARGET`.
+            || self.strips[t].lo() != self.strips[t - 1].lo()
     }
 
     // Read only the completed layers. The caller has handed this task
     // exclusive access to one destination row, which starts at `CANNOT_FINISH`.
     #[inline(always)]
-    fn fill_row(self, dst: &mut [Code], arcs: &[Arc]) {
+    fn fill_row(self, dst: &mut [Code], arcs: &[Arc], work: &mut Work) {
         let Self {
             strips, t, finish, ..
         } = self;
@@ -435,7 +501,11 @@ impl<'a> FillLayer<'a> {
             if a.start as usize > t {
                 return;
             }
-            relax_strip(dst, to, self.source(a), a.added, finish);
+            work.arcs += 1;
+            if self.is_new(a) {
+                work.read += 1;
+                relax_strip(dst, to, self.source(a), a.added, finish);
+            }
             i += 1;
         }
     }
@@ -443,7 +513,7 @@ impl<'a> FillLayer<'a> {
     // Raise each cell to the smaller of the two outcomes of each touch that Poor can hit.
     #[cold]
     #[inline(never)]
-    fn fill_either(self, dst: &mut [Code], touches: &[[Arc; 2]]) {
+    fn fill_either(self, dst: &mut [Code], touches: &[[Arc; 2]], work: &mut Work) {
         let Self {
             strips, t, finish, ..
         } = self;
@@ -454,6 +524,11 @@ impl<'a> FillLayer<'a> {
             if usize::from(touch[0].start) > t {
                 return;
             }
+            work.arcs += 2;
+            if !touch.iter().any(|arc| self.is_new(arc)) {
+                continue;
+            }
+            work.read += 2;
             let [normal, poor] = touch
                 .each_ref()
                 .map(|arc| OutcomeRow::new(to, self.source(arc), arc.added, finish));
@@ -462,36 +537,43 @@ impl<'a> FillLayer<'a> {
     }
 }
 
-impl ChunkUpdate<Row> for FillLayer<'_> {
-    fn apply(&self, dst: &mut [Code], row: &Row) {
+impl FillLayer<'_> {
+    fn apply(self, dst: &mut [Code], changed: &mut bool, i: usize, row: &Row) -> Work {
         // Above its limit, a row keeps the cells of an older layer. No arc reads them, because
         // `pack` refuses an arc whose child has too low a limit.
         if (row.limit as usize) < self.t {
-            return;
+            return Work::default();
         }
-        dst.fill(Code::CANNOT_FINISH);
-        self.fill_row(dst, &row.arcs.single);
+        let mut work = Work {
+            rows: 1,
+            ..Work::default()
+        };
+        // A larger budget never lowers a cell, so start with the cells of the layer before.
+        let before = self.before(i);
+        let (same, more) = dst.split_at_mut(before.len());
+        same.copy_from_slice(before);
+        more.fill(Code::CANNOT_FINISH);
+        self.fill_row(dst, &row.arcs.single, &mut work);
         // This is empty in normal mode.
         if !row.arcs.either.is_empty() {
-            self.fill_either(dst, &row.arcs.either);
+            self.fill_either(dst, &row.arcs.either, &mut work);
         }
+        let (same, more) = dst.split_at(before.len());
+        *changed = same != before || more.iter().any(|&code| code != Code::CANNOT_FINISH);
+        work.changed += u64::from(*changed);
+        work
     }
-}
 
-trait ChunkUpdate<T>: Sync {
-    fn apply(&self, dst: &mut [Code], row: &T);
-}
-
-fn parallel_chunks<T: Sync>(
-    dst: &mut [Code],
-    width: usize,
-    rows: &[T],
-    update: impl ChunkUpdate<T>,
-) {
-    dst.par_chunks_mut(width)
-        .zip(rows.par_iter())
-        .with_min_len(policy::ROW_GRAIN)
-        .for_each(|(part, row)| update.apply(part, row));
+    /// The cells of row `i` in the layer before, from the first column of this layer on.
+    fn before(&self, i: usize) -> &[Code] {
+        let Some(before) = self.t.checked_sub(1) else {
+            return &[];
+        };
+        let (from, to) = (self.strips[before], self.strips[self.t]);
+        let row = &self.past[0].cells[i * from.width()..][..from.width()];
+        let row = &row[(to.lo() - from.lo()).min(row.len())..];
+        &row[..row.len().min(to.width())]
+    }
 }
 
 #[cfg(test)]

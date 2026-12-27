@@ -2,7 +2,7 @@ name: Beam with the finer table
 
 on:
   push:
-    branches: ["experiment/finest-first"]
+    branches: ["experiment/delta-fill"]
 
 permissions:
   contents: read
@@ -21,7 +21,10 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
           cargo build --release -p raphael-solver --example due
-          cp target/release/examples/due bin/new; cp bin/new bin/only
+          cp target/release/examples/due bin/delta
+          git checkout f72cdf05 -- raphael-solver
+          cargo build --release -p raphael-solver --example due
+          cp target/release/examples/due bin/only; cp bin/only bin/new
       - uses: actions/upload-artifact@v7
         with:
           name: programs
