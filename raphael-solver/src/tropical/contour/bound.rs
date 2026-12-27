@@ -7,7 +7,6 @@ mod reach;
 mod refusal;
 mod row;
 mod schedule;
-mod strip;
 mod table;
 
 use crate::tropical::bound_table::{Finished, FrozenBound};
