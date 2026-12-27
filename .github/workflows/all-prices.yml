@@ -22,16 +22,22 @@ jobs:
           fetch-depth: 0
       - run: |
           rustup show active-toolchain || rustup toolchain install
-          for v in base:dff07d35 budget:1a0769e2dd0a5a76958317fae2cbddb9ac69f3c6 compare:55780aa0f06444c353cc27eb5230a87858740829; do
+          for v in base:dff07d35 search:5da19d447eae54e9a32229a56bb71e69d62ec78b poly:b0afa2d9df80e7861358d3cad838096d0de841f1; do
             dir=../${v%%:*}
             git worktree add $dir ${v##*:}
             mkdir -p $dir/raphael-solver/examples
             cp raphael-solver/examples/due_base.rs $dir/raphael-solver/examples/
             (cd $dir && cargo build --release -p raphael-solver --example due_base)
           done
+          for v in base search poly; do
+            objdump -d --no-show-raw-insn ../$v/target/release/examples/due_base | awk '/^[0-9a-f]+ <.*>:/{f=($0 ~ /7horizon5bound.*6Frozen.*5upper0/)} f' > upper-$v.s
+            echo "X86 $v lines $(wc -l < upper-$v.s) multiplies $(grep -c pmuludq upper-$v.s) $(grep -c imul upper-$v.s)"
+          done
           python3 bench/run.py ${{ matrix.part }} 18
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: result-${{ matrix.part }}
-          path: result-*.jsonl
+          path: |
+            result-*.jsonl
+            upper-*.s
