@@ -112,13 +112,16 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
     // Without them `depth` is at most `MAX_HORIZON`, so every index of `best` is in range. This
     // makes formal verification easier.
     debug_assert!(depth <= MAX_HORIZON.into());
+    // Comparing three integers takes less time than comparing the seven fields. `!x` reverses the
+    // order of `x`.
+    let pack = |fields: [u16; 4]| fields.iter().fold(0, |key, &x| key << 16 | u64::from(x));
     labels.par_sort_unstable_by_key(|x| {
+        let (effects, progress, durability) = x.key();
+        let state = &x.state;
         (
-            x.key(),
-            Reverse(x.state.cp),
-            x.duration,
-            Reverse(x.state.quality),
-            Reverse(x.state.unreliable_quality),
+            effects,
+            pack([progress, durability, !state.cp, x.duration]),
+            pack([0, 0, !state.quality, !state.unreliable_quality]),
         )
     });
     // Every action waits two or three seconds. best[t] includes all
