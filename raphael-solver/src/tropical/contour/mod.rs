@@ -27,7 +27,7 @@ use crate::{
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics,
         algebra::Monomial,
-        layer::{EffectsKey, Pending, PendingLabel, QueuedLayer},
+        layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
         reversed,
         skyline::{self, Skyline},
         sort_key,
@@ -87,8 +87,11 @@ impl PendingLabel for Label {
 
     type Rule = Ceiling;
 
-    fn prune(labels: &mut Vec<Self>, ceiling: Ceiling) {
-        prune(labels, ceiling);
+    fn prune(labels: &mut SameDepth<Self>, ceiling: Ceiling) {
+        let sorted = labels.as_mut_slice();
+        order_labels(sorted);
+        let used = skyline::remove_covered(sorted, Steps::Same(ceiling));
+        labels.truncate(used);
     }
 }
 
@@ -186,12 +189,6 @@ impl Skyline<4> for Label {
 // `upper`, which is valid for both.
 fn order_labels(v: &mut [Label]) {
     v.par_sort_unstable_by_key(|label| (label.key(), label.upper, label.parent));
-}
-
-fn prune(v: &mut Vec<Label>, ceiling: Ceiling) {
-    order_labels(v);
-    let used = skyline::remove_covered(v, Steps::Same(ceiling));
-    v.truncate(used);
 }
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();

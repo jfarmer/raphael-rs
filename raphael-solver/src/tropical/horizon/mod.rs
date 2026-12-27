@@ -16,7 +16,7 @@ use super::{
     contour::{ColumnWidth, PooledQualityBound},
     graph::{BoundError, NodeId},
     label_list::append,
-    layer::{Pending, PendingLabel, PrunedLayer},
+    layer::{Pending, PendingLabel, PrunedLayer, SameDepth},
     reversed,
     shared_action::SharedAction,
     sort_key,
@@ -77,7 +77,7 @@ impl PendingLabel for Label {
 
     type Rule = ();
 
-    fn prune(labels: &mut Vec<Self>, (): ()) {
+    fn prune(labels: &mut SameDepth<Self>, (): ()) {
         prune(labels);
     }
 }
@@ -115,7 +115,8 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
-fn prune(labels: &mut Vec<Label>) {
+fn prune(same_depth: &mut SameDepth<Label>) {
+    let labels = same_depth.as_mut_slice();
     let Some(slowest) = labels.iter().map(|x| usize::from(x.slow_steps)).max() else {
         return;
     };
@@ -169,7 +170,7 @@ fn prune(labels: &mut Vec<Label>) {
         labels[used] = x;
         used += 1;
     }
-    labels.truncate(used);
+    same_depth.truncate(used);
 }
 
 /// Split the labels into parts of at most `PART`. A part can hold several

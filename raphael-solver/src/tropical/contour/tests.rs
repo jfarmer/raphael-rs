@@ -1,7 +1,7 @@
 use super::expand::{Cut, Expansion};
 use super::*;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::tropical::ProgressReporter;
+use crate::tropical::{ProgressReporter, layer::pruned};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 fn input(target: u16) -> SolverSettings {
@@ -140,8 +140,7 @@ fn when_both_words_reach_the_cap_the_faster_one_survives() {
         .ceiling();
     assert_eq!((x.quality, x.duration), (468, 9));
     assert_eq!((y.quality, y.duration), (332, 8));
-    let mut labels = vec![x, y];
-    prune(&mut labels, ceiling);
+    let labels = pruned(vec![x, y], ceiling);
     assert!(labels.iter().any(|e| e.duration == y.duration));
 }
 
@@ -293,12 +292,12 @@ fn equal_labels_keep_the_lower_upper_bound() {
             action: None,
         })
     };
-    for mut labels in [
+    for labels in [
         vec![label(9, 0), label(5, 1)],
         vec![label(5, 0), label(9, 1)],
         vec![label(5, 1), label(9, 0)],
     ] {
-        prune(&mut labels, Ceiling::without_table(10));
+        let labels = pruned(labels, Ceiling::without_table(10));
         assert_eq!(labels.iter().map(|x| x.upper).collect::<Vec<_>>(), [5]);
     }
 }
