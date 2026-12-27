@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     AtomicFlag, SolverException,
-    actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
+    actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo},
     utils::ScopedTimer,
 };
 use bound::{Axis, Bound, Frozen, LayerBound, SlowLimit};
@@ -55,9 +55,10 @@ const PART: usize = CHUNK * 512;
 #[derive(Clone, Copy)]
 struct Label {
     state: SimulationState,
-    duration: u16,
+    /// The number of steps so far that take 3 seconds. The others take 2.
+    slow_steps: u8,
     /// A lower bound on the slow steps of every macro of this length that starts with these steps
-    /// and reaches the cap. A slow step takes 3 seconds instead of 2.
+    /// and reaches the cap.
     least_slow: u8,
     parent: u32,
     /// `None` for the initial state, which has no parent.
@@ -99,19 +100,19 @@ impl Label {
             [
                 self.state.cp.into(),
                 best_quality(self.state) as i32,
-                -i32::from(self.duration),
+                -i32::from(self.slow_steps),
             ],
         )
     }
     /// Whether this finished macro is better than `other`, which has the same length.
     fn faster_than(&self, other: &Self) -> bool {
-        let score = |v: &Self| (v.duration, Reverse(v.state.quality));
+        let score = |v: &Self| (v.slow_steps, Reverse(v.state.quality));
         score(self) < score(other)
     }
 }
 
 // In each key group all earlier labels have at least as much CP.
-// At equal CP, a shorter duration wins first, then greater quality.
+// At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
 fn prune(labels: &mut Vec<Label>, depth: u16) {
     if labels.is_empty() {
@@ -126,7 +127,12 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
         let state = &x.state;
         (
             effects,
-            sort_key([progress, durability, reversed(state.cp), x.duration]),
+            sort_key([
+                progress,
+                durability,
+                reversed(state.cp),
+                x.slow_steps.into(),
+            ]),
             sort_key([
                 0,
                 0,
@@ -135,8 +141,7 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
             ]),
         )
     });
-    // Every action waits two or three seconds. best[t] includes all
-    // waits through 2 * depth + t. Zero means no earlier label.
+    // best[t] includes the earlier labels with at most t slow steps. Zero means no earlier label.
     let mut best = [0u32; MAX_HORIZON as usize + 1];
     let mut used = 0;
     let mut group = 0;
@@ -146,7 +151,7 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
             group = used;
             best[..=usize::from(depth)].fill(0);
         }
-        let t = usize::from(x.duration - 2 * depth);
+        let t = usize::from(x.slow_steps);
         let q = 1 + u32::from(x.state.quality);
         let term = x.term();
         // `best` holds only `quality`, which is enough to cover a label without
@@ -221,19 +226,18 @@ impl Checks<'_> {
         let sim = &self.settings.simulator_settings;
         let bound = self.bound.after(shared.steps())?;
         let state = shared.apply(&self.settings, v.state)?;
-        let duration = v.duration + shared.duration();
-        let used = (duration - 2 * u16::from(bound.steps_taken())) as u8;
+        let slow_steps = v.slow_steps + shared.slow_steps();
         let least_slow = if state.is_final(sim) {
             let reaches_cap = bound.is_end()
                 && state.progress >= sim.max_progress
                 && state.quality >= sim.max_quality;
-            reaches_cap.then_some(used)
+            reaches_cap.then_some(slow_steps)
         } else if bound.is_end() {
             None
         } else {
             let left = upper.map_or_else(|| bound.least_slow_left(state), Frozen::least_slow_left);
             debug_assert_eq!(left, bound.least_slow_left(state));
-            left.map(|left| used + left).filter(|_| {
+            left.map(|left| slow_steps + left).filter(|_| {
                 self.durability
                     .is_none_or(|b| b.allows(state, bound.steps_left()))
                     && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
@@ -241,7 +245,7 @@ impl Checks<'_> {
         }?;
         Some(Label {
             state,
-            duration,
+            slow_steps,
             least_slow,
             parent,
             action: Some(shared.action()),
@@ -430,7 +434,7 @@ impl<'a> HorizonSolver<'a> {
         let sim = &settings.simulator_settings;
         let initial = Label {
             state: SimulationState::new(sim),
-            duration: 0,
+            slow_steps: 0,
             least_slow: 0,
             parent: 0,
             action: None,
@@ -596,7 +600,7 @@ impl<'a> HorizonSolver<'a> {
                     score: Score {
                         quality: last.state.quality,
                         steps: u16::from(horizon),
-                        duration: last.duration,
+                        duration: duration(horizon, last.slow_steps),
                     },
                 };
                 return Ok(HorizonResult::Solved(candidate));

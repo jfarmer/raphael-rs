@@ -127,6 +127,11 @@ impl ActionCombo {
     }
 }
 
+/// The seconds that `steps` steps take if `slow_steps` of them take 3 seconds.
+pub fn duration(steps: u8, slow_steps: u8) -> u16 {
+    2 * u16::from(steps) + u16::from(slow_steps)
+}
+
 pub const FULL_SEARCH_ACTIONS: [ActionCombo; 37] = [
     ActionCombo::AdvancedTouch,
     ActionCombo::TricksOfTheTrade,

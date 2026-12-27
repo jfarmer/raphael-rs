@@ -1,7 +1,7 @@
 use super::{CheckedSettings, bound_table::BoundTable, number::Number};
 use std::num::NonZeroU8;
 
-use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
+use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo};
 use raphael_sim::{Action, ActionError, Effects, SimulationState};
 
 const MIN_SHARED_RUN: usize = 6;
@@ -11,7 +11,7 @@ const PLENTY: u16 = 10_000;
 pub(super) struct SharedAction<P> {
     action: ActionCombo,
     steps: NonZeroU8,
-    duration: u16,
+    slow_steps: u8,
     change: Option<StateChange<P>>,
 }
 
@@ -110,7 +110,11 @@ impl<P> SharedAction<P> {
     }
 
     pub fn duration(&self) -> u16 {
-        self.duration
+        duration(self.steps.get(), self.slow_steps)
+    }
+
+    pub fn slow_steps(&self) -> u8 {
+        self.slow_steps
     }
 
     pub fn change(&self) -> Option<&StateChange<P>> {
@@ -139,7 +143,7 @@ impl<P> SharedAction<P> {
             Some(Self {
                 action,
                 steps,
-                duration: u16::from(action.duration()),
+                slow_steps: action.slow_steps(),
                 change,
             })
         })
