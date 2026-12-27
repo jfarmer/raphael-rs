@@ -438,18 +438,17 @@ impl PriceDomain {
         if slow_price == SlowPrice::Zero {
             constraints.forbid(S)?;
         }
+        let full = Resources {
+            cp: sim.max_cp.into(),
+            units: durability_units(sim.max_durability.into()),
+        };
+        let effects = Effects::new().with_manipulation(MANIPULATION_UNITS as u8);
+        let largest = full.term() * held(effects, MAX_HORIZON.into()) * D.powi(PERFECTION_UNITS);
+        let [cp, units, ..] = largest.powers;
         Ok(Self {
             constraints,
             repairs,
-            largest_budget: [
-                sim.max_cp.into(),
-                i64::from(
-                    durability_units(i32::from(sim.max_durability))
-                        + OVERDRAWN_UNITS
-                        + MANIPULATION_UNITS
-                        + PERFECTION_UNITS,
-                ),
-            ],
+            largest_budget: [cp.into(), units.into()],
         })
     }
 
@@ -773,13 +772,13 @@ impl PriceTable {
             .add(MaxPlus(NEG), |_, _, row| row[0] = MaxPlus(0))
             .ok()?;
         stats.bound_values += values.size();
-        let perfection = [0, 1, 2, 3].map(|index| {
-            price.perfection(
-                Effects::new()
-                    .with_trained_perfection_available(index & 1 != 0)
-                    .with_trained_perfection_active(index & 2 != 0),
-            )
-        });
+        let mut perfection = [MaxPlus(0); 4];
+        for (available, active) in [(false, false), (true, false), (false, true), (true, true)] {
+            let effects = Effects::new()
+                .with_trained_perfection_available(available)
+                .with_trained_perfection_active(active);
+            perfection[perfection_index(effects)] = price.perfection(effects);
+        }
         Some(Self {
             price,
             perfection,
