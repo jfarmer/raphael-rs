@@ -1,41 +1,53 @@
-name: Check commit
+name: Prices for limited uses
 
 on:
   push:
-    branches: ["preview", "main"]
-  pull_request:
-    branches: ["*"]
+    branches: ["bench/price-limited-uses"]
+
+permissions:
+  contents: read
 
 env:
-  CARGO_TERM_COLOR: always
-  MSRV: 1.92.0
+  NEW: 7ebaf442
 
 jobs:
-  check-linux:
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v3
-      - name: Install system dependencies for Dioxus desktop
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
-      - name: Check that workspace builds with MSRV
-        run: cargo +${{ env.MSRV }} check --workspace --all-features
-      - name: Check for clippy warnings when building native version
-        run: cargo clippy --workspace --all-features -- -Dwarnings
-      - name: Check for clippy warnings when building web version
-        run: cargo clippy --config ./.cargo/config_wasm.toml --package raphael-gui -- -Dwarnings
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          git worktree add --detach native-bench/source "$NEW"
+          cd native-bench && RUSTFLAGS=-Ctarget-cpu=x86-64-v2 cargo build --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: native-bench/target/release/native-bench
 
-  check-windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v3
-      - name: Check that workspace builds with MSRV
-        run: cargo +${{ env.MSRV }} check --workspace --all-features
-
-  run-tests:
+  run:
+    needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
-      - uses: actions/checkout@v3
-      - name: Install system dependencies for Dioxus desktop
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
-      - name: Run all tests
-        run: cargo test --verbose --workspace
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs
+          path: bin
+      - env:
+          LIMIT: 60
+        run: chmod +x bin/* && python3 native-bench/modes.py ${{ matrix.shard }} 20 out-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: out-${{ matrix.shard }}
+          path: out-*.jsonl
