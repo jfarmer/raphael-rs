@@ -22,11 +22,13 @@ jobs:
           fetch-depth: 0
       - run: |
           rustup show active-toolchain || rustup toolchain install
-          git worktree add ../base dff07d35
-          mkdir -p ../base/raphael-solver/examples
-          cp raphael-solver/examples/due_base.rs ../base/raphael-solver/examples/
-          (cd ../base && cargo build --release -p raphael-solver --example due_base)
-          cargo build --release -p raphael-solver --example due_base
+          for v in base:dff07d35 budget:1a0769e2dd0a5a76958317fae2cbddb9ac69f3c6 compare:55780aa0f06444c353cc27eb5230a87858740829; do
+            dir=../${v%%:*}
+            git worktree add $dir ${v##*:}
+            mkdir -p $dir/raphael-solver/examples
+            cp raphael-solver/examples/due_base.rs $dir/raphael-solver/examples/
+            (cd $dir && cargo build --release -p raphael-solver --example due_base)
+          done
           python3 bench/run.py ${{ matrix.part }} 18
       - uses: actions/upload-artifact@v4
         if: always()
