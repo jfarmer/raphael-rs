@@ -1246,7 +1246,7 @@ impl FrozenBound for Frozen<'_> {
                 if fails.all() {
                     break;
                 }
-                if price.slow > 0 {
+                if (missing.simd_gt(slow * price.slow) & !fails).any() {
                     let least = (missing.at_least(0) + (price.slow - 1)).quotient(price.slow);
                     slow = slow.max(least);
                 }
