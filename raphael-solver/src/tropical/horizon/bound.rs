@@ -47,6 +47,9 @@ const OVERDRAWN_UNITS: i32 = 1;
 /// The most units that Trained Perfection saves.
 const PERFECTION_UNITS: i32 = 4;
 const MAXIMUM_PRICES: usize = 12;
+/// The first price is always zero and excludes few states, so leave room for two more tables, even
+/// if they take more than `MAXIMUM_TABLE_BYTES`.
+const LEAST_PRICES: usize = 3;
 /// The most tables with a price for slow steps.
 const SLOW_PRICES: usize = 3;
 /// The most tables without that price that are kept beside them. In measurements, more tables cost
@@ -494,7 +497,8 @@ impl PricePlan {
 
     fn for_shape(shape: Shape) -> Option<Self> {
         let bytes = shape.size()?.checked_mul(size_of::<MaxPlus<i32>>())?;
-        Self::new(MAXIMUM_TABLE_BYTES / bytes)
+        let least = LEAST_PRICES * (usize::from(DEFAULT_HORIZON) + 1);
+        Self::new((MAXIMUM_TABLE_BYTES / bytes).max(least))
     }
 
     // The best three prices are where up to four cuts meet, and each table
