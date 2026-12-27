@@ -5,6 +5,19 @@ use crate::tropical::horizon::{HorizonResult, HorizonSolver};
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator;
 
+pub(super) type Rank = (u16, Reverse<u16>, Reverse<u16>, u16);
+
+impl Score {
+    pub(super) fn rank(self, target: u16) -> Rank {
+        (
+            self.quality.min(target),
+            Reverse(self.steps),
+            Reverse(self.duration),
+            self.quality,
+        )
+    }
+}
+
 // Best finish from `x`, counting only the steps and the wait after `x`.
 fn enumerate(
     sim: &Settings,

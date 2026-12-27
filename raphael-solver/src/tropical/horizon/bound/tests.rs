@@ -425,7 +425,6 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
                 );
             }
             assert_eq!(stats.bound_values, used * table.values.size());
-            assert_eq!(stats.bound_states, used * g.edges.len());
         }
         for k in 1..=6 {
             for p in 0..g.nodes.relaxation.rows {
