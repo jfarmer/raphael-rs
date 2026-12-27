@@ -241,6 +241,7 @@ impl<'a> ContourSolver<'a> {
             );
             pass.width = pass.width.saturating_mul(2);
         }
+        beam.report(pass);
         Ok(beam.incumbent)
     }
 

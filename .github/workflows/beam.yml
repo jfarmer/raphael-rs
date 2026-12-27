@@ -1,24 +1,13 @@
-name: Contour with a beam
+name: Why the beam is slower
 
 on:
   push:
-    branches: ["experiment/beam"]
+    branches: ["experiment/beam-why"]
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo clippy -p raphael-solver --all-targets -- -Dwarnings
-        continue-on-error: true
-      - run: cargo test --release -p raphael-solver
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20

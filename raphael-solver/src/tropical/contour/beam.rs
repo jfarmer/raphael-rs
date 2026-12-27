@@ -35,6 +35,9 @@ pub(super) struct Beam {
     pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
     trace: Trace,
+    /// Measurement only: all expanded labels of each depth, and the seconds of each phase.
+    seen: Vec<Vec<Label>>,
+    seconds: [f64; 6],
 }
 
 /// Keep the `width` best labels, sorted by `Label::key`, and return the others.
@@ -63,7 +66,33 @@ impl Beam {
             pending: Pending::new(),
             incumbent: None,
             trace: Trace::new(),
+            seen: Vec::new(),
+            seconds: [0.0; 6],
         }
+    }
+
+    /// Print how many expanded labels the final macro excludes, how many of the others another
+    /// expanded label covers, and how many are left.
+    pub fn report(&mut self, pass: Pass<'_>) {
+        let settings = *pass.solver.query.settings();
+        let cut = Cut::new(
+            self.incumbent.as_ref(),
+            settings.required_quality(),
+            settings.max_quality(),
+        );
+        let ceiling = pass.solver.quality_bound.ceiling();
+        let [mut excluded, mut covered, mut needed] = [0; 3];
+        for (depth, labels) in self.seen.iter_mut().enumerate() {
+            let before = labels.len();
+            labels.retain(|label| cut.eligible(label.upper, depth as u16));
+            let eligible = labels.len();
+            super::prune(labels, ceiling);
+            excluded += before - eligible;
+            covered += eligible - labels.len();
+            needed += labels.len();
+        }
+        log::debug!("beam why {excluded} {covered} {needed}");
+        log::debug!("beam seconds {:.3?}", self.seconds);
     }
 
     pub fn is_finished(&self) -> bool {
@@ -133,6 +162,11 @@ impl Beam {
         if self.pending.next_depth() > MAX_STEPS - 3 {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
+        let mut timer = std::time::Instant::now();
+        let mut lap = |phase: usize, seconds: &mut [f64; 6]| {
+            seconds[phase] += timer.elapsed().as_secs_f64();
+            timer = std::time::Instant::now();
+        };
         let mut queued = self.pending.advance();
         let depth = queued.depth;
         let row = usize::from(depth);
@@ -142,15 +176,25 @@ impl Beam {
         queued
             .layer
             .push_list(std::mem::take(&mut self.waiting[row]).into())?;
+        lap(0, &mut self.seconds);
         let mut sources = into_sources(queued, cut, ceiling)?;
+        lap(1, &mut self.seconds);
         self.expanded.remove_dominated(depth, &mut sources, ceiling);
+        lap(2, &mut self.seconds);
         self.waiting[row] = split_off_worst(&mut sources, pass.width);
+        lap(3, &mut self.seconds);
         // A later pass adds labels to this layer only if labels of a shorter length wait.
         if self.waiting[..row].iter().all(Vec::is_empty) {
             self.expanded.free(depth);
         } else {
             self.expanded.add(depth, &sources)?;
         }
+        lap(4, &mut self.seconds);
+        if self.seen.len() <= row {
+            self.seen.resize_with(row + 1, Vec::new);
+        }
+        self.seen[row].extend_from_slice(&sources);
+        lap(0, &mut [0.0; 6]);
         let sources = self.trace.record(&sources, Label::entry)?;
         let expansion = Expansion {
             settings,
@@ -158,7 +202,9 @@ impl Beam {
             depth,
             cut,
         };
-        self.expand(pass, expansion, &sources, stats)
+        let result = self.expand(pass, expansion, &sources, stats);
+        lap(5, &mut self.seconds);
+        result
     }
 
     pub fn run(&mut self, pass: Pass<'_>, stats: &mut Statistics) -> Result<(), SolverException> {
