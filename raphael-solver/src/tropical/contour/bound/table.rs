@@ -402,21 +402,25 @@ impl<'a> FillBlock<'a> {
 
     // The same as `fill_row` if `finish` is above the quality of each arc.
     #[inline(always)]
-    fn fill_row_at_once(self, dst: &mut [Code], arcs: &'a [Arc], sources: &mut Vec<Source<'a>>) {
+    fn fill_row_at_once(self, dst: &mut [Code], arcs: &'a [Arc]) {
         let first = self.b * self.step;
         let to = self.strips[self.b];
+        // The arcs without and with progress. Those without it mostly read the same columns.
+        let mut sources = [Vec::with_capacity(arcs.len()), Vec::with_capacity(arcs.len())];
         for (t, dst) in (first..).zip(dst.chunks_exact_mut(to.width())) {
-            sources.clear();
+            sources.iter_mut().for_each(Vec::clear);
             for a in arcs {
                 if usize::from(a.start) > t {
                     break;
                 }
                 let (strip, cells) = self.source(a.child, t - usize::from(a.delay.get()));
                 let cells = &cells[..strip.width()];
-                let row = SourceRow { strip, cells };
-                sources.push(Source::new(dst, to, row, a.added, self.finish));
+                let source = Source::new(dst, to, SourceRow { strip, cells }, a.added, self.finish);
+                sources[usize::from(a.added.gain != 0)].push(source);
             }
-            raise_to_best(dst, sources, self.finish);
+            let [still, progress] = &mut sources;
+            still.append(progress);
+            raise_to_best(dst, still, self.finish);
         }
     }
 
@@ -456,9 +460,7 @@ impl ChunkUpdate<Row> for FillBlock<'_> {
         let dst = &mut dst[..count * self.strips[self.b].width()];
         dst.fill(Code::CANNOT_FINISH);
         if self.at_once {
-            // Most rows have fewer arcs than this.
-            let mut sources = Vec::with_capacity(32);
-            self.fill_row_at_once(dst, &row.arcs.single, &mut sources);
+            self.fill_row_at_once(dst, &row.arcs.single);
         } else {
             self.fill_row(dst, &row.arcs.single);
         }

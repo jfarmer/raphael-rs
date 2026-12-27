@@ -250,20 +250,18 @@ pub(super) fn relax_layers(
     }
 }
 
-/// One arc of a row in one layer.
+/// The blocks of a row that an arc reads completely, in one layer.
 #[derive(Clone, Copy)]
 pub(super) struct Source<'a> {
-    cells: &'a [Code],
-    /// Block `i` of the row reads the cells from `shift + i * W` on. This wraps around if the block
-    /// starts before the cells.
-    shift: usize,
-    /// The first block of which the arc reads all columns.
+    /// The first block of the row.
     first: usize,
+    blocks: &'a [[Code; W]],
     quality: Lanes,
 }
 
 impl<'a> Source<'a> {
-    /// Raise the columns that the action completes, and return the arc for the other columns.
+    /// Raise the columns that the action completes and those in blocks that the arc reads only
+    /// partly. Return the arc for the other blocks.
     #[inline(always)]
     pub(super) fn new(
         dst: &mut [Code],
@@ -273,67 +271,96 @@ impl<'a> Source<'a> {
         finish: Code,
     ) -> Self {
         let Added { gain, quality } = added;
-        let shift = to.lo().wrapping_sub(row.strip.lo() + usize::from(gain));
-        let mut first = 0;
-        if gain != 0 {
-            let Window { head, start, .. } = window(to, row.strip, gain);
-            if head != 0 {
-                let best = prefix_code(row, quality, finish);
-                for cell in &mut dst[..head] {
-                    *cell = cell.max(best);
-                }
-                first = head.div_ceil(W);
-                // The columns of the block that `head` divides.
-                for (cell, code) in dst[head..].iter_mut().take(first * W - head).zip(&row.cells[start..]) {
-                    *cell = cell.max(code.before(quality));
-                }
+        let lanes = Lanes::splat(quality);
+        if gain == 0 {
+            // The low of an earlier layer is never above `to.lo()`.
+            let skip = std::cmp::min(to.lo() - row.strip.lo(), row.cells.len());
+            let (blocks, _) = row.cells[skip..].as_chunks();
+            return Self {
+                first: 0,
+                blocks: &blocks[..blocks.len().min(dst.len() / W)],
+                quality: lanes,
+            };
+        }
+        let Window { head, start, size } = window(to, row.strip, gain);
+        if head != 0 {
+            let best = prefix_code(row, quality, finish);
+            for cell in &mut dst[..head] {
+                *cell = cell.max(best);
             }
         }
+        let (dst, cells) = (&mut dst[head..head + size], &row.cells[start..start + size]);
+        let before = (head.next_multiple_of(W) - head).min(size);
+        let (blocks, _) = cells[before..].as_chunks();
+        let after = before + blocks.len() * W;
+        for k in (0..before).chain(after..size) {
+            dst[k] = dst[k].max(cells[k].before(quality));
+        }
         Self {
-            cells: row.cells,
-            shift,
-            first,
-            quality: Lanes::splat(quality),
+            first: (head + before) / W,
+            blocks,
+            quality: lanes,
         }
     }
 
-    /// The codes of block `i` after adding the quality. A cell that cannot finish gets a code below
-    /// `Scale::finish`, if the quality is below it.
-    #[inline(always)]
-    fn block(&self, i: usize) -> Option<Lanes> {
-        if i < self.first {
-            return None;
-        }
-        let start = self.shift.wrapping_add(i * W);
-        let (codes, _) = self.cells.get(start..)?.split_first_chunk::<W>()?;
-        Some(CodeBlock::load(*codes).0.saturating_add(self.quality))
+    fn end(&self) -> usize {
+        self.first + self.blocks.len()
+    }
+}
+
+/// Raise each block to the best of `N` sources. The codes of cells that cannot finish are below
+/// `Scale::finish` afterwards, but not always 0.
+#[inline(always)]
+fn raise_blocks<const N: usize>(dst: &mut [[Code; W]], sources: [(&[[Code; W]], Lanes); N]) {
+    let sources = sources.map(|(blocks, quality)| (&blocks[..dst.len()], quality));
+    for (i, codes) in dst.iter_mut().enumerate() {
+        let read = |(blocks, quality): (&[[Code; W]], Lanes)| {
+            CodeBlock::load(blocks[i]).0.saturating_add(quality)
+        };
+        let best = sources.map(read).into_iter().reduce(Lanes::max).unwrap();
+        *codes = CodeBlock(CodeBlock::load(*codes).0.max(best)).store();
     }
 }
 
 /// Raise each cell to the best source. `finish` must be above the quality of each source.
 #[inline(always)]
 pub(super) fn raise_to_best(dst: &mut [Code], sources: &[Source<'_>], finish: Code) {
-    let (blocks, _) = dst.as_chunks_mut::<W>();
-    // A gain can make a source end inside of a block.
-    for source in sources {
-        let end = source.cells.len().wrapping_sub(source.shift);
-        let (i, rest) = (end / W, end % W);
-        if rest != 0 && i >= source.first && i < blocks.len() {
-            let codes = &source.cells[source.cells.len() - rest..];
-            let quality = source.quality.to_array()[0];
-            for (cell, code) in blocks[i].iter_mut().zip(codes) {
-                *cell = cell.max(code.before(quality));
+    let (dst, _) = dst.as_chunks_mut::<W>();
+    let raise = |dst: &mut [[Code; W]], source: &Source<'_>, first: usize, end: usize| {
+        if first < end {
+            let blocks = &source.blocks[first - source.first..end - source.first];
+            raise_blocks(&mut dst[first..end], [(blocks, source.quality)]);
+        }
+    };
+    let (groups, rest) = sources.as_chunks::<4>();
+    for group in groups {
+        // The blocks that all four read.
+        let first = group.iter().map(|source| source.first).fold(0, usize::max);
+        let end = group.iter().map(Source::end).fold(dst.len(), usize::min);
+        if first >= end {
+            for source in group {
+                raise(dst, source, source.first, source.end());
             }
+            continue;
+        }
+        let [a, b, c, d] = group;
+        let four = [
+            (&a.blocks[first - a.first..end - a.first], a.quality),
+            (&b.blocks[first - b.first..end - b.first], b.quality),
+            (&c.blocks[first - c.first..end - c.first], c.quality),
+            (&d.blocks[first - d.first..end - d.first], d.quality),
+        ];
+        raise_blocks(&mut dst[first..end], four);
+        for source in group {
+            raise(dst, source, source.first, first);
+            raise(dst, source, end, source.end());
         }
     }
-    for (i, codes) in blocks.iter_mut().enumerate() {
-        let mut best = CodeBlock::load(*codes).0;
-        for source in sources {
-            if let Some(codes) = source.block(i) {
-                best = best.max(codes);
-            }
-        }
-        // `best` is at least `finish` where a source can finish, and below it elsewhere.
+    for source in rest {
+        raise(dst, source, source.first, source.end());
+    }
+    for codes in dst {
+        let best = CodeBlock::load(*codes).0;
         let can_finish = best.max(Lanes::splat(finish.0)).simd_eq(best);
         *codes = CodeBlock(best & can_finish).store();
     }
