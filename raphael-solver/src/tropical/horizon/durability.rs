@@ -102,8 +102,8 @@ impl Graph {
     }
 }
 
-// In the absence of a useful length envelope, evaluate the same graph
-// without a step limit. A progress shortfall excludes a completion at
+// If Horizon has no bound, or its bound allows no length up to the default horizon,
+// evaluate the same graph without a step limit. A progress shortfall excludes a completion at
 // *every* quality. Only a completed table supplies an upper bound.
 pub(super) fn progress_upper_bound(
     settings: CraftSettings,
@@ -176,7 +176,6 @@ pub(super) fn progress_upper_bound(
         .try_reserve_exact(len)
         .map_err(|_| BoundError::Unavailable)?;
     values.resize(len, 0u16);
-    stats.bound_states += n;
     stats.bound_values += len;
     for t in (0..=limit).step_by(W) {
         if stop.is_set() {
@@ -253,7 +252,6 @@ impl Table {
                 .add(i32x4::splat(0), fill)
                 .map_err(|_| BoundError::Unavailable)?;
         }
-        stats.bound_states += n;
         stats.bound_values += 4 * values.count() * values.size();
         Ok(Self {
             target: sim.max_progress,

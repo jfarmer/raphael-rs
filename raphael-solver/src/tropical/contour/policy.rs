@@ -1,5 +1,4 @@
 //! Performance choices. They determine work and memory.
-//! No test in this module can certify feasibility or optimality.
 
 use raphael_sim::TricksOfTheTrade;
 

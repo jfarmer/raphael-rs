@@ -65,7 +65,7 @@ fn progress_and_quality_use_different_targets() {
     );
 }
 
-fn synthesis_only() -> SolverSettings {
+pub(super) fn synthesis_only() -> SolverSettings {
     let mut s = input(100);
     s.simulator_settings.allowed_actions = ActionMask::none().add(Action::BasicSynthesis);
     s.allow_non_max_quality_solutions = true;
@@ -155,36 +155,6 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
         ContourSolver::solve(&query, &mut stats),
         Err(SolverException::Interrupted)
     ));
-}
-
-#[test]
-fn labels_beyond_the_width_wait_for_the_next_pass() {
-    let mut settings = synthesis_only();
-    settings.simulator_settings.max_progress = 3000;
-    settings.simulator_settings.max_durability = 5;
-    let stop = AtomicFlag::new();
-    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
-        .unwrap()
-        .without_table();
-    let solver = ContourSolver::new(&query, &mut Statistics::default()).unwrap();
-    // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
-    // is expanded.
-    let labels: Vec<_> = (0..10)
-        .map(|progress| Label {
-            progress,
-            ..solver.root()
-        })
-        .collect();
-    let mut beam = Beam::new(&solver, labels);
-    let mut stats = Statistics::default();
-    for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
-        let width = NonZeroUsize::new(width).unwrap();
-        beam.run(&solver, width, &mut stats).unwrap();
-        assert_eq!(
-            (stats.expanded_labels, beam.is_finished()),
-            (expanded, finished)
-        );
-    }
 }
 
 #[test]

@@ -55,11 +55,6 @@ impl<T: Copy + Send + Sync> LengthTable<T> {
         })
     }
 
-    /// The number of rows of each length.
-    pub fn row_count(&self) -> usize {
-        self.owners.len()
-    }
-
     /// The number of values of each length.
     pub fn size(&self) -> usize {
         self.size

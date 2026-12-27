@@ -1,5 +1,5 @@
 //! The labels of one depth and the history of expanded ones.
-use super::{Label, QueuedLayer, Steps, expand::Cut, prune, quality_bound::Ceiling};
+use super::{Label, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling};
 use crate::tropical::{
     layer::{EffectsKey, GROUPS, SMALL_LAYER},
     skyline::{Kept, Skyline},
@@ -12,12 +12,6 @@ use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::A
 pub(super) struct SortedLabels(Vec<Label>);
 
 impl SortedLabels {
-    /// Sort `labels` and remove the dominated ones.
-    fn new(mut labels: Vec<Label>, ceiling: Ceiling) -> Self {
-        prune(&mut labels, ceiling);
-        Self(labels)
-    }
-
     /// Merge the two sorted lists of each group of a `Layer`. `Label::key` starts with the
     /// `EffectsKey`, so the groups are in order.
     fn merge(groups: &[(&[Label], &[Label])]) -> Result<Self, TryReserveError> {
@@ -247,9 +241,9 @@ pub(super) struct Layers {
 }
 
 impl Layers {
-    pub fn new(roots: Vec<Label>, ceiling: Ceiling) -> Self {
+    pub fn new(root: Label) -> Self {
         Self {
-            waiting: vec![SortedLabels::new(roots, ceiling)],
+            waiting: vec![SortedLabels(vec![root])],
             expanded: Expanded::default(),
         }
     }
@@ -284,6 +278,26 @@ impl Layers {
             self.expanded.free_before(depth);
         }
         self.expanded.add(depth, sources)
+    }
+}
+
+#[cfg(test)]
+impl SortedLabels {
+    /// Sort `labels` and remove the dominated ones.
+    fn new(mut labels: Vec<Label>, ceiling: Ceiling) -> Self {
+        super::prune(&mut labels, ceiling);
+        Self(labels)
+    }
+}
+
+#[cfg(test)]
+impl Layers {
+    /// Let several labels wait at depth 0.
+    pub fn with_waiting(labels: Vec<Label>, ceiling: Ceiling) -> Self {
+        Self {
+            waiting: vec![SortedLabels::new(labels, ceiling)],
+            expanded: Expanded::default(),
+        }
     }
 }
 
@@ -699,7 +713,7 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
         })
     };
     let ceiling = Ceiling::without_table(100);
-    let mut layers = Layers::new(vec![label(1, 9), label(5, 1)], ceiling);
+    let mut layers = Layers::with_waiting(vec![label(1, 9), label(5, 1)], ceiling);
     let mut advance = |depth, labels: &[Label], width| {
         let mut layer = Layer::default();
         for &label in labels {
