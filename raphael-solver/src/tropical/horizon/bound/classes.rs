@@ -8,7 +8,7 @@
 //! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
 //! nonnegative value, so the value at any prices is an upper bound.
 use super::{
-    Graph, Limited, PERFECTION_UNITS, budget,
+    Graph, PERFECTION_UNITS, budget,
     simplex::{Simplex, Solution, Unsolved},
 };
 use crate::{
@@ -139,9 +139,9 @@ impl<'a> Partition<'a> {
                     -e.cp,
                     -e.dur,
                     e.gain as i32,
-                    -uses(Limited::SteadyHand),
-                    -uses(Limited::HeartAndSoul),
-                    -uses(Limited::QuickInnovation),
+                    -uses(LimitedUse::StellarSteadyHand),
+                    -uses(LimitedUse::HeartAndSoul),
+                    -uses(LimitedUse::QuickInnovation),
                     0,
                     0,
                     0,
