@@ -715,7 +715,6 @@ impl PriceTable {
         values
             .add(MaxPlus(NEG), |_, _, row| row[0] = MaxPlus(0))
             .ok()?;
-        stats.bound_states += values.row_count();
         stats.bound_values += values.size();
         let perfection = [0, 1, 2, 3].map(|index| {
             price.perfection(
@@ -783,7 +782,6 @@ impl PriceTable {
             self.values
                 .add(MaxPlus(NEG), fill)
                 .map_err(|_| BoundError::Unavailable)?;
-            stats.bound_states += self.values.row_count();
             stats.bound_values += self.values.size();
         }
         Ok(())
@@ -936,8 +934,8 @@ impl Bound {
                 }
                 current += 1;
                 if current > horizon {
-                    // Search cannot extend an envelope that never admitted a
-                    // length. Keep the exclusions and continue at the next one.
+                    // The search cannot use a bound that excludes every length up to the
+                    // horizon. Keep the exclusions and continue at the next length.
                     if horizon != usize::from(DEFAULT_HORIZON) {
                         return Err(BoundError::Unavailable);
                     }

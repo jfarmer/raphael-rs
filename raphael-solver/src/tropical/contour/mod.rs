@@ -67,10 +67,6 @@ struct LabelFields {
 
 const _: () = assert!(size_of::<Label>() == 32);
 
-// The allocation bounds in the depth proof use these lower bounds on stride.
-const _: () = assert!(size_of::<Label>() >= 24);
-const _: () = assert!(size_of::<Entry>() >= 1);
-
 impl PendingLabel for Label {
     fn state(&self) -> SimulationState {
         SimulationState {
@@ -197,21 +193,6 @@ fn prune(v: &mut Vec<Label>, ceiling: Ceiling) {
     v.truncate(used);
 }
 
-#[cfg(test)]
-type Rank = (u16, Reverse<u16>, Reverse<u16>, u16);
-
-#[cfg(test)]
-impl Score {
-    fn rank(self, target: u16) -> Rank {
-        (
-            self.quality.min(target),
-            Reverse(self.steps),
-            Reverse(self.duration),
-            self.quality,
-        )
-    }
-}
-
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
 /// Start from the original state, even if Horizon has already built the bound.
@@ -255,7 +236,7 @@ impl<'a> ContourSolver<'a> {
         } else {
             NonZeroUsize::MAX
         };
-        let mut beam = Beam::new(self, vec![self.root()]);
+        let mut beam = Beam::new(self);
         while !beam.is_finished() {
             beam.run(self, width, stats)?;
             width = width.saturating_mul(TWICE);
@@ -353,7 +334,7 @@ mod feasibility {
 
 #[cfg(test)]
 mod stellar {
-    use super::*;
+    use super::{independent::Rank, *};
     use crate::tropical::ProgressReporter;
 
     // In this alphabet every action consumes CP, durability or a charge.
@@ -486,7 +467,7 @@ mod stellar {
                 };
                 let solver = ContourSolver::new(&query, &mut stats).unwrap();
                 for first in 1..5 {
-                    let mut beam = Beam::new(&solver, vec![solver.root()]);
+                    let mut beam = Beam::new(&solver);
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
                         beam.run(&solver, width, &mut stats).unwrap();

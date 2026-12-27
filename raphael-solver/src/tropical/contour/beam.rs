@@ -27,9 +27,9 @@ pub(super) struct Beam {
 }
 
 impl Beam {
-    pub fn new(solver: &ContourSolver<'_>, roots: Vec<Label>) -> Self {
+    pub fn new(solver: &ContourSolver<'_>) -> Self {
         Self {
-            layers: Layers::new(roots, solver.quality_bound.ceiling()),
+            layers: Layers::new(solver.root()),
             pending: Pending::new(),
             incumbent: None,
             trace: Trace::new(),
@@ -145,5 +145,47 @@ impl Beam {
             solver.query.report(stats.expanded_labels);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::tests::synthesis_only, *};
+    use crate::{
+        AtomicFlag,
+        tropical::{ProgressReporter, Query},
+    };
+
+    #[test]
+    fn labels_beyond_the_width_wait_for_the_next_pass() {
+        let mut settings = synthesis_only();
+        settings.simulator_settings.max_progress = 3000;
+        settings.simulator_settings.max_durability = 5;
+        let stop = AtomicFlag::new();
+        let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
+            .unwrap()
+            .without_table();
+        let solver = ContourSolver::new(&query, &mut Statistics::default()).unwrap();
+        // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
+        // is expanded.
+        let labels: Vec<_> = (0..10)
+            .map(|progress| Label {
+                progress,
+                ..solver.root()
+            })
+            .collect();
+        let mut beam = Beam {
+            layers: Layers::with_waiting(labels, solver.quality_bound.ceiling()),
+            ..Beam::new(&solver)
+        };
+        let mut stats = Statistics::default();
+        for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
+            let width = NonZeroUsize::new(width).unwrap();
+            beam.run(&solver, width, &mut stats).unwrap();
+            assert_eq!(
+                (stats.expanded_labels, beam.is_finished()),
+                (expanded, finished)
+            );
+        }
     }
 }
