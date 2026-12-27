@@ -38,6 +38,32 @@ fn a_higher_limit_admits_each_label_once() {
 }
 
 #[test]
+fn labels_that_wait_keep_their_depth() {
+    let mut deferred = Deferred::default();
+    let mut pending = Pending::new();
+    pending.advance();
+    pending.push(label(50, 4, 0)).unwrap();
+    // This label has two steps. At the same depth, it would remove the other one.
+    let longer = Label {
+        action: Some(ActionCombo::StandardTouch),
+        ..label(60, 4, 0)
+    };
+    pending.push(longer).unwrap();
+    for _ in 1..=2 {
+        let layer = deferred.advance(3, &mut pending).unwrap();
+        assert_eq!(layer.into_groups().concat().len(), 0);
+    }
+    let mut pending = Pending::new();
+    pending.advance();
+    for expected in [50, 60] {
+        let layer = deferred.advance(4, &mut pending).unwrap();
+        let labels = layer.into_groups().concat();
+        let cp: Vec<_> = labels.iter().map(|x| x.state.cp).collect();
+        assert_eq!(cp, [expected]);
+    }
+}
+
+#[test]
 fn a_label_removes_the_worse_ones_that_wait() {
     let mut deferred = Deferred::default();
     assert_eq!(pass(&mut deferred, 3, &[label(50, 5, 1)]), []);

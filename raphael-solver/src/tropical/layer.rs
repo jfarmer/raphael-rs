@@ -1,6 +1,6 @@
 //! The labels of one depth that wait for expansion. Both searches sort a layer to remove
 //! the dominated labels. `Layer` splits it into groups, so that sorting copies only a part.
-use std::collections::TryReserveError;
+use std::collections::{BTreeMap, TryReserveError};
 
 use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
@@ -34,11 +34,25 @@ pub(super) trait PendingLabel: Copy {
     /// What `prune` needs besides the labels.
     type Rule: Copy + Sync;
 
-    /// Sort the labels and remove the dominated ones. All labels have the same depth. A label may
-    /// be compared only with labels that have the same effects.
-    fn prune(labels: &mut Vec<Self>, rule: Self::Rule)
+    /// Sort the labels and remove the dominated ones. A label may be compared only with labels
+    /// that have the same effects.
+    fn prune(labels: &mut SameDepth<Self>, rule: Self::Rule)
     where
         Self: Sized;
+}
+
+/// Labels of one depth. Only this module creates one, so `PendingLabel::prune` can compare the
+/// labels without their depth.
+pub(super) struct SameDepth<L>(Vec<L>);
+
+impl<L> SameDepth<L> {
+    pub fn as_mut_slice(&mut self) -> &mut [L] {
+        &mut self.0
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
 }
 
 const KEY_FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -60,6 +74,9 @@ impl EffectsKey {
     }
 }
 
+/// The labels of one depth. Other modules add labels only through `Pending::push` and join layers
+/// only through `SetAside`, so that a layer does not mix depths.
+///
 /// Labels with the same effects are in the same group. If each group is sorted by
 /// `EffectsKey`, the groups joined in order are sorted too.
 pub(super) struct Layer<L> {
@@ -77,8 +94,18 @@ impl<L> Default for Layer<L> {
 /// A layer that `Pending::advance` returned, and its depth. Keeping them together makes formal
 /// verification easier, because the depth must be the one of this layer.
 pub(super) struct QueuedLayer<L> {
-    pub depth: u16,
-    pub layer: Layer<L>,
+    depth: u16,
+    layer: Layer<L>,
+}
+
+impl<L> QueuedLayer<L> {
+    pub fn depth(&self) -> u16 {
+        self.depth
+    }
+
+    pub fn into_depth_and_layer(self) -> (u16, Layer<L>) {
+        (self.depth, self.layer)
+    }
 }
 
 /// A layer in which each group is sorted and has no dominated labels. A new label could break
@@ -88,7 +115,7 @@ pub(super) struct PrunedLayer<L> {
 }
 
 impl<L: PendingLabel + Send> Layer<L> {
-    pub fn push(&mut self, label: L) -> Result<(), TryReserveError> {
+    fn push(&mut self, label: L) -> Result<(), TryReserveError> {
         self.groups[EffectsKey::new(label.effects()).group()].push(label)
     }
 
@@ -98,7 +125,7 @@ impl<L: PendingLabel + Send> Layer<L> {
         self.groups.iter().map(|group| group.count()).sum()
     }
 
-    pub fn append(&mut self, other: Self) -> Result<(), TryReserveError> {
+    fn append(&mut self, other: Self) -> Result<(), TryReserveError> {
         for (to, mut from) in self.groups.iter_mut().zip(other.groups) {
             to.chunks.try_reserve(from.chunks.len())?;
             to.chunks.append(&mut from.chunks);
@@ -106,7 +133,7 @@ impl<L: PendingLabel + Send> Layer<L> {
         Ok(())
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &L> {
+    fn iter(&self) -> impl Iterator<Item = &L> {
         self.groups.iter().flat_map(|group| &group.chunks).flatten()
     }
 
@@ -128,8 +155,9 @@ impl<L: PendingLabel + Send> Layer<L> {
         let small = self.count() <= SMALL_LAYER;
         let prune =
             |(group, pruned): (&mut LabelList<L>, &mut Vec<L>)| -> Result<(), TryReserveError> {
-                *pruned = std::mem::take(group).into_vec()?;
-                L::prune(pruned, rule);
+                let mut labels = SameDepth(std::mem::take(group).into_vec()?);
+                L::prune(&mut labels, rule);
+                *pruned = labels.0;
                 // `prune` often removes more than half of the labels. Free that memory before the
                 // same thread copies the next group, unless there is no memory for the copy.
                 let mut kept = Vec::new();
@@ -160,10 +188,7 @@ impl<L> PrunedLayer<L> {
     }
 
     /// Remove the labels for which `remove` is true, and return them. The others are still sorted.
-    pub fn split_off(
-        &mut self,
-        remove: impl Fn(&L) -> bool + Sync,
-    ) -> Result<Layer<L>, TryReserveError>
+    fn split_off(&mut self, remove: impl Fn(&L) -> bool + Sync) -> Result<Layer<L>, TryReserveError>
     where
         L: Copy + Send + Sync,
     {
@@ -190,6 +215,45 @@ impl<L> PrunedLayer<L> {
     }
 }
 
+pub(super) struct SetAside<L> {
+    layers: BTreeMap<u16, Layer<L>>,
+}
+
+impl<L> Default for SetAside<L> {
+    fn default() -> Self {
+        Self {
+            layers: BTreeMap::new(),
+        }
+    }
+}
+
+impl<L: PendingLabel + Send + Sync> SetAside<L> {
+    /// Join `queued` with the labels that were set aside at its depth, and prune the result. Then
+    /// set aside the labels for which `waits` is true, and return the others.
+    pub fn prune_and_split(
+        &mut self,
+        queued: QueuedLayer<L>,
+        rule: L::Rule,
+        waits: impl Fn(&L) -> bool + Sync,
+    ) -> Result<PrunedLayer<L>, TryReserveError> {
+        let QueuedLayer { depth, mut layer } = queued;
+        if let Some(earlier) = self.layers.remove(&depth) {
+            layer.append(earlier)?;
+        }
+        // Prune before the split. A label that is set aside can be dominated by one that is not.
+        let mut layer = layer.prune(rule)?;
+        let later = layer.split_off(waits)?;
+        if later.count() > 0 {
+            self.layers.insert(depth, later);
+        }
+        Ok(layer)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &L> {
+        self.layers.values().flat_map(Layer::iter)
+    }
+}
+
 /// The layers that wait for expansion. An action takes one to three steps. So after
 /// `advance` returns the layer of depth d, these are the layers of depths d+1, d+2 and d+3.
 pub(super) struct Pending<L> {
@@ -211,7 +275,8 @@ impl<L: PendingLabel + Send> Pending<L> {
         }
     }
 
-    /// The next `advance` returns a label without an action.
+    /// `label` must be the initial label, or a child of a label that has the depth of the layer that
+    /// `advance` returned last. The next `advance` returns a label without an action.
     pub fn push(&mut self, label: L) -> Result<(), TryReserveError> {
         let steps = label.action().map_or(1, ActionCombo::steps);
         self.layers[usize::from(steps) - 1].push(label)
@@ -259,4 +324,23 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.limit = LARGE_PENDING_LABELS.max(2 * self.count());
         Ok(())
     }
+}
+
+#[cfg(test)]
+impl<L: PendingLabel + Send> QueuedLayer<L> {
+    pub fn new(depth: u16, labels: impl IntoIterator<Item = L>) -> Self {
+        let mut layer = Layer::default();
+        for label in labels {
+            layer.push(label).unwrap();
+        }
+        Self { depth, layer }
+    }
+}
+
+/// The labels that `PendingLabel::prune` keeps if all `labels` have the same depth.
+#[cfg(test)]
+pub(super) fn pruned<L: PendingLabel>(labels: Vec<L>, rule: L::Rule) -> Vec<L> {
+    let mut labels = SameDepth(labels);
+    L::prune(&mut labels, rule);
+    labels.0
 }

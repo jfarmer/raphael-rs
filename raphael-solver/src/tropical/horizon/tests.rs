@@ -3,7 +3,7 @@ use crate::SolverSettings;
 use crate::tropical::{
     ProgressReporter,
     contour::ContourSolver,
-    layer::{Layer, QueuedLayer},
+    layer::{QueuedLayer, pruned},
 };
 use crate::{AtomicFlag, tropical::tests::settings};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
@@ -74,18 +74,15 @@ fn early_pruning_preserves_each_pending_frontier() {
         late.iter().for_each(|label| pending.push(*label).unwrap());
     }
     pending.prune(()).unwrap();
-    for (d, mut late) in (4u16..).zip(late) {
-        let QueuedLayer { depth, layer } = pending.advance();
+    for (d, late) in (4u16..).zip(late) {
+        let (depth, layer) = pending.advance().into_depth_and_layer();
         assert_eq!((depth, layer.count()), (d, 2));
-        let mut early = layer.prune(()).unwrap().into_groups().concat();
+        let early = layer.prune(()).unwrap().into_groups().concat();
         // A new prefix dominates both an earlier survivor and its discards.
         let mut x = late[0];
         x.state.cp = 11;
         x.state.quality = 5;
-        for batch in [&mut early, &mut late] {
-            batch.push(x);
-            prune(batch);
-        }
+        let [early, late] = [early, late].map(|labels| pruned([labels, vec![x]].concat(), ()));
         let keys = |a: &[Label]| {
             a.iter()
                 .map(|v| (v.key(), v.state.cp, v.state.quality, v.slow_steps))
@@ -236,7 +233,7 @@ fn cp_sweep_matches_pairwise_dominance() {
             label.state.unreliable_quality += 1;
         }
         let all = labels.clone();
-        prune(&mut labels);
+        let labels = pruned(labels, ());
         assert!(labels.is_sorted_by_key(|x| (
             x.key(),
             Reverse(x.state.cp),
@@ -278,9 +275,7 @@ fn prune_keeps_a_label_with_more_unreliable_quality() {
             parent: 0,
         }
     });
-    let mut labels = labels.to_vec();
-    prune(&mut labels);
-    assert_eq!(labels.len(), 2);
+    assert_eq!(pruned(labels.to_vec(), ()).len(), 2);
 }
 
 #[test]
@@ -288,8 +283,7 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
     let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
     // The first count fits in one part. The second needs several.
     for count in [1000, 4 * PART as u32] {
-        let mut layer = Layer::default();
-        let mut whole = Vec::new();
+        let mut labels = Vec::new();
         for i in 0..count {
             let mut state = SimulationState::new(&sim);
             state.progress = (i % 977) as u16;
@@ -303,11 +297,11 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
                 parent: i,
                 action: None,
             };
-            layer.push(label).unwrap();
-            whole.push(label);
+            labels.push(label);
         }
-        assert_eq!(layer.count(), whole.len());
-        prune(&mut whole);
+        let (_, layer) = QueuedLayer::new(10, labels.iter().copied()).into_depth_and_layer();
+        assert_eq!(layer.count(), labels.len());
+        let whole = pruned(labels, ());
         let parts = into_parts(layer.prune(()).unwrap()).unwrap();
         assert_eq!(parts.len() == 1, count == 1000);
         assert!(parts.iter().all(|part| part.len() <= PART));

@@ -148,7 +148,7 @@ fn into_sources(
     ceiling: Ceiling,
     expanded: &Expanded,
 ) -> Result<SortedLabels, TryReserveError> {
-    let QueuedLayer { depth, mut layer } = queued;
+    let (depth, mut layer) = queued.into_depth_and_layer();
     let small = layer.count() + waiting.len() <= SMALL_LAYER;
     layer.retain(|label| cut.eligible(label.upper, depth));
     let (last_depth, last) = &expanded.last;
@@ -265,7 +265,7 @@ impl Layers {
         cut: Cut,
         ceiling: Ceiling,
     ) -> Result<Arc<SortedLabels>, TryReserveError> {
-        let depth = queued.depth;
+        let depth = queued.depth();
         let row = usize::from(depth);
         grow(&mut self.waiting, row)?;
         let waiting = std::mem::take(&mut self.waiting[row]);
@@ -284,9 +284,8 @@ impl Layers {
 #[cfg(test)]
 impl SortedLabels {
     /// Sort `labels` and remove the dominated ones.
-    fn new(mut labels: Vec<Label>, ceiling: Ceiling) -> Self {
-        super::prune(&mut labels, ceiling);
-        Self(labels)
+    fn new(labels: Vec<Label>, ceiling: Ceiling) -> Self {
+        Self(crate::tropical::layer::pruned(labels, ceiling))
     }
 }
 
@@ -328,7 +327,7 @@ fn a_queued_label_waits_for_its_depth() {
             // Pruning keeps the depths of empty layers.
             pending.prune(Ceiling::without_table(0)).unwrap();
             assert_eq!(pending.next_depth(), step - 1);
-            let QueuedLayer { depth, layer } = pending.advance();
+            let (depth, layer) = pending.advance().into_depth_and_layer();
             assert_eq!(depth, step - 1);
             assert_eq!(layer.count(), usize::from(step == steps));
         }
@@ -339,8 +338,7 @@ fn a_queued_label_waits_for_its_depth() {
 #[test]
 fn groups_give_the_same_sources_as_one_sort() {
     use super::LabelFields;
-    use crate::tropical::layer::Layer;
-    use crate::tropical::tests::settings;
+    use crate::tropical::{layer::pruned, tests::settings};
     use raphael_sim::{Action, SimulationState};
 
     let start = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
@@ -353,8 +351,7 @@ fn groups_give_the_same_sources_as_one_sort() {
     };
     // `Layer` uses several threads only for the second count.
     for count in [20_000_u32, 100_000] {
-        let mut layer = Layer::default();
-        let mut expected = Vec::new();
+        let mut labels = Vec::new();
         for i in 0..count {
             let mut state = start;
             state.effects.set_inner_quiet((i % 11) as u8);
@@ -369,13 +366,10 @@ fn groups_give_the_same_sources_as_one_sort() {
                 parent: i,
                 action: Some(action),
             });
-            layer.push(label).unwrap();
-            if label.upper >= 4 {
-                expected.push(label);
-            }
+            labels.push(label);
         }
         let cut = Cut::new(None, 4, 1000);
-        let queued = QueuedLayer { depth: 1, layer };
+        let queued = QueuedLayer::new(1, labels.iter().copied());
         let sources = into_sources(
             queued,
             SortedLabels::default(),
@@ -386,8 +380,9 @@ fn groups_give_the_same_sources_as_one_sort() {
         .unwrap()
         .0;
         assert!(sources.is_sorted_by_key(Label::key));
-        let eligible = expected.len();
-        super::prune(&mut expected, ceiling);
+        labels.retain(|label| label.upper >= 4);
+        let eligible = labels.len();
+        let expected = pruned(labels, ceiling);
         assert!(sources.len() < eligible / 2);
         assert_eq!(parents(&sources), parents(&expected));
     }
@@ -396,7 +391,6 @@ fn groups_give_the_same_sources_as_one_sort() {
 #[test]
 fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
     use super::LabelFields;
-    use crate::tropical::layer::Layer;
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
@@ -419,12 +413,11 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
     // `into_sources` uses several threads only for the second count.
     for count in [20_000_u32, 100_000] {
         let sources = |depth, part: Option<u32>, expanded: &Expanded| {
-            let mut layer = Layer::default();
-            (0..count)
+            let labels = (0..count)
                 .filter(|i| part.is_none_or(|part| i % 4 == part))
-                .for_each(|i| layer.push(label(i)).unwrap());
+                .map(label);
             into_sources(
-                QueuedLayer { depth, layer },
+                QueuedLayer::new(depth, labels),
                 SortedLabels::default(),
                 cut,
                 ceiling,
@@ -520,13 +513,12 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
 #[test]
 fn an_expanded_label_removes_labels_with_one_step_more() {
     use super::LabelFields;
-    use crate::tropical::{layer::Layer, tests::settings};
+    use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
     let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let cut = super::expand::Cut::new(None, 0, 1000);
     let sources = |depth, duration, expanded: &Expanded| {
-        let mut layer = Layer::default();
         let label = Label::from(LabelFields {
             state,
             duration,
@@ -534,8 +526,7 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
             parent: 0,
             action: None,
         });
-        layer.push(label).unwrap();
-        let queued = QueuedLayer { depth, layer };
+        let queued = QueuedLayer::new(depth, [label]);
         into_sources(
             queued,
             SortedLabels::default(),
@@ -562,7 +553,6 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
 #[test]
 fn waiting_labels_give_the_same_sources_as_new_ones() {
     use super::LabelFields;
-    use crate::tropical::layer::Layer;
     use crate::tropical::tests::settings;
     use rand::{Rng, SeedableRng};
     use raphael_sim::{Action, SimulationState};
@@ -600,11 +590,7 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
                     .collect()
             };
             let sources = |labels: &[Label], waiting, floor, expanded: &Expanded| {
-                let mut layer = Layer::default();
-                for &label in labels {
-                    layer.push(label).unwrap();
-                }
-                let queued = QueuedLayer { depth: 4, layer };
+                let queued = QueuedLayer::new(4, labels.iter().copied());
                 into_sources(queued, waiting, cut(floor), ceiling, expanded).unwrap()
             };
             let [shorter, first, last, second] = std::array::from_fn(|_| labels());
@@ -694,7 +680,6 @@ fn the_choice_of_the_best_labels_ignores_the_order_of_labels_with_one_key() {
 #[test]
 fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
     use super::LabelFields;
-    use crate::tropical::layer::Layer;
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
@@ -715,14 +700,10 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
     let ceiling = Ceiling::without_table(100);
     let mut layers = Layers::with_waiting(vec![label(1, 9), label(5, 1)], ceiling);
     let mut advance = |depth, labels: &[Label], width| {
-        let mut layer = Layer::default();
-        for &label in labels {
-            layer.push(label).unwrap();
-        }
         let width = NonZeroUsize::new(width).unwrap();
         let sources = layers
             .advance(
-                QueuedLayer { depth, layer },
+                QueuedLayer::new(depth, labels.iter().copied()),
                 width,
                 Cut::new(None, 0, 100),
                 ceiling,
