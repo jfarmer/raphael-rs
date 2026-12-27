@@ -81,9 +81,19 @@ impl SimulationState {
         condition: Condition,
     ) -> Result<Self, ActionError> {
         self.check_common_preconditions::<A>(settings, condition)?;
-        A::precondition(self, settings, condition)?;
 
         let mut state = *self;
+
+        if let Some(limited_use) = A::LIMITED_USE {
+            state.effects = state
+                .effects
+                .spend(limited_use)
+                .ok_or(ActionError::NoRemainingUses)?;
+        }
+
+        // Checking this after `LIMITED_USE` lets actions without remaining uses fail sooner,
+        // which is a small but measurable performance improvement.
+        A::precondition(self, settings, condition)?;
 
         if A::base_durability_cost(&state, settings) != 0 {
             state.durability = state

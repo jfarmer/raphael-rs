@@ -13,6 +13,8 @@ pub trait ActionImpl {
     const ACTION_MASK: ActionMask;
     /// Does this action increase the step count when used?
     const INCREASES_STEP_COUNT: bool = true;
+    /// Set for actions that can only be used a limited number of times per synthesis.
+    const LIMITED_USE: Option<LimitedUse> = None;
 
     const EFFECT_RESET_MASK: Effects;
     const EFFECT_SET_MASK: Effects;
@@ -842,21 +844,10 @@ impl ActionImpl for HeartAndSoul {
     const LEVEL_REQUIREMENT: u8 = 86;
     const ACTION_MASK: ActionMask = ActionMask::none().add(Action::HeartAndSoul);
     const INCREASES_STEP_COUNT: bool = false;
+    const LIMITED_USE: Option<LimitedUse> = Some(LimitedUse::HeartAndSoul);
 
-    const EFFECT_RESET_MASK: Effects =
-        DEFAULT_EFFECT_RESET_MASK.with_heart_and_soul_available(false);
+    const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK;
     const EFFECT_SET_MASK: Effects = Effects::new().with_heart_and_soul_active(true);
-
-    fn precondition(
-        state: &SimulationState,
-        _settings: &Settings,
-        _condition: Condition,
-    ) -> Result<(), ActionError> {
-        if !state.effects.heart_and_soul_available() {
-            return Err(ActionError::NoRemainingUses);
-        }
-        Ok(())
-    }
 }
 
 pub struct PrudentSynthesis {}
@@ -974,10 +965,9 @@ impl ActionImpl for QuickInnovation {
     const LEVEL_REQUIREMENT: u8 = 96;
     const ACTION_MASK: ActionMask = ActionMask::none().add(Action::QuickInnovation);
     const INCREASES_STEP_COUNT: bool = false;
+    const LIMITED_USE: Option<LimitedUse> = Some(LimitedUse::QuickInnovation);
 
-    const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
-        .with_quick_innovation_available(false)
-        .with_innovation(0);
+    const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_innovation(0);
     const EFFECT_SET_MASK: Effects = Effects::new().with_innovation(1);
 
     fn precondition(
@@ -987,8 +977,6 @@ impl ActionImpl for QuickInnovation {
     ) -> Result<(), ActionError> {
         if state.effects.innovation() != 0 {
             Err(ActionError::SpecialConditionNotMet)
-        } else if !state.effects.quick_innovation_available() {
-            Err(ActionError::NoRemainingUses)
         } else if !state.effects.quality_actions_allowed() {
             Err(ActionError::QualityAfterProgress)
         } else {
@@ -1021,49 +1009,20 @@ pub struct TrainedPerfection {}
 impl ActionImpl for TrainedPerfection {
     const LEVEL_REQUIREMENT: u8 = 100;
     const ACTION_MASK: ActionMask = ActionMask::none().add(Action::TrainedPerfection);
+    const LIMITED_USE: Option<LimitedUse> = Some(LimitedUse::TrainedPerfection);
 
-    const EFFECT_RESET_MASK: Effects =
-        DEFAULT_EFFECT_RESET_MASK.with_trained_perfection_available(false);
+    const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK;
     const EFFECT_SET_MASK: Effects = Effects::new().with_trained_perfection_active(true);
-
-    fn precondition(
-        state: &SimulationState,
-        _settings: &Settings,
-        _condition: Condition,
-    ) -> Result<(), ActionError> {
-        if !state.effects.trained_perfection_available() {
-            return Err(ActionError::NoRemainingUses);
-        }
-        Ok(())
-    }
 }
 
 pub struct StellarSteadyHand {}
 impl ActionImpl for StellarSteadyHand {
     const LEVEL_REQUIREMENT: u8 = 90;
     const ACTION_MASK: ActionMask = ActionMask::none().add(Action::StellarSteadyHand);
+    const LIMITED_USE: Option<LimitedUse> = Some(LimitedUse::StellarSteadyHand);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_stellar_steady_hand(0);
     const EFFECT_SET_MASK: Effects = Effects::new().with_stellar_steady_hand(3);
-
-    fn precondition(
-        state: &SimulationState,
-        _settings: &Settings,
-        _condition: Condition,
-    ) -> Result<(), ActionError> {
-        if state.effects.stellar_steady_hand_charges() == 0 {
-            return Err(ActionError::NoRemainingUses);
-        }
-        Ok(())
-    }
-
-    fn transform(state: &mut SimulationState, _settings: &Settings, _condition: Condition) {
-        let remaining = state
-            .effects
-            .stellar_steady_hand_charges()
-            .saturating_sub(1);
-        state.effects.set_stellar_steady_hand_charges(remaining);
-    }
 }
 
 pub struct RapidSynthesis {}
@@ -1218,6 +1177,15 @@ pub enum ActionError {
     /// Some actions require additional specific conditions to be met.
     /// E.g. Prudent Touch can only be used if the Waste Not effect is not active.
     SpecialConditionNotMet,
+}
+
+/// The actions that can only be used a limited number of times per synthesis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitedUse {
+    TrainedPerfection,
+    HeartAndSoul,
+    QuickInnovation,
+    StellarSteadyHand,
 }
 
 #[bitfield_struct::bitenum]
