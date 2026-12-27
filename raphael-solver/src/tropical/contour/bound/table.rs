@@ -168,12 +168,14 @@ fn fill(plan: &Plan, blocks: &Blocks, stop: &AtomicFlag) -> Result<Vec<Code>, Ta
         return Err(TableError::Interrupted);
     }
     let mut values = filled(blocks.stored_cells(), Code::CANNOT_FINISH)?;
+    let start = std::time::Instant::now();
     fill_blocks(plan, 1, stop, |filled| {
         for t in filled.layers(plan, filled.last) {
             store(plan, blocks, &mut values, t, filled);
         }
         Ok(())
     })?;
+    log::debug!("beam plain seconds {:.3}", start.elapsed().as_secs_f64());
     Ok(values)
 }
 

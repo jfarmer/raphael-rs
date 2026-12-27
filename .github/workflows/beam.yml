@@ -1,8 +1,8 @@
-name: Eight layers at a time
+name: Only the exact graph
 
 on:
   push:
-    branches: ["experiment/eight-layers-check"]
+    branches: ["experiment/exact-only"]
 
 permissions:
   contents: read
@@ -20,19 +20,18 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
-          for v in old=5e8d1db6 one=173fc90f; do
+          for v in old=5e8d1db6; do
             git worktree add "../${v%=*}" "${v#*=}"
             mkdir -p "../${v%=*}/raphael-solver/examples"
             cp raphael-solver/examples/due.rs "../${v%=*}/raphael-solver/examples/"
           done
           pids=()
-          for d in "$PWD" ../old ../one; do
+          for d in "$PWD" ../old; do
             (cd "$d" && cargo build --release -p raphael-solver --example due) & pids+=($!)
           done
           for p in "${pids[@]}"; do wait "$p"; done
           cp target/release/examples/due bin/new
           cp ../old/target/release/examples/due bin/old
-          cp ../one/target/release/examples/due bin/one
       - uses: actions/upload-artifact@v7
         with:
           name: programs

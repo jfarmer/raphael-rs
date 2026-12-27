@@ -364,21 +364,40 @@ pub(super) fn select<T>(
     let mut refusals = Refusals::default();
     let mut exact = Graph::compile(*settings, stop, Specialists::Exact, policy::GRAPH_LIMIT);
     if let Ok(graph) = exact {
-        let finest = Plan::for_graph(&graph, Grid::FINEST, table::STEP, stop).and_then(|plan| {
-            let plan = plan.compressed().map_err(|_| Refusal::TableTooLarge)?;
-            accept(plan).map_err(|(error, _)| error)
-        });
-        match finest {
-            Ok(accepted) => {
-                return Ok(Selection {
-                    accepted: Some((graph.nodes, accepted)),
-                    refusals,
-                });
+        // The plain table of each CP step, and then the largest step without repeated cells.
+        let [fine, coarse] = policy::QUANTA;
+        for (cp_step, step, compress) in [(fine, 8, false), (coarse, 4, false), (coarse, 4, true)] {
+            let grid = Grid {
+                cp_step,
+                progress_scale: policy::WIDTHS[0],
+            };
+            let mut plan = Plan::for_graph(&graph, grid, step, stop);
+            if matches!(plan, Err(TableError::Refused(Refusal::Unrepresentable))) {
+                log::debug!("beam choice refused step {step} cp {cp_step}");
+                plan = Plan::for_graph(&graph, grid, 1, stop);
             }
-            Err(error) => refusals.0.push(error.refusal()?),
+            let accepted = plan.and_then(|plan| {
+                let plan = if compress {
+                    plan.compressed()
+                } else {
+                    plan.in_blocks(NonZeroUsize::MIN)
+                };
+                accept(plan.map_err(|_| Refusal::TableTooLarge)?).map_err(|(error, _)| error)
+            });
+            match accepted {
+                Ok(accepted) => {
+                    log::debug!("beam choice exact cp {cp_step} compressed {compress}");
+                    return Ok(Selection {
+                        accepted: Some((graph.nodes, accepted)),
+                        refusals,
+                    });
+                }
+                Err(error) => refusals.0.push(error.refusal()?),
+            }
         }
         exact = Ok(graph);
     }
+    log::debug!("beam choice other");
     let priced = Specialists::priced(&settings.simulator_settings)
         .map(|priced| Graph::compile(*settings, stop, priced, policy::GRAPH_LIMIT));
     let all_widths = widths(*settings)?;

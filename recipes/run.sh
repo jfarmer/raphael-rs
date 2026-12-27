@@ -5,7 +5,7 @@ export RAYON_NUM_THREADS=4; i=$1; mkdir -p out parts; split -l 25 -d "recipes/$i
 run() { "bin/$1" "$1" "$2" >> "out/$i.$1" || echo "$1 $2 failed" >> "out/$i.errors"; }
 n=0
 for p in parts/p*; do
-  case $((n%3)) in 0) order="old one new";; 1) order="one new old";; *) order="new old one";; esac
+  case $((n%2)) in 0) order="old new";; *) order="new old";; esac
   for v in $order; do run $v "$p"; done
   n=$((n+1))
 done
