@@ -10,9 +10,7 @@ mod length_table;
 mod settings;
 
 use super::{
-    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics,
-    algebra::Monomial,
-    best_quality, bound_table,
+    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality, bound_table,
     contour::{ColumnWidth, PooledQualityBound},
     graph::{BoundError, NodeId},
     label_list::append,
@@ -92,16 +90,11 @@ impl Label {
     fn entry(&self) -> Entry {
         self.action.map(|action| (self.parent, action))
     }
-    /// A label is not needed if the term of another label with the same key covers its term.
-    fn term(&self) -> Monomial<3> {
-        Monomial::new(
-            self.state.quality.into(),
-            [
-                self.state.cp.into(),
-                best_quality(self.state) as i32,
-                -i32::from(self.duration),
-            ],
-        )
+    fn covers(&self, other: &Self) -> bool {
+        self.state.cp >= other.state.cp
+            && self.state.quality >= other.state.quality
+            && best_quality(self.state) >= best_quality(other.state)
+            && self.duration <= other.duration
     }
     /// Whether this finished macro is better than `other`, which has the same length.
     fn faster_than(&self, other: &Self) -> bool {
@@ -151,10 +144,7 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
         // `best` holds only `quality`, which is enough to cover a label without
         // `unreliable_quality`. For the others, look for one label that covers both.
         if best[t] >= q
-            && (x.state.unreliable_quality == 0
-                || labels[group..used]
-                    .iter()
-                    .any(|y| y.term().covers(x.term())))
+            && (x.state.unreliable_quality == 0 || labels[group..used].iter().any(|y| y.covers(&x)))
         {
             continue;
         }

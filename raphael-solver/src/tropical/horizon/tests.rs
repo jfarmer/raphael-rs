@@ -245,18 +245,14 @@ fn cp_sweep_matches_pairwise_dominance() {
             Reverse(x.state.unreliable_quality),
         )));
         for x in all {
-            assert!(
-                labels
-                    .iter()
-                    .any(|y| x.key() == y.key() && y.term().covers(x.term()))
-            );
+            assert!(labels.iter().any(|y| x.key() == y.key() && y.covers(&x)));
         }
         for (i, x) in labels.iter().enumerate() {
             assert!(
                 !labels
                     .iter()
                     .enumerate()
-                    .any(|(j, y)| i != j && x.key() == y.key() && y.term().covers(x.term()))
+                    .any(|(j, y)| i != j && x.key() == y.key() && y.covers(x))
             );
         }
     }
