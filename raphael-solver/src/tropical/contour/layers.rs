@@ -159,11 +159,9 @@ pub(super) fn into_sources(
     } else {
         &[]
     };
-    let row = |depth| expanded.rows.get(usize::from(depth));
-    // This row contains `last`, unless `last` finished it.
-    let shorter = (depth.checked_sub(1).and_then(row)).filter(|row| !row.is_empty());
-    let shorter = shorter.map_or(last, SortedLabels::as_slice);
-    let same = row(depth).map_or(&[][..], SortedLabels::as_slice);
+    let row = |depth| (expanded.rows.get(usize::from(depth))).map_or(&[][..], |row| row.as_slice());
+    let shorter = depth.checked_sub(1).map_or(&[][..], row);
+    let same = row(depth);
     let steps = Steps::Same(ceiling);
     // An earlier pass compared the waiting labels with each other and with the labels that were
     // expanded before this pass, so only `last` and the new labels can cover them.
@@ -207,14 +205,13 @@ fn grow<T: Default>(rows: &mut Vec<T>, row: usize) -> Result<(), TryReserveError
 /// The labels that were expanded.
 #[derive(Default)]
 pub(super) struct Expanded {
-    /// The labels of each depth. The row of a finished depth is empty.
-    rows: Vec<SortedLabels>,
-    /// The depth and the labels of the last call of `add` or `finish`.
+    /// The labels of each depth, or an empty row if they were freed.
+    rows: Vec<Arc<SortedLabels>>,
+    /// The depth and the labels of the last call of `add`.
     last: (u16, Arc<SortedLabels>),
 }
 
 impl Expanded {
-    /// Add labels to a depth that a later pass might add more labels to.
     pub fn add(
         &mut self,
         depth: u16,
@@ -222,25 +219,22 @@ impl Expanded {
     ) -> Result<Arc<SortedLabels>, TryReserveError> {
         let sources = Arc::new(sources);
         self.last = (depth, Arc::clone(&sources));
-        // `merge` would only copy the row.
-        if !sources.is_empty() {
-            let row = usize::from(depth);
-            grow(&mut self.rows, row)?;
-            let old = self.rows[row].groups();
-            let groups: Vec<_> = old.into_iter().zip(sources.groups()).collect();
-            self.rows[row] = SortedLabels::merge(&groups)?;
+        let row = usize::from(depth);
+        grow(&mut self.rows, row)?;
+        let row = &mut self.rows[row];
+        if row.is_empty() {
+            *row = Arc::clone(&sources);
+        } else if !sources.is_empty() {
+            let groups: Vec<_> = row.groups().into_iter().zip(sources.groups()).collect();
+            *row = Arc::new(SortedLabels::merge(&groups)?);
         }
         Ok(sources)
     }
 
-    /// Add the last labels of a depth. Only the next depth of this pass is compared with them.
-    pub fn finish(&mut self, depth: u16, sources: SortedLabels) -> Arc<SortedLabels> {
-        let sources = Arc::new(sources);
-        self.last = (depth, Arc::clone(&sources));
-        if let Some(row) = self.rows.get_mut(usize::from(depth)) {
-            *row = SortedLabels::default();
+    pub fn free_before(&mut self, depth: u16) {
+        for row in self.rows.iter_mut().take(depth.into()) {
+            *row = Arc::default();
         }
-        sources
     }
 }
 
@@ -452,9 +446,9 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
             assert_eq!(expanded.rows[3].len(), before.len());
             assert!(expanded.rows[3].0.is_sorted_by_key(Label::key));
         }
-        expanded.finish(2, SortedLabels::default());
+        expanded.free_before(3);
         assert_eq!(expanded.rows[3].len(), before.len());
-        expanded.finish(3, SortedLabels::default());
+        expanded.free_before(4);
         assert_eq!(expanded.rows[3].len(), 0);
     }
     assert!(dropped > 0);
@@ -489,15 +483,12 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
         .unwrap()
     };
     let slow = || sources(3, 9, &Expanded::default());
-    // The row and the last labels, only the row, and only the last labels.
-    let mut both = Expanded::default();
-    both.add(3, slow()).unwrap();
+    let mut last = Expanded::default();
+    last.add(3, slow()).unwrap();
     let mut row = Expanded::default();
     row.add(3, slow()).unwrap();
     row.add(9, SortedLabels::default()).unwrap();
-    let mut last = Expanded::default();
-    last.finish(3, slow());
-    for expanded in [&both, &row, &last] {
+    for expanded in [&last, &row] {
         for (depth, left) in [(2, 1), (3, 1), (4, 0), (5, 1)] {
             assert_eq!(sources(depth, 6, expanded).len(), left, "{depth}");
         }

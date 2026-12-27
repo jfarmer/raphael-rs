@@ -124,12 +124,12 @@ impl Beam {
         let waiting = std::mem::take(&mut self.waiting[row]);
         let mut sources = into_sources(queued, waiting, cut, ceiling, &self.expanded)?;
         self.waiting[row] = sources.split_off_worst(pass.width)?;
-        // A later pass adds labels to this layer only if labels of a shorter length wait.
-        let sources = if self.waiting[..row].iter().all(SortedLabels::is_empty) {
-            self.expanded.finish(depth, sources)
-        } else {
-            self.expanded.add(depth, sources)?
-        };
+        // A later pass finds new labels of this depth only if labels of a shorter length wait. Only
+        // new labels are compared with the rows before this depth.
+        if self.waiting[..row].iter().all(SortedLabels::is_empty) {
+            self.expanded.free_before(depth);
+        }
+        let sources = self.expanded.add(depth, sources)?;
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         let recorded = self
