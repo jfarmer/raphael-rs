@@ -20,7 +20,8 @@ use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
     bound_table::{BoundTable, Finished, FrozenBound},
     graph::{
-        self, BoundError, Cases, GraphError, Moves, NodeId, Outcome, Relaxation, Step, WorstCase,
+        self, BoundError, Cases, GraphError, Moves, Node, NodeId, Outcome, Relaxation, Step,
+        WorstCase,
     },
     number::{Number, durability_units},
     repair::{MANIPULATION_UNITS, Repair},
@@ -235,26 +236,12 @@ fn perfection_index(effects: Effects) -> usize {
         | usize::from(effects.trained_perfection_active()) << 1
 }
 
-/// The part of `budget` that differs between states with the same effects.
-#[inline]
-fn resources<N: Number>(cp: N, durability: N) -> Monomial<5, N> {
-    let zero = N::splat(0);
-    Monomial {
-        coefficient: zero,
-        powers: [cp, durability_units(durability), zero, zero, zero],
-    }
-}
-
-/// The part of `budget` that depends only on the effects.
-fn held(effects: Effects, k: usize) -> Term {
-    // Manipulation cannot restore durability on the last action.
-    let ticks = usize::from(effects.manipulation()).min(k.saturating_sub(1));
-    D.powi(OVERDRAWN_UNITS + ticks as i32) * H.powi(effects.heart_and_soul_available().into())
-}
-
-/// What a state can spend in `k` steps.
 fn budget(state: SimulationState, k: usize) -> Term {
-    resources(state.cp.into(), state.durability.into()) * held(state.effects, k)
+    // Manipulation cannot restore durability on the last action.
+    let ticks = usize::from(state.effects.manipulation()).min(k.saturating_sub(1));
+    let cap = durability_units(i32::from(state.durability)) + OVERDRAWN_UNITS + ticks as i32;
+    let heart = i32::from(state.effects.heart_and_soul_available());
+    Term::new(0, [i32::from(state.cp), cap, 0, heart, 0])
 }
 
 type Graph = graph::Graph<Grid>;
@@ -367,8 +354,7 @@ impl Prices {
         [self.cp, self.dur, self.tick, self.heart, self.slow]
     }
 
-    #[inline]
-    fn value<N: Number>(self, term: Monomial<5, N>) -> MaxPlus<N> {
+    fn value(self, term: Term) -> MaxPlus<i32> {
         term.eval(self.coordinates(), UNIT)
     }
 
@@ -817,19 +803,9 @@ impl PriceTable {
         Ok(())
     }
 
-    /// The value of the budget and of Trained Perfection. The value of a product is the sum of the
-    /// values, so the part that eight states have in common is evaluated only once.
-    #[inline]
-    fn credit<N: Number>(
-        &self,
-        resources: Monomial<5, N>,
-        effects: Effects,
-        k: usize,
-    ) -> MaxPlus<N> {
+    fn credit(&self, state: SimulationState, k: usize) -> MaxPlus<i32> {
         // `PriceDomain::prices` limits the part for CP and durability to `LARGEST_CREDIT`.
-        let MaxPlus(common) =
-            self.price.value(held(effects, k)) * self.perfection[perfection_index(effects)];
-        self.price.value(resources) * MaxPlus(N::splat(common))
+        self.price.value(budget(state, k)) * self.perfection[perfection_index(state.effects)]
     }
 
     fn upper(&self, s: SimulationState, k: usize, node: NodeId, p: usize) -> i32 {
@@ -837,8 +813,7 @@ impl PriceTable {
         if v.0 < NEG / 2 {
             return NEG;
         }
-        let resources = resources(s.cp.into(), s.durability.into());
-        (v * self.credit(resources, s.effects, k)).0
+        (v * self.credit(s, k)).0
     }
 
     /// The terms of `witness`, without and with Trained Perfection if it is available.
@@ -1222,7 +1197,7 @@ impl<'a> LayerBound<'a> {
 pub(super) struct Frozen<'a> {
     bound: &'a Bound,
     nodes: Cases<NodeId>,
-    effects: Effects,
+    effects_only: SimulationState,
     steps_left: NonZeroU8,
     /// The progress that a state without progress needs besides the bonus of Muscle Memory.
     progress_needed: i32,
@@ -1237,7 +1212,11 @@ impl<'a> BoundTable for LayerBound<'a> {
         Some(Frozen {
             bound: self.bound,
             nodes: Cases::find(effects, |node| nodes.find(node))?,
-            effects,
+            effects_only: Node {
+                effects,
+                after_poor: false,
+            }
+            .state(0, 0),
             steps_left,
             progress_needed: i32::from(nodes.settings.max_progress())
                 - i32::from(nodes.muscle_memory(effects)),
@@ -1258,7 +1237,7 @@ impl FrozenBound for Frozen<'_> {
         let steps = i32::from(self.steps_left.get());
         let quality = i32x8::splat(nodes.settings.max_quality().into());
         let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
-        let resources = resources(states.cp, states.durability);
+        let units = durability_units(states.durability);
         self.nodes.least(&states, |&node, earned| {
             let (demand, reward) =
                 (nodes.relaxation).project(progress, (quality - earned).at_least(0));
@@ -1270,10 +1249,10 @@ impl FrozenBound for Frozen<'_> {
                 let row = table.values.row(k, node);
                 let value = i32x8::new(demand.map(|demand| row[demand as usize].0));
                 let price = table.price;
+                let credit = table.credit(self.effects_only, k).0;
                 // An unreachable cell holds about `NEG`, so no number of slow steps covers
                 // `missing`.
-                let MaxPlus(upper) = MaxPlus(value) * table.credit(resources, self.effects, k);
-                let missing = target - upper;
+                let missing = target - (value + states.cp * price.cp + units * price.dur + credit);
                 fails |= missing.simd_gt(i32x8::splat(steps * price.slow));
                 if fails.all() {
                     break;

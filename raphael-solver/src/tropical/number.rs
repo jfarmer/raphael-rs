@@ -10,8 +10,6 @@ pub(super) trait Number:
     + Mul<i32, Output = Self>
     + Shr<i32, Output = Self>
 {
-    fn splat(value: i32) -> Self;
-
     fn at_least(self, bound: i32) -> Self;
 
     fn at_most(self, bound: i32) -> Self;
@@ -22,11 +20,6 @@ pub(super) trait Number:
 }
 
 impl Number for i32 {
-    #[inline(always)]
-    fn splat(value: i32) -> Self {
-        value
-    }
-
     #[inline(always)]
     fn at_least(self, bound: i32) -> Self {
         self.max(bound)
@@ -44,11 +37,6 @@ impl Number for i32 {
 }
 
 impl Number for i32x8 {
-    #[inline(always)]
-    fn splat(value: i32) -> Self {
-        Self::splat(value)
-    }
-
     #[inline(always)]
     fn at_least(self, bound: i32) -> Self {
         self.max(Self::splat(bound))
