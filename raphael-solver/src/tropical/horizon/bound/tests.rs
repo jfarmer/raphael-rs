@@ -153,10 +153,10 @@ fn freed_lengths_do_not_change_the_bound() {
             .unwrap()
             .unwrap();
         let (mut live, mut total) = (0, 0);
-        for horizon in 14..=16 {
+        for horizon in (14..=16).filter_map(NonZeroU8::new) {
             let mut expected = full.prepare(horizon, &stop, &mut stats).unwrap();
             let mut layers = freed.prepare(horizon, &stop, &mut stats).unwrap();
-            let mut left = usize::from(horizon);
+            let mut left = usize::from(horizon.get());
             let prices = &layers.bound.prices;
             for (table, expected) in prices.tables.iter().zip(&expected.bound.prices.tables) {
                 for (k, id) in
@@ -181,7 +181,8 @@ fn freed_lengths_do_not_change_the_bound() {
                         ..SimulationState::new(&sim)
                     };
                     let steps = rng.random_range(1..=3).try_into().unwrap();
-                    let (Some(child), Some(expected)) = (layer.after(steps), expected.after(steps))
+                    let (Some(Child::Unfinished(child)), Some(Child::Unfinished(expected))) =
+                        (layer.after(steps), expected.after(steps))
                     else {
                         continue;
                     };
@@ -913,7 +914,9 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         };
         let stop = AtomicFlag::new();
         let mut stats = Statistics::default();
-        let mut layers = bound.prepare(12, &stop, &mut stats).unwrap();
+        let mut layers = bound
+            .prepare(12.try_into().unwrap(), &stop, &mut stats)
+            .unwrap();
         let (mut live, mut slower, mut total) = (0, 0, 0);
         // The last three layers have no room for every action.
         for _ in 0..12 - 3 {
@@ -952,7 +955,9 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
                     if shared.frozen().is_none() {
                         continue;
                     }
-                    let after = layer.after(shared.steps()).unwrap();
+                    let Some(Child::Unfinished(after)) = layer.after(shared.steps()) else {
+                        unreachable!()
+                    };
                     let mut blocks = Vec::new();
                     StateBlock::fill(&mut blocks, &run, |v| v.state, &actions);
                     let change = shared.change().unwrap();
@@ -992,7 +997,8 @@ fn least_slow_steps_never_exclude_a_real_macro() {
     for axis in [Axis::Progress, Axis::Quality].repeat(3) {
         let (s, actions) = crate::tropical::horizon::tests::random_craft(&mut rng, 8);
         let sim = &s.simulator_settings;
-        let steps = actions.iter().map(|a| a.steps()).sum();
+        let steps = actions.iter().map(|a| a.steps()).sum::<u8>();
+        let steps = NonZeroU8::new(steps).unwrap();
         let slow: u8 = actions.iter().map(|a| a.slow_steps()).sum();
         let settings = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
@@ -1012,7 +1018,10 @@ fn least_slow_steps_never_exclude_a_real_macro() {
         for action in &actions[..actions.len() - 1] {
             state = use_action_combo(&s, state, *action).unwrap();
             used += action.slow_steps();
-            let child = layer.after(action.steps().try_into().unwrap()).unwrap();
+            let Some(Child::Unfinished(child)) = layer.after(action.steps().try_into().unwrap())
+            else {
+                unreachable!()
+            };
             let left = child.least_slow_left(state);
             assert!(
                 left.is_some_and(|left| used + left <= slow),
