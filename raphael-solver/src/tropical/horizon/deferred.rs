@@ -23,7 +23,7 @@ impl Deferred {
             layer.append(earlier)?;
         }
         // Prune before the split. A label that is set aside can be dominated by one that is not.
-        let mut layer = layer.prune(depth, ())?;
+        let mut layer = layer.prune(())?;
         let later = layer.split_off(|label| label.least_slow > most_slow)?;
         if later.count() > 0 {
             self.layers.insert(depth, later);
