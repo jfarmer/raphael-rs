@@ -1,8 +1,8 @@
-name: Contour with a beam
+name: Contour by upper bound
 
 on:
   push:
-    branches: ["experiment/beam-2"]
+    branches: ["experiment/by-bound"]
 
 permissions:
   contents: read
@@ -17,7 +17,6 @@ jobs:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo clippy -p raphael-solver --all-targets -- -Dwarnings
-        continue-on-error: true
       - run: cargo test --release -p raphael-solver
   build:
     runs-on: ubuntu-latest

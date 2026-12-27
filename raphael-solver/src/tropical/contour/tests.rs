@@ -158,7 +158,7 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
 }
 
 #[test]
-fn labels_beyond_the_width_wait_for_the_next_pass() {
+fn labels_below_the_floor_wait_for_a_later_pass() {
     let mut settings = synthesis_only();
     settings.simulator_settings.max_progress = 3000;
     settings.simulator_settings.max_durability = 5;
@@ -173,23 +173,23 @@ fn labels_beyond_the_width_wait_for_the_next_pass() {
     let labels: Vec<_> = (0..10)
         .map(|progress| Label {
             progress,
+            upper: 100 - progress / 4,
             ..solver.root()
         })
         .collect();
     let mut beam = Beam::new(labels);
     let mut stats = Statistics::default();
-    for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
+    for (count, floor, expanded) in [(5, 99, 8), (8, 98, 10)] {
+        assert_eq!(beam.next_floor(*query.settings(), count), Some(floor));
         let pass = Pass {
             solver: &solver,
             breakpoints: &breakpoints,
-            width,
+            floor,
         };
         beam.run(pass, &mut stats).unwrap();
-        assert_eq!(
-            (stats.expanded_labels, beam.is_finished()),
-            (expanded, finished)
-        );
+        assert_eq!(stats.expanded_labels, expanded);
     }
+    assert_eq!(beam.next_floor(*query.settings(), 10), None);
 }
 
 #[test]

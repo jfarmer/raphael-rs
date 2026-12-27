@@ -232,32 +232,26 @@ impl<'a> ContourSolver<'a> {
         best.ok_or(SolverException::NoSolution)
     }
 
-    /// Run passes of increasing width until no label waits.
+    /// Run passes with lower and lower floors until no waiting label can improve the best macro.
     fn search(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
         let settings = self.query.settings();
         let breakpoints = Breakpoints::new(*settings);
-        // A narrow pass finds a good macro, which excludes labels of the next pass. If full
-        // quality is required then the first macro that a pass finds is already the shortest.
-        // Without a table, all labels have the same upper bound, so no macro below full quality
-        // excludes any.
-        let narrow = settings.allow_non_max_quality_solutions && self.quality_bound.has_table();
-        let mut pass = Pass {
-            solver: self,
-            breakpoints: &breakpoints,
-            width: if narrow { 1 } else { usize::MAX },
-        };
         let mut beam = Beam::new(vec![self.root()]);
-        while !beam.is_finished() {
+        let first = stats.expanded_labels;
+        while let Some(floor) = beam.next_floor(*settings, stats.expanded_labels - first) {
             let before = stats.expanded_labels;
+            let pass = Pass {
+                solver: self,
+                breakpoints: &breakpoints,
+                floor,
+            };
             beam.run(pass, stats)?;
             log::debug!(
-                "beam {} {} {} {}",
-                pass.width,
+                "beam {floor} {} {} {}",
                 stats.expanded_labels - before,
                 (beam.incumbent.as_ref()).map_or(0, |best| best.score.quality),
-                beam.is_finished(),
+                beam.waiting_count(),
             );
-            pass.width = pass.width.saturating_mul(2);
         }
         Ok(beam.incumbent)
     }
@@ -443,9 +437,9 @@ mod stellar {
         }
     }
 
-    // Labels of the optimum wait in the narrow passes, so the answer comes from a later pass.
+    // Labels of the optimum wait in the first passes, so the answer comes from a later pass.
     #[test]
-    fn every_first_width_leads_to_the_same_score() {
+    fn small_and_large_passes_lead_to_the_same_score() {
         use Action::*;
         let stop = AtomicFlag::new();
         let mut repeated = 0;
@@ -485,19 +479,16 @@ mod stellar {
                 };
                 let solver = ContourSolver::new(&query, &mut stats).unwrap();
                 let breakpoints = Breakpoints::new(*query.settings());
-                for first in 1..5 {
+                for count in [1, 10, usize::MAX] {
                     let mut beam = Beam::new(vec![solver.root()]);
-                    for width in first.. {
+                    while let Some(floor) = beam.next_floor(*query.settings(), count) {
                         let pass = Pass {
                             solver: &solver,
                             breakpoints: &breakpoints,
-                            width,
+                            floor,
                         };
                         beam.run(pass, &mut stats).unwrap();
-                        if beam.is_finished() {
-                            break;
-                        }
-                        repeated += 1;
+                        repeated += usize::from(beam.waiting_count() > 0);
                     }
                     let winner = beam.incumbent.unwrap();
                     assert_eq!(winner.score.rank(sim.max_quality), best);

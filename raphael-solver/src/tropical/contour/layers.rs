@@ -1,11 +1,8 @@
 //! The labels of one depth and the history of expanded ones.
 use crate::tropical::skyline::{Kept, Skyline};
-use std::{cmp::Reverse, collections::TryReserveError};
+use std::collections::TryReserveError;
 
-use super::{
-    Label, PrunedLayer, QueuedLayer, Steps, append, expand::Cut, order_labels,
-    quality_bound::Ceiling,
-};
+use super::{Label, PrunedLayer, QueuedLayer, Steps, append, expand::Cut, quality_bound::Ceiling};
 
 /// Labels sorted by `Label::key`. Only this module creates them.
 #[derive(Default)]
@@ -32,23 +29,16 @@ impl SortedLabels {
         &self.0
     }
 
-    /// Keep the `width` best labels and return the others.
-    pub fn split_off_worst(&mut self, width: usize) -> Vec<Label> {
-        let Self(labels) = self;
-        if labels.len() <= width {
-            return Vec::new();
-        }
-        labels.select_nth_unstable_by_key(width, |x| {
-            (
-                Reverse(x.upper),
-                Reverse(x.quality),
-                Reverse(x.cp),
-                x.duration,
-            )
-        });
-        let worst = labels.split_off(width);
-        order_labels(labels);
-        worst
+    /// Move the labels with an upper bound below `floor` to `rest`.
+    pub fn split_off_below(
+        &mut self,
+        floor: u16,
+        rest: &mut Vec<Label>,
+    ) -> Result<(), TryReserveError> {
+        let below = |label: &Label| label.upper < floor;
+        rest.try_reserve(self.0.iter().filter(|label| below(label)).count())?;
+        rest.extend(self.0.extract_if(.., |label| below(label)));
+        Ok(())
     }
 
     /// Remove the labels that a label of `self` covers. `labels` is sorted by `Label::key`.

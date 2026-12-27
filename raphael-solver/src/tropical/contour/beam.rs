@@ -1,12 +1,12 @@
-//! A pass visits the macro lengths in increasing order and expands at most `width` labels of
-//! each length. The other labels wait for the next pass, which has a larger width. The best
-//! macro is optimal when no label waits.
-use std::collections::TryReserveError;
+//! A pass visits the macro lengths in increasing order and expands the labels with an upper bound
+//! of at least `floor`. The other labels wait for a pass with a lower floor. The best macro is
+//! optimal when no waiting label can improve it.
+use std::collections::{BTreeMap, TryReserveError};
 
 use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
 
 use super::{
-    Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
+    Candidate, CheckedSettings, ContourSolver, Label, Pending, Score, Statistics, Trace,
     expand::{Cut, Expansion},
     layers::{Expanded, ExpandedLayer, into_sources},
     progress::Breakpoints,
@@ -24,7 +24,7 @@ const BLOCK: usize = 32_768;
 pub(super) struct Pass<'a> {
     pub solver: &'a ContourSolver<'a>,
     pub breakpoints: &'a Breakpoints,
-    pub width: usize,
+    pub floor: u16,
 }
 
 pub(super) struct Beam {
@@ -50,8 +50,36 @@ impl Beam {
         }
     }
 
-    pub fn is_finished(&self) -> bool {
-        self.waiting.iter().all(Vec::is_empty)
+    /// Drop the waiting labels that cannot improve the best macro, and return the floor of the
+    /// next pass. It is the highest one that at least `count` waiting labels reach, so the number
+    /// of passes grows with the logarithm of the number of expanded labels.
+    pub fn next_floor(&mut self, settings: CheckedSettings, count: usize) -> Option<u16> {
+        let cut = self.cut(settings);
+        let mut counts = BTreeMap::new();
+        for (depth, labels) in (0..).zip(&mut self.waiting) {
+            labels.retain(|label| cut.eligible(label.upper, depth));
+            for label in labels {
+                *counts.entry(label.upper).or_insert(0_usize) += 1;
+            }
+        }
+        let mut reached = 0;
+        let floor = counts.iter().rev().find(|&(_, labels)| {
+            reached += labels;
+            reached >= count
+        });
+        floor.or(counts.first_key_value()).map(|(&upper, _)| upper)
+    }
+
+    pub fn waiting_count(&self) -> usize {
+        self.waiting.iter().map(Vec::len).sum()
+    }
+
+    fn cut(&self, settings: CheckedSettings) -> Cut {
+        Cut::new(
+            self.incumbent.as_ref(),
+            settings.required_quality(),
+            settings.max_quality(),
+        )
     }
 
     fn accept(
@@ -108,11 +136,7 @@ impl Beam {
         let settings = *pass.solver.query.settings();
         let ceiling = pass.solver.quality_bound.ceiling();
         // All blocks of the layer use this cut, even if an earlier block finds a better macro.
-        let cut = Cut::new(
-            self.incumbent.as_ref(),
-            settings.required_quality(),
-            settings.max_quality(),
-        );
+        let cut = self.cut(settings);
         // The longest action combo has 3 steps.
         if self.pending.next_depth() > MAX_STEPS - 3 {
             return Err(SolverException::SearchQueueCapacityExceeded);
@@ -123,13 +147,13 @@ impl Beam {
         if self.waiting.len() <= row {
             self.waiting.push(Vec::new());
         }
-        queued
-            .layer
-            .push_list(std::mem::take(&mut self.waiting[row]).into())?;
+        for label in self.waiting[row].extract_if(.., |label| label.upper >= pass.floor) {
+            queued.layer.push(label)?;
+        }
         let last = std::mem::take(&mut self.last);
         let mut sources = into_sources(queued, cut, ceiling, &last, &self.expanded)?;
         drop(last);
-        self.waiting[row] = sources.split_off_worst(pass.width);
+        sources.split_off_below(pass.floor, &mut self.waiting[row])?;
         // A later pass adds labels to this layer only if labels of a shorter length wait.
         let complete = self.waiting[..row].iter().all(Vec::is_empty);
         if complete {
