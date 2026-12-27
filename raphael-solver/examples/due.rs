@@ -160,7 +160,7 @@ fn main() {
         println!(
             r#"{{"craft":"{name}","version":"{}","answer":"{answer}","seconds":{seconds:.4},"work":{work:?},"kib":{kib},"passes":"{}"}}"#,
             args[1],
-            PASSES.lock().unwrap().join(",")
+            PASSES.lock().unwrap().join(";")
         );
         std::io::stdout().flush().unwrap();
     }
