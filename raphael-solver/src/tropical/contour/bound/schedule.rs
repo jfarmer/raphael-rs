@@ -261,7 +261,15 @@ impl Graph {
             levels,
             ..
         } = index;
+        let sim = &self.nodes.settings.simulator_settings;
+        let finish = Scale {
+            target: sim.max_quality,
+        }
+        .finish();
+        let mut arcs = filled.iter().flat_map(|row| row.arcs.single.iter());
+        let at_once = arcs.all(|arc| finish.is_above(arc.added.quality));
         let rows = Rows {
+            at_once,
             filled,
             by_id,
             step,
@@ -344,6 +352,8 @@ pub(super) struct Row {
 }
 
 pub(super) struct Rows {
+    /// Whether the code of a finish is above the quality of every arc.
+    pub(super) at_once: bool,
     /// The number of layers that are filled at once.
     pub(super) step: usize,
     /// The number of rows of each level. In the layers that are filled at once, a row reads only

@@ -22,6 +22,10 @@ impl Code {
         Self(self.0.min(other.0))
     }
 
+    pub(super) fn is_above(self, quality: u16) -> bool {
+        self.0 > quality
+    }
+
     /// The code before an action that adds `quality`.
     #[inline(always)]
     pub(super) fn before(self, quality: u16) -> Self {
@@ -243,6 +247,95 @@ pub(super) fn relax_layers(
             &cells[start..start + size],
             quality,
         );
+    }
+}
+
+/// One arc of a row in one layer.
+#[derive(Clone, Copy)]
+pub(super) struct Source<'a> {
+    cells: &'a [Code],
+    /// Block `i` of the row reads the cells from `shift + i * W` on. This wraps around if the block
+    /// starts before the cells.
+    shift: usize,
+    /// The first block of which the arc reads all columns.
+    first: usize,
+    quality: Lanes,
+}
+
+impl<'a> Source<'a> {
+    /// Raise the columns that the action completes, and return the arc for the other columns.
+    #[inline(always)]
+    pub(super) fn new(
+        dst: &mut [Code],
+        to: Strip,
+        row: SourceRow<'a>,
+        added: Added,
+        finish: Code,
+    ) -> Self {
+        let Added { gain, quality } = added;
+        let shift = to.lo().wrapping_sub(row.strip.lo() + usize::from(gain));
+        let mut first = 0;
+        if gain != 0 {
+            let Window { head, start, .. } = window(to, row.strip, gain);
+            if head != 0 {
+                let best = prefix_code(row, quality, finish);
+                for cell in &mut dst[..head] {
+                    *cell = cell.max(best);
+                }
+                first = head.div_ceil(W);
+                // The columns of the block that `head` divides.
+                for (cell, code) in dst[head..].iter_mut().take(first * W - head).zip(&row.cells[start..]) {
+                    *cell = cell.max(code.before(quality));
+                }
+            }
+        }
+        Self {
+            cells: row.cells,
+            shift,
+            first,
+            quality: Lanes::splat(quality),
+        }
+    }
+
+    /// The codes of block `i` after adding the quality. A cell that cannot finish gets a code below
+    /// `Scale::finish`, if the quality is below it.
+    #[inline(always)]
+    fn block(&self, i: usize) -> Option<Lanes> {
+        if i < self.first {
+            return None;
+        }
+        let start = self.shift.wrapping_add(i * W);
+        let (codes, _) = self.cells.get(start..)?.split_first_chunk::<W>()?;
+        Some(CodeBlock::load(*codes).0.saturating_add(self.quality))
+    }
+}
+
+/// Raise each cell to the best source. `finish` must be above the quality of each source.
+#[inline(always)]
+pub(super) fn raise_to_best(dst: &mut [Code], sources: &[Source<'_>], finish: Code) {
+    let (blocks, _) = dst.as_chunks_mut::<W>();
+    // A gain can make a source end inside of a block.
+    for source in sources {
+        let end = source.cells.len().wrapping_sub(source.shift);
+        let (i, rest) = (end / W, end % W);
+        if rest != 0 && i >= source.first && i < blocks.len() {
+            let codes = &source.cells[source.cells.len() - rest..];
+            let quality = source.quality.to_array()[0];
+            for (cell, code) in blocks[i].iter_mut().zip(codes) {
+                *cell = cell.max(code.before(quality));
+            }
+        }
+    }
+    for (i, codes) in blocks.iter_mut().enumerate() {
+        let mut best = CodeBlock::load(*codes).0;
+        for source in sources {
+            if let Some(codes) = source.block(i) {
+                best = best.max(codes);
+            }
+        }
+        // `best` is at least `finish` where a source can finish, and below it elsewhere.
+        let can_finish = best.max(Lanes::splat(finish.0)).simd_eq(best);
+        *codes = CodeBlock(best & can_finish).store();
     }
 }
 

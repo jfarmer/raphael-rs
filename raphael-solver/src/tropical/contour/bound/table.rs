@@ -2,7 +2,7 @@ use super::{
     compressed::{self, Compressed, Compressor},
     plan::{Blocks, FittingPlan, Plan, Storage},
     refusal::{Refusal, TableError},
-    row::{Code, OutcomeRow, Scale, SourceRow, combine, raise_to_smaller, relax_layers},
+    row::{Code, OutcomeRow, Scale, SourceRow, Source, combine, raise_to_best, raise_to_smaller, relax_layers},
     schedule::{ActiveRow, Arc, FillRow, Row, Schedule},
     strip::{Strip, W},
 };
@@ -309,6 +309,7 @@ fn fill_block(plan: &Plan, strips: &[Strip], past: &[Vec<Code>], block: &mut Vec
             b,
             layers: schedule.strips.len(),
             finish: schedule.scale.finish(),
+            at_once: rows.at_once,
         };
         let level = &rows.filled[first..first + count];
         parallel_chunks(&mut rest[..count * size], size, level, update);
@@ -353,6 +354,7 @@ struct FillBlock<'a> {
     // The number of layers of the table.
     layers: usize,
     finish: Code,
+    at_once: bool,
 }
 
 impl<'a> FillBlock<'a> {
@@ -398,6 +400,26 @@ impl<'a> FillBlock<'a> {
         }
     }
 
+    // The same as `fill_row` if `finish` is above the quality of each arc.
+    #[inline(always)]
+    fn fill_row_at_once(self, dst: &mut [Code], arcs: &'a [Arc], sources: &mut Vec<Source<'a>>) {
+        let first = self.b * self.step;
+        let to = self.strips[self.b];
+        for (t, dst) in (first..).zip(dst.chunks_exact_mut(to.width())) {
+            sources.clear();
+            for a in arcs {
+                if usize::from(a.start) > t {
+                    break;
+                }
+                let (strip, cells) = self.source(a.child, t - usize::from(a.delay.get()));
+                let cells = &cells[..strip.width()];
+                let row = SourceRow { strip, cells };
+                sources.push(Source::new(dst, to, row, a.added, self.finish));
+            }
+            raise_to_best(dst, sources, self.finish);
+        }
+    }
+
     // Raise each cell to the smaller of the two outcomes of each touch that Poor can hit.
     #[cold]
     #[inline(never)]
@@ -433,7 +455,13 @@ impl ChunkUpdate<Row> for FillBlock<'_> {
         let count = end.saturating_sub(first).min(self.step);
         let dst = &mut dst[..count * self.strips[self.b].width()];
         dst.fill(Code::CANNOT_FINISH);
-        self.fill_row(dst, &row.arcs.single);
+        if self.at_once {
+            // Most rows have fewer arcs than this.
+            let mut sources = Vec::with_capacity(32);
+            self.fill_row_at_once(dst, &row.arcs.single, &mut sources);
+        } else {
+            self.fill_row(dst, &row.arcs.single);
+        }
         // This is empty in normal mode.
         if !row.arcs.either.is_empty() {
             self.fill_either(dst, &row.arcs.either);
