@@ -583,6 +583,33 @@ impl PriceTables {
         (!known).then_some(next)
     }
 
+    /// The updates of `MaxPlus` cells that fill a table for all lengths up to `k`.
+    fn table_work(&self, k: usize) -> u64 {
+        let moves = self.g.edges.iter().map(|row| row.iter().count());
+        (moves.sum::<usize>() * self.g.shape().width) as u64 * k as u64
+    }
+
+    /// Drop a table whose cuts at length `k` do not touch the least value that `cuts` allow. That
+    /// value does not depend on this table. Drop the oldest table if there are several, or none.
+    fn drop_one(&mut self, domain: &PriceDomain, cuts: &[Term], k: usize) {
+        let sim = &self.g.nodes.settings.simulator_settings;
+        let root = SimulationState::new(sim);
+        let (demand, _) = self.g.nodes.relaxation.root(sim);
+        let slack = domain.lower(cuts).ok().and_then(|lower| {
+            let touches = |cut: Term| {
+                let powers = cut.powers.iter().zip(lower.prices).take(SLOW);
+                let value = powers.map(|(&power, price)| i128::from(power) * i128::from(price));
+                i128::from(cut.coefficient) * i128::from(lower.denominator) + value.sum::<i128>()
+                    >= i128::from(lower.level)
+            };
+            self.tables.iter().position(|table| {
+                let cuts = table.cuts(&self.g, root, k, demand as usize);
+                !cuts.into_iter().any(touches)
+            })
+        });
+        self.tables.remove(slack.unwrap_or(0));
+    }
+
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
         self.tables.iter().rev()
     }
@@ -1077,15 +1104,21 @@ impl Bound {
     }
 
     /// Choose the prices again for length `steps`. The new tables replace the oldest ones once there
-    /// are as many as before, but at least `LARGE_SEARCH_PRICES`.
+    /// are as many as before, but at least `LARGE_SEARCH_PRICES`. A new table costs work, in updates
+    /// of cells, and `work` is the most that all of them may cost. Reduce it by their cost.
     pub(super) fn choose_prices(
         &mut self,
         steps: NonZeroU8,
+        work: &mut u64,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<(), BoundError> {
         let k = usize::from(steps.get());
         let prices = &mut self.prices;
+        let cost = prices.table_work(k);
+        if *work < cost {
+            return Ok(());
+        }
         prices.plan.least_prices = LARGE_SEARCH_PRICES;
         let most = prices.tables.len().max(LARGE_SEARCH_PRICES);
         // `next_price` does not count slow steps, so it cannot use tables with a price for them.
@@ -1098,7 +1131,7 @@ impl Bound {
         let root = SimulationState::new(&sim);
         let (demand, reward) = relaxation.root(&sim);
         let mut cuts = Vec::new();
-        for _ in 0..MAXIMUM_PRICES {
+        while *work >= cost {
             prices.extend_to(k, stop, stats, |_| true)?;
             let values = prices.tables.iter();
             let values = values.map(|table| table.upper(root, k, NodeId(0), demand as usize));
@@ -1110,8 +1143,9 @@ impl Bound {
                 break;
             };
             if prices.full(k) || prices.tables.len() >= most {
-                prices.tables.remove(0);
+                prices.drop_one(&domain, &cuts, k);
             }
+            *work -= cost;
             if prices.add(k, price, stats).is_none() {
                 break;
             }

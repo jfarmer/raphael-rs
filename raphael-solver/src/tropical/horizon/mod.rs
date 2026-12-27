@@ -455,6 +455,7 @@ impl<'a> HorizonSolver<'a> {
         };
         // Tests start with a limit of zero. Every macro has a slow step, so the limit has to rise.
         let mut price_slow = cfg!(test);
+        let mut table_work = 0;
         for horizon in lengths.filter_map(NonZeroU8::new) {
             let stalled = stalled(&attempts, self.optional_bounds());
             let built_quality_bound = query.cached_quality_bound().is_some();
@@ -484,9 +485,12 @@ impl<'a> HorizonSolver<'a> {
             let before = stats.expanded_labels;
             // Policy only. Tables with a price for slow steps pay off only in a large search.
             price_slow |= large;
-            if large {
-                BoundError::optional(self.bound.choose_prices(horizon, stop, stats))?;
-            }
+            // New tables may cost as much work as the search has done, so they at most double it.
+            let done = (stats.expanded_labels as u64).saturating_mul(UPDATES_PER_LABEL);
+            let mut left = done.saturating_sub(table_work);
+            let chosen = (self.bound).choose_prices(horizon, &mut left, stop, stats);
+            BoundError::optional(chosen)?;
+            table_work = done.max(table_work) - left;
             let mut most_slow = horizon.get();
             if price_slow {
                 let limit = self.bound.limit_slow_steps(horizon, stop, stats);
