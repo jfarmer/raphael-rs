@@ -310,7 +310,13 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
     let stop = AtomicFlag::new();
     let progress: [u16; StateBlock::LEN] = std::array::from_fn(|i| 45 * i as u16);
     let quality: [u16; StateBlock::LEN] = std::array::from_fn(|i| 7 * i as u16);
-    for cp_step in policy::QUANTA {
+    let modes = policy::QUANTA.map(|cp_step| [(cp_step, false), (cp_step, true)]);
+    let mut lowered_by_poor = 0;
+    for (cp_step, adversarial) in modes.into_iter().flatten() {
+        settings.simulator_settings.adversarial = adversarial;
+        // Every other state has a Poor case.
+        let unreliable_quality: [u16; StateBlock::LEN] =
+            std::array::from_fn(|i| if adversarial { (i as u16 % 2) * 40 } else { 0 });
         let grid = Grid {
             cp_step,
             progress_scale: policy::WIDTHS[0],
@@ -332,12 +338,14 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
             cp_step == 2
         );
         let (mut without_row, mut within, mut above) = (0, 0, 0);
-        for &node in bound.nodes.by_id() {
+        // `freeze` finds the Poor case itself.
+        for &node in bound.nodes.by_id().iter().filter(|node| !node.after_poor) {
             let state = |cp, i: usize| SimulationState {
                 effects: node.effects,
                 cp,
                 progress: progress[i],
                 quality: quality[i],
+                unreliable_quality: unreliable_quality[i],
                 ..SimulationState::new(&sim)
             };
             let Some(place) = bound.locate(node) else {
@@ -353,13 +361,33 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
                     durability: i32x8::splat(sim.max_durability.into()),
                     progress: i32x8::new(progress.map(i32::from)),
                     quality: i32x8::new(quality.map(i32::from)),
+                    unreliable_quality: i32x8::new(unreliable_quality.map(i32::from)),
                 });
                 let expected: [i32; StateBlock::LEN] =
                     std::array::from_fn(|i| bound.upper(state(cp, i)).map_or(-1, |v| v as i32));
-                assert_eq!(upper.to_array(), expected, "{node:?} {cp}");
+                // Two bounds above the target can differ, because only `Bound::upper` uses the
+                // target for a case without a row.
+                let up_to_target =
+                    |uppers: [i32; StateBlock::LEN]| uppers.map(|upper| upper.min(target.into()));
+                assert_eq!(
+                    up_to_target(upper.to_array()),
+                    up_to_target(expected),
+                    "{node:?} {cp}"
+                );
+                for (i, &upper) in expected.iter().enumerate() {
+                    let state = state(cp, i);
+                    let normal = bound.upper_in(state, WorstCase::split(state).0);
+                    lowered_by_poor +=
+                        usize::from(normal.is_some_and(|normal| upper < normal as i32));
+                }
                 let layer = schedule.budget.state(state(cp, 0), place.potential) as usize;
                 if layer > place.row.limit() {
-                    assert_eq!(expected, [i32::from(target); StateBlock::LEN]);
+                    let normal = expected.iter().zip(unreliable_quality);
+                    assert!(
+                        normal
+                            .filter(|(_, unreliable)| *unreliable == 0)
+                            .all(|(upper, _)| *upper == i32::from(target))
+                    );
                     above += 1;
                 } else {
                     // The other states may need less progress than the first column of the layer.
@@ -373,4 +401,5 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
             "{without_row} {within} {above}"
         );
     }
+    assert!(lowered_by_poor > 100, "{lowered_by_poor}");
 }
