@@ -30,7 +30,18 @@ impl Table {
     ) -> Result<Self, (TableError, Box<Plan>)> {
         let (plan, storage) = plan.into_parts();
         let cells = match storage {
-            Storage::Compressed { limit } => compress(&plan, limit, stop).map(Cells::Compressed),
+            Storage::Compressed { limit } => {
+                let start = std::time::Instant::now();
+                let cells = compress(&plan, limit, stop).map(Cells::Compressed);
+                log::debug!(
+                    "beam finest {} seconds {:.3} rows {} layers {}",
+                    cells.is_ok(),
+                    start.elapsed().as_secs_f64(),
+                    plan.rows.filled.len(),
+                    plan.schedule.strips.len()
+                );
+                cells
+            }
             Storage::Blocks(blocks) => {
                 fill(&plan, &blocks, stop).map(|values| Cells::Blocks { blocks, values })
             }
