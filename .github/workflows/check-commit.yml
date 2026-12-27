@@ -1,16 +1,35 @@
-name: Prices for limited uses
+name: Price of a charge
 
 on:
   push:
-    branches: ["bench/price-limited-uses"]
+    branches: ["bench/stock-charge-price"]
 
 permissions:
   contents: read
 
 env:
-  NEW: 7ebaf442
+  BASE: 35c4a29e
+  NEW: 12b48ef8
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        task:
+          - cargo test -p raphael-solver --lib && cargo test -p raphael-sim
+          - cargo test -p raphael-solver --test 00_edge_cases --test 01_progress_backload_exhaustive
+          - cargo test -p raphael-solver --test 02_exhaustive --test 03_adversarial_exhaustive
+          - cargo clippy -p raphael-sim -p raphael-solver -- -Dwarnings && cargo clippy --config .cargo/config_wasm.toml -p raphael-solver -- -Dwarnings
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git checkout "$NEW" && rustup toolchain install && ${{ matrix.task }}
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -20,12 +39,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: |
-          git worktree add --detach native-bench/source "$NEW"
-          cd native-bench && RUSTFLAGS=-Ctarget-cpu=x86-64-v2 cargo build --release
+          git worktree add --detach native-bench/source "$BASE"
+          cd native-bench && mkdir bin && export RUSTFLAGS=-Ctarget-cpu=x86-64-v2
+          cargo build --release && cp target/release/native-bench bin/base
+          git -C source checkout "$NEW"
+          cargo build --release && cp target/release/native-bench bin/new
       - uses: actions/upload-artifact@v7
         with:
           name: programs
-          path: native-bench/target/release/native-bench
+          path: native-bench/bin
 
   run:
     needs: build
@@ -34,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,7 +67,7 @@ jobs:
           path: bin
       - env:
           LIMIT: 60
-        run: chmod +x bin/* && python3 native-bench/modes.py ${{ matrix.shard }} 20 out-${{ matrix.shard }}.jsonl
+        run: chmod +x bin/* && python3 native-bench/modes.py ${{ matrix.shard }} 40 out-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
