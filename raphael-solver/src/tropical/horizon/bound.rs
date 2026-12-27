@@ -513,7 +513,8 @@ impl PricePlan {
 
     // The number of prices whose tables all fit when they reach length `end`.
     fn price_limit(self, end: usize) -> usize {
-        MAXIMUM_PRICES.min(self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1))
+        let room = self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1);
+        room.clamp(LEAST_PRICES, MAXIMUM_PRICES)
     }
 
     // Keep every original price through the default horizon. Beyond it,
