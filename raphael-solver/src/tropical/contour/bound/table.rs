@@ -350,7 +350,7 @@ fn fill_layers(
     for cells in recent_cells {
         recent.push(Recent {
             cells: with_capacity(cells.ok_or(Refusal::OutOfMemory)?)?,
-            changed: filled(rows, true)?,
+            changed: filled(rows, 0)?,
         });
     }
     let mut work = Work::default();
@@ -376,13 +376,15 @@ fn fill_layers(
         storing += filled.elapsed();
     }
     log::debug!(
-        "beam delta fill {:.3} store {:.3} rows {} changed {} arcs {} read {}",
+        "beam delta fill {:.3} store {:.3} rows {} changed {} arcs {} read {} blocks {} of {}",
         (start.elapsed() - storing).as_secs_f64(),
         storing.as_secs_f64(),
         work.rows,
         work.changed,
         work.arcs,
-        work.read
+        work.read,
+        work.read_blocks,
+        work.blocks
     );
     Ok(())
 }
@@ -390,8 +392,8 @@ fn fill_layers(
 /// A layer that later layers can read.
 struct Recent {
     cells: Vec<Code>,
-    /// Whether each row differs from the same row in the layer before.
-    changed: Vec<bool>,
+    /// For each row, the blocks of `W` columns that differ from the layer before.
+    changed: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -400,6 +402,8 @@ struct Work {
     changed: u64,
     arcs: u64,
     read: u64,
+    blocks: u64,
+    read_blocks: u64,
 }
 
 impl Work {
@@ -409,6 +413,8 @@ impl Work {
             changed: self.changed + other.changed,
             arcs: self.arcs + other.arcs,
             read: self.read + other.read,
+            blocks: self.blocks + other.blocks,
+            read_blocks: self.read_blocks + other.read_blocks,
         }
     }
 }
@@ -473,18 +479,20 @@ impl<'a> FillLayer<'a> {
         }
     }
 
-    /// Whether the arc can raise a cell above its value in layer `t - 1`. That layer has read the
-    /// layer before the one that the arc reads now.
+    /// The blocks of the source row that can raise a cell above its value in layer `t - 1`. That
+    /// layer has read the layer before the one that the arc reads now.
     #[inline(always)]
-    fn is_new(self, arc: &Arc) -> bool {
+    fn new_blocks(self, arc: &Arc) -> u64 {
         if usize::from(arc.start) == self.t {
-            return true;
+            return u64::MAX;
         }
         let delay = usize::from(arc.delay.get());
         let t = self.t - delay;
+        // The columns below a strip count as `TARGET`.
+        if self.strips[t].lo() != self.strips[t - 1].lo() {
+            return u64::MAX;
+        }
         self.past[delay - 1].changed[usize::from(arc.child)]
-            // The columns below a strip count as `TARGET`.
-            || self.strips[t].lo() != self.strips[t - 1].lo()
     }
 
     // Read only the completed layers. The caller has handed this task
@@ -502,7 +510,11 @@ impl<'a> FillLayer<'a> {
                 return;
             }
             work.arcs += 1;
-            if self.is_new(a) {
+            let blocks = self.new_blocks(a);
+            let count = (self.source(a).strip.width() / W) as u64;
+            work.blocks += count;
+            work.read_blocks += u64::from(blocks.count_ones()).min(count);
+            if blocks != 0 {
                 work.read += 1;
                 relax_strip(dst, to, self.source(a), a.added, finish);
             }
@@ -525,7 +537,7 @@ impl<'a> FillLayer<'a> {
                 return;
             }
             work.arcs += 2;
-            if !touch.iter().any(|arc| self.is_new(arc)) {
+            if !touch.iter().any(|arc| self.new_blocks(arc) != 0) {
                 continue;
             }
             work.read += 2;
@@ -538,7 +550,7 @@ impl<'a> FillLayer<'a> {
 }
 
 impl FillLayer<'_> {
-    fn apply(self, dst: &mut [Code], changed: &mut bool, i: usize, row: &Row) -> Work {
+    fn apply(self, dst: &mut [Code], changed: &mut u64, i: usize, row: &Row) -> Work {
         // Above its limit, a row keeps the cells of an older layer. No arc reads them, because
         // `pack` refuses an arc whose child has too low a limit.
         if (row.limit as usize) < self.t {
@@ -558,9 +570,15 @@ impl FillLayer<'_> {
         if !row.arcs.either.is_empty() {
             self.fill_either(dst, &row.arcs.either, &mut work);
         }
-        let (same, more) = dst.split_at(before.len());
-        *changed = same != before || more.iter().any(|&code| code != Code::CANNOT_FINISH);
-        work.changed += u64::from(*changed);
+        assert!(dst.len() <= 64 * W);
+        *changed = 0;
+        for (i, cells) in dst.chunks(W).enumerate() {
+            let old = |j: usize| before.get(i * W + j).copied();
+            let new = (cells.iter().enumerate())
+                .any(|(j, &code)| code != old(j).unwrap_or(Code::CANNOT_FINISH));
+            *changed |= u64::from(new) << i;
+        }
+        work.changed += u64::from(*changed != 0);
         work
     }
 
