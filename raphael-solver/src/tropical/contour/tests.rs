@@ -167,7 +167,6 @@ fn labels_beyond_the_width_wait_for_the_next_pass() {
         .unwrap()
         .without_table();
     let solver = ContourSolver::new(&query, &mut Statistics::default()).unwrap();
-    let breakpoints = Breakpoints::new(*query.settings());
     // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
     // is expanded.
     let labels: Vec<_> = (0..10)
@@ -176,15 +175,11 @@ fn labels_beyond_the_width_wait_for_the_next_pass() {
             ..solver.root()
         })
         .collect();
-    let mut beam = Beam::new(labels, solver.quality_bound.ceiling());
+    let mut beam = Beam::new(&solver, labels);
     let mut stats = Statistics::default();
     for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
-        let pass = Pass {
-            solver: &solver,
-            breakpoints: &breakpoints,
-            width,
-        };
-        beam.run(pass, &mut stats).unwrap();
+        let width = NonZeroUsize::new(width).unwrap();
+        beam.run(&solver, width, &mut stats).unwrap();
         assert_eq!(
             (stats.expanded_labels, beam.is_finished()),
             (expanded, finished)
@@ -215,9 +210,9 @@ fn expansion_matches_the_simulator() {
     let stop = AtomicFlag::new();
     let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
-    let quality_bound = query.quality_bound(&mut stats).unwrap();
+    let solver = ContourSolver::new(&query, &mut stats).unwrap();
+    let quality_bound = solver.quality_bound;
     assert!(quality_bound.has_table());
-    let breakpoints = Breakpoints::new(*query.settings());
     let (mut kept, mut finished, mut possible) = (0, 0, 0);
     for _ in 0..300 {
         let mut labels = Vec::new();
@@ -261,12 +256,8 @@ fn expansion_matches_the_simulator() {
             },
             actions: Vec::new(),
         };
-        let expansion = Expansion {
-            settings: *query.settings(),
-            breakpoints: &breakpoints,
-            depth,
-            cut: Cut::new(Some(&best), 0, sim.max_quality),
-        };
+        let cut = Cut::new(Some(&best), 0, sim.max_quality);
+        let expansion = Expansion::new(&solver, depth, cut);
         let mut expected = Vec::new();
         for (parent, label) in labels.iter().enumerate() {
             for action in FULL_SEARCH_ACTIONS {
@@ -286,7 +277,7 @@ fn expansion_matches_the_simulator() {
                 let repeats = upper == quality && depth + u16::from(action.steps()) >= best_steps;
                 if upper >= quality && (finishes || !repeats) {
                     if !finishes {
-                        state.progress = breakpoints.round_down(state);
+                        state.progress = solver.breakpoints.round_down(state);
                     }
                     finished += usize::from(finishes);
                     expected.push((state, parent as u32, action, upper));
@@ -295,7 +286,7 @@ fn expansion_matches_the_simulator() {
         }
         let mut trace = Trace::new();
         let recorded = trace.record(&labels, Label::entry).unwrap();
-        let result = (expansion.block(quality_bound, &recorded)).unwrap();
+        let result = expansion.block(&recorded).unwrap();
         let result: Vec<_> = (result.concat().iter())
             .map(|v| (v.state(), v.parent, v.action.unwrap(), v.upper))
             .collect();
@@ -308,4 +299,26 @@ fn expansion_matches_the_simulator() {
         kept > possible / 20 && kept < possible / 2,
         "{kept} of {possible}"
     );
+}
+
+#[test]
+fn equal_labels_keep_the_lower_upper_bound() {
+    let state = SimulationState::new(&input(100).simulator_settings);
+    let label = |upper, parent| {
+        Label::from(LabelFields {
+            state,
+            duration: 0,
+            upper,
+            parent,
+            action: None,
+        })
+    };
+    for mut labels in [
+        vec![label(9, 0), label(5, 1)],
+        vec![label(5, 0), label(9, 1)],
+        vec![label(5, 1), label(9, 0)],
+    ] {
+        prune(&mut labels, Ceiling::without_table(10));
+        assert_eq!(labels.iter().map(|x| x.upper).collect::<Vec<_>>(), [5]);
+    }
 }

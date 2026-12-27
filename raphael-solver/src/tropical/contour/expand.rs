@@ -4,8 +4,8 @@
 use std::collections::TryReserveError;
 
 use super::{
-    Candidate, CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded, bound::Frozen,
-    progress::Breakpoints,
+    Candidate, CheckedSettings, ContourSolver, Label, LabelFields, PooledQualityBound, Recorded,
+    bound::Frozen, progress::Breakpoints,
 };
 use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
 
@@ -41,17 +41,35 @@ impl Cut {
 
 #[derive(Clone, Copy)]
 pub(super) struct Expansion<'a> {
-    pub settings: CheckedSettings,
-    pub breakpoints: &'a Breakpoints,
-    pub depth: u16,
-    pub cut: Cut,
+    settings: CheckedSettings,
+    breakpoints: &'a Breakpoints,
+    quality_bound: &'a PooledQualityBound,
+    depth: u16,
+    cut: Cut,
 }
 
-impl Expansion<'_> {
+impl<'a> Expansion<'a> {
+    pub fn new(solver: &'a ContourSolver<'_>, depth: u16, cut: Cut) -> Self {
+        Self {
+            settings: *solver.query.settings(),
+            breakpoints: &solver.breakpoints,
+            quality_bound: solver.quality_bound,
+            depth,
+            cut,
+        }
+    }
+
+    pub fn settings(&self) -> &CheckedSettings {
+        &self.settings
+    }
+
+    pub fn depth(&self) -> u16 {
+        self.depth
+    }
+
     #[inline]
     fn child(
         self,
-        quality_bound: &PooledQualityBound,
         source: &Label,
         parent: u32,
         shared: &SharedAction<Frozen<'_>>,
@@ -70,13 +88,13 @@ impl Expansion<'_> {
             upper
         } else {
             let bound = upper.map_or_else(
-                || quality_bound.upper(state),
+                || self.quality_bound.upper(state),
                 |upper| u32::try_from(upper).ok(),
             );
             // Two bounds above the target can differ, because only `state` saturates.
             debug_assert_eq!(
                 bound.map(|bound| bound.min(source.upper.into())),
-                quality_bound
+                self.quality_bound
                     .upper(state)
                     .map(|bound| bound.min(source.upper.into()))
             );
@@ -99,32 +117,22 @@ impl Expansion<'_> {
 
     // Position in the trace is determined by the source, independently
     // of Rayon scheduling and of how many children preceding labels emit.
-    fn batch(
-        self,
-        quality_bound: &PooledQualityBound,
-        sources: &Recorded<'_, Label>,
-    ) -> Result<Vec<Label>, TryReserveError> {
+    fn batch(self, sources: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
         bound_table::expand(
             &self.settings,
             sources,
-            quality_bound,
+            self.quality_bound,
             self.cut.threshold.into(),
-            |source, parent, shared, upper| {
-                self.child(quality_bound, source, parent, shared, upper)
-            },
+            |source, parent, shared, upper| self.child(source, parent, shared, upper),
         )
     }
 
-    pub fn block(
-        self,
-        quality_bound: &PooledQualityBound,
-        sources: &Recorded<'_, Label>,
-    ) -> Result<Vec<Vec<Label>>, TryReserveError> {
+    pub fn block(self, sources: &Recorded<'_, Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
         use rayon::prelude::*;
 
         sources
             .par_chunks(BATCH)
-            .map(|batch| self.batch(quality_bound, &batch))
+            .map(|batch| self.batch(&batch))
             .collect()
     }
 }

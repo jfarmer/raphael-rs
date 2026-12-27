@@ -11,6 +11,8 @@ mod quality_bound;
 #[cfg(test)]
 use std::cmp::Reverse;
 
+use std::num::NonZeroUsize;
+
 use raphael_sim::*;
 use rayon::prelude::*;
 
@@ -31,7 +33,7 @@ use crate::{
     },
     utils::ScopedTimer,
 };
-use beam::{Beam, Pass};
+use beam::Beam;
 pub(super) use bound::{ColumnWidth, PlannedBound};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
@@ -133,7 +135,7 @@ impl Label {
         (EffectsKey::new(self.effects), self.progress)
     }
 
-    /// A pass expands the labels with the highest ranks first.
+    /// A pass expands the labels with the highest ranks. The others wait.
     fn rank(&self) -> u64 {
         let fields = [self.upper, self.quality, self.cp, u16::MAX - self.duration];
         fields.iter().fold(0, |rank, &x| rank << 16 | u64::from(x))
@@ -183,8 +185,8 @@ impl Skyline<4> for Label {
     }
 }
 
-// Of two labels with the same state and duration, `prune` keeps the first one. The lower bound is
-// valid for both.
+// Of two labels with the same state and duration, `prune` keeps the first one. It has the lower
+// `upper`, which is valid for both.
 fn order_labels(v: &mut [Label]) {
     v.par_sort_unstable_by_key(|label| (label.key(), label.upper, label.parent));
 }
@@ -210,10 +212,13 @@ impl Score {
     }
 }
 
+const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+
 /// Start from the original state, even if Horizon has already built the bound.
 pub(super) struct ContourSolver<'a> {
     query: &'a Query<'a>,
     quality_bound: &'a PooledQualityBound,
+    breakpoints: Breakpoints,
 }
 
 impl<'a> ContourSolver<'a> {
@@ -221,6 +226,7 @@ impl<'a> ContourSolver<'a> {
         Ok(Self {
             query,
             quality_bound: query.quality_bound(stats)?,
+            breakpoints: Breakpoints::new(*query.settings()),
         })
     }
 
@@ -237,32 +243,22 @@ impl<'a> ContourSolver<'a> {
         best.ok_or(SolverException::NoSolution)
     }
 
-    /// Run passes of increasing width until no label waits.
     fn search(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
         let settings = self.query.settings();
-        let breakpoints = Breakpoints::new(*settings);
         // A narrow pass finds a good macro, which excludes labels of the next pass. If full
-        // quality is required then the first macro that a pass finds is already the shortest.
-        // Without a table, all labels have the same upper bound, so no macro below full quality
-        // excludes any.
+        // quality is required then a pass without a limit stops at the length of the first macro
+        // that it finds. Without a table, all labels have the same upper bound, so no macro below
+        // full quality excludes any.
         let narrow = settings.allow_non_max_quality_solutions && self.quality_bound.has_table();
-        let mut pass = Pass {
-            solver: self,
-            breakpoints: &breakpoints,
-            width: if narrow { 1 } else { usize::MAX },
+        let mut width = if narrow {
+            NonZeroUsize::MIN
+        } else {
+            NonZeroUsize::MAX
         };
-        let mut beam = Beam::new(vec![self.root()], self.quality_bound.ceiling());
+        let mut beam = Beam::new(self, vec![self.root()]);
         while !beam.is_finished() {
-            let before = stats.expanded_labels;
-            beam.run(pass, stats)?;
-            log::debug!(
-                "beam {} {} {} {}",
-                pass.width,
-                stats.expanded_labels - before,
-                (beam.incumbent.as_ref()).map_or(0, |best| best.score.quality),
-                beam.is_finished(),
-            );
-            pass.width = pass.width.saturating_mul(2);
+            beam.run(self, width, stats)?;
+            width = width.saturating_mul(TWICE);
         }
         Ok(beam.incumbent)
     }
@@ -453,7 +449,7 @@ mod stellar {
     fn every_first_width_leads_to_the_same_score() {
         use Action::*;
         let stop = AtomicFlag::new();
-        let mut repeated = 0;
+        let mut improved = 0;
         let actions = [
             BasicSynthesis,
             CarefulSynthesis,
@@ -489,20 +485,17 @@ mod stellar {
                     continue;
                 };
                 let solver = ContourSolver::new(&query, &mut stats).unwrap();
-                let breakpoints = Breakpoints::new(*query.settings());
                 for first in 1..5 {
-                    let mut beam = Beam::new(vec![solver.root()], solver.quality_bound.ceiling());
+                    let mut beam = Beam::new(&solver, vec![solver.root()]);
                     for width in first.. {
-                        let pass = Pass {
-                            solver: &solver,
-                            breakpoints: &breakpoints,
-                            width,
-                        };
-                        beam.run(pass, &mut stats).unwrap();
+                        let width = NonZeroUsize::new(width).unwrap();
+                        beam.run(&solver, width, &mut stats).unwrap();
+                        let found = beam.incumbent.as_ref();
+                        let optimal = found.is_some_and(|x| x.score.rank(sim.max_quality) == best);
                         if beam.is_finished() {
                             break;
                         }
-                        repeated += 1;
+                        improved += usize::from(!optimal);
                     }
                     let winner = beam.incumbent.unwrap();
                     assert_eq!(winner.score.rank(sim.max_quality), best);
@@ -513,6 +506,6 @@ mod stellar {
                 }
             }
         }
-        assert!(repeated > 0);
+        assert!(improved > 0);
     }
 }

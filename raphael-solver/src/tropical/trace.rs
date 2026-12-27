@@ -1,5 +1,5 @@
 //! Parent indices address the append-only history of expanded labels.
-//! A retained crossing keeps the same history when its interval resumes.
+//! All passes of Contour add to one trace, so the parent of a waiting label stays valid.
 use raphael_sim::Action;
 use rayon::prelude::*;
 
@@ -75,7 +75,7 @@ impl Trace {
         Self { layers: Vec::new() }
     }
 
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.layers
             .last()
             .map_or(0, |layer| layer.first + layer.entries.len())

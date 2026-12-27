@@ -219,7 +219,7 @@ impl<L: PendingLabel + Send> Pending<L> {
 
     // The closure makes formal verification easier than a method path does.
     #[expect(clippy::redundant_closure_for_method_calls)]
-    pub fn count(&self) -> usize {
+    fn count(&self) -> usize {
         self.layers.iter().map(|layer| layer.count()).sum()
     }
 
