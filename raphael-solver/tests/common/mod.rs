@@ -48,7 +48,9 @@ fn solution_score(
 }
 
 /// Checks the stock solver against the snapshots, and Tropical against the
-/// stock solver's score. Equal scores can come from different macros.
+/// stock solver's capped quality, steps and duration. Equal scores can come
+/// from different macros. The overflow quality is not compared, because the
+/// stock solver does not always return the macro with the most of it.
 /// Returns the stock solver's macro.
 pub fn test_with_settings(
     settings: SolverSettings,
@@ -73,6 +75,12 @@ pub fn test_with_settings(
         AtomicFlag::new(),
     );
     let tropical_result = tropical.solve();
-    assert_eq!(solution_score(settings, &tropical_result), score);
+    let without_overflow = |score: Result<SolutionScore, SolverException>| {
+        score.map(|score| (score.capped_quality, score.steps, score.duration))
+    };
+    assert_eq!(
+        without_overflow(solution_score(settings, &tropical_result)),
+        without_overflow(score)
+    );
     result.unwrap_or_default()
 }
