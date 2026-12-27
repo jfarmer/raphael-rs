@@ -176,7 +176,7 @@ fn labels_beyond_the_width_wait_for_the_next_pass() {
             ..solver.root()
         })
         .collect();
-    let mut beam = Beam::new(labels);
+    let mut beam = Beam::new(labels, solver.quality_bound.ceiling());
     let mut stats = Statistics::default();
     for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
         let pass = Pass {

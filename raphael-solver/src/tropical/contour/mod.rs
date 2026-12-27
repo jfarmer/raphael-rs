@@ -26,7 +26,7 @@ use crate::{
         Candidate, CheckedSettings, Query, Score, Statistics,
         algebra::Monomial,
         label_list::append,
-        layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, QueuedLayer},
+        layer::{EffectsKey, Pending, PendingLabel, QueuedLayer},
         skyline::{self, Skyline},
         trace::{Entry, Recorded, Trace},
     },
@@ -252,7 +252,7 @@ impl<'a> ContourSolver<'a> {
             breakpoints: &breakpoints,
             width: if narrow { 1 } else { usize::MAX },
         };
-        let mut beam = Beam::new(vec![self.root()]);
+        let mut beam = Beam::new(vec![self.root()], self.quality_bound.ceiling());
         while !beam.is_finished() {
             let before = stats.expanded_labels;
             beam.run(pass, stats)?;
@@ -492,7 +492,7 @@ mod stellar {
                 let solver = ContourSolver::new(&query, &mut stats).unwrap();
                 let breakpoints = Breakpoints::new(*query.settings());
                 for first in 1..5 {
-                    let mut beam = Beam::new(vec![solver.root()]);
+                    let mut beam = Beam::new(vec![solver.root()], solver.quality_bound.ceiling());
                     for width in first.. {
                         let pass = Pass {
                             solver: &solver,

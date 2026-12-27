@@ -8,8 +8,9 @@ use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
 use super::{
     Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
     expand::{Cut, Expansion},
-    layers::{Expanded, ExpandedLayer, into_sources},
+    layers::{Expanded, ExpandedLayer, SortedLabels, into_sources},
     progress::Breakpoints,
+    quality_bound::Ceiling,
 };
 
 /// The duration of a macro with more steps might not fit in a `u16`. No action takes more
@@ -29,9 +30,9 @@ pub(super) struct Pass<'a> {
 
 pub(super) struct Beam {
     /// The labels of each depth that no pass has expanded yet.
-    waiting: Vec<Vec<Label>>,
+    waiting: Vec<SortedLabels>,
     expanded: Expanded,
-    /// The last layer of this pass, if `expanded` does not contain it.
+    /// The last layer of this pass.
     last: ExpandedLayer,
     pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
@@ -39,9 +40,9 @@ pub(super) struct Beam {
 }
 
 impl Beam {
-    pub fn new(roots: Vec<Label>) -> Self {
+    pub fn new(roots: Vec<Label>, ceiling: Ceiling) -> Self {
         Self {
-            waiting: vec![roots],
+            waiting: vec![SortedLabels::new(roots, ceiling)],
             expanded: Expanded::new(),
             last: ExpandedLayer::default(),
             pending: Pending::new(),
@@ -51,7 +52,7 @@ impl Beam {
     }
 
     pub fn is_finished(&self) -> bool {
-        self.waiting.iter().all(Vec::is_empty)
+        self.waiting.iter().all(SortedLabels::is_empty)
     }
 
     fn accept(
@@ -117,22 +118,19 @@ impl Beam {
         if self.pending.next_depth() > MAX_STEPS - 3 {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
-        let mut queued = self.pending.advance();
+        let queued = self.pending.advance();
         let depth = queued.depth;
         let row = usize::from(depth);
         if self.waiting.len() <= row {
-            self.waiting.push(Vec::new());
+            self.waiting.push(SortedLabels::default());
         }
-        queued
-            .layer
-            .push_list(std::mem::take(&mut self.waiting[row]).into())?;
+        let waiting = std::mem::take(&mut self.waiting[row]);
         let last = std::mem::take(&mut self.last);
-        let mut sources = into_sources(queued, cut, ceiling, &last, &self.expanded)?;
+        let mut sources = into_sources(queued, waiting, cut, ceiling, &last, &self.expanded)?;
         drop(last);
         self.waiting[row] = sources.split_off_worst(pass.width)?;
         // A later pass adds labels to this layer only if labels of a shorter length wait.
-        let complete = self.waiting[..row].iter().all(Vec::is_empty);
-        if complete {
+        if self.waiting[..row].iter().all(SortedLabels::is_empty) {
             self.expanded.free(depth);
         } else {
             self.expanded.add(depth, &sources)?;
@@ -149,12 +147,10 @@ impl Beam {
             cut,
         };
         self.expand(pass, expansion, &recorded, stats)?;
-        if complete {
-            self.last = ExpandedLayer {
-                depth,
-                labels: sources,
-            };
-        }
+        self.last = ExpandedLayer {
+            depth,
+            labels: sources,
+        };
         Ok(())
     }
 
