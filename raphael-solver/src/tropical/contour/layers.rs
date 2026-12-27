@@ -174,7 +174,7 @@ fn into_sources(
         remove_covered(&new, &mut old, steps);
         Ok::<_, TryReserveError>((old, new))
     };
-    let new = layer.prune(depth, ceiling)?.into_groups();
+    let new = layer.prune(ceiling)?.into_groups();
     let groups: Vec<_> = if small {
         let groups = new.into_iter().zip(waiting.groups());
         groups.map(add_waiting).collect::<Result<_, _>>()?

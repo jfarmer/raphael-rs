@@ -77,14 +77,14 @@ fn early_pruning_preserves_each_pending_frontier() {
     for (d, mut late) in (4u16..).zip(late) {
         let QueuedLayer { depth, layer } = pending.advance();
         assert_eq!((depth, layer.count()), (d, 2));
-        let mut early = layer.prune(depth, ()).unwrap().into_groups().concat();
+        let mut early = layer.prune(()).unwrap().into_groups().concat();
         // A new prefix dominates both an earlier survivor and its discards.
         let mut x = late[0];
         x.state.cp = 11;
         x.state.quality = 5;
         for batch in [&mut early, &mut late] {
             batch.push(x);
-            prune(batch, d);
+            prune(batch);
         }
         let keys = |a: &[Label]| {
             a.iter()
@@ -204,9 +204,9 @@ pub(in crate::tropical) fn check_enumeration(query: &Query<'_>) {
 #[test]
 fn cp_sweep_matches_pairwise_dominance() {
     let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
-    for (depth, losses) in [0, 1, 8, MAX_HORIZON]
+    for (most_slow, losses) in [0, 1, 8, MAX_HORIZON]
         .into_iter()
-        .flat_map(|depth| [1, 13].map(|losses| (depth, losses)))
+        .flat_map(|most_slow| [1, 13].map(|losses| (most_slow, losses)))
     {
         let mut labels: Vec<_> = (0..341usize)
             .map(|i| {
@@ -222,7 +222,7 @@ fn cp_sweep_matches_pairwise_dominance() {
                 state.unreliable_quality = ((i * 5) % losses).saturating_sub(6) as u16;
                 Label {
                     state,
-                    slow_steps: (i % (usize::from(depth) + 1)) as u8,
+                    slow_steps: (i % (usize::from(most_slow) + 1)) as u8,
                     least_slow: 0,
                     action: None,
                     parent: i as u32,
@@ -236,7 +236,7 @@ fn cp_sweep_matches_pairwise_dominance() {
             label.state.unreliable_quality += 1;
         }
         let all = labels.clone();
-        prune(&mut labels, depth.into());
+        prune(&mut labels);
         assert!(labels.is_sorted_by_key(|x| (
             x.key(),
             Reverse(x.state.cp),
@@ -279,7 +279,7 @@ fn prune_keeps_a_label_with_more_unreliable_quality() {
         }
     });
     let mut labels = labels.to_vec();
-    prune(&mut labels, 0);
+    prune(&mut labels);
     assert_eq!(labels.len(), 2);
 }
 
@@ -307,8 +307,8 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
             whole.push(label);
         }
         assert_eq!(layer.count(), whole.len());
-        prune(&mut whole, 10);
-        let parts = into_parts(layer.prune(10, ()).unwrap()).unwrap();
+        prune(&mut whole);
+        let parts = into_parts(layer.prune(()).unwrap()).unwrap();
         assert_eq!(parts.len() == 1, count == 1000);
         assert!(parts.iter().all(|part| part.len() <= PART));
         let sorted = |labels: &[Label]| {

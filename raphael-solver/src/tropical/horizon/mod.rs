@@ -76,8 +76,8 @@ impl PendingLabel for Label {
 
     type Rule = ();
 
-    fn prune(labels: &mut Vec<Self>, depth: u16, (): ()) {
-        prune(labels, depth);
+    fn prune(labels: &mut Vec<Self>, (): ()) {
+        prune(labels);
     }
 }
 
@@ -114,14 +114,10 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
-fn prune(labels: &mut Vec<Label>, depth: u16) {
-    if labels.is_empty() {
+fn prune(labels: &mut Vec<Label>) {
+    let Some(slowest) = labels.iter().map(|x| usize::from(x.slow_steps)).max() else {
         return;
-    }
-    // `Pending::prune` also passes layers deeper than `MAX_HORIZON`, which are always empty.
-    // Without them `depth` is at most `MAX_HORIZON`, so every index of `best` is in range. This
-    // makes formal verification easier.
-    debug_assert!(depth <= MAX_HORIZON.into());
+    };
     labels.par_sort_unstable_by_key(|x| {
         let (effects, progress, durability) = x.key();
         let state = &x.state;
@@ -141,15 +137,16 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
             ]),
         )
     });
-    // best[t] includes the earlier labels with at most t slow steps. Zero means no earlier label.
-    let mut best = [0u32; MAX_HORIZON as usize + 1];
+    // best[t] is one more than the greatest quality of the earlier labels of this group with at
+    // most t slow steps, or zero if there are none.
+    let mut best = [0u32; u8::MAX as usize + 1];
     let mut used = 0;
     let mut group = 0;
     for i in 0..labels.len() {
         let x = labels[i];
         if used == 0 || labels[used - 1].key() != x.key() {
             group = used;
-            best[..=usize::from(depth)].fill(0);
+            best[..=slowest].fill(0);
         }
         let t = usize::from(x.slow_steps);
         let q = 1 + u32::from(x.state.quality);
@@ -162,7 +159,7 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
         {
             continue;
         }
-        for y in &mut best[t..=usize::from(depth)] {
+        for y in &mut best[t..=slowest] {
             if *y >= q {
                 break;
             }

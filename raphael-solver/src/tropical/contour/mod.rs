@@ -87,7 +87,7 @@ impl PendingLabel for Label {
 
     type Rule = Ceiling;
 
-    fn prune(labels: &mut Vec<Self>, _depth: u16, ceiling: Ceiling) {
+    fn prune(labels: &mut Vec<Self>, ceiling: Ceiling) {
         prune(labels, ceiling);
     }
 }
