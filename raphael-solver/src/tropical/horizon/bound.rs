@@ -1059,11 +1059,11 @@ impl Bound {
     /// the search of macros with `steps` steps.
     pub(super) fn limit_slow_steps(
         &mut self,
-        steps: u8,
+        steps: NonZeroU8,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<SlowLimit, BoundError> {
-        let k = usize::from(steps);
+        let k = usize::from(steps.get());
         let prices = &mut self.prices;
         let sim = prices.g.nodes.settings.simulator_settings;
         let relaxation = prices.g.nodes.relaxation;
@@ -1093,7 +1093,7 @@ impl Bound {
                 if i128::from(lower.level) >= i128::from(reward) * i128::from(lower.denominator) {
                     break Some(lower);
                 }
-                if slow == steps {
+                if slow == steps.get() {
                     break None;
                 }
                 slow += 1;
@@ -1131,17 +1131,17 @@ impl Bound {
 
     pub(super) fn prepare(
         &mut self,
-        horizon: u8,
+        horizon: NonZeroU8,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<RemainingLayers<'_>, BoundError> {
         // The first transition spends at least one step. No live successor
         // can ask for the whole horizon.
         self.prices
-            .extend_to(usize::from(horizon - 1), stop, stats, |_| true)?;
+            .extend_to(usize::from(horizon.get() - 1), stop, stats, |_| true)?;
         Ok(RemainingLayers {
             bound: self,
-            remaining: horizon,
+            remaining: horizon.get(),
         })
     }
 }
@@ -1168,8 +1168,8 @@ impl RemainingLayers<'_> {
     /// fails, the search for the next length fills that part again, which writes fewer than
     /// `written_bytes`.
     pub(super) fn next_layer(&mut self, written_bytes: usize) -> Option<LayerBound<'_>> {
-        let remaining = self.remaining;
-        self.remaining = remaining.checked_sub(1)?;
+        let remaining = NonZeroU8::new(self.remaining)?;
+        self.remaining -= 1;
         if written_bytes > self.bound.prices.bytes() {
             // A child of these labels has fewer than `remaining` steps left.
             self.bound.prices.shorten_to(self.remaining.into());
@@ -1186,14 +1186,21 @@ impl RemainingLayers<'_> {
 #[derive(Clone, Copy)]
 pub(super) struct LayerBound<'a> {
     bound: &'a Bound,
-    remaining: u8,
+    remaining: NonZeroU8,
 }
 
-/// The bound for a child of such a label.
+/// A child of a label that a `LayerBound` is for.
+pub(super) enum Child<'a> {
+    /// No steps are left after this child.
+    Last,
+    Unfinished(ChildBound<'a>),
+}
+
+/// The bound for a child with steps left.
 #[derive(Clone, Copy)]
 pub(super) struct ChildBound<'a> {
     bound: &'a Bound,
-    steps_left: u8,
+    steps_left: NonZeroU8,
 }
 
 impl<'a> LayerBound<'a> {
@@ -1207,19 +1214,21 @@ impl<'a> LayerBound<'a> {
 
     /// Return `None` if fewer than `steps` steps are left.
     #[inline]
-    pub(super) fn after(self, steps: NonZeroU8) -> Option<ChildBound<'a>> {
-        Some(ChildBound {
-            bound: self.bound,
-            steps_left: self.remaining.checked_sub(steps.get())?,
-        })
+    pub(super) fn after(self, steps: NonZeroU8) -> Option<Child<'a>> {
+        let left = self.remaining.get().checked_sub(steps.get())?;
+        Some(NonZeroU8::new(left).map_or(Child::Last, |steps_left| {
+            Child::Unfinished(ChildBound {
+                bound: self.bound,
+                steps_left,
+            })
+        }))
     }
 }
 
 pub(super) struct Frozen<'a> {
-    bound: &'a Bound,
+    child: ChildBound<'a>,
     nodes: Cases<NodeId>,
     effects: Effects,
-    steps_left: NonZeroU8,
     /// The progress that a state without progress needs besides the bonus of Muscle Memory.
     progress_needed: i32,
 }
@@ -1228,13 +1237,14 @@ impl<'a> BoundTable for LayerBound<'a> {
     type Frozen = Frozen<'a>;
 
     fn freeze(self, effects: Effects, steps: NonZeroU8) -> Option<Frozen<'a>> {
-        let steps_left = NonZeroU8::new(self.after(steps)?.steps_left)?;
+        let Child::Unfinished(child) = self.after(steps)? else {
+            return None;
+        };
         let nodes = &self.bound.prices.g.nodes;
         Some(Frozen {
-            bound: self.bound,
+            child,
             nodes: Cases::find(effects, |node| nodes.find(node))?,
             effects,
-            steps_left,
             progress_needed: i32::from(nodes.settings.max_progress())
                 - i32::from(nodes.muscle_memory(effects)),
         })
@@ -1249,9 +1259,10 @@ impl FrozenBound for Frozen<'_> {
     /// tables exclude the state. `Frozen::least_slow_left` reads this value.
     #[inline(always)]
     fn upper(&self, states: StatesAfter) -> i32x8 {
-        let nodes = &self.bound.prices.g.nodes;
-        let k = usize::from(self.steps_left.get());
-        let steps = i32::from(self.steps_left.get());
+        let ChildBound { bound, steps_left } = self.child;
+        let nodes = &bound.prices.g.nodes;
+        let k = usize::from(steps_left.get());
+        let steps = i32::from(steps_left.get());
         let quality = i32x8::splat(nodes.settings.max_quality().into());
         let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
         let resources = Resources::from(states);
@@ -1262,7 +1273,7 @@ impl FrozenBound for Frozen<'_> {
             let target = reward * UNIT;
             let mut left = i32x8::splat(LEAST_SLOW);
             let mut fails = i32x8::ZERO;
-            for table in self.bound.prices.newest_first() {
+            for table in bound.prices.newest_first() {
                 let row = table.values.row(k, node);
                 let value = i32x8::new(demand.map(|demand| row[demand as usize].0));
                 let price = table.price;
@@ -1292,14 +1303,8 @@ impl Frozen<'_> {
 
 impl ChildBound<'_> {
     #[inline]
-    pub(super) fn steps_left(self) -> u8 {
+    pub(super) fn steps_left(self) -> NonZeroU8 {
         self.steps_left
-    }
-
-    /// Whether this is the end of the macro.
-    #[inline]
-    pub(super) fn is_end(self) -> bool {
-        self.steps_left == 0
     }
 
     /// A lower bound on the slow steps that are left in every macro through `state` that reaches
@@ -1320,7 +1325,7 @@ impl ChildBound<'_> {
 
     #[inline(always)]
     fn slow_left(self, node: NodeId, state: SimulationState, earned: u32) -> Option<i32> {
-        let k = usize::from(self.steps_left);
+        let k = usize::from(self.steps_left.get());
         let nodes = &self.bound.prices.g.nodes;
         let p = (nodes.settings.max_progress() - state.progress)
             .saturating_sub(nodes.muscle_memory(state.effects));
@@ -1329,7 +1334,7 @@ impl ChildBound<'_> {
             u32::from(nodes.settings.max_quality()).saturating_sub(earned) as i32,
         );
         let target = reward * UNIT;
-        let steps = i32::from(self.steps_left);
+        let steps = i32::from(self.steps_left.get());
         let mut left = LEAST_SLOW;
         for table in self.bound.prices.newest_first() {
             let missing = target - table.upper(state, k, node, demand as usize);
