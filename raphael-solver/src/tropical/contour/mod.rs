@@ -28,7 +28,9 @@ use crate::{
         Candidate, CheckedSettings, Query, Score, Statistics,
         algebra::Monomial,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer},
+        reversed,
         skyline::{self, Skyline},
+        sort_key,
         trace::{Entry, Recorded, Trace},
     },
     utils::ScopedTimer,
@@ -133,8 +135,7 @@ impl Label {
 
     /// A pass expands the labels with the highest ranks. The others wait.
     fn rank(&self) -> u64 {
-        let fields = [self.upper, self.quality, self.cp, u16::MAX - self.duration];
-        fields.iter().fold(0, |rank, &x| rank << 16 | u64::from(x))
+        sort_key([self.upper, self.quality, self.cp, reversed(self.duration)])
     }
 }
 
