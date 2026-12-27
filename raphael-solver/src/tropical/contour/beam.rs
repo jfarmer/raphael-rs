@@ -129,7 +129,7 @@ impl Beam {
         let last = std::mem::take(&mut self.last);
         let mut sources = into_sources(queued, cut, ceiling, &last, &self.expanded)?;
         drop(last);
-        self.waiting[row] = sources.split_off_worst(pass.width);
+        self.waiting[row] = sources.split_off_worst(pass.width)?;
         // A later pass adds labels to this layer only if labels of a shorter length wait.
         let complete = self.waiting[..row].iter().all(Vec::is_empty);
         if complete {

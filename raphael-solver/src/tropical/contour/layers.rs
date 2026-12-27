@@ -2,10 +2,7 @@
 use crate::tropical::skyline::{Kept, Skyline};
 use std::{cmp::Reverse, collections::TryReserveError};
 
-use super::{
-    Label, PrunedLayer, QueuedLayer, Steps, append, expand::Cut, order_labels,
-    quality_bound::Ceiling,
-};
+use super::{Label, PrunedLayer, QueuedLayer, Steps, append, expand::Cut, quality_bound::Ceiling};
 
 /// Labels sorted by `Label::key`. Only this module creates them.
 #[derive(Default)]
@@ -32,23 +29,32 @@ impl SortedLabels {
         &self.0
     }
 
-    /// Keep the `width` best labels and return the others.
-    pub fn split_off_worst(&mut self, width: usize) -> Vec<Label> {
+    /// Keep the `width` best labels and return the others. `width` is not 0. Both are still
+    /// sorted. The choice does not depend on the order of the labels.
+    pub fn split_off_worst(&mut self, width: usize) -> Result<Vec<Label>, TryReserveError> {
         let Self(labels) = self;
+        let mut worst = Vec::new();
         if labels.len() <= width {
-            return Vec::new();
+            return Ok(worst);
         }
-        labels.select_nth_unstable_by_key(width, |x| {
-            (
-                Reverse(x.upper),
-                Reverse(x.quality),
-                Reverse(x.cp),
-                x.duration,
-            )
-        });
-        let worst = labels.split_off(width);
-        order_labels(labels);
-        worst
+        let mut ranks = Vec::new();
+        ranks.try_reserve_exact(labels.len())?;
+        ranks.extend(labels.iter().map(Label::rank));
+        let (better, &mut rank, _) = ranks.select_nth_unstable_by_key(width - 1, |&x| Reverse(x));
+        let better = better.iter().filter(|&&x| x > rank).count();
+        // Two labels with the same rank, key and durability have the same qualities, or one of
+        // them covers the other.
+        let tie = |label: &Label| (label.key(), label.durability);
+        let mut ties: Vec<_> = (labels.iter())
+            .filter(|label| label.rank() == rank)
+            .map(tie)
+            .collect();
+        let (_, &mut last, _) = ties.select_nth_unstable(width - better - 1);
+        worst.try_reserve_exact(labels.len() - width)?;
+        worst.extend(labels.extract_if(.., |label| {
+            label.rank() < rank || (label.rank() == rank && tie(label) > last)
+        }));
+        Ok(worst)
     }
 
     /// Remove the labels that a label of `self` covers. `labels` is sorted by `Label::key`.

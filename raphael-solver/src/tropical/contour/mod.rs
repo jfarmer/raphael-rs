@@ -133,6 +133,12 @@ impl Label {
     fn key(&self) -> (EffectsKey, u16) {
         (EffectsKey::new(self.effects), self.progress)
     }
+
+    /// A pass expands the labels with the highest ranks first.
+    fn rank(&self) -> u64 {
+        let fields = [self.upper, self.quality, self.cp, u16::MAX - self.duration];
+        fields.iter().fold(0, |rank, &x| rank << 16 | u64::from(x))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -178,10 +184,10 @@ impl Skyline<4> for Label {
     }
 }
 
-// The closure makes formal verification easier than a method path does.
-#[expect(clippy::redundant_closure_for_method_calls)]
+// Of two equal labels, `prune` keeps the first one. The parent makes that the one that was found
+// first, for any order of `v`.
 fn order_labels(v: &mut [Label]) {
-    v.par_sort_unstable_by_key(|label| label.key());
+    v.par_sort_unstable_by_key(|label| (label.key(), label.parent));
 }
 
 fn prune(v: &mut Vec<Label>, ceiling: Ceiling) {
