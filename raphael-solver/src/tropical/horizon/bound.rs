@@ -930,10 +930,31 @@ impl Bound {
         };
         let mut price = Prices::default();
         let mut current = 1;
-        while !prices.full(current) {
+        let replace = std::env::var("REPLACE").ok();
+        let mut built = 0;
+        // The cuts of all prices so far, for the length `cuts_length`.
+        let mut cuts: Vec<Term> = Vec::new();
+        let mut cuts_length = 0;
+        while built < MAXIMUM_PRICES {
+            // Every table has the length `current` here. The least bound of them stays.
+            let dropped = if prices.full(current) {
+                match replace.as_deref() {
+                    Some("oldest") => Some(0),
+                    Some("worst") => (0..prices.tables.len())
+                        .rev()
+                        .max_by_key(|&i| prices.tables[i].upper(root, current, NodeId(0), p)),
+                    _ => break,
+                }
+            } else {
+                None
+            };
             let first_price = prices.tables.is_empty();
             if prices.add(horizon, price, stats).is_none() {
                 break;
+            }
+            built += 1;
+            if let Some(dropped) = dropped {
+                prices.tables.remove(dropped);
             }
             // A length excluded at any price never becomes feasible again.
             // Only the first surviving length supplies the next price cuts.
@@ -963,7 +984,10 @@ impl Bound {
                 }
             };
             // Preserve price order, including ties between supporting cuts.
-            let mut cuts = Vec::new();
+            if cuts_length != current {
+                cuts.clear();
+                cuts_length = current;
+            }
             let mut insert = |mut cut: Term| {
                 // The price of slow steps is zero here, so cuts that differ only in them are equal.
                 cut.powers[SLOW] = 0;
@@ -1013,6 +1037,12 @@ impl Bound {
         if prices.tables.is_empty() {
             return Err(BoundError::Unavailable);
         }
+        log::debug!(
+            "beam bound nodes {} tables {} first {current} built {built} prices {:?}",
+            prices.g.shape().nodes,
+            prices.tables.len(),
+            prices.tables.iter().map(|table| table.price.coordinates()).collect::<Vec<_>>(),
+        );
         // Spend at most one price across construction and search together.
         let last_candidate_length = if horizon == usize::from(DEFAULT_HORIZON) {
             plan.extended_horizon(prices.tables.len())
