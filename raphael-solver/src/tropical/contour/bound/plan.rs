@@ -432,6 +432,7 @@ mod eight_tests {
     fn eight_layers_at_once_give_the_same_table() {
         use super::super::table::{Lookup, STEP, Table};
         let mut compared = 0;
+        let mut exact = [0; 2];
         for (actions, cp, durability, adversarial) in [
             (vec![Action::MasterMend, Action::Observe], 150, 35, false),
             (vec![Action::MasterMend, Action::Observe], 150, 35, true),
@@ -444,7 +445,7 @@ mod eight_tests {
             }
             s.simulator_settings.max_cp = cp;
             s.simulator_settings.max_durability = durability;
-            s.simulator_settings.max_progress = 6000;
+            s.simulator_settings.max_progress = 1900;
             s.simulator_settings.max_quality = 20000;
             s.simulator_settings.base_progress = 250;
             s.simulator_settings.base_quality = 260;
@@ -459,6 +460,32 @@ mod eight_tests {
                 Table::build(plan.ok().unwrap(), &stop).ok().unwrap()
             };
             let old = build(1, false);
+            let plan = Plan::for_graph(&graph, Grid::FINEST, 1, &stop).unwrap();
+            let all = Strip::covering(0, plan.schedule.budget.demand(1900) as usize);
+            // The cells that a walk from the root reaches.
+            let size = all.width();
+            let layers = plan.schedule.strips.len();
+            let mut reached = vec![false; plan.rows.filled.len() * layers * size];
+            let at = |row: usize, t: usize, demand: usize| (row * layers + t) * size + demand;
+            let last = plan.schedule.budget.demand(1900) as usize;
+            let root = usize::from(plan.rows.by_id[0]);
+            reached[at(root, plan.rows.filled[root].limit as usize, last)] = true;
+            for t in (0..layers).rev() {
+                for (i, row) in plan.rows.filled.iter().enumerate() {
+                    for demand in 1..=last {
+                        if reached[at(i, t, demand)] {
+                            for a in row.arcs.iter().filter(|a| usize::from(a.start) <= t) {
+                                let next = demand.saturating_sub(a.added.gain.into());
+                                reached[at(a.child.into(), t - usize::from(a.delay.get()), next)] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            let by_id = plan.rows.by_id.clone();
+            let plan = plan.with_strip(all).unwrap().in_blocks(NonZeroUsize::MIN).ok().unwrap();
+            let reference = Table::build(plan, &stop).ok().unwrap();
+            println!("{} nodes, {} layers", old.schedule().places.len(), old.schedule().strips.len());
             for new in [build(1, true), build(STEP, false), build(STEP, true)] {
                 let (a, b) = (old.schedule(), new.schedule());
                 for (i, (p, q)) in a.places.iter().zip(&b.places).enumerate() {
@@ -469,18 +496,21 @@ mod eight_tests {
                     assert_eq!(y, q.row.limit() as i32 - q.potential.offset, "{i}");
                     for y in 0..=y {
                         let (t, u) = ((y + p.potential.offset) as usize, (y + q.potential.offset) as usize);
-                        for demand in 0..=a.budget.demand(6000) as usize {
-                            if !a.strips[t].contains(demand) || !b.strips[u].contains(demand) {
+                        for demand in 0..=a.budget.demand(1900) as usize {
+                            if !reached[at(by_id[p.row.index()].into(), t, demand)] {
                                 continue;
                             }
                             let read = |table: &Table, t, row| table.read(t, Lookup { row, demand, earned: 0 });
-                            assert_eq!(read(&old, t, p.row), read(&new, u, q.row), "{i} {y} {demand}");
+                            let [least, value, most] = [read(&reference, t, p.row), read(&new, u, q.row), read(&old, t, p.row)];
+                            assert!(least == value && value == most, "{i} {y} {demand} {least:?} {value:?} {most:?}");
                             compared += 1;
+                            exact[0] += u32::from(value == least);
+                            exact[1] += u32::from(most == least);
                         }
                     }
                 }
             }
         }
-        println!("compared {compared} cells");
+        println!("compared {compared} cells, {exact:?} equal the reference in the new and the old table");
     }
 }
