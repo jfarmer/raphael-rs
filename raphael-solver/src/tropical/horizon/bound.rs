@@ -930,7 +930,10 @@ impl Bound {
         };
         let mut price = Prices::default();
         let mut current = 1;
-        while !prices.full(current) {
+        // The cuts of all prices so far for the length `current`, also of tables that `extend_to`
+        // dropped.
+        let mut cuts = Vec::new();
+        for _ in 0..MAXIMUM_PRICES {
             let first_price = prices.tables.is_empty();
             if prices.add(horizon, price, stats).is_none() {
                 break;
@@ -949,6 +952,7 @@ impl Bound {
                     break ceiling;
                 }
                 current += 1;
+                cuts.clear();
                 if current > horizon {
                     // The search cannot use a bound that excludes every length up to the
                     // horizon. Keep the exclusions and continue at the next length.
@@ -963,7 +967,6 @@ impl Bound {
                 }
             };
             // Preserve price order, including ties between supporting cuts.
-            let mut cuts = Vec::new();
             let mut insert = |mut cut: Term| {
                 // The price of slow steps is zero here, so cuts that differ only in them are equal.
                 cut.powers[SLOW] = 0;
