@@ -1,4 +1,4 @@
-//! The oracle has no search combos, bounds, proposals, dominance or interval state.
+//! The oracle has no search combos, bounds, passes or dominance.
 use super::*;
 use crate::tropical::ProgressReporter;
 use crate::tropical::horizon::{HorizonResult, HorizonSolver};
@@ -91,8 +91,7 @@ fn compare(sim: Settings) {
             };
             let best = ContourSolver::new(&query, &mut stats)
                 .unwrap()
-                .exhaustive(None)
-                .finish(&mut stats)
+                .search(&mut stats)
                 .unwrap();
             let answer = best.map(|w| {
                 let replayed = score(&sim, &w.actions);
@@ -109,7 +108,7 @@ fn compare(sim: Settings) {
 }
 
 #[test]
-fn both_passes_match_the_simulator_without_a_proposal() {
+fn both_solvers_match_the_simulator() {
     // At level 13 the only repair is Master's Mend. Even unrestricted
     // enumeration of all legal actions is small at these CP budgets.
     for (cp, d) in [(0, 5), (18, 20), (43, 20), (95, 10)] {
@@ -444,8 +443,7 @@ fn a_macro_too_long_for_its_duration_is_an_error() {
     let mut stats = Statistics::default();
     let result = ContourSolver::new(&query, &mut stats)
         .unwrap()
-        .exhaustive(None)
-        .finish(&mut stats);
+        .search(&mut stats);
     assert_eq!(
         result.err(),
         Some(SolverException::SearchQueueCapacityExceeded)
