@@ -1,8 +1,8 @@
 <!doctype html>
 <script type="module">
-  // Solves one craft up to six times and posts the results to `bench.py`.
+  // Solves one craft up to `runs` times and posts the results to `bench.py`.
   const query = new URLSearchParams(location.search);
-  const id = query.get("id"), craft = query.get("craft"), limit = 1000 * query.get("limit");
+  const id = query.get("id"), craft = query.get("craft"), limit = 1000 * query.get("limit"), runs = query.get("runs");
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
   const out = { answers: [], seconds: [], bytes: null, threads: null, end: "finished" };
   try {
@@ -12,7 +12,7 @@
     out.threads = Math.min(8, Math.max(2, navigator.hardwareConcurrency >> 1));
     await module.initThreadPool(out.threads);
     const begin = performance.now();
-    while (out.end === "finished" && out.seconds.length < 6 && (out.seconds.length === 0 || performance.now() - begin < 10000)) {
+    while (out.end === "finished" && out.seconds.length < runs && (out.seconds.length === 0 || performance.now() - begin < 10000)) {
       const start = performance.now();
       let asked = start, interrupted = false, result;
       module.start(craft);

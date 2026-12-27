@@ -54,10 +54,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def solve(port, version, craft):
+def solve(port, version, craft, runs):
     id, profile = str(time.time_ns()), Path(tempfile.mkdtemp(prefix="web-bench-"))
     logs[id] = profile / "log"
-    url = f"http://127.0.0.1:{port}/?" + urlencode(dict(version=version, craft=craft, limit=LIMIT, id=id))
+    url = f"http://127.0.0.1:{port}/?" + urlencode(dict(version=version, craft=craft, limit=LIMIT, runs=runs, id=id))
     flags = ["--headless=new", f"--user-data-dir={profile}", "--no-first-run", "--disable-extensions", "--disable-sync",
              "--disable-background-networking", "--disable-component-update", "--use-mock-keychain", "--enable-logging=stderr"]
     with open(logs[id], "w") as log:
@@ -95,11 +95,11 @@ def main(crafter, seed, output):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     machine = dict(cpu=cpu(), cpus=os.cpu_count(), seed=seed)
     # The first start of Chrome on a machine is slow, so its result is not kept.
-    solve(server.server_port, "tropical", mine[0]["craft"])
+    solve(server.server_port, "tropical", mine[0]["craft"], 6)
     with open(output, "w") as out:
         for i, (x, group, run) in enumerate(plan):
             for version in VERSIONS if i % 2 else VERSIONS[::-1]:
-                reply = solve(server.server_port, version, x["craft"])
+                reply = solve(server.server_port, version, x["craft"], 6)
                 out.write(json.dumps(dict(x, group=group, run=run, version=version, **reply, **machine)) + "\n")
                 out.flush()
                 print(f"{i + 1}/{len(plan)} {group} {version:8} {x['recipe']}: {reply['end']} {[round(s, 3) for s in reply['seconds']]}", flush=True)
