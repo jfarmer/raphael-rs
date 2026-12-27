@@ -67,9 +67,25 @@ where
 /// An affine expression evaluated at fixed prices. The powers record signed
 /// resource balances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Monomial<const N: usize> {
-    pub coefficient: i32,
-    pub powers: [i32; N],
+pub(super) struct Monomial<const N: usize, T = i32> {
+    pub coefficient: T,
+    pub powers: [T; N],
+}
+
+impl<const N: usize, T> Monomial<N, T> {
+    /// Return the numerator at a common positive price denominator.
+    #[inline]
+    pub fn eval<P>(self, prices: [P; N], denominator: P) -> MaxPlus<T>
+    where
+        T: Mul<P, Output = T> + Add<Output = T>,
+    {
+        let terms = self.powers.into_iter().zip(prices);
+        MaxPlus(
+            terms.fold(self.coefficient * denominator, |value, (power, price)| {
+                value + power * price
+            }),
+        )
+    }
 }
 
 impl<const N: usize> Monomial<N> {
@@ -111,19 +127,6 @@ impl<const N: usize> Monomial<N> {
             *power = power.checked_add(other)?;
         }
         Some(product)
-    }
-
-    /// Return the numerator at a common positive price denominator. The
-    /// price type selects the accumulator width before any multiplication.
-    pub fn eval<T>(self, prices: [T; N], denominator: T) -> MaxPlus<T>
-    where
-        T: From<i32> + Mul<Output = T> + AddAssign,
-    {
-        let mut value = T::from(self.coefficient) * denominator;
-        for (power, price) in self.powers.into_iter().zip(prices) {
-            value += T::from(power) * price;
-        }
-        MaxPlus(value)
     }
 }
 
