@@ -190,16 +190,21 @@ impl Checks<'_> {
             labels,
             self.bound,
             min_upper,
-            |v, parent, shared, _| self.child(v, parent, shared),
+            |v, parent, shared, quick| self.child(v, parent, shared, quick),
         )
     }
 
     #[inline]
-    fn child(&self, v: &Label, parent: u32, shared: &SharedAction<Frozen<'_>>) -> Option<Label> {
+    fn child(
+        &self,
+        v: &Label,
+        parent: u32,
+        shared: &SharedAction<Frozen<'_>>,
+        quick: Option<i32>,
+    ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
         let bound = self.bound.after(shared.steps())?;
-        let child = shared.apply(&self.settings, v.state)?;
-        let state = child.state();
+        let state = shared.apply(&self.settings, v.state)?.state();
         let duration = v.duration + shared.duration();
         let used = (duration - 2 * u16::from(bound.steps_taken())) as u8;
         let least_slow = if state.is_final(sim) {
@@ -210,7 +215,14 @@ impl Checks<'_> {
         } else if bound.is_end() {
             None
         } else {
-            let left = bound.least_slow_left(child);
+            let left = match quick {
+                Some(quick) => {
+                    let left = i32::from(bound.steps_left()) - quick;
+                    debug_assert_eq!(Some(left as u8), bound.least_slow_left(state));
+                    Some(left as u8)
+                }
+                None => bound.least_slow_left(state),
+            };
             left.map(|left| used + left).filter(|_| {
                 self.durability
                     .is_none_or(|b| b.allows(state, bound.steps_left()))

@@ -25,7 +25,6 @@ use crate::tropical::{
     },
     number::{Number, durability_units},
     repair::{MANIPULATION_UNITS, Repair},
-    shared_action::Child,
     state_block::StatesAfter,
 };
 pub(super) use classes::Excluded;
@@ -35,9 +34,8 @@ use simplex::{Simplex, Solution, Unsolved};
 use std::{
     num::NonZeroU8,
     ops::{Range, RangeInclusive},
-    slice::from_ref,
 };
-use wide::i32x8;
+use wide::{CmpGt, i32x8};
 
 const NEG: i32 = -1_000_000_000;
 const UNIT: i32 = 64;
@@ -1079,7 +1077,7 @@ impl Bound {
             length: steps,
             steps_left: steps,
         };
-        let least = whole.least_slow_left(root.into());
+        let least = whole.least_slow_left(root);
         Ok(least.map_or(SlowLimit::Excluded, |least| {
             SlowLimit::AtMost(least.max(slow))
         }))
@@ -1179,46 +1177,30 @@ impl<'a> LayerBound<'a> {
     }
 }
 
-/// What the newest price table needs besides the states after an action.
+/// What the price tables need besides the states after an action.
 pub(super) struct Frozen<'a> {
     bound: &'a Bound,
-    nodes: Cases<FrozenNode<'a>>,
-    price: Prices,
-    credit: i32,
+    nodes: Cases<NodeId>,
+    effects: Effects,
+    /// The steps that are left after the action. This is not zero.
+    steps_left: usize,
     /// The progress that a state without progress needs besides the bonus of Muscle Memory.
     progress_needed: i32,
 }
 
-/// What `Frozen` holds for one `WorstCase`.
-struct FrozenNode<'a> {
-    node: NodeId,
-    row: &'a [MaxPlus<i32>],
-}
-
-/// This checks only the newest table, which rejects most states.
 impl<'a> BoundTable for LayerBound<'a> {
     type Frozen = Frozen<'a>;
 
     fn freeze(self, effects: Effects, steps: NonZeroU8) -> Option<Frozen<'a>> {
-        let k @ 1.. = usize::from(self.after(steps)?.steps_left) else {
+        let steps_left @ 1.. = usize::from(self.after(steps)?.steps_left) else {
             return None;
         };
         let nodes = &self.bound.prices.g.nodes;
-        let table = self.bound.prices.tables.last()?;
-        let place = Node {
-            effects,
-            after_poor: false,
-        };
         Some(Frozen {
             bound: self.bound,
-            nodes: Cases::find(effects, |node| {
-                let node = nodes.find(node)?;
-                let row = table.values.row(k, node);
-                Some(FrozenNode { node, row })
-            })?,
-            price: table.price,
-            // Allow the most slow steps, because `upper` does not know how many are left.
-            credit: table.credit(place.state(0, 0), k).0 + table.price.slow * k as i32,
+            nodes: Cases::find(effects, |node| nodes.find(node))?,
+            effects,
+            steps_left,
             progress_needed: i32::from(nodes.settings.max_progress())
                 - i32::from(nodes.muscle_memory(effects)),
         })
@@ -1229,24 +1211,48 @@ impl FrozenBound for Frozen<'_> {
     /// `freeze` returns `None` if no steps are left, so a finished child is too short.
     const FINISHED: Finished = Finished::Drop;
 
-    /// The unit is `1 / UNIT` reward points. This is negative if a state cannot finish.
+    /// The unit is one step that takes 2 seconds. This is negative if no macro reaches the cap.
     #[inline(always)]
     fn upper(&self, states: StatesAfter) -> i32x8 {
-        let nodes = &self.bound.prices.g.nodes;
+        let PriceTables { g, tables, .. } = &self.bound.prices;
+        let nodes = &g.nodes;
+        let k = self.steps_left;
+        let steps = i32x8::splat(k as i32);
         let quality = i32x8::splat(nodes.settings.max_quality().into());
         let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
-        let upper = self
-            .nodes
-            .least(&states, |&FrozenNode { row, .. }, earned| {
-                let (demand, reward) =
-                    (nodes.relaxation).project(progress, (quality - earned).at_least(0));
-                i32x8::new(demand.to_array().map(|demand| row[demand as usize].0)) - reward * UNIT
-            });
-        // The sum is negative for an unreachable cell, which holds about `NEG`.
-        upper
-            + states.cp * self.price.cp
-            + durability_units(states.durability) * self.price.dur
-            + self.credit
+        let units = durability_units(states.durability);
+        let place = Node {
+            effects: self.effects,
+            after_poor: false,
+        }
+        .state(0, 0);
+        self.nodes.least(&states, |&node, earned| {
+            let (demand, reward) =
+                (nodes.relaxation).project(progress, (quality - earned).at_least(0));
+            let demand = demand.to_array();
+            let target = reward * UNIT;
+            // The last step is a synthesis, which is slow.
+            let mut slow = i32x8::splat(1);
+            let mut fails = i32x8::ZERO;
+            // The newest table excludes the most states.
+            for table in tables.iter().rev() {
+                let row = table.values.row(k, node);
+                let value = i32x8::new(demand.map(|demand| row[demand as usize].0));
+                let price = table.price;
+                // The sum is negative for an unreachable cell, which holds about `NEG`.
+                let missing = target
+                    - (value + states.cp * price.cp + units * price.dur + table.credit(place, k).0);
+                fails |= missing.simd_gt(steps * price.slow);
+                if fails.all() {
+                    break;
+                }
+                if price.slow > 0 {
+                    let least = (missing.at_least(0) + (price.slow - 1)).quotient(price.slow);
+                    slow = slow.max(least);
+                }
+            }
+            fails.blend(i32x8::splat(-1), steps - slow)
+        })
     }
 }
 
@@ -1267,34 +1273,17 @@ impl ChildBound<'_> {
         self.steps_left == 0
     }
 
-    /// A lower bound on the slow steps that are left in every macro through `child` that reaches
-    /// the cap, or `None` if there is no such macro. If `child` has frozen values,
-    /// `bound_table::expand` has already checked the newest table.
+    /// A lower bound on the slow steps that are left in every macro through `state` that reaches
+    /// the cap, or `None` if there is no such macro.
     #[inline]
-    pub(super) fn least_slow_left(self, child: Child<'_, Frozen<'_>>) -> Option<u8> {
-        let state = child.state();
+    pub(super) fn least_slow_left(self, state: SimulationState) -> Option<u8> {
         let nodes = &self.bound.prices.g.nodes;
-        let tables = &self.bound.prices.tables;
         // The last step is a synthesis, which is slow.
         let mut left = 1;
         let (normal, poor) = WorstCase::split(state);
         for case in [Some(normal), poor].into_iter().flatten() {
-            let (earned, place) = (case.earned(), case.node(state.effects));
-            if let Some(frozen) = child.frozen() {
-                let Some(&FrozenNode { node, .. }) = frozen.nodes.get(case) else {
-                    continue;
-                };
-                debug_assert_eq!(Some(node), nodes.find(place));
-                if let Some((newest, older)) = tables.split_last() {
-                    // `add_slow` keeps a table without a slow price last, so it cannot raise `left`.
-                    debug_assert_eq!(
-                        self.slow_left(from_ref(newest), node, state, earned),
-                        Some(1)
-                    );
-                    left = left.max(self.slow_left(older, node, state, earned)?);
-                }
-            } else if let Some(node) = nodes.find(place) {
-                left = left.max(self.slow_left(tables, node, state, earned)?);
+            if let Some(node) = nodes.find(case.node(state.effects)) {
+                left = left.max(self.slow_left(node, state, case.earned())?);
             }
         }
         // `left` is at most `steps_left`.
@@ -1302,13 +1291,7 @@ impl ChildBound<'_> {
     }
 
     #[inline(always)]
-    fn slow_left(
-        self,
-        tables: &[PriceTable],
-        node: NodeId,
-        state: SimulationState,
-        earned: u32,
-    ) -> Option<i32> {
+    fn slow_left(self, node: NodeId, state: SimulationState, earned: u32) -> Option<i32> {
         let k = usize::from(self.steps_left);
         let nodes = &self.bound.prices.g.nodes;
         let p = (nodes.settings.max_progress() - state.progress)
@@ -1319,7 +1302,7 @@ impl ChildBound<'_> {
         );
         let target = reward * UNIT;
         let mut left = 1;
-        for table in tables.iter().rev() {
+        for table in self.bound.prices.tables.iter().rev() {
             let missing = target - table.upper(state, k, node, demand as usize);
             let price = table.price.slow;
             if missing > price * i32::from(self.steps_left) {
