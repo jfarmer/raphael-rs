@@ -539,6 +539,7 @@ fn a_table_with_wide_columns_is_built_later() {
 #[test]
 fn lengths_compare_only_with_the_same_bounds() {
     let none = OptionalBounds {
+        added_tables: 0,
         quality: false,
         durability: false,
         slow_steps: false,

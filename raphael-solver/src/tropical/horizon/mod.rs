@@ -300,6 +300,7 @@ struct OptionalBounds {
     quality: bool,
     durability: bool,
     slow_steps: bool,
+    added_tables: usize,
 }
 
 /// A length that has no solution.
@@ -425,6 +426,7 @@ impl<'a> HorizonSolver<'a> {
             quality: quality_bound.is_some_and(PooledQualityBound::has_table),
             durability: self.durability.get().is_some_and(Option::is_some),
             slow_steps: self.bound.prices_slow_steps(),
+            added_tables: self.bound.added_tables(),
         }
     }
 
