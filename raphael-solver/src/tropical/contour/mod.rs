@@ -10,6 +10,7 @@ mod quality_bound;
 
 #[cfg(test)]
 use std::cmp::Reverse;
+use std::mem;
 
 use raphael_sim::*;
 use rayon::prelude::*;
@@ -23,7 +24,7 @@ use crate::{
     SolverException,
     actions::ActionCombo,
     tropical::{
-        Candidate, CheckedSettings, Query, Score, Statistics,
+        Candidate, CheckedSettings, Query, Request, Score, Statistics,
         algebra::Monomial,
         label_list::append,
         layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, QueuedLayer},
@@ -33,6 +34,7 @@ use crate::{
     utils::ScopedTimer,
 };
 use beam::{Beam, Pass};
+use bound::FinestPlan;
 pub(super) use bound::{ColumnWidth, PlannedBound};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
@@ -207,64 +209,132 @@ impl Score {
 
 /// Start from the original state, even if Horizon has already built the bound.
 pub(super) struct ContourSolver<'a> {
-    query: &'a Query<'a>,
-    quality_bound: &'a PooledQualityBound,
+    request: &'a Request<'a>,
+    quality_bound: PooledQualityBound,
+    finest: Finest,
+    /// The number of labels that this solver has expanded, for the proposal and for the proof.
+    expanded: u64,
+}
+
+/// The plan of the finest table, which can replace the first one.
+// A solve has one value of this type, so its size does not matter.
+// Use `allow`, not `expect`, because clippy does not report this lint on 32-bit targets.
+#[allow(clippy::large_enum_variant)]
+enum Finest {
+    /// `first_work` is the work of filling the first table.
+    NotPlanned {
+        first_work: u64,
+    },
+    Planned(FinestPlan),
+    /// There is no first table or it cannot be replaced, the plan was refused, or its table was
+    /// built or refused.
+    Unavailable,
 }
 
 impl<'a> ContourSolver<'a> {
-    fn new(query: &'a Query<'a>, stats: &mut Statistics) -> Result<Self, SolverException> {
+    fn new(query: &'a mut Query<'_>, stats: &mut Statistics) -> Result<Self, SolverException> {
+        let (request, quality_bound) = query.take_quality_bound(stats)?;
+        let finest = (quality_bound.replaceable_work()).map_or(Finest::Unavailable, |first_work| {
+            Finest::NotPlanned { first_work }
+        });
         Ok(Self {
-            query,
-            quality_bound: query.quality_bound(stats)?,
+            request,
+            quality_bound,
+            finest,
+            expanded: 0,
         })
     }
 
+    /// Replace the table by the finest one once this search has cost `policy::SEARCH_PER_FILL` times
+    /// as much as filling that one. Keep the first table if the finest one is refused. This tries to
+    /// fill it at most once. Return the bound if its table was replaced.
+    fn refine_if_due(
+        &mut self,
+        beam: &Beam,
+        stats: &mut Statistics,
+    ) -> Result<Option<&PooledQualityBound>, SolverException> {
+        let updates = self.expanded.saturating_mul(policy::UPDATES_PER_LABEL);
+        // The work of the largest fill that is due.
+        let due = updates / policy::SEARCH_PER_FILL;
+        let plan = match mem::replace(&mut self.finest, Finest::Unavailable) {
+            // Planning takes time too. Filling the finest table usually takes at least as much work
+            // as filling the first one.
+            Finest::NotPlanned { first_work } if due < first_work => {
+                self.finest = Finest::NotPlanned { first_work };
+                None
+            }
+            Finest::NotPlanned { .. } => {
+                FinestPlan::new(self.request.settings(), self.request.stop())?
+            }
+            Finest::Planned(plan) => Some(plan),
+            Finest::Unavailable => None,
+        };
+        match plan {
+            Some(plan) if due < plan.work() => {
+                self.finest = Finest::Planned(plan);
+                Ok(None)
+            }
+            Some(plan) => {
+                (self.quality_bound).refine(plan, beam.bytes(), self.request.stop(), stats)
+            }
+            None => Ok(None),
+        }
+    }
+
     pub(super) fn solve(
-        query: &'a Query<'a>,
+        query: &'a mut Query<'_>,
         stats: &mut Statistics,
     ) -> Result<Candidate, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Contour");
-        let solver = Self::new(query, stats)?;
+        let mut solver = Self::new(query, stats)?;
         let best = solver.search(stats)?;
-        if query.stop().is_set() {
+        if solver.request.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
         best.ok_or(SolverException::NoSolution)
     }
 
     /// Run passes of increasing width until no label waits.
-    fn search(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-        let settings = self.query.settings();
+    fn search(&mut self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
+        let settings = self.request.settings();
         let breakpoints = Breakpoints::new(*settings);
         // A narrow pass finds a good macro, which excludes labels of the next pass. If full
         // quality is required then the first macro that a pass finds is already the shortest.
         // Without a table, all labels have the same upper bound, so no macro below full quality
         // excludes any.
         let narrow = settings.allow_non_max_quality_solutions && self.quality_bound.has_table();
-        let mut pass = Pass {
-            solver: self,
-            breakpoints: &breakpoints,
-            width: if narrow { 1 } else { usize::MAX },
-        };
+        let mut width = if narrow { 1 } else { usize::MAX };
         let mut beam = Beam::new(vec![self.root()]);
         while !beam.is_finished() {
             let before = stats.expanded_labels;
+            let pass = Pass {
+                solver: self,
+                breakpoints: &breakpoints,
+                width,
+            };
             beam.run(pass, stats)?;
+            self.expanded += (stats.expanded_labels - before) as u64;
             log::debug!(
                 "beam {} {} {} {}",
-                pass.width,
+                width,
                 stats.expanded_labels - before,
                 (beam.incumbent.as_ref()).map_or(0, |best| best.score.quality),
                 beam.is_finished(),
             );
-            pass.width = pass.width.saturating_mul(2);
+            width = width.saturating_mul(2);
+            if !beam.is_finished()
+                && let Some(bound) = self.refine_if_due(&beam, stats)?
+            {
+                log::debug!("beam finer table");
+                beam.tighten(bound);
+            }
         }
         Ok(beam.incumbent)
     }
 
     fn root(&self) -> Label {
         Label::from(LabelFields {
-            state: SimulationState::new(&self.query.settings().simulator_settings),
+            state: SimulationState::new(&self.request.settings().simulator_settings),
             duration: 0,
             upper: self.quality_bound.ceiling().upper(),
             parent: 0,
@@ -341,8 +411,9 @@ mod feasibility {
         };
         let stop = AtomicFlag::new();
         let run = |s| {
-            let query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?;
-            query.replay(ContourSolver::solve(&query, &mut Statistics::default())?)
+            let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?;
+            let best = ContourSolver::solve(&mut query, &mut Statistics::default())?;
+            query.replay(best)
         };
         assert_eq!(run(settings), Ok(vec![Action::BasicSynthesis]));
         settings.simulator_settings.max_progress += 1;
@@ -420,14 +491,17 @@ mod stellar {
                 settings.simulator_settings.max_progress = progress;
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
-                let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+                let mut query =
+                    Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
                 let table = bound::Bound::build(&query, &mut stats).unwrap();
                 let value = exact(&settings, SimulationState::new(sim), &table);
                 for &scale in &policy::WIDTHS[1..] {
                     let coarse = bound::Bound::coarse(&query, scale, &mut stats).unwrap();
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), &coarse));
                 }
-                let actions = ContourSolver::solve(&query, &mut stats).unwrap().actions;
+                let actions = ContourSolver::solve(&mut query, &mut stats)
+                    .unwrap()
+                    .actions;
                 let s = SimulationState::from_macro(sim, &actions).unwrap();
                 assert!(s.progress >= progress);
                 assert_eq!(
@@ -478,13 +552,15 @@ mod stellar {
                 };
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
-                let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let bound = query.quality_bound(&mut stats).unwrap().table();
+                let query = || Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+                let first = query();
+                let bound = first.quality_bound(&mut stats).unwrap().table();
                 let Some(best) = exact(&settings, SimulationState::new(sim), bound) else {
                     continue;
                 };
-                let solver = ContourSolver::new(&query, &mut stats).unwrap();
-                let breakpoints = Breakpoints::new(*query.settings());
+                let mut taken = query();
+                let solver = ContourSolver::new(&mut taken, &mut stats).unwrap();
+                let breakpoints = Breakpoints::new(*solver.request.settings());
                 for first in 1..5 {
                     let mut beam = Beam::new(vec![solver.root()]);
                     for width in first.. {
@@ -502,7 +578,7 @@ mod stellar {
                     let winner = beam.incumbent.unwrap();
                     assert_eq!(winner.score.rank(sim.max_quality), best);
                     assert!(crate::tropical::query::replay_valid(
-                        query.settings(),
+                        solver.request.settings(),
                         &winner
                     ));
                 }

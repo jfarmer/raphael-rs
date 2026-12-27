@@ -1,6 +1,7 @@
 //! An upper bound for every finishing suffix, over all lengths.
 //! A discrete budget pools CP and durability. Progress is rounded to a grid.
 //! If no grid fits, the proof can use the requested cap as a constant upper bound.
+mod compressed;
 mod model;
 mod plan;
 mod reach;
@@ -18,14 +19,16 @@ use crate::tropical::bound_table::{Finished, FrozenBound};
 use crate::tropical::graph::{Node, NodeId, WorstCase};
 use crate::tropical::number::Number;
 use crate::tropical::state_block::{StateBlock, StatesAfter};
-use crate::tropical::{CraftSettings, Statistics};
+use crate::tropical::{CheckedSettings, CraftSettings, Statistics};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use model::Account;
 pub(in crate::tropical) use model::ColumnWidth;
-use plan::{EstimatedPlan, Selection, select};
+pub(super) use plan::FinestPlan;
+use plan::{FittingPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
+use refusal::keep_first;
 use schedule::{ActiveRow, Nodes, Place};
 use table::{Lookup, Table};
 use wide::i32x8;
@@ -33,7 +36,7 @@ use wide::i32x8;
 /// The first table that fits, before it is filled.
 pub(in crate::tropical) struct PlannedBound {
     settings: CraftSettings,
-    first: Selection<EstimatedPlan>,
+    first: Selection<FittingPlan>,
 }
 
 impl PlannedBound {
@@ -42,7 +45,7 @@ impl PlannedBound {
         stop: &AtomicFlag,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
-        let first = select(settings, stop, |plan| Ok(EstimatedPlan::new(plan)))?;
+        let first = select(settings, stop, Ok)?;
         Ok(Self { settings, first })
     }
 
@@ -59,7 +62,7 @@ impl PlannedBound {
     /// Return `None` if no table fits.
     pub(in crate::tropical) fn column_width(&self) -> Option<ColumnWidth> {
         let (_, plan) = self.first.accepted.as_ref()?;
-        Some(plan.fitting().column_width())
+        Some(plan.column_width())
     }
 
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
@@ -72,9 +75,9 @@ impl PlannedBound {
         let first = select(self.settings, stop, |plan| match plan.column_width() {
             ColumnWidth::Narrow => Err((
                 refusal::Refusal::TableTooLarge.into(),
-                Box::new(plan.into_plan()),
+                Box::new(plan.into_parts().0),
             )),
-            ColumnWidth::Wide => Ok(EstimatedPlan::new(plan)),
+            ColumnWidth::Wide => Ok(plan),
         })
         .unwrap();
         assert!(first.accepted.is_some());
@@ -99,7 +102,7 @@ impl PlannedBound {
         let Some((nodes, plan)) = accepted else {
             return Ok((BuiltBound::SearchWithoutTable, refusals));
         };
-        let error = match Table::build(plan.into_fitting(), stop) {
+        let error = match Table::build(plan, stop) {
             Ok(table) => {
                 let bound = Bound::new(nodes, table, stats);
                 return Ok((BuiltBound::Table(bound), refusals));
@@ -122,7 +125,7 @@ impl PlannedBound {
 
 /// The bound that `PlannedBound::build` returns. This is not an `Option`, because `Bound::upper`
 /// already returns `None` for a state that cannot finish.
-// A solve has at most one value of this type at a time, so its size does not matter.
+// A solve has at most two values of this type at a time, so its size does not matter.
 // Use `allow`, not `expect`, because clippy does not report this lint on 32-bit targets.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum BuiltBound {
@@ -164,6 +167,31 @@ impl Bound {
         #[cfg(test)]
         table.check(&nodes);
         Self { nodes, table }
+    }
+
+    /// Fill the table of `plan`. Return `None` if it is refused.
+    pub(super) fn build_finest(
+        plan: FinestPlan,
+        label_bytes: usize,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<Option<Self>, SolverException> {
+        let (nodes, plan, limit) = plan.into_parts(label_bytes);
+        let table = keep_first(Table::build_compressed(plan, limit, stop))?;
+        Ok(table.map(|table| Self::new(nodes, table, stats)))
+    }
+
+    pub(super) fn settings(&self) -> &CheckedSettings {
+        &self.nodes.settings
+    }
+
+    pub(super) fn is_finest(&self) -> bool {
+        self.table.is_finest()
+    }
+
+    /// See `FittingPlan::work`.
+    pub(super) fn work(&self) -> u64 {
+        self.table.work()
     }
 
     /// Return `None` if the table has no row for `effects`.

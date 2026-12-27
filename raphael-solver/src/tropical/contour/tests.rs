@@ -1,7 +1,7 @@
 use super::expand::{Cut, Expansion};
 use super::*;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::tropical::ProgressReporter;
+use crate::tropical::{CraftSettings, ProgressReporter};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 fn input(target: u16) -> SolverSettings {
@@ -30,14 +30,16 @@ fn consecutive_targets_have_independent_tables() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     for target in [1, 100, 1] {
-        let query = Query::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let mut query = Query::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
         assert_eq!(
             query.quality_bound(&mut stats).unwrap().ceiling().upper(),
             target
         );
         let allocated = stats.bound_values;
         assert!(allocated > 0);
-        let actions = ContourSolver::solve(&query, &mut stats).unwrap().actions;
+        let actions = ContourSolver::solve(&mut query, &mut stats)
+            .unwrap()
+            .actions;
         assert_eq!(actions, [Action::BasicTouch, Action::BasicSynthesis]);
         // The all-length pass also needs the table. It should already be present.
         assert_eq!(stats.bound_values, allocated);
@@ -51,13 +53,13 @@ fn progress_and_quality_use_different_targets() {
     let mut settings = input(100);
     settings.simulator_settings.max_progress = 200;
     settings.simulator_settings.max_durability = 30;
-    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let quality_bound = query.quality_bound(&mut stats).unwrap();
     let root = SimulationState::new(&settings.simulator_settings);
     assert_eq!(quality_bound.upper(root), Some(100));
     assert!(quality_bound.may_reach_cap(root));
     assert_eq!(
-        ContourSolver::solve(&query, &mut stats)
+        ContourSolver::solve(&mut query, &mut stats)
             .unwrap()
             .actions
             .len(),
@@ -88,8 +90,8 @@ fn a_craft_that_cannot_finish_is_not_searched() {
         for mut settings in [short, second] {
             let mut stats = Statistics::default();
             settings.simulator_settings.max_quality = target;
-            let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-            let result = ContourSolver::solve(&query, &mut stats);
+            let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+            let result = ContourSolver::solve(&mut query, &mut stats);
             assert_eq!(result.err(), Some(SolverException::NoSolution));
             assert_eq!(stats.expanded_labels, 0);
         }
@@ -150,9 +152,9 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let cancel = |_| stop.set();
-    let query = Query::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
+    let mut query = Query::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
     assert!(matches!(
-        ContourSolver::solve(&query, &mut stats),
+        ContourSolver::solve(&mut query, &mut stats),
         Err(SolverException::Interrupted)
     ));
 }
@@ -163,11 +165,11 @@ fn labels_beyond_the_width_wait_for_the_next_pass() {
     settings.simulator_settings.max_progress = 3000;
     settings.simulator_settings.max_durability = 5;
     let stop = AtomicFlag::new();
-    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
+    let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
         .unwrap()
         .without_table();
-    let solver = ContourSolver::new(&query, &mut Statistics::default()).unwrap();
-    let breakpoints = Breakpoints::new(*query.settings());
+    let solver = ContourSolver::new(&mut query, &mut Statistics::default()).unwrap();
+    let breakpoints = Breakpoints::new(*solver.request.settings());
     // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
     // is expanded.
     let labels: Vec<_> = (0..10)
@@ -308,4 +310,64 @@ fn expansion_matches_the_simulator() {
         kept > possible / 20 && kept < possible / 2,
         "{kept} of {possible}"
     );
+}
+
+#[test]
+fn the_finest_table_can_replace_the_first_one_after_any_pass() {
+    let stop = AtomicFlag::new();
+    let mut settings = crate::tropical::tests::settings(&[
+        Action::BasicSynthesis,
+        Action::CarefulSynthesis,
+        Action::Groundwork,
+        Action::Veneration,
+        Action::BasicTouch,
+        Action::StandardTouch,
+        Action::Innovation,
+        Action::GreatStrides,
+        Action::MasterMend,
+    ]);
+    let sim = &mut settings.simulator_settings;
+    (sim.max_cp, sim.max_durability, sim.job_level) = (150, 60, 100);
+    (sim.max_progress, sim.base_progress) = (1200, 101);
+    (sim.max_quality, sim.base_quality) = (3000, 100);
+    let mut switched_later = 0;
+    for (max_quality, allow_non_max_quality_solutions) in [(3000, true), (200, false)] {
+        settings.simulator_settings.max_quality = max_quality;
+        settings.allow_non_max_quality_solutions = allow_non_max_quality_solutions;
+        // The solver counts `expanded` as its own.
+        let solve = |expanded: usize, finest: Finest| {
+            let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
+                .unwrap()
+                .with_wide_columns();
+            let mut stats = Statistics::default();
+            let mut solver = ContourSolver::new(&mut query, &mut stats).unwrap();
+            assert!(matches!(solver.finest, Finest::NotPlanned { .. }));
+            let first_table = stats.bound_values;
+            solver.finest = finest;
+            solver.expanded = expanded as u64;
+            let best = solver.search(&mut stats).unwrap().unwrap();
+            let expanded = stats.expanded_labels;
+            let switched = stats.bound_values > first_table;
+            (best.score.rank(max_quality), expanded, switched)
+        };
+        let (expected, expanded, switched) = solve(0, Finest::Unavailable);
+        assert!(!switched);
+        let plan = || {
+            let plan = FinestPlan::new(CraftSettings::new(settings).unwrap(), &stop);
+            plan.unwrap().unwrap()
+        };
+        let due = policy::SEARCH_PER_FILL * plan().work();
+        let due = due.div_ceil(policy::UPDATES_PER_LABEL) as usize;
+        let last = expanded.min(due);
+        let refused = Finest::Planned(plan().without_space());
+        // The search goes on with the first table and repeats no work.
+        assert_eq!(solve(due - last / 2, refused), (expected, expanded, false));
+        for before in (0..last).step_by(last.div_ceil(20)) {
+            let (best, expanded, switched) =
+                solve(due - before, Finest::NotPlanned { first_work: 0 });
+            assert_eq!(best, expected, "{before}");
+            switched_later += usize::from(switched && expanded > before && before > 0);
+        }
+    }
+    assert!(switched_later > 5, "{switched_later}");
 }

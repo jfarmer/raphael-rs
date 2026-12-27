@@ -14,6 +14,7 @@ pub(super) const WIDTHS: [i32; 3] = [300, 625, 1250];
 const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
 // CP per budget layer. Try whole CP first.
 pub(super) const QUANTA: [i32; 2] = [1, 2];
+const _: () = assert!(QUANTA[0] < QUANTA[1]);
 // Largest CP span of a stored block. A lookup in a block can round the
 // budget up by almost this much. Blocks are used when single layers do not
 // fit, and the smallest block that fits is taken.
@@ -22,6 +23,14 @@ pub(super) const BLOCK_CP: i32 = 6;
 // The graph, its schedules and most of the buffers of `table::fill_layers` are allocated in
 // addition to these cells.
 pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
+// The most memory of a table that stores each layer without repeated cells. This is half of the
+// memory of the web build. The other half is for the labels.
+pub(super) const COMPRESSED_BYTES: usize = 1 << 31;
+// The most memory of such a table and its buffers while it is filled. The web build has 4 GiB, and
+// the table that this one replaces takes up to 1 GiB of it. The labels of the search are in memory
+// too, so `FinestPlan::into_parts` subtracts them. If an allocation of the table or its buffers
+// still fails then the search goes on with the table that it has.
+pub(super) const FILL_BYTES: usize = 3 << 30;
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.
 // Both were chosen by measurement.
@@ -33,6 +42,15 @@ const _: () = assert!(HEART_PRICE > TricksOfTheTrade::CP_RESTORE as i32);
 // its table is known.
 pub(super) const GRAPH_LIMIT: usize = 240_000;
 pub(super) const MAX_RELAXATIONS: usize = 65;
+/// The number of cell updates (see `FinestPlan::work`) that filling the finest table does in the time
+/// in which Contour expands one label. This is the median of 12 crafts in a native build on a GitHub
+/// runner. It counts only crafts for which Contour expands at least a million labels, because the
+/// table is usually not due before that.
+pub(super) const UPDATES_PER_LABEL: u64 = 5_800;
+/// The finest table is filled once the search has cost this many times as much as the fill. If the
+/// table then saves nothing, the fill makes the search take about `1 / SEARCH_PER_FILL` longer. A
+/// higher value limits this loss more, but the crafts that need the table get it later.
+pub(super) const SEARCH_PER_FILL: u64 = 2;
 
 // Most actions spend durability in pairs of 5-point units. Half CP
 // prices can make these transitions integral. The bound independently

@@ -3,10 +3,15 @@
 //! macro is optimal when no label waits.
 use std::collections::TryReserveError;
 
-use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
+use crate::{
+    SolverException,
+    actions::ActionCombo,
+    tropical::{layer::PendingLabel, trace::Recorded},
+};
+use rayon::prelude::*;
 
 use super::{
-    Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
+    Candidate, ContourSolver, Label, Pending, PooledQualityBound, Score, Statistics, Trace,
     expand::{Cut, Expansion},
     layers::{Expanded, ExpandedLayer, into_sources},
     progress::Breakpoints,
@@ -50,6 +55,25 @@ impl Beam {
         }
     }
 
+    /// The memory of the labels and the trace between two passes.
+    pub fn bytes(&self) -> usize {
+        let waiting: usize = self.waiting.iter().map(Vec::len).sum();
+        (waiting + self.expanded.count()) * size_of::<Label>() + self.trace.bytes()
+    }
+
+    /// Lower the upper bounds of the waiting labels to those of `bound`, and remove the labels that
+    /// cannot finish. Between two passes, no other labels wait.
+    pub fn tighten(&mut self, bound: &PooledQualityBound) {
+        self.waiting.par_iter_mut().for_each(|labels| {
+            labels.retain_mut(|label| {
+                bound.upper(label.state()).is_some_and(|upper| {
+                    label.upper = upper.min(label.upper.into()) as u16;
+                    true
+                })
+            });
+        });
+    }
+
     pub fn is_finished(&self) -> bool {
         self.waiting.iter().all(Vec::is_empty)
     }
@@ -83,9 +107,9 @@ impl Beam {
         sources: &Recorded<'_, Label>,
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
-        let quality_bound = pass.solver.quality_bound;
+        let quality_bound = &pass.solver.quality_bound;
         for block in sources.chunks(BLOCK) {
-            if pass.solver.query.stop().is_set() {
+            if pass.solver.request.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
             let batches = expansion.block(quality_bound, &block)?;
@@ -105,7 +129,7 @@ impl Beam {
 
     /// Expand the next layer.
     fn step(&mut self, pass: Pass<'_>, stats: &mut Statistics) -> Result<(), SolverException> {
-        let settings = *pass.solver.query.settings();
+        let settings = *pass.solver.request.settings();
         let ceiling = pass.solver.quality_bound.ceiling();
         // All blocks of the layer use this cut, even if an earlier block finds a better macro.
         let cut = Cut::new(
@@ -163,11 +187,11 @@ impl Beam {
         self.last = ExpandedLayer::default();
         while self.pending.waiting() || usize::from(self.pending.next_depth()) < self.waiting.len()
         {
-            if pass.solver.query.stop().is_set() {
+            if pass.solver.request.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
             self.step(pass, stats)?;
-            pass.solver.query.report(stats.expanded_labels);
+            pass.solver.request.report(stats.expanded_labels);
         }
         Ok(())
     }

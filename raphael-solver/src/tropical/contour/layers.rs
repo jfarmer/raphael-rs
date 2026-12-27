@@ -151,6 +151,10 @@ impl Expanded {
         Ok(SortedLabels(merged))
     }
 
+    pub fn count(&self) -> usize {
+        self.rows.iter().map(SortedLabels::len).sum()
+    }
+
     /// Free the row of `depth`.
     pub fn free(&mut self, depth: u16) {
         if let Some(row) = self.rows.get_mut(usize::from(depth)) {

@@ -74,7 +74,7 @@ fn compare(sim: Settings) {
         assert_eq!(fixed, full, "fixed length {settings:?}");
         for use_table in [false, true] {
             let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-            let query = if use_table {
+            let mut query = if use_table {
                 // The table does not support the largest budgets.
                 let supported = sim.max_cp <= 10_000 && sim.max_durability <= 1000;
                 match query.quality_bound(&mut stats) {
@@ -89,7 +89,7 @@ fn compare(sim: Settings) {
             } else {
                 query.without_table()
             };
-            let best = ContourSolver::new(&query, &mut stats)
+            let best = ContourSolver::new(&mut query, &mut stats)
                 .unwrap()
                 .search(&mut stats)
                 .unwrap();
@@ -418,8 +418,9 @@ fn no_table_still_decides_the_threshold_and_allows_interruption() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let run = |s, st: &mut Statistics| {
-        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?.without_table();
-        query.replay(ContourSolver::solve(&query, st)?)
+        let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?.without_table();
+        let best = ContourSolver::solve(&mut query, st)?;
+        query.replay(best)
     };
     assert_eq!(run(s, &mut stats), Ok(vec![Action::BasicSynthesis]));
     s.allow_non_max_quality_solutions = false;
@@ -439,9 +440,9 @@ fn a_macro_too_long_for_its_duration_is_an_error() {
     (sim.max_progress, sim.max_quality) = (22_000, 0);
     (sim.base_progress, sim.base_quality) = (1, 1);
     let stop = AtomicFlag::new();
-    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
-    let result = ContourSolver::new(&query, &mut stats)
+    let result = ContourSolver::new(&mut query, &mut stats)
         .unwrap()
         .search(&mut stats);
     assert_eq!(

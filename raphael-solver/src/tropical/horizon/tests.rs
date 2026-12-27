@@ -587,12 +587,12 @@ fn horizon_and_contour_agree_on_random_crafts() {
     for _ in 0..12 {
         let (s, _) = random_craft(&mut rng, 7);
         let mut stats = Statistics::default();
-        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let result = HorizonSolver::solve(&query, &mut stats).unwrap();
         let HorizonResult::Solved(horizon) = result else {
             continue;
         };
-        let contour = ContourSolver::solve(&query, &mut stats).unwrap();
+        let contour = ContourSolver::solve(&mut query, &mut stats).unwrap();
         let score = |x: &Candidate| (x.score.quality, x.score.steps, x.score.duration);
         assert_eq!(score(&horizon), score(&contour), "{s:?}");
         solved += 1;

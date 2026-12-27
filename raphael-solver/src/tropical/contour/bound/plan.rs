@@ -1,27 +1,33 @@
 use super::{
+    compressed::least_bytes,
     model::{ColumnWidth, Grid, Specialists, widths},
     reach,
-    refusal::{Refusal, Refusals, TableError},
+    refusal::{Refusal, Refusals, TableError, keep_first},
     row::Scale,
     schedule::{Graph, Nodes, Rows, Schedule},
     strip::Strip,
+    table::compressed_buffers,
 };
 use crate::tropical::CraftSettings;
 use crate::tropical::contour::policy;
 use crate::{AtomicFlag, SolverException};
 use std::num::{NonZeroU16, NonZeroUsize};
 
-/// Everything that filling a table needs. The table keeps only the parts that lookups read. This
+/// Everything that filling a table needs. The table does not keep the rows. This
 /// makes formal verification easier, because a table without its rows cannot be filled again.
 pub(super) struct Plan {
     pub(super) schedule: Schedule,
     pub(super) rows: Rows,
     pub(super) sizes: LayerSizes,
-    pub(super) blocks: Blocks,
+    /// See the function `work`.
+    pub(super) work: u64,
 }
 
-/// A plan whose table has at most `TABLE_CELLS` cells. Only `Plan::fitting` creates one.
-pub(super) struct FittingPlan(Plan);
+/// A plan and blocks whose table has at most `TABLE_CELLS` cells. Only `Plan::fitting` creates one.
+pub(super) struct FittingPlan {
+    plan: Plan,
+    blocks: Blocks,
+}
 
 impl Plan {
     // All grids reuse the same effects and simulator transitions. Each grid
@@ -48,12 +54,11 @@ impl Plan {
 
     fn new(schedule: Schedule, rows: Rows) -> Option<Self> {
         let sizes = LayerSizes::new(&rows, &schedule.strips)?;
-        let blocks = Blocks::new(&schedule.strips, &sizes, NonZeroUsize::MIN)?;
         Some(Self {
+            work: work(&rows, &schedule.strips),
             schedule,
             rows,
             sizes,
-            blocks,
         })
     }
 
@@ -63,79 +68,128 @@ impl Plan {
         Self::new(self.schedule, self.rows)
     }
 
-    pub(super) fn with_blocks(mut self, layers: NonZeroUsize) -> Option<Self> {
-        self.blocks = Blocks::new(&self.schedule.strips, &self.sizes, layers)?;
-        Some(self)
-    }
-
     // The size that decides whether to fill this table. It does not count all memory of the buffers
     // of `fill_layers`: a higher count would refuse tables that fit in memory.
-    fn cells(&self) -> usize {
-        let stored = self.blocks.stored_cells();
-        if self.blocks.store_each_layer() {
+    fn cells(&self, blocks: &Blocks) -> usize {
+        let stored = blocks.stored_cells();
+        if blocks.store_each_layer() {
             stored
         } else {
             stored.saturating_add(self.sizes.max_recent_live_cells)
         }
     }
 
-    pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
-        if self.cells() <= policy::TABLE_CELLS {
-            Ok(FittingPlan(self))
-        } else {
-            Err(Box::new(self))
+    /// Store blocks of `layers` layers.
+    pub(super) fn fitting(self, layers: NonZeroUsize) -> Result<FittingPlan, Box<Self>> {
+        match Blocks::new(&self.schedule.strips, &self.sizes, layers) {
+            Some(blocks) if self.cells(&blocks) <= policy::TABLE_CELLS => {
+                Ok(FittingPlan { plan: self, blocks })
+            }
+            _ => Err(Box::new(self)),
         }
     }
+}
+
+/// The cells of each row times its arcs, added up over all layers. Filling the table updates a
+/// cell at most once for each arc. This does not count the work of storing the filled layers in
+/// blocks or in a `Compressor`.
+fn work(rows: &Rows, strips: &[Strip]) -> u64 {
+    // The cells of a row in all layers up to each limit.
+    let mut cells = Vec::with_capacity(strips.len());
+    let mut sum = 0;
+    for strip in strips {
+        sum += strip.width() as u64;
+        cells.push(sum);
+    }
+    (rows.filled.iter())
+        .map(|row| row.arcs.iter().count() as u64 * cells[row.limit as usize])
+        .sum()
 }
 
 impl FittingPlan {
-    pub(super) fn into_plan(self) -> Plan {
-        self.0
+    pub(super) fn into_parts(self) -> (Plan, Blocks) {
+        (self.plan, self.blocks)
     }
 
-    pub(super) fn column_width(&self) -> ColumnWidth {
-        self.0.schedule.budget.grid.column_width()
-    }
-
-    /// The cells of each row times its arcs, added up over all layers. Filling the table updates a
-    /// cell at most once for each arc. This does not count the copies that `store` makes.
-    fn work(&self) -> u64 {
-        let Self(plan) = self;
-        // The cells of a row in all layers up to each limit.
-        let mut cells = Vec::with_capacity(plan.schedule.strips.len());
-        let mut sum = 0;
-        for strip in &plan.schedule.strips {
-            sum += strip.width() as u64;
-            cells.push(sum);
-        }
-        (plan.rows.filled.iter())
-            .map(|row| row.arcs.iter().count() as u64 * cells[row.limit as usize])
-            .sum()
-    }
-}
-
-/// Horizon can ask for the work after every batch of labels, so compute it only once.
-pub(super) struct EstimatedPlan {
-    plan: FittingPlan,
-    work: u64,
-}
-
-impl EstimatedPlan {
-    pub(super) fn new(plan: FittingPlan) -> Self {
-        let work = plan.work();
-        Self { plan, work }
-    }
-
-    pub(super) fn work(&self) -> u64 {
-        self.work
-    }
-
-    pub(super) fn fitting(&self) -> &FittingPlan {
+    pub(super) fn plan(&self) -> &Plan {
         &self.plan
     }
 
-    pub(super) fn into_fitting(self) -> FittingPlan {
-        self.plan
+    pub(super) fn blocks(&self) -> &Blocks {
+        &self.blocks
+    }
+
+    pub(super) fn column_width(&self) -> ColumnWidth {
+        self.plan.schedule.budget.grid.column_width()
+    }
+
+    /// See the function `work`.
+    pub(super) fn work(&self) -> u64 {
+        self.plan.work
+    }
+}
+
+/// The plan of the table with the finest grid (see `Budget::is_finest`) that stores each layer on
+/// its own. It can have more than `TABLE_CELLS` cells, because this table is stored compressed.
+pub(in crate::tropical::contour) struct FinestPlan {
+    nodes: Nodes,
+    plan: Plan,
+    /// The part of `FILL_BYTES` that the buffers do not take.
+    free_bytes: usize,
+}
+
+impl FinestPlan {
+    /// Return `None` if the plan is refused.
+    pub(in crate::tropical::contour) fn new(
+        settings: CraftSettings,
+        stop: &AtomicFlag,
+    ) -> Result<Option<Self>, SolverException> {
+        let graph = Graph::compile(*settings, stop, Specialists::Exact, policy::GRAPH_LIMIT);
+        let planned = graph.and_then(|graph| {
+            let plan = Plan::for_graph(&graph, Grid::FINEST, stop)?;
+            debug_assert!(plan.schedule.budget.is_finest());
+            let free_bytes = compressed_buffers(&plan)
+                .and_then(|buffers| policy::FILL_BYTES.checked_sub(buffers))
+                .ok_or(Refusal::TableTooLarge)?;
+            let planned = Self {
+                nodes: graph.nodes,
+                plan,
+                free_bytes,
+            };
+            // Refuse a table that cannot fit here, before any time is spent on it.
+            if least_bytes(&planned.plan, 0) > planned.table_bytes(0) {
+                return Err(Refusal::TableTooLarge.into());
+            }
+            Ok(planned)
+        });
+        keep_first(planned)
+    }
+
+    /// The most memory that the compressed table can take next to labels of `label_bytes`.
+    fn table_bytes(&self, label_bytes: usize) -> usize {
+        self.free_bytes
+            .saturating_sub(label_bytes)
+            .min(policy::COMPRESSED_BYTES)
+    }
+
+    /// See the function `work`.
+    pub(in crate::tropical::contour) fn work(&self) -> u64 {
+        self.plan.work
+    }
+
+    /// The last part is the most memory that the table can take, see `table_bytes`.
+    pub(super) fn into_parts(self, label_bytes: usize) -> (Nodes, Plan, usize) {
+        let table_bytes = self.table_bytes(label_bytes);
+        (self.nodes, self.plan, table_bytes)
+    }
+
+    /// A plan whose table is refused when it is due.
+    #[cfg(test)]
+    pub(in crate::tropical::contour) fn without_space(self) -> Self {
+        Self {
+            free_bytes: 0,
+            ..self
+        }
     }
 }
 
@@ -266,11 +320,12 @@ fn exact_node_limit(
         }
     };
     let layers = NonZeroUsize::new((policy::BLOCK_CP / cp_step) as usize);
-    let Some(plan) = layers.and_then(|layers| plan.with_blocks(layers)) else {
+    let blocks = layers.and_then(|layers| Blocks::new(&plan.schedule.strips, &plan.sizes, layers));
+    let Some(blocks) = blocks else {
         return Ok(0);
     };
-    let nodes =
-        policy::TABLE_CELLS as u64 * priced.nodes.by_id().len() as u64 / plan.cells().max(1) as u64;
+    let cells = plan.cells(&blocks).max(1);
+    let nodes = policy::TABLE_CELLS as u64 * priced.nodes.by_id().len() as u64 / cells as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
 
@@ -287,8 +342,8 @@ fn choose<T>(
     refusals: &mut Refusals,
     accept: &impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
 ) -> Result<Option<T>, SolverException> {
-    let accept = |plan: Plan| {
-        plan.fitting()
+    let accept = |plan: Plan, layers: NonZeroUsize| {
+        plan.fitting(layers)
             .map_err(|plan| (Refusal::TableTooLarge.into(), plan))
             .and_then(accept)
     };
@@ -299,7 +354,7 @@ fn choose<T>(
             progress_scale,
         };
         let error = match Plan::for_graph(graph, grid, stop) {
-            Ok(plan) => match accept(plan) {
+            Ok(plan) => match accept(plan, NonZeroUsize::MIN) {
                 Ok(accepted) => return Ok(Some(accepted)),
                 Err((error, plan)) => {
                     plans.push(*plan);
@@ -313,11 +368,7 @@ fn choose<T>(
     for mut plan in plans {
         let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
         for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
-            let Some(planned) = plan.with_blocks(layers) else {
-                refusals.0.push(Refusal::TableTooLarge);
-                break;
-            };
-            match accept(planned) {
+            match accept(plan, layers) {
                 Ok(accepted) => return Ok(Some(accepted)),
                 Err((error, refused)) => {
                     refusals.0.push(error.refusal()?);
@@ -425,18 +476,22 @@ mod tests {
 
     #[test]
     fn only_blocks_of_several_layers_count_recent_layers() {
+        let stored = |layers: usize| {
+            let plan = small_plan().fitting(layers.try_into().unwrap());
+            plan.ok().unwrap().blocks.stored_cells()
+        };
         let mut single = small_plan();
-        assert_eq!(single.cells(), single.blocks.stored_cells());
         single.sizes.max_recent_live_cells = usize::MAX;
-        assert!(single.fitting().is_ok());
+        let single = single.fitting(NonZeroUsize::MIN).ok().unwrap();
+        assert_eq!(single.plan.cells(&single.blocks), stored(1));
 
-        let pairs = || small_plan().with_blocks(2.try_into().unwrap()).unwrap();
-        let free = policy::TABLE_CELLS - pairs().blocks.stored_cells();
+        let free = policy::TABLE_CELLS - stored(2);
         for (max_recent_live_cells, fits) in [(free, true), (free + 1, false), (usize::MAX, false)]
         {
-            let mut plan = pairs();
+            let mut plan = small_plan();
             plan.sizes.max_recent_live_cells = max_recent_live_cells;
-            assert_eq!(plan.fitting().is_ok(), fits, "{max_recent_live_cells}");
+            let fitting = plan.fitting(2.try_into().unwrap());
+            assert_eq!(fitting.is_ok(), fits, "{max_recent_live_cells}");
         }
     }
 
@@ -464,9 +519,9 @@ mod tests {
                 CraftSettings::new(settings).unwrap(),
                 &AtomicFlag::new(),
                 |plan| {
-                    let plan = plan.into_plan();
+                    let (plan, blocks) = plan.into_parts();
                     let budget = plan.schedule.budget;
-                    let layers = plan.blocks.layers.get();
+                    let layers = blocks.layers.get();
                     let Grid {
                         cp_step,
                         progress_scale,
@@ -515,8 +570,7 @@ mod tests {
             (blocks.collect::<Vec<_>>().concat(), stats.bound_values)
         };
         let mut too_large = planned();
-        let (_, estimated) = too_large.first.accepted.as_mut().unwrap();
-        let FittingPlan(plan) = &mut estimated.plan;
+        let (_, plan) = too_large.first.accepted.as_mut().unwrap();
         *plan.blocks.origins.last_mut().unwrap() = usize::MAX;
         assert!(build(too_large) == build(planned()));
     }

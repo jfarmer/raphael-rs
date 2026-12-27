@@ -18,7 +18,7 @@ mod trace;
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;
 use horizon::HorizonSolver;
-use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
+use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Request, Score};
 use raphael_sim::{Action, SimulationState};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -93,7 +93,7 @@ impl<'a> TropicalSolver<'a> {
             horizon::HorizonResult::Solved(candidate) => candidate,
             horizon::HorizonResult::Handoff => {
                 query.drop_bound_if_out_of_memory();
-                ContourSolver::solve(&query, stats)?
+                ContourSolver::solve(&mut query, stats)?
             }
         };
         let actions = query.replay(winner)?;

@@ -9,7 +9,7 @@ use crate::tropical::repair::Repair;
 use raphael_sim::*;
 use std::collections::TryReserveError;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Grid {
     pub(super) cp_step: i32,
     pub(super) progress_scale: i32,
@@ -51,6 +51,11 @@ pub(in crate::tropical) enum ColumnWidth {
 }
 
 impl Grid {
+    pub(super) const FINEST: Self = Self {
+        cp_step: policy::QUANTA[0],
+        progress_scale: policy::WIDTHS[0],
+    };
+
     pub(super) fn column_width(self) -> ColumnWidth {
         let [.., widest] = policy::WIDTHS;
         if self.progress_scale <= widest {
@@ -124,6 +129,11 @@ impl Credit {
 }
 
 impl Budget {
+    /// Whether no other budget has a finer grid or a tighter relaxation of the specialist actions.
+    pub(super) fn is_finest(&self) -> bool {
+        self.grid == Grid::FINEST && self.specialists == Specialists::Exact
+    }
+
     pub(super) fn new(sim: &Settings, grid: Grid, specialists: Specialists) -> Self {
         let repairs = Repair::options(sim);
         let mut best = Repair {

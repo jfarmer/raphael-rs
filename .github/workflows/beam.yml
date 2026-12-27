@@ -1,8 +1,8 @@
-name: Contour with a beam
+name: Beam with the finer table
 
 on:
   push:
-    branches: ["experiment/beam-3"]
+    branches: ["experiment/beam-finer"]
 
 permissions:
   contents: read
@@ -31,14 +31,14 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
-          git worktree add ../old 5242a056
-          mkdir -p ../old/raphael-solver/examples
-          cp raphael-solver/examples/due.rs ../old/raphael-solver/examples/
-          (cd ../old && cargo build --release -p raphael-solver --example due) & a=$!
+          for v in old:5242a056 beam:origin/experiment/beam-3 finer:origin/perf/finer-table; do
+            n=${v%%:*}; git worktree add ../$n ${v#*:}; mkdir -p ../$n/raphael-solver/examples
+            cp raphael-solver/examples/due.rs ../$n/raphael-solver/examples/
+            (cd ../$n && cargo build --release -p raphael-solver --example due)
+            cp ../$n/target/release/examples/due bin/$n
+          done
           cargo build --release -p raphael-solver --example due
-          wait $a
           cp target/release/examples/due bin/new
-          cp ../old/target/release/examples/due bin/old; cp bin/old bin/same
       - uses: actions/upload-artifact@v7
         with:
           name: programs
@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        shard: [0, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
