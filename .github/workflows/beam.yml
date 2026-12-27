@@ -1,8 +1,8 @@
-name: Only the exact graph
+name: One kind of storage
 
 on:
   push:
-    branches: ["experiment/exact-only"]
+    branches: ["experiment/one-storage"]
 
 permissions:
   contents: read
