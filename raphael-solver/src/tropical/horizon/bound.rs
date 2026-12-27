@@ -494,7 +494,7 @@ impl PricePlan {
 
     fn for_shape(shape: Shape) -> Option<Self> {
         let bytes = shape.size()?.checked_mul(size_of::<MaxPlus<i32>>())?;
-        Self::new(MAXIMUM_TABLE_BYTES / bytes)
+        Self::new(MAXIMUM_TABLE_BYTES * switch("BYTES").max(1) as usize / bytes)
     }
 
     // The best three prices are where up to four cuts meet, and each table

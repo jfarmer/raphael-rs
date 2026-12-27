@@ -13,7 +13,7 @@ use std::{
 };
 
 const LIMIT: Duration = Duration::from_secs(300);
-const MEMORY: usize = 12 << 30;
+const MEMORY: usize = 13 << 30;
 
 struct Watch;
 /// The log lines of the beam: width, labels, quality and whether the pass is a proof.
