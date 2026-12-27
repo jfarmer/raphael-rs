@@ -140,7 +140,6 @@ impl EstimatedPlan {
 }
 
 pub(super) struct LayerSizes {
-    pub(super) states: usize,
     // Number of live rows in each layer.
     pub(super) live: Vec<usize>,
     pub(super) longest_delay: NonZeroUsize,
@@ -165,20 +164,17 @@ impl LayerSizes {
             .flat_map(|row| row.arcs.iter())
             .map(|arc| arc.delay);
         let longest_delay = NonZeroUsize::from(delays.max().unwrap_or(NonZeroU16::MIN));
-        let mut states = 0usize;
         let mut live = Vec::with_capacity(strips.len());
         let mut widest_by_remainder = vec![0usize; longest_delay.get()];
         let mut count = rows.by_id.len();
         for (t, strip) in strips.iter().enumerate() {
             count = Self::live(rows, t, count);
-            states = states.checked_add(count)?;
             live.push(count);
             let widest = &mut widest_by_remainder[t % longest_delay];
             *widest = (*widest).max(count.checked_mul(strip.width())?);
         }
         let widest = widest_by_remainder.iter().copied().max().unwrap_or(0);
         Some(Self {
-            states,
             live,
             longest_delay,
             max_recent_live_cells: widest_by_remainder
