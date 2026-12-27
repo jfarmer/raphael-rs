@@ -81,7 +81,6 @@ impl SimulationState {
         condition: Condition,
     ) -> Result<Self, ActionError> {
         self.check_common_preconditions::<A>(settings, condition)?;
-        A::precondition(self, settings, condition)?;
 
         let mut state = *self;
 
@@ -91,6 +90,8 @@ impl SimulationState {
                 .spend(limited_use)
                 .ok_or(ActionError::NoRemainingUses)?;
         }
+
+        A::precondition(self, settings, condition)?;
 
         if A::base_durability_cost(&state, settings) != 0 {
             state.durability = state
