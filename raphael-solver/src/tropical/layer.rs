@@ -35,6 +35,7 @@ pub(super) trait PendingLabel: Copy {
     fn key(&self) -> (EffectsKey, Self::KeyRest);
 
     type KeyRest: Copy + Ord;
+    const CONTOUR: bool;
 
     /// What `prune` needs besides the labels and their depth.
     type Rule: Copy + Sync;

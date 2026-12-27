@@ -6,6 +6,14 @@ use super::{
 use rayon::prelude::*;
 use std::{collections::TryReserveError, sync::Arc};
 
+/// Switches of the experiment.
+pub(super) static LONGER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("LONGER").is_ok());
+pub(super) static LIMIT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    std::env::var("LIMIT").map_or(usize::MAX, |x| x.parse().unwrap())
+});
+pub(super) static MOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(super) static NANOS: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
+
 /// How the number of steps of a label compares with that of a label that it may cover.
 #[derive(Clone, Copy)]
 pub(super) enum Steps<R> {
@@ -165,13 +173,14 @@ where
     let small = layer.count() + waiting.len() <= SMALL_LAYER;
     layer.retain(&keep);
     let (last_depth, last) = &expanded.last;
-    let last = if last_depth + 1 == depth {
+    let longer = L::CONTOUR || *LONGER;
+    let last = if longer && last_depth + 1 == depth {
         last.as_slice()
     } else {
         &[]
     };
     let row = |depth| (expanded.rows.get(usize::from(depth))).map_or(&[][..], |row| row.as_slice());
-    let shorter = depth.checked_sub(1).map_or(&[][..], row);
+    let shorter = depth.checked_sub(1).filter(|_| longer).map_or(&[][..], row);
     let same = row(depth);
     let steps = Steps::Same(rule);
     // An earlier pass compared the waiting labels with each other and with the labels that were
@@ -300,7 +309,9 @@ impl<L: PendingLabel + Send + Sync> Layers<L> {
         let row = usize::from(depth);
         grow(&mut self.waiting, row)?;
         let waiting = std::mem::take(&mut self.waiting[row]);
+        let begin = std::time::Instant::now();
         let sources = into_sources(queued, waiting, keep, rule, &self.expanded)?;
+        NANOS[0].fetch_add(begin.elapsed().as_nanos() as usize, std::sync::atomic::Ordering::Relaxed);
         let (sources, waiting) = split(sources)?;
         self.waiting[row] = waiting;
         // A later pass finds new labels of this depth only if labels of a shorter length wait. Only
@@ -308,7 +319,21 @@ impl<L: PendingLabel + Send + Sync> Layers<L> {
         if self.waiting[..row].iter().all(SortedLabels::is_empty) {
             self.expanded.free_before(depth);
         }
-        self.expanded.add(depth, sources)
+        let alone = self.waiting[..row].iter().all(SortedLabels::is_empty);
+        let kept: usize = self.expanded.rows.iter().map(|row| row.len()).sum();
+        if !L::CONTOUR && (alone && !*LONGER || kept + sources.len() > *LIMIT) {
+            if alone {
+                self.expanded.free_before(depth + 1);
+            }
+            return Ok(Arc::new(sources));
+        }
+        if !L::CONTOUR && !alone {
+            MOST.fetch_max(kept + sources.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+        let begin = std::time::Instant::now();
+        let added = self.expanded.add(depth, sources);
+        NANOS[1].fetch_add(begin.elapsed().as_nanos() as usize, std::sync::atomic::Ordering::Relaxed);
+        added
     }
 }
 

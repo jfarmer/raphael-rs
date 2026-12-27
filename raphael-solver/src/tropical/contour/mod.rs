@@ -84,6 +84,7 @@ impl PendingLabel for Label {
         self.action
     }
 
+    const CONTOUR: bool = true;
     type KeyRest = u16;
 
     fn key(&self) -> (EffectsKey, u16) {

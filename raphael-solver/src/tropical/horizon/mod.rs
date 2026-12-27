@@ -70,6 +70,7 @@ impl PendingLabel for Label {
         self.action
     }
 
+    const CONTOUR: bool = false;
     type KeyRest = (u16, u16);
 
     // A larger progress value can force premature completion. Keep it exact.

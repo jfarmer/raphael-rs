@@ -108,3 +108,12 @@ impl<'a> TropicalSolver<'a> {
 
 #[cfg(test)]
 mod tests;
+
+pub fn remembered() -> [usize; 3] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [
+        expanded::MOST.swap(0, Relaxed),
+        expanded::NANOS[0].swap(0, Relaxed),
+        expanded::NANOS[1].swap(0, Relaxed),
+    ]
+}
