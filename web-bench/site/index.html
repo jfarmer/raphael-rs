@@ -1,0 +1,42 @@
+<!doctype html>
+<script type="module">
+  // Solves one craft up to six times and posts the results to `bench.py`.
+  const query = new URLSearchParams(location.search);
+  const id = query.get("id"), craft = query.get("craft"), limit = 1000 * query.get("limit");
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  const out = { answers: [], seconds: [], bytes: null, threads: null, end: "finished" };
+  try {
+    const module = await import(`./${query.get("version")}/web_bench.js`);
+    const { memory } = await module.default({});
+    // The thread count that the website chooses.
+    out.threads = Math.min(8, Math.max(2, navigator.hardwareConcurrency >> 1));
+    await module.initThreadPool(out.threads);
+    const begin = performance.now();
+    while (out.end === "finished" && out.seconds.length < 6 && (out.seconds.length === 0 || performance.now() - begin < 10000)) {
+      const start = performance.now();
+      let asked = start, interrupted = false, result;
+      module.start(craft);
+      while (!(result = module.result())) {
+        await sleep(5);
+        const now = performance.now();
+        if (now - start > limit && !interrupted) { module.interrupt(); interrupted = true; }
+        if (now - start > limit + 8000) break;
+        // A panic in a worker does not reach this page, so ask `bench.py`, which reads the log of Chrome.
+        if (now - asked > 500) {
+          asked = now;
+          if (await (await fetch(`/crashed?id=${id}`)).text() === "1") { out.end = "crashed"; break; }
+        }
+      }
+      // The memory never shrinks, so only the first solve tells what one solve needs.
+      out.bytes ??= memory.buffer.byteLength;
+      if (interrupted) out.end = "stopped";
+      if (!result || out.end !== "finished") break;
+      const [answer, seconds] = result.split(" ");
+      out.answers.push(answer);
+      out.seconds.push(Number(seconds));
+    }
+  } catch (error) {
+    out.end = `error: ${error}`;
+  }
+  await fetch(`/done?id=${id}`, { method: "POST", body: JSON.stringify(out) });
+</script>
