@@ -371,7 +371,7 @@ fn expansion_matches_the_simulator() {
                         } else if state.is_final(&sim) {
                             None
                         } else {
-                            after.least_slow_left(state.into())
+                            after.least_slow_left(state)
                         };
                         if let Some(left) = left {
                             finished += usize::from(after.is_end());
