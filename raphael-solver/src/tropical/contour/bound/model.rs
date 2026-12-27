@@ -51,6 +51,11 @@ pub(in crate::tropical) enum ColumnWidth {
 }
 
 impl Grid {
+    pub(super) const FINEST: Self = Self {
+        cp_step: policy::QUANTA[0],
+        progress_scale: policy::WIDTHS[0],
+    };
+
     pub(super) fn column_width(self) -> ColumnWidth {
         let [.., widest] = policy::WIDTHS;
         if self.progress_scale <= widest {

@@ -1,10 +1,12 @@
 use super::{
+    compressed,
     model::{ColumnWidth, Grid, Specialists, widths},
     reach,
     refusal::{Refusal, Refusals, TableError},
     row::Scale,
     schedule::{Graph, Nodes, Rows, Schedule},
     strip::Strip,
+    table,
 };
 use crate::tropical::CraftSettings;
 use crate::tropical::contour::policy;
@@ -17,11 +19,24 @@ pub(super) struct Plan {
     pub(super) schedule: Schedule,
     pub(super) rows: Rows,
     pub(super) sizes: LayerSizes,
-    pub(super) blocks: Blocks,
 }
 
-/// A plan whose table has at most `TABLE_CELLS` cells. Only `Plan::fitting` creates one.
-pub(super) struct FittingPlan(Plan);
+/// How a table stores its layers.
+pub(super) enum Storage {
+    /// Each layer on its own, without repeated cells. The size is known only after filling the
+    /// table, so `limit` is the most bytes that it can take.
+    Compressed {
+        limit: usize,
+    },
+    Blocks(Blocks),
+}
+
+/// A plan with a storage that fits in the limits of `policy`. Only `Plan::compressed` and
+/// `Plan::in_blocks` create one.
+pub(super) struct FittingPlan {
+    plan: Plan,
+    storage: Storage,
+}
 
 impl Plan {
     // All grids reuse the same effects and simulator transitions. Each grid
@@ -48,12 +63,10 @@ impl Plan {
 
     fn new(schedule: Schedule, rows: Rows) -> Option<Self> {
         let sizes = LayerSizes::new(&rows, &schedule.strips)?;
-        let blocks = Blocks::new(&schedule.strips, &sizes, NonZeroUsize::MIN)?;
         Some(Self {
             schedule,
             rows,
             sizes,
-            blocks,
         })
     }
 
@@ -63,44 +76,62 @@ impl Plan {
         Self::new(self.schedule, self.rows)
     }
 
-    pub(super) fn with_blocks(mut self, layers: NonZeroUsize) -> Option<Self> {
-        self.blocks = Blocks::new(&self.schedule.strips, &self.sizes, layers)?;
-        Some(self)
-    }
-
     // The size that decides whether to fill this table. It does not count all memory of the buffers
     // of `fill_layers`: a higher count would refuse tables that fit in memory.
-    fn cells(&self) -> usize {
-        let stored = self.blocks.stored_cells();
-        if self.blocks.store_each_layer() {
+    fn cells(&self, blocks: &Blocks) -> usize {
+        let stored = blocks.stored_cells();
+        if blocks.store_each_layer() {
             stored
         } else {
             stored.saturating_add(self.sizes.max_recent_live_cells)
         }
     }
 
-    pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
-        if self.cells() <= policy::TABLE_CELLS {
-            Ok(FittingPlan(self))
-        } else {
-            Err(Box::new(self))
+    /// Store blocks of `layers` layers.
+    pub(super) fn in_blocks(self, layers: NonZeroUsize) -> Result<FittingPlan, Box<Self>> {
+        match Blocks::new(&self.schedule.strips, &self.sizes, layers) {
+            Some(blocks) if self.cells(&blocks) <= policy::TABLE_CELLS => Ok(FittingPlan {
+                plan: self,
+                storage: Storage::Blocks(blocks),
+            }),
+            _ => Err(Box::new(self)),
+        }
+    }
+
+    /// Store each layer without repeated cells. This refuses a table that cannot fit whatever its
+    /// cells are, before any time is spent on filling it.
+    pub(super) fn compressed(self) -> Result<FittingPlan, Box<Self>> {
+        let limit = table::compressed_buffers(&self)
+            .and_then(|buffers| policy::FILL_BYTES.checked_sub(buffers))
+            .map(|free| free.min(policy::COMPRESSED_BYTES));
+        match limit {
+            Some(limit) if compressed::least_bytes(&self, 0) <= limit => Ok(FittingPlan {
+                plan: self,
+                storage: Storage::Compressed { limit },
+            }),
+            _ => Err(Box::new(self)),
         }
     }
 }
 
 impl FittingPlan {
-    pub(super) fn into_plan(self) -> Plan {
-        self.0
+    pub(super) fn into_parts(self) -> (Plan, Storage) {
+        (self.plan, self.storage)
+    }
+
+    pub(super) fn is_compressed(&self) -> bool {
+        matches!(self.storage, Storage::Compressed { .. })
     }
 
     pub(super) fn column_width(&self) -> ColumnWidth {
-        self.0.schedule.budget.grid.column_width()
+        self.plan.schedule.budget.grid.column_width()
     }
 
     /// The cells of each row times its arcs, added up over all layers. Filling the table updates a
-    /// cell at most once for each arc. This does not count the copies that `store` makes.
+    /// cell at most once for each arc. This does not count the work of
+    /// storing the filled layers.
     fn work(&self) -> u64 {
-        let Self(plan) = self;
+        let plan = &self.plan;
         // The cells of a row in all layers up to each limit.
         let mut cells = Vec::with_capacity(plan.schedule.strips.len());
         let mut sum = 0;
@@ -262,11 +293,12 @@ fn exact_node_limit(
         }
     };
     let layers = NonZeroUsize::new((policy::BLOCK_CP / cp_step) as usize);
-    let Some(plan) = layers.and_then(|layers| plan.with_blocks(layers)) else {
+    let blocks = layers.and_then(|layers| Blocks::new(&plan.schedule.strips, &plan.sizes, layers));
+    let Some(blocks) = blocks else {
         return Ok(0);
     };
-    let nodes =
-        policy::TABLE_CELLS as u64 * priced.nodes.by_id().len() as u64 / plan.cells().max(1) as u64;
+    let cells = plan.cells(&blocks).max(1);
+    let nodes = policy::TABLE_CELLS as u64 * priced.nodes.by_id().len() as u64 / cells as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
 
@@ -283,8 +315,8 @@ fn choose<T>(
     refusals: &mut Refusals,
     accept: &impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
 ) -> Result<Option<T>, SolverException> {
-    let accept = |plan: Plan| {
-        plan.fitting()
+    let accept = |plan: Plan, layers: NonZeroUsize| {
+        plan.in_blocks(layers)
             .map_err(|plan| (Refusal::TableTooLarge.into(), plan))
             .and_then(accept)
     };
@@ -295,7 +327,7 @@ fn choose<T>(
             progress_scale,
         };
         let error = match Plan::for_graph(graph, grid, stop) {
-            Ok(plan) => match accept(plan) {
+            Ok(plan) => match accept(plan, NonZeroUsize::MIN) {
                 Ok(accepted) => return Ok(Some(accepted)),
                 Err((error, plan)) => {
                     plans.push(*plan);
@@ -309,11 +341,7 @@ fn choose<T>(
     for mut plan in plans {
         let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
         for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
-            let Some(planned) = plan.with_blocks(layers) else {
-                refusals.0.push(Refusal::TableTooLarge);
-                break;
-            };
-            match accept(planned) {
+            match accept(plan, layers) {
                 Ok(accepted) => return Ok(Some(accepted)),
                 Err((error, refused)) => {
                     refusals.0.push(error.refusal()?);
@@ -325,12 +353,31 @@ fn choose<T>(
     Ok(None)
 }
 
-/// Try the plans of each graph in order, until `accept` takes one.
+/// Try the tightest table, and then the other plans of each graph in order, until `accept` takes
+/// one.
 pub(super) fn select<T>(
     settings: CraftSettings,
     stop: &AtomicFlag,
     accept: impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
 ) -> Result<Selection<T>, SolverException> {
+    let mut refusals = Refusals::default();
+    let mut exact = Graph::compile(*settings, stop, Specialists::Exact, policy::GRAPH_LIMIT);
+    if let Ok(graph) = exact {
+        let finest = Plan::for_graph(&graph, Grid::FINEST, stop).and_then(|plan| {
+            let plan = plan.compressed().map_err(|_| Refusal::TableTooLarge)?;
+            accept(plan).map_err(|(error, _)| error)
+        });
+        match finest {
+            Ok(accepted) => {
+                return Ok(Selection {
+                    accepted: Some((graph.nodes, accepted)),
+                    refusals,
+                });
+            }
+            Err(error) => refusals.0.push(error.refusal()?),
+        }
+        exact = Ok(graph);
+    }
     let priced = Specialists::priced(&settings.simulator_settings)
         .map(|priced| Graph::compile(*settings, stop, priced, policy::GRAPH_LIMIT));
     let all_widths = widths(*settings)?;
@@ -346,9 +393,10 @@ pub(super) fn select<T>(
         }
         None => (&all_widths[..], policy::GRAPH_LIMIT),
     };
-    let exact = Graph::compile(*settings, stop, Specialists::Exact, node_limit);
+    if (exact.as_ref()).is_ok_and(|graph| graph.nodes.by_id().len() > node_limit) {
+        exact = Err(Refusal::GraphTooLarge.into());
+    }
     let choices = [(Some(exact), exact_widths), (priced, &all_widths[..])];
-    let mut refusals = Refusals::default();
     for (graph, widths) in choices {
         let graph = match graph {
             Some(Ok(graph)) => graph,

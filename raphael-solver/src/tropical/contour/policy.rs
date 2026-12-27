@@ -2,7 +2,8 @@
 
 use raphael_sim::TricksOfTheTrade;
 
-// The pooled table is the first one that fits in TABLE_CELLS. Widen the
+// The pooled table has the finest grid and stores each layer without repeated cells. If that table
+// does not fit, it is the first other one that fits in TABLE_CELLS. Widen the
 // progress columns only after trying the larger CP step, blocks of layers
 // and priced specialist actions.
 //
@@ -21,6 +22,12 @@ pub(super) const BLOCK_CP: i32 = 6;
 // The graph, its schedules and most of the buffers of `table::fill_layers` are allocated in
 // addition to these cells.
 pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
+// The most bytes of the table without repeated cells. This is half of the memory of the web build.
+// The other half is for the labels.
+pub(super) const COMPRESSED_BYTES: usize = 1 << 31;
+// The most bytes of that table and its buffers while it is filled. The web build has 4 GiB, and
+// this leaves room for the graph and the labels of Horizon.
+pub(super) const FILL_BYTES: usize = 3 << 30;
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.
 // Both were chosen by measurement.

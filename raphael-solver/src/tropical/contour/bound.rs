@@ -1,6 +1,7 @@
 //! An upper bound for every finishing suffix, over all lengths.
 //! A discrete budget pools CP and durability. Progress is rounded to a grid.
 //! If no table fits, the quality cap is the upper bound of every state.
+mod compressed;
 mod model;
 mod plan;
 mod reach;
@@ -79,11 +80,16 @@ impl PlannedBound {
             Err((error, _)) => error,
         };
         error.refusal()?;
-        // There was not enough memory for this table. Fill the first one for which there is. This
-        // compiles the graphs again.
+        // There was not enough memory for this table, or it has too many different cells. Fill the
+        // first one that fits. This compiles the graphs again.
         drop(nodes);
-        let Selection { accepted, refusals } =
-            select(self.settings, stop, |plan| Table::build(plan, stop))?;
+        let Selection { accepted, refusals } = select(self.settings, stop, |plan| {
+            // The compressed table was refused, either now or by the first `select`.
+            if plan.is_compressed() {
+                return Err((error, Box::new(plan.into_parts().0)));
+            }
+            Table::build(plan, stop)
+        })?;
         let bound = match accepted {
             Some((nodes, table)) => BuiltBound::Table(Bound::new(nodes, table, stats)),
             None => BuiltBound::SearchWithoutTable,
