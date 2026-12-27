@@ -184,10 +184,22 @@ impl Skyline<4> for Label {
     }
 }
 
-// Of two equal labels, `prune` keeps the first one. The parent makes that the one that was found
-// first, for any order of `v`.
+/// The number of trace entries when this pass started. A label with a lower parent was found by an
+/// earlier pass.
+static EARLIER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+// Of two labels with the same state and duration, `prune` keeps the first one: a waiting label,
+// then the one with the lower bound.
 fn order_labels(v: &mut [Label]) {
-    v.par_sort_unstable_by_key(|label| (label.key(), label.parent));
+    let earlier = EARLIER.load(std::sync::atomic::Ordering::Relaxed);
+    v.par_sort_unstable_by_key(|label| {
+        (
+            label.key(),
+            label.parent >= earlier,
+            label.upper,
+            label.parent,
+        )
+    });
 }
 
 fn prune(v: &mut Vec<Label>, ceiling: Ceiling) {

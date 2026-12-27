@@ -159,6 +159,10 @@ impl Beam {
     }
 
     pub fn run(&mut self, pass: Pass<'_>, stats: &mut Statistics) -> Result<(), SolverException> {
+        super::EARLIER.store(
+            self.trace.len() as u32,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.pending = Pending::new();
         self.last = ExpandedLayer::default();
         while self.pending.waiting() || usize::from(self.pending.next_depth()) < self.waiting.len()
