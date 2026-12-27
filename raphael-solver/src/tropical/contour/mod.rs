@@ -183,10 +183,10 @@ impl Skyline<4> for Label {
     }
 }
 
-// Of two equal labels, `prune` keeps the first one. The parent makes that the one that was found
-// first, for any order of `v`.
+// Of two labels with the same state and duration, `prune` keeps the first one. The lower bound is
+// valid for both.
 fn order_labels(v: &mut [Label]) {
-    v.par_sort_unstable_by_key(|label| (label.key(), label.parent));
+    v.par_sort_unstable_by_key(|label| (label.key(), label.upper, label.parent));
 }
 
 fn prune(v: &mut Vec<Label>, ceiling: Ceiling) {

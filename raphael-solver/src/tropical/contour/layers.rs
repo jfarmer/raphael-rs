@@ -573,13 +573,16 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
             let expected = sources(&all, none(), 3, &expanded);
             let actual = sources(&second, rest, 3, &expanded);
             assert!(actual.0.is_sorted_by_key(Label::key));
-            let parents = |labels: &SortedLabels| {
-                let mut parents: Vec<_> = labels.0.iter().map(|label| label.parent).collect();
-                parents.sort_unstable();
-                parents
+            let states = |labels: &SortedLabels| {
+                let mut states: Vec<_> = (labels.0.iter())
+                    .map(|label| (label.key(), label.term(Steps::Same(ceiling))))
+                    .map(|(key, term)| (key, term.coefficient, term.powers))
+                    .collect();
+                states.sort_unstable();
+                states
             };
             assert!(!expected.is_empty() && expected.len() < all.len());
-            assert_eq!(parents(&actual), parents(&expected));
+            assert_eq!(states(&actual), states(&expected));
         }
     }
 }
