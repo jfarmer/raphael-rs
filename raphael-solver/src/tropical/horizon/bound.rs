@@ -209,7 +209,7 @@ impl Limited {
 
 // Powers are signed balances of CP, five-point durability units, ticks,
 // uses of Heart and Soul and slow steps.
-type Term = Monomial<5>;
+type Term<N = i32> = Monomial<5, N>;
 const C: Term = Term::variable(0);
 const D: Term = Term::variable(1);
 const T: Term = Term::variable(2);
@@ -236,16 +236,43 @@ fn perfection_index(effects: Effects) -> usize {
 }
 
 /// The part of `budget` that differs between states with the same effects.
-#[inline]
-fn resources<N: Number>(cp: N, units: N) -> Monomial<5, N> {
-    let zero = N::splat(0);
-    Monomial {
-        coefficient: zero,
-        powers: [cp, units, zero, zero, zero],
+#[derive(Clone, Copy)]
+struct Resources<N> {
+    cp: N,
+    units: N,
+}
+
+impl From<SimulationState> for Resources<i32> {
+    fn from(state: SimulationState) -> Self {
+        Self {
+            cp: state.cp.into(),
+            units: durability_units(state.durability.into()),
+        }
     }
 }
 
-/// The part of `budget` that depends only on the effects.
+impl From<StatesAfter> for Resources<i32x8> {
+    #[inline]
+    fn from(states: StatesAfter) -> Self {
+        Self {
+            cp: states.cp,
+            units: durability_units(states.durability),
+        }
+    }
+}
+
+impl<N: Number> Resources<N> {
+    #[inline]
+    fn term(self) -> Term<N> {
+        let zero = N::splat(0);
+        Monomial {
+            coefficient: zero,
+            powers: [self.cp, self.units, zero, zero, zero],
+        }
+    }
+}
+
+/// The part of `budget` that states with the same effects have in common.
 fn held(effects: Effects, k: usize) -> Term {
     // Manipulation cannot restore durability on the last action.
     let ticks = usize::from(effects.manipulation()).min(k.saturating_sub(1));
@@ -254,8 +281,7 @@ fn held(effects: Effects, k: usize) -> Term {
 
 /// What a state can spend in `k` steps.
 fn budget(state: SimulationState, k: usize) -> Term {
-    let units = durability_units(state.durability.into());
-    resources(state.cp.into(), units) * held(state.effects, k)
+    Resources::from(state).term() * held(state.effects, k)
 }
 
 type Graph = graph::Graph<Grid>;
@@ -369,7 +395,7 @@ impl Prices {
     }
 
     #[inline]
-    fn value<N: Number>(self, term: Monomial<5, N>) -> MaxPlus<N> {
+    fn value<N: Number>(self, term: Term<N>) -> MaxPlus<N> {
         term.eval(self.coordinates(), UNIT)
     }
 
@@ -412,18 +438,17 @@ impl PriceDomain {
         if slow_price == SlowPrice::Zero {
             constraints.forbid(S)?;
         }
+        let full = Resources {
+            cp: sim.max_cp.into(),
+            units: durability_units(sim.max_durability.into()),
+        };
+        let effects = Effects::new().with_manipulation(MANIPULATION_UNITS as u8);
+        let largest = full.term() * held(effects, MAX_HORIZON.into()) * D.powi(PERFECTION_UNITS);
+        let [cp, units, ..] = largest.powers;
         Ok(Self {
             constraints,
             repairs,
-            largest_budget: [
-                sim.max_cp.into(),
-                i64::from(
-                    durability_units(i32::from(sim.max_durability))
-                        + OVERDRAWN_UNITS
-                        + MANIPULATION_UNITS
-                        + PERFECTION_UNITS,
-                ),
-            ],
+            largest_budget: [cp.into(), units.into()],
         })
     }
 
@@ -747,13 +772,13 @@ impl PriceTable {
             .add(MaxPlus(NEG), |_, _, row| row[0] = MaxPlus(0))
             .ok()?;
         stats.bound_values += values.size();
-        let perfection = [0, 1, 2, 3].map(|index| {
-            price.perfection(
-                Effects::new()
-                    .with_trained_perfection_available(index & 1 != 0)
-                    .with_trained_perfection_active(index & 2 != 0),
-            )
-        });
+        let mut perfection = [MaxPlus(0); 4];
+        for (available, active) in [(false, false), (true, false), (false, true), (true, true)] {
+            let effects = Effects::new()
+                .with_trained_perfection_available(available)
+                .with_trained_perfection_active(active);
+            perfection[perfection_index(effects)] = price.perfection(effects);
+        }
         Some(Self {
             price,
             perfection,
@@ -819,18 +844,14 @@ impl PriceTable {
     }
 
     /// The value of the budget and of Trained Perfection. The value of a product is the sum of the
-    /// values, so the part that eight states have in common is evaluated only once.
+    /// values of its factors, so the part that eight states have in common is evaluated once for
+    /// all eight.
     #[inline]
-    fn credit<N: Number>(
-        &self,
-        resources: Monomial<5, N>,
-        effects: Effects,
-        k: usize,
-    ) -> MaxPlus<N> {
+    fn credit<N: Number>(&self, resources: Resources<N>, effects: Effects, k: usize) -> MaxPlus<N> {
         // `PriceDomain::prices` limits the part for CP and durability to `LARGEST_CREDIT`.
         let MaxPlus(common) =
             self.price.value(held(effects, k)) * self.perfection[perfection_index(effects)];
-        self.price.value(resources) * MaxPlus(N::splat(common))
+        self.price.value(resources.term()) * MaxPlus(N::splat(common))
     }
 
     fn upper(&self, s: SimulationState, k: usize, node: NodeId, p: usize) -> i32 {
@@ -838,8 +859,7 @@ impl PriceTable {
         if v.0 < NEG / 2 {
             return NEG;
         }
-        let resources = resources(s.cp.into(), durability_units(s.durability.into()));
-        (v * self.credit(resources, s.effects, k)).0
+        (v * self.credit(s.into(), s.effects, k)).0
     }
 
     /// The terms of `witness`, without and with Trained Perfection if it is available.
@@ -899,8 +919,12 @@ impl PriceTable {
             term *= e.term();
         }
         assert_eq!(p, 0);
+        let wide = Monomial {
+            coefficient: i64::from(term.coefficient),
+            powers: term.powers.map(i64::from),
+        };
         assert_eq!(
-            term.eval(self.price.coordinates().map(i64::from), i64::from(UNIT))
+            wide.eval(self.price.coordinates().map(i64::from), i64::from(UNIT))
                 * MaxPlus(i64::from(self.price.perfection(root.effects).0)),
             MaxPlus(i64::from(v))
         );
@@ -1259,13 +1283,12 @@ impl FrozenBound for Frozen<'_> {
         let steps = i32::from(self.steps_left.get());
         let quality = i32x8::splat(nodes.settings.max_quality().into());
         let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
-        let units = durability_units(states.durability);
+        let resources = Resources::from(states);
         self.nodes.least(&states, |&node, earned| {
             let (demand, reward) =
                 (nodes.relaxation).project(progress, (quality - earned).at_least(0));
             let demand = demand.to_array();
             let target = reward * UNIT;
-            let resources = resources(states.cp, units);
             let mut left = i32x8::splat(LEAST_SLOW);
             let mut fails = i32x8::ZERO;
             for table in self.bound.prices.newest_first() {

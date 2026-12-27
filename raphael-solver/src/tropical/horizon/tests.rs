@@ -263,6 +263,27 @@ fn cp_sweep_matches_pairwise_dominance() {
 }
 
 #[test]
+fn prune_keeps_a_label_with_more_unreliable_quality() {
+    let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
+    let labels = [(20, 0), (10, 5)].map(|(cp, unreliable_quality)| {
+        let mut state = SimulationState::new(&sim);
+        state.cp = cp;
+        state.quality = 10;
+        state.unreliable_quality = unreliable_quality;
+        Label {
+            state,
+            duration: 0,
+            least_slow: 0,
+            action: None,
+            parent: 0,
+        }
+    });
+    let mut labels = labels.to_vec();
+    prune(&mut labels, 0);
+    assert_eq!(labels.len(), 2);
+}
+
+#[test]
 fn parts_keep_the_labels_that_one_prune_keeps() {
     let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
     // The first count fits in one part. The second needs several.

@@ -360,14 +360,34 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             let mut state = state;
             state.effects.set_trained_perfection_available(available);
             state.effects.set_trained_perfection_active(active);
-            let units = durability_units(i32::from(state.durability));
-            assert_eq!(
-                table
-                    .credit(resources(state.cp.into(), units), state.effects, 2)
-                    .0,
-                expected + bonus
-            );
+            let credit = table.credit(state.into(), state.effects, 2);
+            assert_eq!(credit.0, expected + bonus);
         }
+    }
+}
+
+#[test]
+fn credit_counts_only_effects_that_the_state_has() {
+    let settings = settings(&[Action::BasicSynthesis]);
+    let g = graph(settings, Axis::Progress, Heart::Priced);
+    let price = Prices {
+        dur: 3,
+        heart: 7,
+        ..Prices::default()
+    };
+    let table = PriceTable::new(&g, 2, price, &mut Statistics::default()).unwrap();
+    let mut state = SimulationState::new(&settings.simulator_settings);
+    state.durability = 0;
+    // A state may overdraw its durability by one unit.
+    for (manipulation, heart, k, expected) in [
+        (0, false, 6, 3),
+        (3, false, 6, 3 * (1 + 3)),
+        (3, false, 3, 3 * (1 + 2)),
+        (0, true, 6, 3 + 7),
+    ] {
+        state.effects.set_manipulation(manipulation);
+        state.effects.set_heart_and_soul_available(heart);
+        assert_eq!(table.credit(state.into(), state.effects, k).0, expected);
     }
 }
 

@@ -17,10 +17,7 @@ pub(super) trait Skyline<const N: usize>: Copy {
     fn term(self, context: Self::Context) -> Monomial<N>;
 }
 
-struct Terms<const N: usize> {
-    coefficient: i32x8,
-    powers: [i32x8; N],
-}
+type Terms<const N: usize> = Monomial<N, i32x8>;
 
 impl<const N: usize> Terms<N> {
     fn splat(term: Monomial<N>) -> Self {
