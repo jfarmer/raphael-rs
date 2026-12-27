@@ -2,6 +2,7 @@
 //! A discrete budget pools CP and durability. Progress is rounded to a grid.
 //! If no grid fits, the proof can use the requested cap as a constant upper bound.
 mod compressed;
+mod probe;
 mod model;
 mod plan;
 mod reach;
@@ -183,6 +184,10 @@ impl Bound {
 
     pub(super) fn settings(&self) -> &CheckedSettings {
         &self.nodes.settings
+    }
+
+    pub(super) fn report_reads(&self, name: &str) {
+        self.table.report_reads(name);
     }
 
     pub(super) fn is_finest(&self) -> bool {

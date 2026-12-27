@@ -26,6 +26,7 @@ pub(super) struct Table {
     /// See `Plan::work`.
     work: u64,
     cells: Cells,
+    probe: Option<super::probe::Probe>,
 }
 
 enum Cells {
@@ -50,6 +51,7 @@ impl Table {
                 states: plan.sizes.states,
                 work: plan.work,
                 cells: Cells::Blocks { blocks, values },
+                probe: None,
             }),
             Err(error) => Err((error, Box::new(plan))),
         }
@@ -63,14 +65,31 @@ impl Table {
         stop: &AtomicFlag,
     ) -> Result<Self, TableError> {
         let mut compressor = Compressor::new(&plan, limit)?;
-        fill_layers(&plan, stop, |layer| compressor.push(layer))?;
+        let start = std::time::Instant::now();
+        let mut store = std::time::Duration::ZERO;
+        fill_layers(&plan, stop, |layer| {
+            let start = std::time::Instant::now();
+            let result = compressor.push(layer);
+            store += start.elapsed();
+            result
+        })?;
+        let total = start.elapsed();
+        log::debug!("beam parts fill {:.3} store {:.3}", (total - store).as_secs_f64(), store.as_secs_f64());
         let cells = Cells::Compressed(compressor.finish());
+        let probe = Some(super::probe::Probe::new(plan.rows, plan.schedule.strips.len()));
         Ok(Self {
             schedule: plan.schedule,
             states: plan.sizes.states,
             work: plan.work,
             cells,
+            probe,
         })
+    }
+
+    pub(super) fn report_reads(&self, name: &str) {
+        if let Some(probe) = &self.probe {
+            probe.report(name, &self.schedule);
+        }
     }
 
     /// Whether the table has the finest grid and stores each layer on its own.
@@ -120,6 +139,11 @@ impl Table {
         let schedule = &self.schedule;
         if cell.row.limit() < t {
             return Some(u32::from(schedule.scale.target));
+        }
+        if let Some(probe) = &self.probe
+            && schedule.strips[t].contains(cell.demand)
+        {
+            probe.mark(t, cell.row, cell.demand);
         }
         match &self.cells {
             Cells::Blocks { blocks, values } => {

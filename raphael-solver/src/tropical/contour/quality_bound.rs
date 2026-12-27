@@ -114,6 +114,12 @@ impl PooledQualityBound {
         Ok(Some(self))
     }
 
+    pub(super) fn report_reads(&self, name: &str) {
+        if let BuiltBound::Table(bound) = &self.bound {
+            bound.report_reads(name);
+        }
+    }
+
     /// The work of filling the table (see `FittingPlan::work`). Return `None` if a `FinestPlan`
     /// cannot replace it, because it already has the finest grid and stores each layer on its own,
     /// or because there is no table.

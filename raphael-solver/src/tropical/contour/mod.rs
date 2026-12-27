@@ -214,6 +214,7 @@ pub(super) struct ContourSolver<'a> {
     finest: Finest,
     /// The number of labels that this solver has expanded, for the proposal and for the proof.
     expanded: u64,
+    passes: u32,
 }
 
 /// The plan of the finest table, which can replace the first one.
@@ -242,6 +243,7 @@ impl<'a> ContourSolver<'a> {
             quality_bound,
             finest,
             expanded: 0,
+            passes: 0,
         })
     }
 
@@ -255,7 +257,9 @@ impl<'a> ContourSolver<'a> {
     ) -> Result<Option<&PooledQualityBound>, SolverException> {
         let updates = self.expanded.saturating_mul(policy::UPDATES_PER_LABEL);
         // The work of the largest fill that is due.
-        let due = if std::env::var_os("FORCE").is_some() {
+        self.passes += 1;
+        let first = std::env::var("FORCE").map_or(u32::MAX, |x| x.parse().unwrap());
+        let due = if self.passes >= first {
             u64::MAX
         } else {
             updates / policy::SEARCH_PER_FILL
@@ -346,8 +350,10 @@ impl<'a> ContourSolver<'a> {
             {
                 log::debug!("beam finer table");
                 beam.tighten(bound);
+                bound.report_reads("waiting");
             }
         }
+        self.quality_bound.report_reads("search");
         Ok(beam.incumbent)
     }
 
