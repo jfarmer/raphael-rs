@@ -1,49 +1,41 @@
-name: Arithmetic of the fill
+name: Profile of the fill
 
 on:
   push:
-    branches: ["experiment/fill-floor"]
+    branches: ["experiment/fill-profile"]
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  profile:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 0
       - run: |
           set -e
           rustup show active-toolchain || rustup toolchain install
-          mkdir bin
+          sed -i 's/let child = usize::from(child) % \*HOT;/let child = usize::from(child);/' raphael-solver/src/tropical/contour/bound/table.rs
+          export CARGO_PROFILE_RELEASE_DEBUG=2
+          (sudo apt-get update -qq && sudo apt-get install -y -qq linux-tools-common linux-tools-$(uname -r) linux-tools-azure) > /dev/null 2>&1 & a=$!
           cargo build --release -p raphael-solver --example due
-          cp target/release/examples/due bin/new
+          wait $a || true
+          mkdir out; lscpu | grep "Model name" | tee out/cpu
+          export RAYON_NUM_THREADS=1 HOT=99999999
+          for e in cycles branch-misses; do sudo perf stat -e $e true 2>&1 | grep $e; done | tee out/events || true
+          awk -F, '$9%4==3' recipes/0.txt | head -8 > special.txt
+          sudo -E perf record -F 1999 -e cpu-clock -o perf.data target/release/examples/due x special.txt > out/solves
+          sudo perf report -i perf.data --stdio --no-children --percent-limit 0.5 > out/functions 2>/dev/null
+          sudo perf report -i perf.data --stdio --no-children --sort srcline --percent-limit 0.4 > out/lines 2>/dev/null & l=$!
+          f=$(sudo perf report -i perf.data --stdio --no-children --sort symbol 2>/dev/null | grep -v '^#' | grep '%' | head -1 | sed 's/.*\[\.\] //')
+          echo "$f" > out/hottest
+          sudo perf annotate -i perf.data --stdio -l -s "$f" > out/annotate 2>/dev/null || true
+          timeout 600 tail --pid=$l -f /dev/null || true
+          sudo chown -R "$USER" out; wc -l out/*
       - uses: actions/upload-artifact@v7
         with:
-          name: programs
-          path: bin
-  run:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: programs
-          path: bin
-      - run: chmod +x bin/* && recipes/run.sh ${{ matrix.shard }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: out-${{ matrix.shard }}
+          name: out-profile
           path: out
