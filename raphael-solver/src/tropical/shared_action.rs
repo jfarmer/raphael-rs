@@ -100,31 +100,6 @@ impl QualityChange {
     }
 }
 
-/// A state after an action and, if they are known, the frozen values of the action.
-pub(super) struct Child<'a, P> {
-    state: SimulationState,
-    frozen: Option<&'a P>,
-}
-
-impl<'a, P> Child<'a, P> {
-    pub fn state(&self) -> SimulationState {
-        self.state
-    }
-
-    pub fn frozen(&self) -> Option<&'a P> {
-        self.frozen
-    }
-}
-
-impl<P> From<SimulationState> for Child<'_, P> {
-    fn from(state: SimulationState) -> Self {
-        Self {
-            state,
-            frozen: None,
-        }
-    }
-}
-
 impl<P> SharedAction<P> {
     pub fn action(&self) -> ActionCombo {
         self.action
@@ -175,7 +150,7 @@ impl<P> SharedAction<P> {
         &self,
         settings: &CheckedSettings,
         state: SimulationState,
-    ) -> Option<Child<'_, P>> {
+    ) -> Option<SimulationState> {
         let sim = &settings.simulator_settings;
         if let Some(change) = &self.change {
             let cp = i32::from(state.cp) + i32::from(change.cp);
@@ -196,18 +171,16 @@ impl<P> SharedAction<P> {
                     effects: change.effects,
                 };
                 debug_assert_eq!(use_action_combo(settings, state, self.action), Ok(result));
-                return Some(Child {
-                    state: result,
-                    frozen: self.frozen(),
-                });
+                return Some(result);
             }
         }
-        // The effects of an unfinished child depend only on the action and `state.effects`. Trained
-        // Eye is the exception, and it has no `StateChange`.
-        Some(Child {
-            state: use_action_combo(settings, state, self.action).ok()?,
-            frozen: self.frozen(),
-        })
+        let result = use_action_combo(settings, state, self.action).ok()?;
+        debug_assert!(
+            result.is_final(sim)
+                || (self.change.as_ref()).is_none_or(|change| change.effects == result.effects),
+            "the frozen values are not those of {result:?}"
+        );
+        Some(result)
     }
 }
 
@@ -403,7 +376,7 @@ mod tests {
                         .collect();
                     let result: Vec<_> = actions
                         .iter()
-                        .filter_map(|a| Some((a.action, a.apply(&settings, state)?.state())))
+                        .filter_map(|a| Some((a.action, a.apply(&settings, state)?)))
                         .collect();
                     assert_eq!(result, expected, "{sim:?} {state:?}");
                 }

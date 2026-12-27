@@ -185,21 +185,9 @@ fn freed_lengths_do_not_change_the_bound() {
                     else {
                         continue;
                     };
-                    let keep = |bound: ChildBound<'_>| {
-                        let tables = &bound.bound.prices.tables;
-                        let node = bound
-                            .bound
-                            .prices
-                            .g
-                            .nodes
-                            .find(WorstCase::split(state).0.node(state.effects));
-                        let earned = state.quality.into();
-                        bound
-                            .slow_left(tables, node.unwrap(), state, earned)
-                            .is_some()
-                    };
-                    assert_eq!(keep(child), keep(expected));
-                    live += usize::from(keep(child));
+                    let left = child.least_slow_left(state);
+                    assert_eq!(left, expected.least_slow_left(state));
+                    live += usize::from(left.is_some());
                     total += 1;
                 }
             }
@@ -838,9 +826,35 @@ fn projection_matches_integer_division() {
     }
 }
 
+#[test]
+fn least_slow_steps_is_the_first_count_that_covers_the_missing_value() {
+    for slow in [1, 7, 64, 100_000] {
+        let price = Prices {
+            slow,
+            ..Prices::default()
+        };
+        for steps in 1..=i32::from(MAX_HORIZON) {
+            for count in 0..=steps + 1 {
+                let missing = [-slow - 1, -1, 0, 1, slow - 1, slow, slow + 1, 2 * slow]
+                    .map(|x| count * slow + x);
+                let expected = missing.map(|missing| {
+                    (0..steps)
+                        .find(|count| count * slow >= missing)
+                        .unwrap_or(steps)
+                });
+                let one = missing.map(|missing| price.least_slow_steps(missing, steps).unwrap());
+                let eight = price.least_slow_steps(i32x8::new(missing), steps).unwrap();
+                assert_eq!(one, expected);
+                assert_eq!(eight.to_array(), expected);
+            }
+        }
+    }
+    assert_eq!(Prices::default().least_slow_steps(1, 1), None);
+}
+
 // `Bound::build` only gives Heart and Soul a price for large crafts.
 #[test]
-fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
+fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
     let mut rng = StdRng::seed_from_u64(0);
     let mut s = settings(&[]);
     s.simulator_settings.allowed_actions = ActionMask::all();
@@ -856,13 +870,16 @@ fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
         let sim = s.simulator_settings;
         let checked = CheckedSettings::new(s).unwrap();
         let g = graph(s, axis, Heart::Priced);
-        let price = PriceDomain::new(&sim, Heart::Priced, SlowPrice::Zero)
-            .unwrap()
-            .prices(solution([1, 5, 10, 50, 0], 1))
-            .unwrap();
+        let table = |slow_price, coordinates| {
+            let domain = PriceDomain::new(&sim, Heart::Priced, slow_price).unwrap();
+            let price = domain.prices(solution(coordinates, 1)).unwrap();
+            PriceTable::build(&g, 8, price, &AtomicFlag::new()).unwrap()
+        };
+        let slow = [[1, 5, 10, 50, 20], [0, 0, 0, 0, 1]].map(|x| table(SlowPrice::Any, x));
+        let newest = table(SlowPrice::Zero, [1, 5, 10, 50, 0]);
         let mut bound = Bound {
             prices: PriceTables {
-                tables: vec![PriceTable::build(&g, 8, price, &AtomicFlag::new()).unwrap()],
+                tables: slow.into_iter().chain([newest]).collect(),
                 plan: PricePlan::new(203).unwrap(),
                 g,
             },
@@ -871,7 +888,7 @@ fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
         let stop = AtomicFlag::new();
         let mut stats = Statistics::default();
         let mut layers = bound.prepare(12, &stop, &mut stats).unwrap();
-        let (mut live, mut total) = (0, 0);
+        let (mut live, mut slower, mut total) = (0, 0, 0);
         // The last three layers have no room for every action.
         for _ in 0..12 - 3 {
             let layer = layers.next_layer(0).unwrap();
@@ -919,14 +936,15 @@ fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
                         if let Ok(child) = use_action_combo(&s, label.state, shared.action())
                             && !child.is_final(&sim)
                         {
-                            let expected = after.least_slow_left(child.into()).is_some();
+                            let slow = after.least_slow_left(child);
                             assert_eq!(
-                                upper >= 0,
-                                expected,
+                                Frozen::least_slow_left(upper),
+                                slow,
                                 "{axis:?} {adversarial} {:?}",
                                 shared.action()
                             );
-                            live += usize::from(expected);
+                            live += usize::from(slow.is_some());
+                            slower += usize::from(slow > Some(1));
                             total += 1;
                         }
                     }
@@ -934,8 +952,8 @@ fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
             }
         }
         assert!(
-            live > total / 20 && live < total * 19 / 20,
-            "{live} of {total}"
+            slower > 100 && live < total * 19 / 20,
+            "{slower} {live} of {total}"
         );
     }
 }
@@ -969,7 +987,7 @@ fn least_slow_steps_never_exclude_a_real_macro() {
             state = use_action_combo(&s, state, *action).unwrap();
             used += action.slow_steps();
             let child = layer.after(action.steps().try_into().unwrap()).unwrap();
-            let left = child.least_slow_left(state.into());
+            let left = child.least_slow_left(state);
             assert!(
                 left.is_some_and(|left| used + left <= slow),
                 "{actions:?} {left:?}"
