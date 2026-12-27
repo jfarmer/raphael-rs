@@ -24,9 +24,21 @@ pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.
 // Both were chosen by measurement.
-pub(super) const HEART_PRICE: i32 = 34;
-pub(super) const INNOVATION_PRICE: i32 = 8;
-const _: () = assert!(HEART_PRICE > TricksOfTheTrade::CP_RESTORE as i32);
+pub(super) fn heart_price() -> i32 {
+    static PRICE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *PRICE.get_or_init(|| {
+        let price = read_price("HEART", 34);
+        assert!(price > TricksOfTheTrade::CP_RESTORE as i32);
+        price
+    })
+}
+pub(super) fn innovation_price() -> i32 {
+    static PRICE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *PRICE.get_or_init(|| read_price("INNOV", 8))
+}
+fn read_price(name: &str, default: i32) -> i32 {
+    std::env::var(name).map_or(default, |price| price.parse().unwrap())
+}
 
 // Most effect states in a graph. This stops a large graph before the size of
 // its table is known.

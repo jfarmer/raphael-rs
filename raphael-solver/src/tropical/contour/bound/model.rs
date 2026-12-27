@@ -242,8 +242,8 @@ impl Specialists {
         match self {
             Self::Exact => 0,
             Self::Priced { .. } => {
-                policy::HEART_PRICE * i32::from(effects.heart_and_soul_available())
-                    + policy::INNOVATION_PRICE * i32::from(effects.quick_innovation_available())
+                policy::heart_price() * i32::from(effects.heart_and_soul_available())
+                    + policy::innovation_price() * i32::from(effects.quick_innovation_available())
             }
         }
     }
@@ -258,8 +258,8 @@ impl Specialists {
             .actions()
             .iter()
             .map(|a| match a {
-                Action::HeartAndSoul => policy::HEART_PRICE,
-                Action::QuickInnovation => policy::INNOVATION_PRICE,
+                Action::HeartAndSoul => policy::heart_price(),
+                Action::QuickInnovation => policy::innovation_price(),
                 _ => 0,
             })
             .sum()

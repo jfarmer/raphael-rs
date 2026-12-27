@@ -130,7 +130,21 @@ impl Bound {
         table.count(stats);
         #[cfg(test)]
         table.check(&nodes);
-        Self { nodes, table }
+        let bound = Self { nodes, table };
+        let sim = &bound.nodes.settings.simulator_settings;
+        let grid = bound.table.schedule().budget.grid;
+        log::debug!(
+            "beam table {} width {} cp {} layers {} root {:?}",
+            match bound.nodes.relaxation {
+                model::Specialists::Exact => "exact",
+                model::Specialists::Priced { .. } => "priced",
+            },
+            grid.progress_scale,
+            grid.cp_step,
+            bound.table.schedule().strips.len(),
+            bound.upper(SimulationState::new(sim))
+        );
+        bound
     }
 
     /// Return `None` if the table has no row for `effects`.
