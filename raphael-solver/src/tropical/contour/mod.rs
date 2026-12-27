@@ -23,7 +23,7 @@ use crate::{
     SolverException,
     actions::ActionCombo,
     tropical::{
-        Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics,
+        Candidate, CheckedSettings, Query, Score, Statistics,
         algebra::Monomial,
         label_list::append,
         layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, QueuedLayer},
