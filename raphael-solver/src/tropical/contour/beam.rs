@@ -3,7 +3,7 @@
 //! macro is optimal when no label waits.
 use std::collections::TryReserveError;
 
-use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
+use crate::{SolverException, actions::ActionCombo, tropical::{clock, trace::Recorded}};
 
 use super::{
     Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
@@ -88,16 +88,16 @@ impl Beam {
             if pass.solver.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
-            let batches = expansion.block(quality_bound, &block)?;
+            let batches = clock::time("expand", || expansion.block(quality_bound, &block))?;
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
             for batch in batches {
                 stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
-                self.accept(expansion, batch)?;
+                clock::time("collect", || self.accept(expansion, batch))?;
             }
             if self.pending.exceeds_limit() {
                 // A label that is dominated now cannot lead to a better result than the label
                 // that dominates it, so it does not have to wait until its layer is taken.
-                self.pending.prune(quality_bound.ceiling())?;
+                clock::time("pending", || self.pending.prune(quality_bound.ceiling()))?;
             }
         }
         Ok(())
@@ -123,25 +123,25 @@ impl Beam {
         if self.waiting.len() <= row {
             self.waiting.push(Vec::new());
         }
-        queued
-            .layer
-            .push_list(std::mem::take(&mut self.waiting[row]).into())?;
+        clock::count(&clock::WAITED, self.waiting[row].len());
+        clock::time("requeue", || queued.layer.push_list(std::mem::take(&mut self.waiting[row]).into()))?;
         let last = std::mem::take(&mut self.last);
         let mut sources = into_sources(queued, cut, ceiling, &last, &self.expanded)?;
         drop(last);
-        self.waiting[row] = sources.split_off_worst(pass.width);
+        self.waiting[row] = clock::time("select", || sources.split_off_worst(pass.width));
+        clock::count(&clock::EXPANDED, sources.len());
         // A later pass adds labels to this layer only if labels of a shorter length wait.
         let complete = self.waiting[..row].iter().all(Vec::is_empty);
         if complete {
             self.expanded.free(depth);
         } else {
-            self.expanded.add(depth, &sources)?;
+            clock::time("history", || self.expanded.add(depth, &sources))?;
         }
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        let recorded = self
+        let recorded = clock::time("trace", || self
             .trace
-            .record(sources.as_slice(), |label| label.entry())?;
+            .record(sources.as_slice(), |label| label.entry()))?;
         let expansion = Expansion {
             settings,
             breakpoints: pass.breakpoints,

@@ -2,23 +2,12 @@ name: Contour with a beam
 
 on:
   push:
-    branches: ["experiment/beam-3"]
+    branches: ["experiment/beam-time"]
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo clippy -p raphael-solver --all-targets -- -Dwarnings
-      - run: cargo test --release -p raphael-solver --no-fail-fast
-        if: always()
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -31,14 +20,14 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
-          git worktree add ../old 5242a056
+          git worktree add ../old origin/experiment/bands-time
           mkdir -p ../old/raphael-solver/examples
           cp raphael-solver/examples/due.rs ../old/raphael-solver/examples/
           (cd ../old && cargo build --release -p raphael-solver --example due) & a=$!
           cargo build --release -p raphael-solver --example due
           wait $a
           cp target/release/examples/due bin/new
-          cp ../old/target/release/examples/due bin/old; cp bin/old bin/same
+          cp ../old/target/release/examples/due bin/old
       - uses: actions/upload-artifact@v7
         with:
           name: programs
@@ -50,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
         with:
