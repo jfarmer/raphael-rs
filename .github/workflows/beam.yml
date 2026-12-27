@@ -21,11 +21,18 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
           git worktree add ../old origin/experiment/fill-floor
+          git worktree add ../first dea5d031
+          for d in . ../old ../first; do
+            sed -i 's/let child = usize::from(child) % \*HOT;/let child = usize::from(child);/' "$d/raphael-solver/src/tropical/contour/bound/table.rs"
+            ! grep -n '% \*HOT' "$d/raphael-solver/src/tropical/contour/bound/table.rs"
+          done
           (cd ../old && cargo build --release -p raphael-solver --example due) & a=$!
           cargo build --release -p raphael-solver --example due
           wait $a
           cp target/release/examples/due bin/new
           cp ../old/target/release/examples/due bin/old
+          (cd ../first && cargo build --release -p raphael-solver --example due)
+          cp ../first/target/release/examples/due bin/first
           export RUSTFLAGS="-C target-cpu=x86-64-v2"
           (cd ../old && cargo build --release -p raphael-solver --example due) & a=$!
           cargo build --release -p raphael-solver --example due
