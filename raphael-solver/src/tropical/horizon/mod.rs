@@ -27,7 +27,7 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound, Frozen, LayerBound, SlowLimit};
+use bound::{Axis, Bound, Child, Frozen, LayerBound, SlowLimit};
 use deferred::Deferred;
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
@@ -35,6 +35,7 @@ use settings::{CapExcluded, HorizonSettings};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
+use std::num::NonZeroU8;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
@@ -221,29 +222,31 @@ impl Checks<'_> {
         upper: Option<i32>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
-        let bound = self.bound.after(shared.steps())?;
+        let child = self.bound.after(shared.steps())?;
         let state = shared.apply(&self.settings, v.state)?;
         let slow_steps = v.slow_steps + shared.slow_steps();
-        let least_slow = if state.is_final(sim) {
-            let reaches_cap = bound.is_end()
-                && state.progress >= sim.max_progress
-                && state.quality >= sim.max_quality;
-            reaches_cap.then_some(slow_steps)
-        } else if bound.is_end() {
-            None
-        } else {
-            let left = upper.map_or_else(|| bound.least_slow_left(state), Frozen::least_slow_left);
-            debug_assert_eq!(left, bound.least_slow_left(state));
-            left.map(|left| slow_steps + left).filter(|_| {
-                self.durability
-                    .is_none_or(|b| b.allows(state, bound.steps_left()))
-                    && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
-            })
+        let slow_left = match child {
+            Child::Last => {
+                let reaches_cap =
+                    state.progress >= sim.max_progress && state.quality >= sim.max_quality;
+                reaches_cap.then_some(0)
+            }
+            Child::Unfinished(_) if state.is_final(sim) => None,
+            Child::Unfinished(bound) => {
+                let left =
+                    upper.map_or_else(|| bound.least_slow_left(state), Frozen::least_slow_left);
+                debug_assert_eq!(left, bound.least_slow_left(state));
+                left.filter(|_| {
+                    self.durability
+                        .is_none_or(|b| b.allows(state, bound.steps_left().get()))
+                        && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
+                })
+            }
         }?;
         Some(Label {
             state,
             slow_steps,
-            least_slow,
+            least_slow: slow_steps + slow_left,
             parent,
             action: Some(shared.action()),
         })
@@ -451,7 +454,7 @@ impl<'a> HorizonSolver<'a> {
         };
         // Tests start with a limit of zero. Every macro has a slow step, so the limit has to rise.
         let mut price_slow = cfg!(test);
-        for horizon in lengths {
+        for horizon in lengths.filter_map(NonZeroU8::new) {
             let stalled = stalled(&attempts, self.optional_bounds());
             let built_quality_bound = query.cached_quality_bound().is_some();
             if stalled && built_quality_bound {
@@ -460,7 +463,7 @@ impl<'a> HorizonSolver<'a> {
             let large =
                 stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
             let untested = !built_quality_bound && settings.allow_non_max_quality_solutions;
-            let expensive = horizon - first >= MISSES || large;
+            let expensive = horizon.get() - first >= MISSES || large;
             // A table with wide columns seldom shows that the cap is out of reach.
             if untested
                 && expensive
@@ -480,7 +483,7 @@ impl<'a> HorizonSolver<'a> {
             let before = stats.expanded_labels;
             // Policy only. Tables with a price for slow steps pay off only in a large search.
             price_slow |= large;
-            let mut most_slow = horizon;
+            let mut most_slow = horizon.get();
             if price_slow {
                 let limit = self.bound.limit_slow_steps(horizon, stop, stats);
                 match BoundError::optional(limit)? {
@@ -596,8 +599,8 @@ impl<'a> HorizonSolver<'a> {
                     actions: trace.actions(last.entry()),
                     score: Score {
                         quality: last.state.quality,
-                        steps: u16::from(horizon),
-                        duration: duration(horizon, last.slow_steps),
+                        steps: u16::from(horizon.get()),
+                        duration: duration(horizon.get(), last.slow_steps),
                     },
                 };
                 return Ok(HorizonResult::Solved(candidate));
