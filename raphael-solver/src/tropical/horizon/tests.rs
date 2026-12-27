@@ -212,6 +212,7 @@ fn cp_sweep_matches_pairwise_dominance() {
             .map(|i| {
                 let mut state = SimulationState::new(&sim);
                 state.progress = (i % 3) as u16;
+                state.durability = 5 + (i % 2) as u16;
                 state.cp = ((i * 11) % 49) as u16;
                 state.quality = if i % 67 == 0 {
                     u16::MAX
@@ -229,6 +230,11 @@ fn cp_sweep_matches_pairwise_dominance() {
             })
             .collect();
         labels.extend_from_within(..79);
+        // These labels differ from the first ones only in `unreliable_quality`.
+        labels.extend_from_within(..79);
+        for label in labels.iter_mut().rev().take(79) {
+            label.state.unreliable_quality += 1;
+        }
         let all = labels.clone();
         prune(&mut labels, depth.into());
         for x in all {
@@ -371,7 +377,7 @@ fn expansion_matches_the_simulator() {
                         } else if state.is_final(&sim) {
                             None
                         } else {
-                            after.least_slow_left(state.into())
+                            after.least_slow_left(state)
                         };
                         if let Some(left) = left {
                             finished += usize::from(after.is_end());
