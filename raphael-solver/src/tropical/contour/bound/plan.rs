@@ -323,9 +323,13 @@ fn choose<T>(
     accept: &impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
 ) -> Result<Option<T>, SolverException> {
     let accept = |plan: Plan, layers: NonZeroUsize| {
-        plan.in_blocks(layers)
-            .map_err(|plan| (Refusal::TableTooLarge.into(), plan))
-            .and_then(accept)
+        // The size test of blocks with this many layers. The table keeps each layer.
+        let (plan, _) = (plan.in_blocks(layers))
+            .map_err(|plan| (Refusal::TableTooLarge.into(), plan))?
+            .into_parts();
+        let plan = (plan.compressed()).map_err(|plan| (Refusal::TableTooLarge.into(), plan))?;
+        log::debug!("beam choice cp {} width {progress_scale} blocks {layers} step {}", plan.plan.schedule.budget.grid.cp_step, plan.plan.rows.step);
+        accept(plan)
     };
     let mut plans = Vec::with_capacity(policy::QUANTA.len());
     for cp_step in policy::QUANTA {
@@ -333,11 +337,20 @@ fn choose<T>(
             cp_step,
             progress_scale,
         };
-        let error = match Plan::for_graph(graph, grid, 1, stop) {
+        let mut step = table::STEP / cp_step as usize;
+        let mut plan = Plan::for_graph(graph, grid, step, stop);
+        while step > 1 && matches!(plan, Err(TableError::Refused(Refusal::Unrepresentable))) {
+            step /= 2;
+            plan = Plan::for_graph(graph, grid, step, stop);
+        }
+        let error = match plan {
             Ok(plan) => match accept(plan, NonZeroUsize::MIN) {
                 Ok(accepted) => return Ok(Some(accepted)),
                 Err((error, plan)) => {
-                    plans.push(*plan);
+                    let blocks = Blocks::new(&plan.schedule.strips, &plan.sizes, NonZeroUsize::MIN);
+                    if !blocks.is_some_and(|blocks| plan.cells(&blocks) <= policy::TABLE_CELLS) {
+                        plans.push(*plan);
+                    }
                     error
                 }
             },
@@ -348,11 +361,17 @@ fn choose<T>(
     for mut plan in plans {
         let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
         for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
+            let fits = Blocks::new(&plan.schedule.strips, &plan.sizes, layers)
+                .is_some_and(|blocks| plan.cells(&blocks) <= policy::TABLE_CELLS);
             match accept(plan, layers) {
                 Ok(accepted) => return Ok(Some(accepted)),
                 Err((error, refused)) => {
                     refusals.0.push(error.refusal()?);
                     plan = *refused;
+                    // The table does not depend on `layers`.
+                    if fits {
+                        break;
+                    }
                 }
             }
         }
@@ -369,40 +388,6 @@ pub(super) fn select<T>(
 ) -> Result<Selection<T>, SolverException> {
     let mut refusals = Refusals::default();
     let mut exact = Graph::compile(*settings, stop, Specialists::Exact, policy::GRAPH_LIMIT);
-    if let Ok(graph) = exact {
-        // The finest CP step whose table is not too large. All tables are without repeated cells.
-        let [fine, coarse] = policy::QUANTA;
-        for (cp_step, step, limited) in [(fine, 8, true), (coarse, 4, false)] {
-            let grid = Grid {
-                cp_step,
-                progress_scale: policy::WIDTHS[0],
-            };
-            let mut plan = Plan::for_graph(&graph, grid, step, stop);
-            if matches!(plan, Err(TableError::Refused(Refusal::Unrepresentable))) {
-                log::debug!("beam choice refused step {step} cp {cp_step}");
-                plan = Plan::for_graph(&graph, grid, 1, stop);
-            }
-            let accepted = plan.and_then(|plan| {
-                if limited && plan.sizes.live_cells(&plan.schedule.strips) > policy::TABLE_CELLS {
-                    return Err(Refusal::TableTooLarge.into());
-                }
-                let plan = plan.compressed().map_err(|_| Refusal::TableTooLarge)?;
-                accept(plan).map_err(|(error, _)| error)
-            });
-            match accepted {
-                Ok(accepted) => {
-                    log::debug!("beam choice exact cp {cp_step} limited {limited}");
-                    return Ok(Selection {
-                        accepted: Some((graph.nodes, accepted)),
-                        refusals,
-                    });
-                }
-                Err(error) => refusals.0.push(error.refusal()?),
-            }
-        }
-        exact = Ok(graph);
-    }
-    log::debug!("beam choice other");
     let priced = Specialists::priced(&settings.simulator_settings)
         .map(|priced| Graph::compile(*settings, stop, priced, policy::GRAPH_LIMIT));
     let all_widths = widths(*settings)?;

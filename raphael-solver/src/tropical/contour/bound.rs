@@ -84,10 +84,6 @@ impl PlannedBound {
         // first one that fits. This compiles the graphs again.
         drop(nodes);
         let Selection { accepted, refusals } = select(self.settings, stop, |plan| {
-            // The compressed table was refused, either now or by the first `select`.
-            if plan.is_compressed() {
-                return Err((error, Box::new(plan.into_parts().0)));
-            }
             Table::build(plan, stop)
         })?;
         let bound = match accepted {
