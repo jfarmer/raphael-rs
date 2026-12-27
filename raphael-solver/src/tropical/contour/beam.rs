@@ -5,6 +5,9 @@ use std::{collections::TryReserveError, num::NonZeroUsize};
 
 use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
 
+use crate::{LIVE, STEP_PEAK};
+use std::sync::atomic::Ordering::Relaxed;
+
 use super::{
     Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
     expand::{Cut, Expansion},
@@ -24,6 +27,8 @@ pub(super) struct Beam {
     pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
     trace: Trace,
+    /// Live bytes at the start, all sources so far, and the last logged peak.
+    probe: (usize, usize, usize),
 }
 
 impl Beam {
@@ -33,6 +38,7 @@ impl Beam {
             pending: Pending::new(),
             incumbent: None,
             trace: Trace::new(),
+            probe: (LIVE.load(Relaxed), 0, 0),
         }
     }
 
@@ -118,14 +124,29 @@ impl Beam {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
         let queued = self.pending.advance();
+        let depth = queued.depth;
+        let before = LIVE.load(Relaxed);
         let expansion = Expansion::new(solver, queued.depth, cut);
         let sources = (self.layers).advance(queued, width, cut, solver.quality_bound.ceiling())?;
+        let after = LIVE.load(Relaxed);
+        let count = sources.as_slice().len();
+        self.probe.1 += count;
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         let recorded = self
             .trace
             .record(sources.as_slice(), |label| label.entry())?;
-        self.expand(solver, expansion, &recorded, stats)
+        let result = self.expand(solver, expansion, &recorded, stats);
+        let end = LIVE.load(Relaxed);
+        let peak = STEP_PEAK.swap(end, Relaxed);
+        if peak > self.probe.2 + self.probe.2 / 20 {
+            self.probe.2 = peak;
+            log::debug!(
+                "beam step width {width} depth {depth} count {count} sources {} start {} before {before} after {after} end {end} peak {peak}",
+                self.probe.1, self.probe.0
+            );
+        }
+        result
     }
 
     pub fn run(
@@ -144,6 +165,11 @@ impl Beam {
             self.step(solver, width, stats)?;
             solver.query.report(stats.expanded_labels);
         }
+        log::debug!(
+            "beam pass width {width} sources {} start {} live {} quality {:?} finished {}",
+            self.probe.1, self.probe.0, LIVE.load(Relaxed),
+            self.incumbent.as_ref().map(|x| x.score.quality), self.is_finished()
+        );
         Ok(())
     }
 }

@@ -116,3 +116,6 @@ impl SolverSettings {
         self.simulator_settings.base_quality
     }
 }
+
+pub static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static STEP_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
