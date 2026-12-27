@@ -106,8 +106,8 @@ impl PlannedBound {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<(BuiltBound, Refusals), SolverException> {
-        if std::env::var_os("ONLY").is_some() {
-            let start = std::time::Instant::now();
+        if true {
+            let start = web_time::Instant::now();
             let plan = FinestPlan::new(self.settings, stop)?;
             let planned = plan.is_some();
             let bound = match plan {

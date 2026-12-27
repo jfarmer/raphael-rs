@@ -285,7 +285,7 @@ impl<'a> ContourSolver<'a> {
                 Ok(None)
             }
             Some(plan) => {
-                let (work, start) = (plan.work(), std::time::Instant::now());
+                let (work, start) = (plan.work(), web_time::Instant::now());
                 let bound =
                     self.quality_bound
                         .refine(plan, beam.bytes(), self.request.stop(), stats);
