@@ -4,15 +4,13 @@ import json, os, subprocess, sys
 part, parts = int(sys.argv[1]), int(sys.argv[2])
 VERSIONS = {
     "base": ("../base/target/release/examples/due_base", {}),
-    "prices": ("../prices/target/release/examples/due_base", {}),
-    "pack": ("../pack/target/release/examples/due_base", {}),
-    "div": ("../div/target/release/examples/due_base", {}),
+    "new": ("target/release/examples/due_base", {}),
 }
-crafts = [(name, craft) for name in ("fresh",)
+crafts = [(name, craft) for name in ("fresh", "easy", "c10", "normal")
           for craft in open(f"bench/{name}.txt").read().split()][part::parts]
 names = list(VERSIONS)
 with open(f"result-{part}.jsonl", "w") as out:
-    for turn in range(4):
+    for turn in range(3):
         for name, craft in crafts:
             open("craft.txt", "w").write(craft + "\n")
             for i in range(len(names)):
