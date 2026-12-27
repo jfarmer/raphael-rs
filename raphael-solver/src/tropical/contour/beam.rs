@@ -118,7 +118,7 @@ impl Beam {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
         let queued = self.pending.advance();
-        let expansion = Expansion::new(solver, queued.depth, cut);
+        let expansion = Expansion::new(solver, queued.depth(), cut);
         let sources = (self.layers).advance(queued, width, cut, solver.quality_bound.ceiling())?;
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
