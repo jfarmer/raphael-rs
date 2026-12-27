@@ -11,6 +11,10 @@ pub(super) struct Deferred {
 }
 
 impl Deferred {
+    pub fn count(&self) -> usize {
+        self.layers.values().map(Layer::count).sum()
+    }
+
     /// Take the next layer of `pending`, and add the labels that were set aside at its depth. Set
     /// aside the labels that need more than `most_slow` slow steps.
     pub fn advance(

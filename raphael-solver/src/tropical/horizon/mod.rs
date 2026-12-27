@@ -30,7 +30,9 @@ use deferred::Deferred;
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use settings::{CapExcluded, HorizonSettings};
+use crate::{LIVE, STEP_PEAK};
 use std::cell::OnceCell;
+use std::sync::atomic::Ordering::Relaxed;
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
 
@@ -441,6 +443,8 @@ impl<'a> HorizonSolver<'a> {
         };
         // Tests start with a limit of zero. Every macro has a slow step, so the limit has to rise.
         let mut price_slow = cfg!(test);
+        let start = LIVE.load(Relaxed);
+        let mut logged = 0;
         for horizon in lengths {
             let stalled = stalled(&attempts, self.optional_bounds());
             let built_quality_bound = query.cached_quality_bound().is_some();
@@ -493,6 +497,7 @@ impl<'a> HorizonSolver<'a> {
             let mut best: Option<Label> = None;
             let mut deferred = Deferred::default();
             let mut written_bytes = 0;
+            let mut limits = vec![most_slow];
             loop {
                 // If the limit can rise, the tables are read again, so do not free any part.
                 let freeable = if price_slow { 0 } else { written_bytes };
@@ -501,6 +506,7 @@ impl<'a> HorizonSolver<'a> {
                         break;
                     };
                     most_slow = limit;
+                    limits.push(limit);
                     let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
                     let Some(again) = prepared else {
                         return Ok(HorizonResult::Handoff);
@@ -577,7 +583,16 @@ impl<'a> HorizonSolver<'a> {
                     }
                 }
                 query.report(stats.expanded_labels);
+                let end = LIVE.load(Relaxed);
+                let peak = STEP_PEAK.swap(end, Relaxed);
+                if peak > logged + logged / 20 {
+                    logged = peak;
+                    log::debug!("beam hstep horizon {horizon} depth {} slow {most_slow} count {count} pending {} deferred {} trace {} start {start} live {end} peak {peak} best {}",
+                        pending.next_depth() - 1, pending.count(), deferred.count(), stats.expanded_labels - before, best.is_some());
+                }
             }
+            log::debug!("beam length {horizon} labels {} limits {limits:?} best {:?} bounds {} {} {} live {}", stats.expanded_labels - before, best.map(|b| b.least_slow),
+                self.optional_bounds().quality, self.optional_bounds().durability, self.optional_bounds().slow_steps, LIVE.load(Relaxed));
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }

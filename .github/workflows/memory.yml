@@ -30,7 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+        skip: ["", "1"]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,9 +43,10 @@ jobs:
       - run: |
           chmod +x bin/due && mkdir out
           sed -n "${{ matrix.shard }}p" crafts.txt > one.txt
-          RAYON_NUM_THREADS=4 bin/due probe one.txt > "out/${{ matrix.shard }}.probe" || echo "failed $?" > "out/${{ matrix.shard }}.errors"
+          if [ -n "${{ matrix.skip }}" ]; then export SKIP=1; fi
+          RAYON_NUM_THREADS=4 bin/due "probe${{ matrix.skip }}" one.txt > "out/${{ matrix.shard }}s${{ matrix.skip }}.probe" || echo "failed $?" > "out/${{ matrix.shard }}s${{ matrix.skip }}.errors"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: out-${{ matrix.shard }}
+          name: out-${{ matrix.shard }}s${{ matrix.skip }}
           path: out
