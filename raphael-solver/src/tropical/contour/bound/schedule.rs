@@ -2,7 +2,6 @@ use super::{
     model::{Budget, Edge, Grid, Potential, Specialists},
     refusal::TableError,
     row::{Added, Scale},
-    strip::Strip,
 };
 use crate::AtomicFlag;
 use crate::tropical::CheckedSettings;
@@ -11,6 +10,7 @@ use crate::tropical::graph::{self, Moves, NodeId};
 use crate::tropical::{
     algebra::Monomial,
     skyline::{self, Skyline},
+    strip::Strip,
 };
 use raphael_sim::{Effects, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
