@@ -245,17 +245,42 @@ fn cp_sweep_matches_pairwise_dominance() {
             Reverse(x.state.unreliable_quality),
         )));
         for x in all {
-            assert!(labels.iter().any(|y| x.key() == y.key() && y.covers(&x)));
+            assert!(
+                labels
+                    .iter()
+                    .any(|y| x.key() == y.key() && y.term().covers(x.term()))
+            );
         }
         for (i, x) in labels.iter().enumerate() {
             assert!(
                 !labels
                     .iter()
                     .enumerate()
-                    .any(|(j, y)| i != j && x.key() == y.key() && y.covers(x))
+                    .any(|(j, y)| i != j && x.key() == y.key() && y.term().covers(x.term()))
             );
         }
     }
+}
+
+#[test]
+fn prune_keeps_a_label_with_more_unreliable_quality() {
+    let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
+    let labels = [(20, 0), (10, 5)].map(|(cp, unreliable_quality)| {
+        let mut state = SimulationState::new(&sim);
+        state.cp = cp;
+        state.quality = 10;
+        state.unreliable_quality = unreliable_quality;
+        Label {
+            state,
+            duration: 0,
+            least_slow: 0,
+            action: None,
+            parent: 0,
+        }
+    });
+    let mut labels = labels.to_vec();
+    prune(&mut labels, 0);
+    assert_eq!(labels.len(), 2);
 }
 
 #[test]
