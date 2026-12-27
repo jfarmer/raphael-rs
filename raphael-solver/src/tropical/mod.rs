@@ -34,6 +34,14 @@ fn best_quality(state: SimulationState) -> u32 {
     u32::from(state.quality) + u32::from(state.unreliable_quality)
 }
 
+fn sort_key(fields: [u16; 4]) -> u64 {
+    fields.iter().fold(0, |key, &x| key << 16 | u64::from(x))
+}
+
+fn reversed(field: u16) -> u16 {
+    !field
+}
+
 type SolutionCallback<'a> = dyn Fn(&[Action]) + 'a;
 type ProgressCallback<'a> = dyn Fn(usize) + 'a;
 

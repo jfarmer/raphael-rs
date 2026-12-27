@@ -174,7 +174,13 @@ impl<P> SharedAction<P> {
                 return Some(result);
             }
         }
-        use_action_combo(settings, state, self.action).ok()
+        let result = use_action_combo(settings, state, self.action).ok()?;
+        debug_assert!(
+            result.is_final(sim)
+                || (self.change.as_ref()).is_none_or(|change| change.effects == result.effects),
+            "the frozen values are not those of {result:?}"
+        );
+        Some(result)
     }
 }
 

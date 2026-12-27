@@ -230,13 +230,20 @@ fn cp_sweep_matches_pairwise_dominance() {
             })
             .collect();
         labels.extend_from_within(..79);
-        // These labels differ from the first ones only in `unreliable_quality`.
+        let copies = labels.len();
         labels.extend_from_within(..79);
-        for label in labels.iter_mut().rev().take(79) {
+        for label in &mut labels[copies..] {
             label.state.unreliable_quality += 1;
         }
         let all = labels.clone();
         prune(&mut labels, depth.into());
+        assert!(labels.is_sorted_by_key(|x| (
+            x.key(),
+            Reverse(x.state.cp),
+            x.duration,
+            Reverse(x.state.quality),
+            Reverse(x.state.unreliable_quality),
+        )));
         for x in all {
             assert!(labels.iter().any(|y| x.key() == y.key() && y.covers(&x)));
         }

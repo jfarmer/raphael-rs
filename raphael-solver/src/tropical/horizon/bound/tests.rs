@@ -185,18 +185,9 @@ fn freed_lengths_do_not_change_the_bound() {
                     else {
                         continue;
                     };
-                    let keep = |bound: ChildBound<'_>| {
-                        let node = bound
-                            .bound
-                            .prices
-                            .g
-                            .nodes
-                            .find(WorstCase::split(state).0.node(state.effects));
-                        let earned = state.quality.into();
-                        bound.slow_left(node.unwrap(), state, earned).is_some()
-                    };
-                    assert_eq!(keep(child), keep(expected));
-                    live += usize::from(keep(child));
+                    let left = child.least_slow_left(state);
+                    assert_eq!(left, expected.least_slow_left(state));
+                    live += usize::from(left.is_some());
                     total += 1;
                 }
             }
@@ -835,6 +826,32 @@ fn projection_matches_integer_division() {
     }
 }
 
+#[test]
+fn least_slow_steps_is_the_first_count_that_covers_the_missing_value() {
+    for slow in [1, 7, 64, 100_000] {
+        let price = Prices {
+            slow,
+            ..Prices::default()
+        };
+        for steps in 1..=i32::from(MAX_HORIZON) {
+            for count in 0..=steps + 1 {
+                let missing = [-slow - 1, -1, 0, 1, slow - 1, slow, slow + 1, 2 * slow]
+                    .map(|x| count * slow + x);
+                let expected = missing.map(|missing| {
+                    (0..steps)
+                        .find(|count| count * slow >= missing)
+                        .unwrap_or(steps)
+                });
+                let one = missing.map(|missing| price.least_slow_steps(missing, steps).unwrap());
+                let eight = price.least_slow_steps(i32x8::new(missing), steps).unwrap();
+                assert_eq!(one, expected);
+                assert_eq!(eight.to_array(), expected);
+            }
+        }
+    }
+    assert_eq!(Prices::default().least_slow_steps(1, 1), None);
+}
+
 // `Bound::build` only gives Heart and Soul a price for large crafts.
 #[test]
 fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
@@ -920,14 +937,13 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
                             && !child.is_final(&sim)
                         {
                             let slow = after.least_slow_left(child);
-                            let quick = slow.map(|slow| after.steps_left() - slow);
                             assert_eq!(
-                                u8::try_from(upper).ok(),
-                                quick,
+                                Frozen::least_slow_left(upper),
+                                slow,
                                 "{axis:?} {adversarial} {:?}",
                                 shared.action()
                             );
-                            live += usize::from(quick.is_some());
+                            live += usize::from(slow.is_some());
                             slower += usize::from(slow > Some(1));
                             total += 1;
                         }

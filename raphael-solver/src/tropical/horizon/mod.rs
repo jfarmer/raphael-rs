@@ -15,7 +15,9 @@ use super::{
     graph::{BoundError, NodeId},
     label_list::append,
     layer::{Pending, PendingLabel, PrunedLayer},
+    reversed,
     shared_action::SharedAction,
+    sort_key,
     trace::{Entry, Recorded, Trace},
 };
 use crate::{
@@ -112,16 +114,18 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
     // Without them `depth` is at most `MAX_HORIZON`, so every index of `best` is in range. This
     // makes formal verification easier.
     debug_assert!(depth <= MAX_HORIZON.into());
-    // Comparing three integers takes less time than comparing the seven fields. `!x` reverses the
-    // order of `x`.
-    let pack = |fields: [u16; 4]| fields.iter().fold(0, |key, &x| key << 16 | u64::from(x));
     labels.par_sort_unstable_by_key(|x| {
         let (effects, progress, durability) = x.key();
         let state = &x.state;
         (
             effects,
-            pack([progress, durability, !state.cp, x.duration]),
-            pack([0, 0, !state.quality, !state.unreliable_quality]),
+            sort_key([progress, durability, reversed(state.cp), x.duration]),
+            sort_key([
+                0,
+                0,
+                reversed(state.quality),
+                reversed(state.unreliable_quality),
+            ]),
         )
     });
     // Every action waits two or three seconds. best[t] includes all
@@ -193,7 +197,7 @@ impl Checks<'_> {
             labels,
             self.bound,
             min_upper,
-            |v, parent, shared, most_quick| self.child(v, parent, shared, most_quick),
+            |v, parent, shared, upper| self.child(v, parent, shared, upper),
         )
     }
 
@@ -203,7 +207,7 @@ impl Checks<'_> {
         v: &Label,
         parent: u32,
         shared: &SharedAction<Frozen<'_>>,
-        most_quick: Option<i32>,
+        upper: Option<i32>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
         let bound = self.bound.after(shared.steps())?;
@@ -218,12 +222,7 @@ impl Checks<'_> {
         } else if bound.is_end() {
             None
         } else {
-            // The effects of an unfinished child depend only on the action and `state.effects`.
-            // Trained Eye is the exception, and it has no `StateChange`.
-            let left = most_quick.map_or_else(
-                || bound.least_slow_left(state),
-                |quick| Some(bound.steps_left() - u8::try_from(quick).ok()?),
-            );
+            let left = upper.map_or_else(|| bound.least_slow_left(state), Frozen::least_slow_left);
             debug_assert_eq!(left, bound.least_slow_left(state));
             left.map(|left| used + left).filter(|_| {
                 self.durability
