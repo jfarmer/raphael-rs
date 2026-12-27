@@ -17,40 +17,6 @@ env:
   BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
 
 jobs:
-  # The steps of upstream's `check-commit.yml`, with the tests split in two.
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        task:
-          - cargo +$MSRV check --workspace --all-features
-          - cargo clippy --workspace --all-features -- -Dwarnings
-          - cargo clippy --config ./.cargo/config_wasm.toml --package raphael-gui -- -Dwarnings
-          - cargo test --workspace --exclude raphael-solver
-          - cargo test -p raphael-solver
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: git checkout "$NEW" && rustup toolchain install "$MSRV"
-      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
-      - run: ${{ matrix.task }}
-  check-windows:
-    runs-on: windows-latest
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: git checkout "$NEW" && rustup toolchain install "$MSRV" && cargo "+$MSRV" check --workspace --all-features
-
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -76,11 +42,11 @@ jobs:
   count:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        line: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        line: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -91,7 +57,7 @@ jobs:
           path: bin
       - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
       - env:
-          LIMIT: 5000
+          LIMIT: 10000
           RAYON_NUM_THREADS: 1
         run: |
           chmod +x bin/* && rm bin/2-base-again
@@ -113,14 +79,14 @@ jobs:
             counts/*.json
             report.md
 
-  pairs:
+  repeats:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        line: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -129,60 +95,36 @@ jobs:
         with:
           name: programs
           path: bin
-      - run: chmod +x bin/* && python3 native-bench/pairs.py ${{ matrix.shard }} 8 pairs-${{ matrix.shard }}.jsonl
+      - run: chmod +x bin/* && python3 native-bench/repeats.py ${{ matrix.line }} repeats-${{ matrix.line }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: out-pairs-${{ matrix.shard }}
-          path: pairs-*.jsonl
+          name: out-repeats-${{ matrix.line }}
+          path: repeats-*.jsonl
 
-  build-web:
+  each-instruction:
+    needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: |
-          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
-          curl -sSfL -o wasm-bindgen.tar.gz "$WASM_BINDGEN"
-          curl -sSfL -o binaryen.tar.gz "$BINARYEN"
-          echo "$WASM_BINDGEN_SHA256  wasm-bindgen.tar.gz" | sha256sum -c
-          echo "$BINARYEN_SHA256  binaryen.tar.gz" | sha256sum -c
-          for x in *.tar.gz; do tar -xzf "$x" --strip-components=1; done
-          echo "$PWD" >> "$GITHUB_PATH"
-          echo "$PWD/bin" >> "$GITHUB_PATH"
-      - run: |
-          rustup toolchain install
-          git worktree add --detach web-bench/source "$BASE"
-          web-bench/build.sh base
-          git -C web-bench/source checkout "$NEW"
-          web-bench/build.sh new
-      - uses: actions/upload-artifact@v7
-        with:
-          name: site
-          path: web-bench/site
-
-  web:
-    needs: build-web
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        crafter: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        craft: ["655,60,28,75,936,1508,100,0,7,0,0,0", "760,80,5100,9800,324,353,100,0,0,0,0,0"]
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: site
-          path: web-bench/site
-      - run: python3 web-bench/bench.py ${{ matrix.crafter }} 20261227 web-${{ matrix.crafter }}.jsonl
+          name: programs
+          path: bin
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - env:
+          LIMIT: 5000
+          RAYON_NUM_THREADS: 1
+        run: |
+          chmod +x bin/* && rm bin/2-base-again && mkdir out
+          for p in bin/*; do valgrind --tool=callgrind --dump-instr=yes --callgrind-out-file="out/$(basename "$p").callgrind" "$p" "${{ matrix.craft }}" & done
+          wait
+          sha256sum bin/* && gzip out/*
       - uses: actions/upload-artifact@v7
-        if: always()
         with:
-          name: out-web-${{ matrix.crafter }}
-          path: web-*.jsonl
+          name: out-each-${{ strategy.job-index }}
+          path: out
