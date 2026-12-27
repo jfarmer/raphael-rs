@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
-VERSIONS = ("base", "new")
+VERSIONS = ("base", "new", "base-again")
 CRAFTERS = 12
 RANDOM_CRAFTS = 12
 BELLWETHER_RUNS = 1
@@ -98,7 +98,7 @@ def main(crafter, seed, output):
     solve(server.server_port, "new", mine[0]["craft"])
     with open(output, "w") as out:
         for i, (x, group, run) in enumerate(plan):
-            for version in VERSIONS if i % 2 else VERSIONS[::-1]:
+            for version in VERSIONS[i % 3 :] + VERSIONS[: i % 3]:
                 reply = solve(server.server_port, version, x["craft"])
                 out.write(json.dumps(dict(x, group=group, run=run, version=version, **reply, **machine)) + "\n")
                 out.flush()
