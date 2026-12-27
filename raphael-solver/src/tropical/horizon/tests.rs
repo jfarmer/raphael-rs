@@ -58,14 +58,14 @@ fn early_pruning_preserves_each_pending_frontier() {
         ActionCombo::StandardTouch,
         ActionCombo::AdvancedTouch,
     ];
-    for ((d, action), late) in (4u16..).zip(actions).zip(&mut late) {
-        let make = |cp, quality, extra| Label {
+    for ((d, action), late) in (4u8..).zip(actions).zip(&mut late) {
+        let make = |cp, quality, slow_steps| Label {
             state: SimulationState {
                 cp,
                 quality,
                 ..SimulationState::new(&s.simulator_settings)
             },
-            duration: 2 * d + extra,
+            slow_steps,
             least_slow: 0,
             parent: 0,
             action: Some(action),
@@ -88,7 +88,7 @@ fn early_pruning_preserves_each_pending_frontier() {
         }
         let keys = |a: &[Label]| {
             a.iter()
-                .map(|v| (v.key(), v.state.cp, v.state.quality, v.duration))
+                .map(|v| (v.key(), v.state.cp, v.state.quality, v.slow_steps))
                 .collect::<Vec<_>>()
         };
         assert_eq!(keys(&early), keys(&late));
@@ -222,7 +222,7 @@ fn cp_sweep_matches_pairwise_dominance() {
                 state.unreliable_quality = ((i * 5) % losses).saturating_sub(6) as u16;
                 Label {
                     state,
-                    duration: u16::from(depth) * 2 + (i % (usize::from(depth) + 1)) as u16,
+                    slow_steps: (i % (usize::from(depth) + 1)) as u8,
                     least_slow: 0,
                     action: None,
                     parent: i as u32,
@@ -240,7 +240,7 @@ fn cp_sweep_matches_pairwise_dominance() {
         assert!(labels.is_sorted_by_key(|x| (
             x.key(),
             Reverse(x.state.cp),
-            x.duration,
+            x.slow_steps,
             Reverse(x.state.quality),
             Reverse(x.state.unreliable_quality),
         )));
@@ -272,7 +272,7 @@ fn prune_keeps_a_label_with_more_unreliable_quality() {
         state.unreliable_quality = unreliable_quality;
         Label {
             state,
-            duration: 0,
+            slow_steps: 0,
             least_slow: 0,
             action: None,
             parent: 0,
@@ -298,7 +298,7 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
             state.quality = (i.wrapping_mul(1_640_531_527) >> 20) as u16;
             let label = Label {
                 state,
-                duration: 20 + (i % 7) as u16,
+                slow_steps: (i % 7) as u8,
                 least_slow: 0,
                 parent: i,
                 action: None,
@@ -381,7 +381,7 @@ fn expansion_matches_the_simulator() {
                             },
                             ..state
                         },
-                        duration: 2 * (11 - u16::from(remaining)) + 3,
+                        slow_steps: 3,
                         least_slow: 0,
                         parent: 0,
                         action: None,
@@ -413,10 +413,8 @@ fn expansion_matches_the_simulator() {
                         };
                         if let Some(left) = left {
                             finished += usize::from(after.is_end());
-                            let duration = label.duration + u16::from(action.duration());
-                            // `label` has 3 slow steps.
-                            let least_slow = 3 + action.slow_steps() + left;
-                            expected.push((state, duration, least_slow, i as u32, action));
+                            let slow_steps = label.slow_steps + action.slow_steps();
+                            expected.push((state, slow_steps, slow_steps + left, i as u32, action));
                         }
                     }
                 }
@@ -426,7 +424,7 @@ fn expansion_matches_the_simulator() {
                     .map(|v| {
                         (
                             v.state,
-                            v.duration,
+                            v.slow_steps,
                             v.least_slow,
                             v.parent,
                             v.action.unwrap(),
