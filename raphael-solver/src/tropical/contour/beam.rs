@@ -1,0 +1,149 @@
+//! A pass visits the macro lengths in increasing order and expands at most `width` labels of
+//! each length. The other labels wait for the next pass, which has a larger width. The best
+//! macro is optimal when no label waits.
+use std::{collections::TryReserveError, num::NonZeroUsize};
+
+use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
+
+use super::{
+    Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
+    expand::{Cut, Expansion},
+    layers::Layers,
+};
+
+/// The duration of a macro with more steps might not fit in a `u16`. No action takes more
+/// than 3 seconds.
+const MAX_STEPS: u16 = u16::MAX / 3;
+
+/// The labels that are expanded before their children are collected. The search checks
+/// between two blocks whether it was cancelled or `pending` exceeds its limit.
+const BLOCK: usize = 32_768;
+
+pub(super) struct Beam {
+    layers: Layers,
+    pending: Pending<Label>,
+    pub incumbent: Option<Candidate>,
+    trace: Trace,
+}
+
+impl Beam {
+    pub fn new(solver: &ContourSolver<'_>, roots: Vec<Label>) -> Self {
+        Self {
+            layers: Layers::new(roots, solver.quality_bound.ceiling()),
+            pending: Pending::new(),
+            incumbent: None,
+            trace: Trace::new(),
+        }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.layers.is_finished()
+    }
+
+    fn accept(
+        &mut self,
+        expansion: Expansion<'_>,
+        children: Vec<Label>,
+    ) -> Result<(), TryReserveError> {
+        let sim = &expansion.settings().simulator_settings;
+        for child in children {
+            if child.progress >= sim.max_progress {
+                let steps = child.action.map_or(0, ActionCombo::steps);
+                let score = Score {
+                    quality: child.quality,
+                    steps: expansion.depth() + u16::from(steps),
+                    duration: child.duration,
+                };
+                (self.trace).consider(&mut self.incumbent, sim.max_quality, score, child.entry());
+            } else {
+                self.pending.push(child)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Aeneas cannot translate a loop with `?` inside another loop, so this is separate from
+    /// `expand`.
+    fn accept_all(
+        &mut self,
+        expansion: Expansion<'_>,
+        batches: Vec<Vec<Label>>,
+        stats: &mut Statistics,
+    ) -> Result<(), TryReserveError> {
+        for batch in batches {
+            stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
+            self.accept(expansion, batch)?;
+        }
+        Ok(())
+    }
+
+    fn expand(
+        &mut self,
+        solver: &ContourSolver<'_>,
+        expansion: Expansion<'_>,
+        sources: &Recorded<'_, Label>,
+        stats: &mut Statistics,
+    ) -> Result<(), SolverException> {
+        for block in sources.chunks(BLOCK) {
+            if solver.query.stop().is_set() {
+                return Err(SolverException::Interrupted);
+            }
+            let batches = expansion.block(&block)?;
+            stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
+            self.accept_all(expansion, batches, stats)?;
+            if self.pending.exceeds_limit() {
+                // A label that is dominated now cannot lead to a better result than the label
+                // that dominates it, so it does not have to wait until its layer is taken.
+                self.pending.prune(solver.quality_bound.ceiling())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn step(
+        &mut self,
+        solver: &ContourSolver<'_>,
+        width: NonZeroUsize,
+        stats: &mut Statistics,
+    ) -> Result<(), SolverException> {
+        let settings = solver.query.settings();
+        let cut = Cut::new(
+            self.incumbent.as_ref(),
+            settings.required_quality(),
+            settings.max_quality(),
+        );
+        // The longest action combo has 3 steps. Keep this check before `advance`. It makes formal
+        // verification easier, because the depth then cannot overflow in `advance`.
+        if self.pending.next_depth() > MAX_STEPS - 3 {
+            return Err(SolverException::SearchQueueCapacityExceeded);
+        }
+        let queued = self.pending.advance();
+        let expansion = Expansion::new(solver, queued.depth, cut);
+        let sources = (self.layers).advance(queued, width, cut, solver.quality_bound.ceiling())?;
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        let recorded = self
+            .trace
+            .record(sources.as_slice(), |label| label.entry())?;
+        self.expand(solver, expansion, &recorded, stats)
+    }
+
+    pub fn run(
+        &mut self,
+        solver: &ContourSolver<'_>,
+        width: NonZeroUsize,
+        stats: &mut Statistics,
+    ) -> Result<(), SolverException> {
+        self.pending = Pending::new();
+        while self.pending.waiting()
+            || usize::from(self.pending.next_depth()) < self.layers.depths()
+        {
+            if solver.query.stop().is_set() {
+                return Err(SolverException::Interrupted);
+            }
+            self.step(solver, width, stats)?;
+            solver.query.report(stats.expanded_labels);
+        }
+        Ok(())
+    }
+}
