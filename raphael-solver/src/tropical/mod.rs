@@ -1,6 +1,7 @@
 //! Try full quality at successive fixed lengths, then resolve any remaining
 //! query with Contour's all-length search.
 mod algebra;
+mod clock;
 mod bound_table;
 mod contour;
 mod graph;

@@ -220,7 +220,7 @@ impl<'a> ContourSolver<'a> {
     fn new(query: &'a Query<'a>, stats: &mut Statistics) -> Result<Self, SolverException> {
         Ok(Self {
             query,
-            quality_bound: query.quality_bound(stats)?,
+            quality_bound: crate::tropical::clock::time("table", || query.quality_bound(stats))?,
         })
     }
 
@@ -262,6 +262,7 @@ impl<'a> ContourSolver<'a> {
                 (beam.incumbent.as_ref()).map_or(0, |best| best.score.quality),
                 beam.is_finished(),
             );
+            crate::tropical::clock::report("pass");
             pass.width = pass.width.saturating_mul(2);
         }
         Ok(beam.incumbent)

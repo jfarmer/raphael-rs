@@ -1,6 +1,7 @@
 //! The labels of one depth and the history of expanded ones.
 use super::{Label, QueuedLayer, Steps, expand::Cut, prune, quality_bound::Ceiling};
 use crate::tropical::{
+    clock,
     layer::{EffectsKey, GROUPS, SMALL_LAYER},
     skyline::{Kept, Skyline},
 };
@@ -152,7 +153,8 @@ pub(super) fn into_sources(
 ) -> Result<SortedLabels, TryReserveError> {
     let QueuedLayer { depth, mut layer } = queued;
     let small = layer.count() + waiting.len() <= SMALL_LAYER;
-    layer.retain(|label| cut.eligible(label.upper, depth));
+    clock::count(&clock::QUEUED, layer.count() + waiting.len());
+    clock::time("cut", || layer.retain(|label| cut.eligible(label.upper, depth)));
     let (last_depth, last) = &expanded.last;
     let last = if last_depth + 1 == depth {
         last.as_slice()
@@ -172,14 +174,25 @@ pub(super) fn into_sources(
             let mut old = Vec::new();
             old.try_reserve_exact(waiting.len())?;
             old.extend((waiting.iter()).filter(|label| cut.eligible(label.upper, depth)));
-            remove_covered(last, &mut old, Steps::Fewer);
-            remove_covered(shorter, &mut new, Steps::Fewer);
-            remove_covered(same, &mut new, steps);
-            remove_covered(&old, &mut new, steps);
-            remove_covered(&new, &mut old, steps);
+            clock::time("last", || remove_covered(last, &mut old, Steps::Fewer));
+            clock::time("shorter", || remove_covered(shorter, &mut new, Steps::Fewer));
+            clock::time("same", || remove_covered(same, &mut new, steps));
+            clock::time("oldnew", || remove_covered(&old, &mut new, steps));
+            clock::time("newold", || remove_covered(&new, &mut old, steps));
             Ok((old, new))
         };
-    let new = layer.prune(depth, ceiling)?.into_groups();
+    let new = clock::time("prune", || layer.prune(depth, ceiling))?.into_groups();
+    clock::count(&clock::OLD, last.len() + shorter.len() + same.len());
+    let longest = std::sync::atomic::AtomicU64::new(0);
+    let start = std::time::Instant::now();
+    let add_waiting = |x: (Vec<Label>, &[Label])| {
+        let start = std::time::Instant::now();
+        let result = add_waiting(x);
+        let nanos = start.elapsed().as_nanos() as u64;
+        clock::add("cpu", nanos);
+        longest.fetch_max(nanos, std::sync::atomic::Ordering::Relaxed);
+        result
+    };
     let groups: Vec<_> = if small {
         let groups = new.into_iter().zip(waiting.groups());
         groups.map(add_waiting).collect::<Result<_, _>>()?
@@ -187,11 +200,13 @@ pub(super) fn into_sources(
         let groups = new.into_par_iter().zip(waiting.groups());
         groups.map(add_waiting).collect::<Result<_, _>>()?
     };
+    clock::add("compare", start.elapsed().as_nanos() as u64);
+    clock::add("longest", longest.into_inner());
     drop(waiting);
     let groups: Vec<_> = (groups.iter())
         .map(|(old, new)| (old.as_slice(), new.as_slice()))
         .collect();
-    SortedLabels::merge(&groups)
+    clock::time("join", || SortedLabels::merge(&groups))
 }
 
 /// Add empty rows until `rows` has the index `row`.
