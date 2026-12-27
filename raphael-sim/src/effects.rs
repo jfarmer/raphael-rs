@@ -1,4 +1,4 @@
-use crate::{Combo, Settings};
+use crate::{Combo, LimitedUse, Settings};
 
 #[bitfield_struct::bitfield(u64, default = false)]
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,6 +88,25 @@ impl Effects {
 
     pub const fn quality_actions_allowed(self) -> bool {
         !matches!(self.special_quality_state(), SpecialQualityState::Forbidden)
+    }
+
+    /// Removes one use of a limited action. Returns `None` if there are no remaining uses.
+    pub(crate) fn spend(self, limited_use: LimitedUse) -> Option<Self> {
+        match limited_use {
+            LimitedUse::TrainedPerfection => self
+                .trained_perfection_available()
+                .then_some(self.with_trained_perfection_available(false)),
+            LimitedUse::HeartAndSoul => self
+                .heart_and_soul_available()
+                .then_some(self.with_heart_and_soul_available(false)),
+            LimitedUse::QuickInnovation => self
+                .quick_innovation_available()
+                .then_some(self.with_quick_innovation_available(false)),
+            LimitedUse::StellarSteadyHand => self
+                .stellar_steady_hand_charges()
+                .checked_sub(1)
+                .map(|charges| self.with_stellar_steady_hand_charges(charges)),
+        }
     }
 
     #[must_use]

@@ -85,6 +85,13 @@ impl SimulationState {
 
         let mut state = *self;
 
+        if let Some(limited_use) = A::LIMITED_USE {
+            state.effects = state
+                .effects
+                .spend(limited_use)
+                .ok_or(ActionError::NoRemainingUses)?;
+        }
+
         if A::base_durability_cost(&state, settings) != 0 {
             state.durability = state
                 .durability

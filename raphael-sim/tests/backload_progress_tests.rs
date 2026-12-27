@@ -59,6 +59,9 @@ fn test_quality_actions_forbidden() {
     let result = state.use_action(Action::PreciseTouch, Condition::Good, &SETTINGS);
     assert_eq!(result, Err(ActionError::QualityAfterProgress));
 
+    let result = state.use_action(Action::QuickInnovation, Condition::Normal, &SETTINGS);
+    assert_eq!(result, Err(ActionError::QualityAfterProgress));
+
     let result = state.use_action(Action::Innovation, Condition::Normal, &SETTINGS);
     assert_eq!(result, Err(ActionError::QualityAfterProgress));
 
