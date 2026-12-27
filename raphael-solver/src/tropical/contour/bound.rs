@@ -93,11 +93,36 @@ impl PlannedBound {
         self
     }
 
+    fn finest(
+        plan: FinestPlan,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<Option<Bound>, SolverException> {
+        Bound::build_finest(plan, 0, stop, stats)
+    }
+
     pub(super) fn build(
         self,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<(BuiltBound, Refusals), SolverException> {
+        if std::env::var_os("ONLY").is_some() {
+            let start = std::time::Instant::now();
+            let plan = FinestPlan::new(self.settings, stop)?;
+            let planned = plan.is_some();
+            let bound = match plan {
+                Some(plan) => Self::finest(plan, stop, stats)?,
+                None => None,
+            };
+            log::debug!(
+                "beam only planned {planned} built {} {:.3}",
+                bound.is_some(),
+                start.elapsed().as_secs_f64()
+            );
+            if let Some(bound) = bound {
+                return Ok((BuiltBound::Table(bound), Refusals::default()));
+            }
+        }
         let Selection { accepted, refusals } = self.first;
         let Some((nodes, plan)) = accepted else {
             return Ok((BuiltBound::SearchWithoutTable, refusals));
