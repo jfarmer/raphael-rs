@@ -1,67 +1,8 @@
 //! The labels that Contour saves for lower quality intervals and the history of expanded ones.
-use crate::tropical::skyline::{Kept, Skyline};
+use crate::tropical::expanded::{Expanded, ExpandedLayer, SortedLabels, grow, remove_expanded};
 use std::collections::TryReserveError;
 
-use super::{
-    Label, LabelList, PrunedLayer, QueuedLayer, Steps, append, expand::Cut, quality_bound::Ceiling,
-};
-
-/// Labels sorted by `Label::key`. Only `join` and `Expanded` create them.
-#[derive(Default)]
-pub(super) struct SortedLabels(Vec<Label>);
-
-impl SortedLabels {
-    /// `Label::key` starts with the `EffectsKey`, so the groups are in order.
-    fn join(layer: PrunedLayer<Label>) -> Result<Self, TryReserveError> {
-        let groups = layer.into_groups();
-        let mut labels = Vec::new();
-        labels.try_reserve_exact(groups.iter().map(Vec::len).sum())?;
-        for group in groups {
-            append(&mut labels, &group)?;
-        }
-        debug_assert!(labels.is_sorted_by_key(Label::key));
-        Ok(Self(labels))
-    }
-
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn as_slice(&self) -> &[Label] {
-        &self.0
-    }
-
-    pub fn into_vec(self) -> Vec<Label> {
-        self.0
-    }
-
-    /// Remove the labels that a label of `self` covers. `labels` is sorted by `Label::key`.
-    fn remove_covered(&self, labels: &mut Vec<Label>, steps: Steps) {
-        debug_assert!(labels.is_sorted_by_key(Label::key));
-        let mut rest = self.0.as_slice();
-        let mut kept = Kept::new();
-        let mut last = None;
-        labels.retain(|label| {
-            let key = label.key();
-            if last != Some(key) {
-                last = Some(key);
-                rest = &rest[rest.partition_point(|a| a.key() < key)..];
-                kept.clear();
-                rest.iter()
-                    .take_while(|a| a.key() == key)
-                    .for_each(|a| kept.push(a.term(steps)));
-            }
-            !kept.covers(label.term(steps))
-        });
-    }
-}
-
-/// The labels of one depth that were expanded.
-#[derive(Default)]
-pub(super) struct ExpandedLayer {
-    pub depth: u16,
-    pub labels: SortedLabels,
-}
+use super::{Label, LabelList, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling};
 
 /// Return the labels that `cut` allows and no other label dominates. `last` and `history` hold
 /// labels that were expanded.
@@ -69,13 +10,13 @@ pub(super) fn into_sources(
     queued: QueuedLayer<Label>,
     cut: Cut,
     ceiling: Ceiling,
-    last: &ExpandedLayer,
-    history: Option<&Expanded>,
-) -> Result<SortedLabels, TryReserveError> {
+    last: &ExpandedLayer<Label>,
+    history: Option<&Expanded<Label>>,
+) -> Result<SortedLabels<Label>, TryReserveError> {
     let QueuedLayer { depth, mut layer } = queued;
     layer.retain(|label| cut.eligible(label.upper, depth));
     let mut layer = layer.prune(depth, ceiling)?;
-    let row = |depth| history.and_then(|history| history.rows.get(usize::from(depth)));
+    let row = |depth| history.and_then(|history| history.row(depth));
     let expanded = [
         (
             (last.depth + 1 == depth).then_some(&last.labels),
@@ -84,24 +25,8 @@ pub(super) fn into_sources(
         (depth.checked_sub(1).and_then(row), Steps::Fewer),
         (row(depth), Steps::Same(ceiling)),
     ];
-    layer.for_each_group(|labels| {
-        for (old, steps) in expanded {
-            if let Some(old) = old {
-                old.remove_covered(labels, steps);
-            }
-        }
-    });
+    remove_expanded(&mut layer, expanded);
     SortedLabels::join(layer)
-}
-
-/// Add empty rows until `rows` has the index `row`.
-fn grow<T: Default>(rows: &mut Vec<T>, row: usize) -> Result<(), TryReserveError> {
-    rows.try_reserve((row + 1).saturating_sub(rows.len()))?;
-    // This loop makes formal verification easier than `resize_with` does.
-    while rows.len() <= row {
-        rows.push(T::default());
-    }
-    Ok(())
 }
 
 // A crossing is stored at its absolute depth. A resumed pass takes the
@@ -135,66 +60,6 @@ impl LabelsByDepth {
             .get_mut(usize::from(depth))
             .map(std::mem::take)
             .unwrap_or_default()
-    }
-}
-
-/// Labels already expanded since the last restart, by depth.
-/// `LowerBands` owns this history and drops it at a restart.
-pub(super) struct Expanded {
-    rows: Vec<SortedLabels>,
-    count: usize,
-}
-
-impl Expanded {
-    pub fn new() -> Self {
-        Self {
-            rows: Vec::new(),
-            count: 0,
-        }
-    }
-
-    pub fn count(&self) -> usize {
-        self.count
-    }
-
-    fn merge(
-        SortedLabels(old): &SortedLabels,
-        SortedLabels(new): &SortedLabels,
-    ) -> Result<SortedLabels, TryReserveError> {
-        let mut merged = Vec::new();
-        merged.try_reserve_exact(old.len() + new.len())?;
-        let mut i = 0;
-        for &label in old {
-            while i < new.len() && new[i].key() < label.key() {
-                merged.push(new[i]);
-                i += 1;
-            }
-            merged.push(label);
-        }
-        while i < new.len() {
-            merged.push(new[i]);
-            i += 1;
-        }
-        Ok(SortedLabels(merged))
-    }
-
-    /// Free the rows before `depth`. The rest of the pass reads only this row and deeper ones.
-    pub fn free_before(&mut self, depth: u16) {
-        for row in self.rows.iter_mut().take(depth.into()) {
-            self.count -= std::mem::take(row).len();
-        }
-    }
-
-    pub fn add(&mut self, depth: u16, sources: &SortedLabels) -> Result<(), TryReserveError> {
-        // `merge` would only copy the row.
-        if sources.len() == 0 {
-            return Ok(());
-        }
-        let row = usize::from(depth);
-        grow(&mut self.rows, row)?;
-        self.rows[row] = Self::merge(&self.rows[row], sources)?;
-        self.count += sources.len();
-        Ok(())
     }
 }
 
@@ -327,7 +192,7 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
     // `for_each_group` uses several threads only for the second count.
     for count in [20_000_u32, 100_000] {
         let sources =
-            |depth, part: Option<u32>, last: &ExpandedLayer, history: Option<&Expanded>| {
+            |depth, part: Option<u32>, last: &ExpandedLayer<Label>, history: Option<&Expanded<Label>>| {
                 let mut layer = Layer::default();
                 (0..count)
                     .filter(|i| part.is_none_or(|part| i % 4 == part))

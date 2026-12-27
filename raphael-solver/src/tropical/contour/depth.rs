@@ -4,10 +4,10 @@ use super::{
     ContourSolver, Label, LabelsByDepth, Statistics, Trace,
     expand::{Expansion, SearchMode},
     frontier::{Frontier, LayerExpansion, Remembered},
-    layers::{self, ExpandedLayer},
+    layers,
     policy,
 };
-use crate::SolverException;
+use crate::{SolverException, tropical::expanded::ExpandedLayer};
 use std::ops::ControlFlow::{self, Break};
 
 /// The duration of a macro with more steps might not fit in a `u16`. No action takes more
@@ -26,7 +26,7 @@ pub(super) struct SearchState {
     pub saved: LabelsByDepth,
     pub trace: Trace,
     /// The last layer, if all its labels were expanded and the history does not contain them.
-    pub last: ExpandedLayer,
+    pub last: ExpandedLayer<Label>,
 }
 
 impl SearchState {
@@ -132,8 +132,8 @@ impl SearchState {
 
 #[test]
 fn an_expanded_label_removes_labels_with_one_step_more() {
-    use super::{LabelFields, layers::Expanded, quality_bound::Ceiling};
-    use crate::tropical::{layer::Layer, layer::QueuedLayer, tests::settings};
+    use super::{LabelFields, quality_bound::Ceiling};
+    use crate::tropical::{expanded::Expanded, layer::Layer, layer::QueuedLayer, tests::settings};
     use raphael_sim::{Action, SimulationState};
 
     let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
@@ -143,7 +143,7 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
         floor: 0,
         lowest: 0,
     });
-    let sources = |depth, duration, last: &ExpandedLayer, history: Option<&Expanded>| {
+    let sources = |depth, duration, last: &ExpandedLayer<Label>, history: Option<&Expanded<Label>>| {
         let mut layer = Layer::default();
         let label = Label::from(LabelFields {
             state,

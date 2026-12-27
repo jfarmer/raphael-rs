@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use super::label_list::{LabelList, append};
 use crate::actions::ActionCombo;
 
-const GROUPS: usize = 16;
+pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
 
 /// Sorting copies a group. The groups have similar sizes, so the extra memory is about a
@@ -30,6 +30,12 @@ pub(super) trait PendingLabel: Copy {
 
     /// The action that led to this label, or `None` for the initial state.
     fn action(&self) -> Option<ActionCombo>;
+
+    /// This starts with the `EffectsKey`. A label may be compared only with labels that have the
+    /// same key.
+    type Key: Copy + Ord;
+
+    fn key(&self) -> Self::Key;
 
     /// What `prune` needs besides the labels and their depth.
     type Rule: Copy + Sync;
@@ -55,7 +61,7 @@ impl EffectsKey {
     }
 
     /// The highest bits of the key.
-    fn group(self) -> usize {
+    pub fn group(self) -> usize {
         (self.0 >> (u64::BITS - GROUPS.ilog2())) as usize
     }
 }
@@ -183,6 +189,10 @@ impl<L> PrunedLayer<L> {
         } else {
             self.groups.par_iter_mut().for_each(f);
         }
+    }
+
+    pub fn count(&self) -> usize {
+        self.groups.iter().map(Vec::len).sum()
     }
 
     pub fn into_groups(self) -> [Vec<L>; GROUPS] {

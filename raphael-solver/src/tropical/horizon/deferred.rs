@@ -11,24 +11,35 @@ pub(super) struct Deferred {
 }
 
 impl Deferred {
-    /// Take the next layer of `pending`, and add the labels that were set aside at its depth. Set
-    /// aside the labels that need more than `most_slow` slow steps.
-    pub fn advance(
+    /// Take the next layer of `pending`, and add the labels that were set aside at its depth.
+    pub fn prune(
         &mut self,
-        most_slow: u8,
         pending: &mut Pending<Label>,
     ) -> Result<PrunedLayer<Label>, TryReserveError> {
         let QueuedLayer { depth, mut layer } = pending.advance();
         if let Some(earlier) = self.layers.remove(&depth) {
             layer.append(earlier)?;
         }
-        // Prune before the split. A label that is set aside can be dominated by one that is not.
-        let mut layer = layer.prune(depth, ())?;
+        layer.prune(depth, ())
+    }
+
+    /// Set aside the labels that need more than `most_slow` slow steps.
+    pub fn set_aside(
+        &mut self,
+        depth: u16,
+        mut layer: PrunedLayer<Label>,
+        most_slow: u8,
+    ) -> Result<PrunedLayer<Label>, TryReserveError> {
         let later = layer.split_off(|label| label.least_slow > most_slow)?;
         if later.count() > 0 {
             self.layers.insert(depth, later);
         }
         Ok(layer)
+    }
+
+    /// Whether a label that was set aside has fewer steps than `depth`.
+    pub fn waits_before(&self, depth: u16) -> bool {
+        self.layers.keys().next().is_some_and(|&least| least < depth)
     }
 
     /// The least limit that admits another label, unless every label is slower than `best`. A label

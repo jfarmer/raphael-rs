@@ -6,12 +6,15 @@ use std::{
     ops::ControlFlow::{self, Break, Continue},
 };
 
-use crate::{SolverException, actions::ActionCombo};
+use crate::{
+    SolverException,
+    actions::ActionCombo,
+    tropical::expanded::{Expanded, SortedLabels},
+};
 
 use super::{
     Candidate, Label, LabelsByDepth, Pending, Recorded, Score, Statistics, Trace,
     expand::{Cut, Expansion, Limits, SearchMode},
-    layers::{Expanded, SortedLabels},
     policy,
 };
 
@@ -38,7 +41,7 @@ pub(super) struct LowerBands {
     plan: BandPlan,
     bands: VecDeque<LabelsByDepth>,
     saved: usize,
-    expanded: Expanded,
+    expanded: Expanded<Label>,
 }
 
 impl LowerBands {
@@ -89,7 +92,7 @@ impl LowerBands {
     fn remember(
         &mut self,
         depth: u16,
-        sources: &SortedLabels,
+        sources: &SortedLabels<Label>,
     ) -> Result<Remembered, TryReserveError> {
         if self.bands.is_empty() {
             // The next interval restarts at the root with a new history.
@@ -137,14 +140,14 @@ impl Frontier {
     pub fn remember(
         &mut self,
         depth: u16,
-        sources: &SortedLabels,
+        sources: &SortedLabels<Label>,
     ) -> Result<Remembered, TryReserveError> {
         self.lower
             .as_mut()
             .map_or(Ok(Remembered::No), |lower| lower.remember(depth, sources))
     }
 
-    pub fn history(&self) -> Option<&Expanded> {
+    pub fn history(&self) -> Option<&Expanded<Label>> {
         self.lower.as_ref().map(|lower| &lower.expanded)
     }
 

@@ -3,6 +3,7 @@
 mod algebra;
 mod bound_table;
 mod contour;
+mod expanded;
 mod graph;
 mod horizon;
 mod label_list;

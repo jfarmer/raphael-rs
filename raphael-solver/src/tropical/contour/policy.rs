@@ -40,7 +40,7 @@ pub(super) const PROPOSAL: usize = 1_024;
 pub(super) const PROPOSAL_LABELS: usize = 1_800_000;
 pub(super) const PROPOSAL_PENDING: usize = 1_500_000;
 // See `BandPlan::limit`.
-pub(super) const KEPT_LABELS: usize = 10_000_000;
+pub(super) use crate::tropical::expanded::KEPT_LABELS;
 
 // Most actions spend durability in pairs of 5-point units. Half CP
 // prices can make these transitions integral. The bound independently

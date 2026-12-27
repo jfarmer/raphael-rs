@@ -30,8 +30,9 @@ use crate::{
     tropical::{
         Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics,
         algebra::Monomial,
-        label_list::{LabelList, append},
-        layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, QueuedLayer},
+        expanded::ExpandedLayer,
+        label_list::LabelList,
+        layer::{EffectsKey, Pending, PendingLabel, QueuedLayer},
         skyline::{self, Skyline},
         trace::{Entry, Recorded, Trace},
     },
@@ -40,7 +41,7 @@ use crate::{
 pub(super) use bound::{ColumnWidth, PlannedBound};
 use expand::SearchMode;
 use frontier::{BandPlan, Frontier, LowerBands};
-use layers::{ExpandedLayer, LabelsByDepth};
+use layers::LabelsByDepth;
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -93,6 +94,12 @@ impl PendingLabel for Label {
         self.action
     }
 
+    type Key = (EffectsKey, u16);
+
+    fn key(&self) -> Self::Key {
+        (EffectsKey::new(self.effects), self.progress)
+    }
+
     type Rule = Ceiling;
 
     fn prune(labels: &mut Vec<Self>, _depth: u16, ceiling: Ceiling) {
@@ -135,10 +142,6 @@ impl From<LabelFields> for Label {
 impl Label {
     fn entry(&self) -> Entry {
         self.action.map(|action| (self.parent, action))
-    }
-
-    fn key(&self) -> (EffectsKey, u16) {
-        (EffectsKey::new(self.effects), self.progress)
     }
 }
 

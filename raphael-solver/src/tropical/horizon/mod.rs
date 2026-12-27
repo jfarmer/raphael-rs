@@ -14,7 +14,10 @@ use super::{
     contour::{ColumnWidth, PooledQualityBound},
     graph::{BoundError, NodeId},
     label_list::append,
-    layer::{Pending, PendingLabel, PrunedLayer},
+    algebra::Monomial,
+    expanded::{Expanded, KEPT_LABELS, ExpandedLayer, SortedLabels, remove_expanded},
+    layer::{EffectsKey, Pending, PendingLabel, PrunedLayer},
+    skyline::Skyline,
     shared_action::SharedAction,
     trace::{Entry, Recorded, Trace},
 };
@@ -69,6 +72,17 @@ impl PendingLabel for Label {
         self.action
     }
 
+    type Key = (EffectsKey, u16, u16);
+
+    // A larger progress value can force premature completion. Keep it exact.
+    fn key(&self) -> Self::Key {
+        (
+            EffectsKey::new(self.state.effects),
+            self.state.progress,
+            self.state.durability,
+        )
+    }
+
     type Rule = ();
 
     fn prune(labels: &mut Vec<Self>, depth: u16, (): ()) {
@@ -76,23 +90,44 @@ impl PendingLabel for Label {
     }
 }
 
-impl Label {
-    // A larger progress value can force premature completion. Keep it exact.
-    fn key(&self) -> (u64, u16, u16) {
-        (
-            self.state.effects.into_bits(),
-            self.state.progress,
-            self.state.durability,
+#[derive(Clone, Copy)]
+enum Steps {
+    Same,
+    /// The label that covers the other one has fewer steps.
+    Fewer,
+}
+
+impl Skyline<3> for Label {
+    type Context = Steps;
+
+    fn same_run(self, other: Self) -> bool {
+        self.key() == other.key()
+    }
+
+    fn term(self, steps: Steps) -> Monomial<3> {
+        let time = match steps {
+            Steps::Same => i32::from(u16::MAX - self.duration),
+            // No shorter macro reaches the cap, so the longer label cannot reach it either.
+            Steps::Fewer => 0,
+        };
+        Monomial::new(
+            self.state.cp.into(),
+            [
+                self.state.quality.into(),
+                best_quality(self.state) as i32,
+                time,
+            ],
         )
     }
+}
+
+impl Label {
     fn entry(&self) -> Entry {
         self.action.map(|action| (self.parent, action))
     }
     fn covers(&self, other: &Self) -> bool {
-        self.state.cp >= other.state.cp
-            && self.state.quality >= other.state.quality
-            && best_quality(self.state) >= best_quality(other.state)
-            && self.duration <= other.duration
+        let term = |label: &Self| label.term(Steps::Same);
+        term(self).covers(term(other))
     }
     /// Whether this finished macro is better than `other`, which has the same length.
     fn faster_than(&self, other: &Self) -> bool {
@@ -480,6 +515,10 @@ impl<'a> HorizonSolver<'a> {
             let mut best: Option<Label> = None;
             let mut deferred = Deferred::default();
             let mut written_bytes = 0;
+            let mut expanded = Expanded::new();
+            let mut last = ExpandedLayer::default();
+            let mut peak = (0, 0, 0usize);
+            let mut spent = [0f64; 2];
             loop {
                 // If the limit can rise, the tables are read again, so do not free any part.
                 let freeable = if price_slow { 0 } else { written_bytes };
@@ -499,7 +538,52 @@ impl<'a> HorizonSolver<'a> {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
-                let current = into_parts(deferred.advance(most_slow, &mut pending)?)?;
+                let depth = pending.next_depth();
+                let mut layer = deferred.prune(&mut pending)?;
+                let fewer = std::env::var("FEWER").is_ok() && price_slow;
+                let before_removal = layer.count();
+                let begin = std::time::Instant::now();
+                remove_expanded(
+                    &mut layer,
+                    [
+                        (
+                            (fewer && last.depth + 1 == depth).then_some(&last.labels),
+                            Steps::Fewer,
+                        ),
+                        (
+                            depth.checked_sub(1).filter(|_| fewer).and_then(|d| expanded.row(d)),
+                            Steps::Fewer,
+                        ),
+                        (expanded.row(depth), Steps::Same),
+                    ],
+                );
+                spent[0] += begin.elapsed().as_secs_f64();
+                peak.2 += before_removal - layer.count();
+                let layer = deferred.set_aside(depth, layer, most_slow)?;
+                let remember = deferred.waits_before(depth);
+                let begin = std::time::Instant::now();
+                let current = if remember || fewer {
+                    let sources = SortedLabels::join(layer)?;
+                    let most = if std::env::var("NOLIMIT").is_ok() { usize::MAX } else { KEPT_LABELS };
+                    let remember = remember && expanded.count() + sources.len() <= most;
+                    if remember {
+                        expanded.add(depth, &sources)?;
+                        peak.0 = expanded.count().max(peak.0);
+                    } else if !deferred.waits_before(depth) {
+                        expanded.free_before(depth + 1);
+                    }
+                    let parts = sources.as_slice().chunks(PART).map(<[_]>::to_vec).collect();
+                    last = ExpandedLayer {
+                        depth,
+                        labels: if fewer && !remember { sources } else { SortedLabels::default() },
+                    };
+                    parts
+                } else {
+                    expanded.free_before(depth + 1);
+                    into_parts(layer)?
+                };
+                spent[1] += begin.elapsed().as_secs_f64();
+                peak.1 += current.iter().map(Vec::len).sum::<usize>();
                 let count = current.iter().map(Vec::len).sum::<usize>();
                 // The sum over all layers can exceed `usize` on the web.
                 written_bytes =
@@ -564,6 +648,9 @@ impl<'a> HorizonSolver<'a> {
                     }
                 }
                 query.report(stats.expanded_labels);
+            }
+            if std::env::var("SHOW").is_ok() {
+                eprintln!("M {} {} {} {:.4} {:.4}", peak.0, peak.1, peak.2, spent[0], spent[1]);
             }
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
