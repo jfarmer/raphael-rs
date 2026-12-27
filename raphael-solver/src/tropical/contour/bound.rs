@@ -1,6 +1,6 @@
 //! An upper bound for every finishing suffix, over all lengths.
 //! A discrete budget pools CP and durability. Progress is rounded to a grid.
-//! If no grid fits, the proof can use the requested cap as a constant upper bound.
+//! If no table fits, the quality cap is the upper bound of every state.
 mod model;
 mod plan;
 mod reach;
@@ -10,10 +10,6 @@ mod schedule;
 mod strip;
 mod table;
 
-#[cfg(test)]
-use super::policy;
-#[cfg(test)]
-use crate::tropical::Query;
 use crate::tropical::bound_table::{Finished, FrozenBound};
 use crate::tropical::graph::{Node, NodeId, WorstCase};
 use crate::tropical::number::Number;
@@ -66,30 +62,6 @@ impl PlannedBound {
         self.first.refusals.out_of_memory()
     }
 
-    /// A plan for the first table with wide columns.
-    #[cfg(test)]
-    pub(in crate::tropical) fn with_wide_columns(self, stop: &AtomicFlag) -> Self {
-        let first = select(self.settings, stop, |plan| match plan.column_width() {
-            ColumnWidth::Narrow => Err((
-                refusal::Refusal::TableTooLarge.into(),
-                Box::new(plan.into_plan()),
-            )),
-            ColumnWidth::Wide => Ok(EstimatedPlan::new(plan)),
-        })
-        .unwrap();
-        assert!(first.accepted.is_some());
-        Self {
-            settings: self.settings,
-            first,
-        }
-    }
-
-    #[cfg(test)]
-    pub(in crate::tropical) fn without_memory(mut self) -> Self {
-        self.first.refusals.0.push(refusal::Refusal::OutOfMemory);
-        self
-    }
-
     pub(super) fn build(
         self,
         stop: &AtomicFlag,
@@ -132,16 +104,6 @@ pub(super) enum BuiltBound {
     SearchWithoutTable,
 }
 
-#[cfg(test)]
-impl BuiltBound {
-    fn table(self) -> Option<Bound> {
-        match self {
-            Self::Table(bound) => Some(bound),
-            Self::SearchWithoutTable => None,
-        }
-    }
-}
-
 pub(super) struct Bound {
     nodes: Nodes,
     table: Table,
@@ -180,37 +142,6 @@ impl Bound {
             progress_needed: i32::from(nodes.settings.max_progress())
                 - i32::from(nodes.muscle_memory(effects)),
         })
-    }
-
-    #[cfg(test)]
-    pub(super) fn build(query: &Query<'_>, stats: &mut Statistics) -> Option<Self> {
-        let planned = PlannedBound::new(query.settings(), query.stop()).ok()?;
-        planned.build(query.stop(), stats).ok()?.0.table()
-    }
-
-    #[cfg(test)]
-    pub(super) fn coarse(
-        query: &Query<'_>,
-        progress_scale: i32,
-        stats: &mut Statistics,
-    ) -> Option<Self> {
-        let graph = schedule::Graph::compile(
-            *query.settings(),
-            query.stop(),
-            model::Specialists::Exact,
-            policy::GRAPH_LIMIT,
-        )
-        .ok()?;
-        let table = Table::try_grid(
-            &graph,
-            model::Grid {
-                cp_step: 2,
-                progress_scale,
-            },
-            1,
-            query.stop(),
-        )?;
-        Some(Self::new(graph.nodes, table, stats))
     }
 
     /// Return `None` if the state cannot finish.

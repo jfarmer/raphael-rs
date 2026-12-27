@@ -1,8 +1,3 @@
-#[cfg(test)]
-use super::{
-    model::{Edge, Grid, Potential},
-    schedule::{Graph, Nodes},
-};
 use super::{
     plan::{Blocks, FittingPlan, Plan},
     refusal::{Refusal, TableError},
@@ -13,15 +8,12 @@ use super::{
 use crate::AtomicFlag;
 use crate::tropical::Statistics;
 use crate::tropical::contour::policy;
-#[cfg(test)]
-use crate::tropical::graph::NodeId;
 use rayon::prelude::*;
 
 // A filled table. Only `build` creates one, so the cells always have the layout
 // of the schedule.
 pub(super) struct Table {
     schedule: Schedule,
-    states: usize,
     blocks: Blocks,
     values: Vec<Code>,
 }
@@ -35,7 +27,6 @@ impl Table {
         match fill(&plan, stop) {
             Ok(values) => Ok(Self {
                 schedule: plan.schedule,
-                states: plan.sizes.states,
                 blocks: plan.blocks,
                 values,
             }),
@@ -43,20 +34,7 @@ impl Table {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn try_grid(
-        graph: &Graph,
-        grid: Grid,
-        layers: usize,
-        stop: &AtomicFlag,
-    ) -> Option<Self> {
-        let plan = Plan::for_graph(graph, grid, stop).ok()?;
-        let plan = plan.with_blocks(layers.try_into().ok()?)?.fitting().ok()?;
-        Self::build(plan, stop).ok()
-    }
-
     pub(super) fn count(&self, stats: &mut Statistics) {
-        stats.bound_states = stats.bound_states.saturating_add(self.states);
         stats.bound_values = stats.bound_values.saturating_add(self.values.len());
     }
 
@@ -82,91 +60,6 @@ impl Table {
             schedule.strips[t]
         };
         read_cell(&self.values, blocks.origins[b], strip, cell, schedule.scale)
-    }
-
-    #[cfg(test)]
-    pub(super) fn blocks(&self) -> impl Iterator<Item = &[Code]> {
-        let ends = self.blocks.origins.windows(2);
-        ends.map(|ends| &self.values[ends[0]..ends[1]])
-    }
-
-    #[cfg(test)]
-    pub(super) fn check(&self, nodes: &Nodes) {
-        let Self {
-            schedule,
-            blocks,
-            values,
-            ..
-        } = self;
-        // The recurrence can be read back only when each layer is stored.
-        if !blocks.store_each_layer() {
-            return;
-        }
-        let origins = &blocks.origins;
-        let finish = schedule.scale.finish();
-        let stride = values.len().div_ceil(200000).max(1);
-        let Nodes {
-            settings,
-            relaxation,
-            ..
-        } = *nodes;
-        let g = Graph::compile(settings, &AtomicFlag::new(), relaxation, usize::MAX).unwrap();
-        assert!(g.nodes.by_id() == nodes.by_id());
-        // The node of each row.
-        let mut nodes = vec![0; schedule.places.len()];
-        for (i, place) in schedule.places.iter().enumerate() {
-            if let Some(place) = place {
-                let phase = schedule.budget.phase(g.nodes.by_id()[i].effects);
-                assert_eq!(place.potential.phase, phase);
-                nodes[place.row.index()] = i;
-            }
-        }
-        for slot in (0..values.len()).step_by(stride) {
-            let t = origins.partition_point(|&v| v <= slot) - 1;
-            let k = slot - origins[t];
-            let row = schedule.strips[t];
-            let j = k / row.width();
-            let p = k % row.width() + row.lo();
-            let i = nodes[j];
-            let Potential { phase, offset } = schedule.places[i].unwrap().potential;
-            let y = t as i32 - offset;
-            let mut best = Code::CANNOT_FINISH;
-            if y >= schedule.budget.cost(0, 2, phase) {
-                let value = |e: &Edge| {
-                    let NodeId(child) = e.child;
-                    let child_phase = schedule.budget.phase(g.nodes.by_id()[child].effects);
-                    let cost = schedule.budget.cost(e.cp, e.dur, phase - child_phase);
-                    if y < cost {
-                        return Code::CANNOT_FINISH;
-                    }
-                    let place = schedule.places[child].unwrap();
-                    let next = (y - cost + place.potential.offset) as usize;
-                    let r = schedule.budget.demand(e.progress) as usize;
-                    let row = schedule.strips[next];
-                    let idx = p.saturating_sub(r);
-                    if idx < row.lo() {
-                        return Code::TARGET;
-                    }
-                    if idx - row.lo() >= row.width() {
-                        return Code::CANNOT_FINISH;
-                    }
-                    let pos = origins[next] + place.row.index() * row.width() + idx - row.lo();
-                    assert!(next < t && pos < origins[next + 1]);
-                    let mut child = values[pos];
-                    if p <= r && e.progress > 0 {
-                        child = child.max(finish);
-                    }
-                    child.before(e.quality as u16)
-                };
-                for e in &g.edges()[i].single {
-                    best = best.max(value(e));
-                }
-                for [normal, poor] in &g.edges()[i].either {
-                    best = best.max(value(normal).min(value(poor)));
-                }
-            }
-            assert_eq!(values[slot], best, "{t} {i} {y} {p}");
-        }
     }
 }
 
@@ -376,10 +269,110 @@ fn parallel_chunks<T: Sync>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{model::Specialists, tests::small_plan};
+    use super::super::{
+        model::{Edge, Grid, Potential, Specialists},
+        schedule::{Graph, Nodes},
+        tests::small_plan,
+    };
     use super::*;
-    use crate::tropical::{CheckedSettings, tests::settings};
+    use crate::tropical::{CheckedSettings, graph::NodeId, tests::settings};
     use raphael_sim::{Action, ActionMask};
+
+    impl Table {
+        pub(in crate::tropical::contour::bound) fn try_grid(
+            graph: &Graph,
+            grid: Grid,
+            layers: usize,
+            stop: &AtomicFlag,
+        ) -> Option<Self> {
+            let plan = Plan::for_graph(graph, grid, stop).ok()?;
+            let plan = plan.with_blocks(layers.try_into().ok()?)?.fitting().ok()?;
+            Self::build(plan, stop).ok()
+        }
+
+        pub(in crate::tropical::contour::bound) fn blocks(&self) -> impl Iterator<Item = &[Code]> {
+            let ends = self.blocks.origins.windows(2);
+            ends.map(|ends| &self.values[ends[0]..ends[1]])
+        }
+
+        pub(in crate::tropical::contour::bound) fn check(&self, nodes: &Nodes) {
+            let Self {
+                schedule,
+                blocks,
+                values,
+                ..
+            } = self;
+            // The recurrence can be read back only when each layer is stored.
+            if !blocks.store_each_layer() {
+                return;
+            }
+            let origins = &blocks.origins;
+            let finish = schedule.scale.finish();
+            let stride = values.len().div_ceil(200000).max(1);
+            let Nodes {
+                settings,
+                relaxation,
+                ..
+            } = *nodes;
+            let g = Graph::compile(settings, &AtomicFlag::new(), relaxation, usize::MAX).unwrap();
+            assert!(g.nodes.by_id() == nodes.by_id());
+            // The node of each row.
+            let mut nodes = vec![0; schedule.places.len()];
+            for (i, place) in schedule.places.iter().enumerate() {
+                if let Some(place) = place {
+                    let phase = schedule.budget.phase(g.nodes.by_id()[i].effects);
+                    assert_eq!(place.potential.phase, phase);
+                    nodes[place.row.index()] = i;
+                }
+            }
+            for slot in (0..values.len()).step_by(stride) {
+                let t = origins.partition_point(|&v| v <= slot) - 1;
+                let k = slot - origins[t];
+                let row = schedule.strips[t];
+                let j = k / row.width();
+                let p = k % row.width() + row.lo();
+                let i = nodes[j];
+                let Potential { phase, offset } = schedule.places[i].unwrap().potential;
+                let y = t as i32 - offset;
+                let mut best = Code::CANNOT_FINISH;
+                if y >= schedule.budget.cost(0, 2, phase) {
+                    let value = |e: &Edge| {
+                        let NodeId(child) = e.child;
+                        let child_phase = schedule.budget.phase(g.nodes.by_id()[child].effects);
+                        let cost = schedule.budget.cost(e.cp, e.dur, phase - child_phase);
+                        if y < cost {
+                            return Code::CANNOT_FINISH;
+                        }
+                        let place = schedule.places[child].unwrap();
+                        let next = (y - cost + place.potential.offset) as usize;
+                        let r = schedule.budget.demand(e.progress) as usize;
+                        let row = schedule.strips[next];
+                        let idx = p.saturating_sub(r);
+                        if idx < row.lo() {
+                            return Code::TARGET;
+                        }
+                        if idx - row.lo() >= row.width() {
+                            return Code::CANNOT_FINISH;
+                        }
+                        let pos = origins[next] + place.row.index() * row.width() + idx - row.lo();
+                        assert!(next < t && pos < origins[next + 1]);
+                        let mut child = values[pos];
+                        if p <= r && e.progress > 0 {
+                            child = child.max(finish);
+                        }
+                        child.before(e.quality as u16)
+                    };
+                    for e in &g.edges()[i].single {
+                        best = best.max(value(e));
+                    }
+                    for [normal, poor] in &g.edges()[i].either {
+                        best = best.max(value(normal).min(value(poor)));
+                    }
+                }
+                assert_eq!(values[slot], best, "{t} {i} {y} {p}");
+            }
+        }
+    }
 
     #[test]
     fn read_cell_distinguishes_missing_lanes_from_zero() {
