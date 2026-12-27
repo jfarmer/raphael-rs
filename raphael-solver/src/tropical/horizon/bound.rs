@@ -235,17 +235,26 @@ fn perfection_index(effects: Effects) -> usize {
         | usize::from(effects.trained_perfection_active()) << 1
 }
 
-/// What a state with these resources can spend in `k` steps.
+/// The part of `budget` that differs between states with the same effects.
 #[inline]
-fn budget<N: Number>(cp: N, durability: N, effects: Effects, k: usize) -> Monomial<5, N> {
+fn resources<N: Number>(cp: N, durability: N) -> Monomial<5, N> {
+    let zero = N::splat(0);
+    Monomial {
+        coefficient: zero,
+        powers: [cp, durability_units(durability), zero, zero, zero],
+    }
+}
+
+/// The part of `budget` that depends only on the effects.
+fn held(effects: Effects, k: usize) -> Term {
     // Manipulation cannot restore durability on the last action.
     let ticks = usize::from(effects.manipulation()).min(k.saturating_sub(1));
-    let units = durability_units(durability) + (OVERDRAWN_UNITS + ticks as i32);
-    let heart = i32::from(effects.heart_and_soul_available());
-    Monomial {
-        coefficient: N::splat(0),
-        powers: [cp, units, N::splat(0), N::splat(heart), N::splat(0)],
-    }
+    D.powi(OVERDRAWN_UNITS + ticks as i32) * H.powi(effects.heart_and_soul_available().into())
+}
+
+/// What a state can spend in `k` steps.
+fn budget(state: SimulationState, k: usize) -> Term {
+    resources(state.cp.into(), state.durability.into()) * held(state.effects, k)
 }
 
 type Graph = graph::Graph<Grid>;
@@ -808,12 +817,19 @@ impl PriceTable {
         Ok(())
     }
 
-    /// The value of `budget` and of Trained Perfection.
+    /// The value of the budget and of Trained Perfection. The value of a product is the sum of the
+    /// values, so the part that eight states have in common is evaluated only once.
     #[inline]
-    fn credit<N: Number>(&self, budget: Monomial<5, N>, effects: Effects) -> MaxPlus<N> {
+    fn credit<N: Number>(
+        &self,
+        resources: Monomial<5, N>,
+        effects: Effects,
+        k: usize,
+    ) -> MaxPlus<N> {
         // `PriceDomain::prices` limits the part for CP and durability to `LARGEST_CREDIT`.
-        let MaxPlus(perfection) = self.perfection[perfection_index(effects)];
-        self.price.value(budget) * MaxPlus(N::splat(perfection))
+        let MaxPlus(common) =
+            self.price.value(held(effects, k)) * self.perfection[perfection_index(effects)];
+        self.price.value(resources) * MaxPlus(N::splat(common))
     }
 
     fn upper(&self, s: SimulationState, k: usize, node: NodeId, p: usize) -> i32 {
@@ -821,8 +837,8 @@ impl PriceTable {
         if v.0 < NEG / 2 {
             return NEG;
         }
-        let budget = budget(s.cp.into(), s.durability.into(), s.effects, k);
-        (v * self.credit(budget, s.effects)).0
+        let resources = resources(s.cp.into(), s.durability.into());
+        (v * self.credit(resources, s.effects, k)).0
     }
 
     /// The terms of `witness`, without and with Trained Perfection if it is available.
@@ -842,7 +858,7 @@ impl PriceTable {
         if v == NEG {
             return None;
         }
-        let mut term = budget(root.cp.into(), root.durability.into(), root.effects, k);
+        let mut term = budget(root, k);
         let mut id = 0;
         let mut left = k;
         while left > 0 {
@@ -1242,7 +1258,7 @@ impl FrozenBound for Frozen<'_> {
         let steps = i32::from(self.steps_left.get());
         let quality = i32x8::splat(nodes.settings.max_quality().into());
         let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
-        let budget = budget(states.cp, states.durability, self.effects, k);
+        let resources = resources(states.cp, states.durability);
         self.nodes.least(&states, |&node, earned| {
             let (demand, reward) =
                 (nodes.relaxation).project(progress, (quality - earned).at_least(0));
@@ -1256,7 +1272,7 @@ impl FrozenBound for Frozen<'_> {
                 let price = table.price;
                 // An unreachable cell holds about `NEG`, so no number of slow steps covers
                 // `missing`.
-                let MaxPlus(upper) = MaxPlus(value) * table.credit(budget, self.effects);
+                let MaxPlus(upper) = MaxPlus(value) * table.credit(resources, self.effects, k);
                 let missing = target - upper;
                 fails |= missing.simd_gt(i32x8::splat(steps * price.slow));
                 if fails.all() {

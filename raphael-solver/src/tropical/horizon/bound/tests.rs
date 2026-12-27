@@ -361,8 +361,10 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             state.effects.set_trained_perfection_available(available);
             state.effects.set_trained_perfection_active(active);
             let (cp, durability) = (i32::from(state.cp), i32::from(state.durability));
-            let budget = budget(cp, durability, state.effects, 2);
-            assert_eq!(table.credit(budget, state.effects).0, expected + bonus);
+            assert_eq!(
+                table.credit(resources(cp, durability), state.effects, 2).0,
+                expected + bonus
+            );
         }
     }
 }
