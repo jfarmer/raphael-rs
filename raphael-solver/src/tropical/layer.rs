@@ -31,12 +31,12 @@ pub(super) trait PendingLabel: Copy {
     /// The action that led to this label, or `None` for the initial state.
     fn action(&self) -> Option<ActionCombo>;
 
-    /// What `prune` needs besides the labels and their depth.
+    /// What `prune` needs besides the labels.
     type Rule: Copy + Sync;
 
-    /// Sort the labels and remove the dominated ones. A label may be compared only with labels
-    /// that have the same effects.
-    fn prune(labels: &mut Vec<Self>, depth: u16, rule: Self::Rule)
+    /// Sort the labels and remove the dominated ones. All labels have the same depth. A label may
+    /// be compared only with labels that have the same effects.
+    fn prune(labels: &mut Vec<Self>, rule: Self::Rule)
     where
         Self: Sized;
 }
@@ -124,12 +124,12 @@ impl<L: PendingLabel + Send> Layer<L> {
         }
     }
 
-    pub fn prune(mut self, depth: u16, rule: L::Rule) -> Result<PrunedLayer<L>, TryReserveError> {
+    pub fn prune(mut self, rule: L::Rule) -> Result<PrunedLayer<L>, TryReserveError> {
         let small = self.count() <= SMALL_LAYER;
         let prune =
             |(group, pruned): (&mut LabelList<L>, &mut Vec<L>)| -> Result<(), TryReserveError> {
                 *pruned = std::mem::take(group).into_vec()?;
-                L::prune(pruned, depth, rule);
+                L::prune(pruned, rule);
                 // `prune` often removes more than half of the labels. Free that memory before the
                 // same thread copies the next group, unless there is no memory for the copy.
                 let mut kept = Vec::new();
@@ -253,8 +253,8 @@ impl<L: PendingLabel + Send> Pending<L> {
     /// The new limit is twice the number of labels that are left, so the total cost of pruning
     /// is in proportion to the number of labels that are added.
     pub fn prune(&mut self, rule: L::Rule) -> Result<(), TryReserveError> {
-        for (layer, depth) in self.layers.iter_mut().zip(self.next_depth..) {
-            *layer = std::mem::take(layer).prune(depth, rule)?.reopen();
+        for layer in &mut self.layers {
+            *layer = std::mem::take(layer).prune(rule)?.reopen();
         }
         self.limit = LARGE_PENDING_LABELS.max(2 * self.count());
         Ok(())
