@@ -76,7 +76,7 @@ impl<'a> Expansion<'a> {
         upper: Option<i32>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
-        let mut state = shared.apply(&self.settings, source.state())?.state();
+        let mut state = shared.apply(&self.settings, source.state())?;
         let upper = if state.is_final(sim) {
             if state.progress < sim.max_progress {
                 return None;
