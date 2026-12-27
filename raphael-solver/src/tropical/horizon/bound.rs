@@ -20,7 +20,8 @@ use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
     bound_table::{BoundTable, Finished, FrozenBound},
     graph::{
-        self, BoundError, GraphError, Moves, Node, NodeId, Outcome, Relaxation, Step, WorstCase,
+        self, BoundError, Cases, GraphError, Moves, Node, NodeId, Outcome, Relaxation, Step,
+        WorstCase,
     },
     number::{Number, durability_units},
     repair::{MANIPULATION_UNITS, Repair},
@@ -1181,11 +1182,16 @@ impl<'a> LayerBound<'a> {
 /// What the newest price table needs besides the states after an action.
 pub(super) struct Frozen<'a> {
     bound: &'a Bound,
-    node: NodeId,
+    nodes: Cases<FrozenNode<'a>>,
     price: Prices,
     credit: i32,
     /// The progress that a state without progress needs besides the bonus of Muscle Memory.
     progress_needed: i32,
+}
+
+/// What `Frozen` holds for one `WorstCase`.
+struct FrozenNode<'a> {
+    node: NodeId,
     row: &'a [MaxPlus<i32>],
 }
 
@@ -1203,16 +1209,18 @@ impl<'a> BoundTable for LayerBound<'a> {
             effects,
             after_poor: false,
         };
-        let node = nodes.find(place)?;
         Some(Frozen {
             bound: self.bound,
-            node,
+            nodes: Cases::find(effects, |node| {
+                let node = nodes.find(node)?;
+                let row = table.values.row(k, node);
+                Some(FrozenNode { node, row })
+            })?,
             price: table.price,
             // Allow the most slow steps, because `upper` does not know how many are left.
             credit: table.credit(place.state(0, 0), k).0 + table.price.slow * k as i32,
             progress_needed: i32::from(nodes.settings.max_progress())
                 - i32::from(nodes.muscle_memory(effects)),
-            row: table.values.row(k, node),
         })
     }
 }
@@ -1226,13 +1234,16 @@ impl FrozenBound for Frozen<'_> {
     fn upper(&self, states: StatesAfter) -> i32x8 {
         let nodes = &self.bound.prices.g.nodes;
         let quality = i32x8::splat(nodes.settings.max_quality().into());
-        let (demand, reward) = nodes.relaxation.project(
-            (i32x8::splat(self.progress_needed) - states.progress).at_least(0),
-            (quality - states.quality).at_least(0),
-        );
-        let cells = demand.to_array().map(|demand| self.row[demand as usize].0);
+        let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
+        let upper = self
+            .nodes
+            .least(&states, |&FrozenNode { row, .. }, earned| {
+                let (demand, reward) =
+                    (nodes.relaxation).project(progress, (quality - earned).at_least(0));
+                i32x8::new(demand.to_array().map(|demand| row[demand as usize].0)) - reward * UNIT
+            });
         // The sum is negative for an unreachable cell, which holds about `NEG`.
-        i32x8::new(cells) - reward * UNIT
+        upper
             + states.cp * self.price.cp
             + durability_units(states.durability) * self.price.dur
             + self.credit
@@ -1262,25 +1273,28 @@ impl ChildBound<'_> {
     #[inline]
     pub(super) fn least_slow_left(self, child: Child<'_, Frozen<'_>>) -> Option<u8> {
         let state = child.state();
+        let nodes = &self.bound.prices.g.nodes;
         let tables = &self.bound.prices.tables;
         // The last step is a synthesis, which is slow.
         let mut left = 1;
-        if let Some(&Frozen { node, .. }) = child.frozen() {
-            debug_assert_eq!(state.unreliable_quality, 0);
-            let earned = u32::from(state.quality);
-            if let Some((newest, older)) = tables.split_last() {
-                debug_assert!(
-                    self.slow_left(from_ref(newest), node, state, earned)
-                        .is_some()
-                );
-                left = self.slow_left(older, node, state, earned)?;
-            }
-        } else {
-            let (normal, poor) = WorstCase::split(state);
-            for case in [Some(normal), poor].into_iter().flatten() {
-                if let Some(node) = self.bound.prices.g.nodes.find(case.node(state.effects)) {
-                    left = left.max(self.slow_left(tables, node, state, case.earned())?);
+        let (normal, poor) = WorstCase::split(state);
+        for case in [Some(normal), poor].into_iter().flatten() {
+            let (earned, place) = (case.earned(), case.node(state.effects));
+            if let Some(frozen) = child.frozen() {
+                let Some(&FrozenNode { node, .. }) = frozen.nodes.get(case) else {
+                    continue;
+                };
+                debug_assert_eq!(Some(node), nodes.find(place));
+                if let Some((newest, older)) = tables.split_last() {
+                    // `add_slow` keeps a table without a slow price last, so it cannot raise `left`.
+                    debug_assert_eq!(
+                        self.slow_left(from_ref(newest), node, state, earned),
+                        Some(1)
+                    );
+                    left = left.max(self.slow_left(older, node, state, earned)?);
                 }
+            } else if let Some(node) = nodes.find(place) {
+                left = left.max(self.slow_left(tables, node, state, earned)?);
             }
         }
         // `left` is at most `steps_left`.
