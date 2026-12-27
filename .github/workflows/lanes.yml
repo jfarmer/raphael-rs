@@ -1,0 +1,34 @@
+name: Adversarial lanes
+
+on:
+  push:
+    branches: ["experiment/adversarial-lanes"]
+
+permissions:
+  contents: read
+
+jobs:
+  time:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          git worktree add ../base 5832cb42
+          cp raphael-solver/examples/due.rs ../base/raphael-solver/examples/ 2>/dev/null || { mkdir -p ../base/raphael-solver/examples; cp raphael-solver/examples/due.rs ../base/raphael-solver/examples/; }
+          (cd ../base && cargo build --release -p raphael-solver --example due)
+          cargo build --release -p raphael-solver --example due
+          python3 bench/run.py ${{ matrix.part }} 9
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.part }}
+          path: result-*.jsonl
