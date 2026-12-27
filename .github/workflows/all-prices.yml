@@ -22,14 +22,14 @@ jobs:
           fetch-depth: 0
       - run: |
           rustup show active-toolchain || rustup toolchain install
-          for v in base:dff07d35 first:b0afa2d9df80e7861358d3cad838096d0de841f1 final:621e903a20ba0917cc97be6579cff0c0376975f2; do
+          for v in base:dff07d35 final:621e903a20ba0917cc97be6579cff0c0376975f2; do
             dir=../${v%%:*}
             git worktree add $dir ${v##*:}
             mkdir -p $dir/raphael-solver/examples
             cp raphael-solver/examples/due_base.rs $dir/raphael-solver/examples/
             (cd $dir && cargo build --release -p raphael-solver --example due_base)
           done
-          for v in base first final; do
+          for v in base final; do
             objdump -d --no-show-raw-insn ../$v/target/release/examples/due_base | awk '/^[0-9a-f]+ <.*>:/{f=($0 ~ /7horizon5bound.*6Frozen.*5upper0/)} f' > upper-$v.s
             echo "X86 $v lines $(wc -l < upper-$v.s) multiplies $(grep -c pmuludq upper-$v.s) $(grep -c imul upper-$v.s)"
           done
