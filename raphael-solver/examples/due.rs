@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LIMIT: Duration = Duration::from_secs(900);
+const LIMIT: Duration = Duration::from_secs(300);
 const MEMORY: usize = 12 << 30;
 
 struct Watch;

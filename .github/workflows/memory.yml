@@ -1,8 +1,8 @@
-name: What fills the memory
+name: Price the charges
 
 on:
   push:
-    branches: ["experiment/memory-split"]
+    branches: ["experiment/price-charges"]
 
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
-        skip: ["", "1"]
+        version: ["PRICE=1", "PRICE=2", "EXACT=1"]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,10 +43,10 @@ jobs:
       - run: |
           chmod +x bin/due && mkdir out
           sed -n "${{ matrix.shard }}p" crafts.txt > one.txt
-          if [ -n "${{ matrix.skip }}" ]; then export SKIP=1; fi
-          RAYON_NUM_THREADS=4 bin/due "probe${{ matrix.skip }}" one.txt > "out/${{ matrix.shard }}s${{ matrix.skip }}.probe" || echo "failed $?" > "out/${{ matrix.shard }}s${{ matrix.skip }}.errors"
+          export "${{ matrix.version }}"
+          RAYON_NUM_THREADS=4 bin/due "${{ matrix.version }}" one.txt > "out/${{ matrix.shard }}-${{ matrix.version }}.probe" || echo "failed $?" > "out/${{ matrix.shard }}-${{ matrix.version }}.errors"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: out-${{ matrix.shard }}s${{ matrix.skip }}
+          name: out-${{ matrix.shard }}-${{ matrix.version }}
           path: out

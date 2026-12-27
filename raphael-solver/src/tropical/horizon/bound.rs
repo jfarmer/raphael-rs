@@ -115,7 +115,7 @@ impl Grid {
                 Heart::Exact
             },
             rows: 0,
-            stellar: sim.stellar_steady_hand_charges != 0,
+            stellar: sim.stellar_steady_hand_charges != 0 && switch("EXACT") == 0,
             specialist: sim.is_action_allowed::<HeartAndSoul>()
                 || sim.is_action_allowed::<QuickInnovation>(),
         };
@@ -210,7 +210,7 @@ impl Limited {
 
 // Powers are signed balances of CP, five-point durability units, ticks,
 // uses of Heart and Soul and slow steps.
-type Term = Monomial<5>;
+type Term = Monomial<7>;
 const C: Term = Term::variable(0);
 const D: Term = Term::variable(1);
 const T: Term = Term::variable(2);
@@ -218,15 +218,32 @@ const H: Term = Term::variable(3);
 /// The index of the slow steps in `Term::powers`.
 const SLOW: usize = 4;
 const S: Term = Term::variable(SLOW);
+const U: Term = Term::variable(5);
+const Q: Term = Term::variable(6);
+
+fn switch(name: &str) -> i32 {
+    std::env::var(name).map_or(0, |x| x.parse().unwrap())
+}
 
 impl Edge {
     fn term(&self) -> Term {
-        let heart = i32::from(self.limited == Some(Limited::HeartAndSoul));
-        Term::new(self.reward, [-self.cp, -self.dur, 0, -heart, -self.slow])
+        let uses = |limited| i32::from(self.limited == Some(limited));
+        Term::new(
+            self.reward,
+            [
+                -self.cp,
+                -self.dur,
+                0,
+                -uses(Limited::HeartAndSoul),
+                -self.slow,
+                -uses(Limited::SteadyHand),
+                -uses(Limited::QuickInnovation),
+            ],
+        )
     }
 }
 
-fn optional_perfection() -> Binomial<5> {
+fn optional_perfection() -> Binomial<7> {
     // Trained Perfection is a slow step.
     Term::ONE + D.powi(PERFECTION_UNITS) / (T * S)
 }
@@ -241,7 +258,9 @@ fn budget(state: SimulationState, k: usize) -> Term {
     let ticks = usize::from(state.effects.manipulation()).min(k.saturating_sub(1));
     let cap = durability_units(i32::from(state.durability)) + OVERDRAWN_UNITS + ticks as i32;
     let heart = i32::from(state.effects.heart_and_soul_available());
-    Term::new(0, [i32::from(state.cp), cap, 0, heart, 0])
+    let steady = i32::from(state.effects.stellar_steady_hand_charges());
+    let quick = i32::from(state.effects.quick_innovation_available());
+    Term::new(0, [i32::from(state.cp), cap, 0, heart, 0, steady, quick])
 }
 
 type Graph = graph::Graph<Grid>;
@@ -253,7 +272,7 @@ impl Graph {
         stop: &AtomicFlag,
     ) -> Result<Self, GraphError> {
         let grid = Grid::new(&settings.simulator_settings, axis);
-        let mut graph = Self::build(grid, settings, super::NODE_LIMIT, stop)?;
+        let mut graph = Self::build(grid, settings, (1 + 7 * switch("EXACT") as usize) * super::NODE_LIMIT, stop)?;
         let key = |e: &Edge| {
             (
                 e.child,
@@ -337,10 +356,12 @@ struct Prices {
     tick: i32,
     heart: i32,
     slow: i32,
+    steady: i32,
+    quick: i32,
 }
 impl Prices {
-    fn coordinates(self) -> [i32; 5] {
-        [self.cp, self.dur, self.tick, self.heart, self.slow]
+    fn coordinates(self) -> [i32; 7] {
+        [self.cp, self.dur, self.tick, self.heart, self.slow, self.steady, self.quick]
     }
 
     fn value(self, term: Term) -> MaxPlus<i32> {
@@ -366,7 +387,7 @@ enum SlowPrice {
 }
 struct PriceDomain {
     /// The constraints that hold for the prices of every table.
-    constraints: Simplex<5>,
+    constraints: Simplex<7>,
     repairs: [Option<Repair>; 3],
     /// The most CP and durability units that `PriceTable::credit` counts.
     largest_budget: [i64; 2],
@@ -382,6 +403,12 @@ impl PriceDomain {
         }
         if heart == Heart::Exact {
             constraints.forbid(H)?;
+        }
+        if switch("PRICE") < 1 {
+            constraints.forbid(U)?;
+        }
+        if switch("PRICE") < 2 {
+            constraints.forbid(Q)?;
         }
         if slow_price == SlowPrice::Zero {
             constraints.forbid(S)?;
@@ -402,7 +429,7 @@ impl PriceDomain {
     }
 
     /// The prices of `solution`, rounded to `1 / UNIT`, or `None` if they are too large.
-    fn prices(&self, solution: Solution<5>) -> Option<Prices> {
+    fn prices(&self, solution: Solution<7>) -> Option<Prices> {
         let x = solution.prices;
         // `v * UNIT` always fits in `i128`, which makes formal verification easier.
         let den = i128::from(solution.denominator);
@@ -412,7 +439,9 @@ impl PriceDomain {
         let mut tick = round(x[2])?;
         let heart = round(x[3])?;
         let slow = round(x[4])?;
-        if cp > 100_000 || dur > 1_000_000 || heart > 9_000_000 || slow > 1_000_000 {
+        let steady = round(x[5])?;
+        let quick = round(x[6])?;
+        if cp > 100_000 || dur > 1_000_000 || heart > 9_000_000 || slow > 1_000_000 || steady > 9_000_000 || quick > 9_000_000 {
             return None;
         }
         let [max_cp, max_units] = self.largest_budget;
@@ -437,12 +466,14 @@ impl PriceDomain {
             tick,
             heart,
             slow,
+            steady,
+            quick,
         })
     }
 
     /// The least level that satisfies `constraints` and all `cuts`, and the prices that attain it.
     /// Outside adversarial mode, each cut is a lower bound on the reward.
-    fn lower(&self, cuts: &[Term]) -> Result<Solution<5>, Unsolved> {
+    fn lower(&self, cuts: &[Term]) -> Result<Solution<7>, Unsolved> {
         let mut simplex = self.constraints.clone();
         for &cut in cuts {
             simplex.bound(cut)?;
@@ -998,6 +1029,7 @@ impl Bound {
         if prices.tables.is_empty() {
             return Err(BoundError::Unavailable);
         }
+        log::debug!("beam bound nodes {} tables {} first {current} prices {:?}", prices.g.shape().nodes, prices.tables.len(), prices.tables.iter().map(|t| t.price.coordinates()).collect::<Vec<_>>());
         // Spend at most one price across construction and search together.
         let last_candidate_length = if horizon == usize::from(DEFAULT_HORIZON) {
             plan.extended_horizon(prices.tables.len())
