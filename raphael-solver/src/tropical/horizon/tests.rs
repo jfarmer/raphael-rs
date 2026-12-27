@@ -5,7 +5,7 @@ use crate::tropical::{
     contour::ContourSolver,
     layer::{Layer, QueuedLayer},
 };
-use crate::{AtomicFlag, tropical::tests::settings};
+use crate::{AtomicFlag, tropical::expanded::SortedLabels, tropical::tests::settings};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use raphael_sim::{ActionMask, Settings};
 
@@ -270,15 +270,13 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
         }
         assert_eq!(layer.count(), whole.len());
         prune(&mut whole, 10);
-        let parts = into_parts(layer.prune(10, ()).unwrap()).unwrap();
-        assert_eq!(parts.len() == 1, count == 1000);
-        assert!(parts.iter().all(|part| part.len() <= PART));
+        let groups = layer.prune(10, ()).unwrap().into_groups();
         let sorted = |labels: &[Label]| {
             let mut parents: Vec<_> = labels.iter().map(|label| label.parent).collect();
             parents.sort_unstable();
             parents
         };
-        assert_eq!(sorted(&parts.concat()), sorted(&whole));
+        assert_eq!(sorted(&groups.concat()), sorted(&whole));
     }
 }
 
@@ -606,4 +604,75 @@ fn horizon_and_contour_agree_on_random_crafts() {
         solved += 1;
     }
     assert!(solved > 6, "{solved} solved");
+}
+
+fn label(cp: u16, least_slow: u8, duration: u16) -> Label {
+    Label {
+        state: SimulationState {
+            cp,
+            ..SimulationState::new(&settings(&[]).simulator_settings)
+        },
+        duration,
+        least_slow,
+        parent: 0,
+        action: Some(ActionCombo::Single(Action::BasicTouch)),
+    }
+}
+
+/// Labels of which the initial one, with 100 CP, was expanded.
+fn after_the_root() -> Layers<Label> {
+    let mut layers = Layers::new(label(100, 0, 0));
+    assert_eq!(expanded(&mut layers, 0, 0, &[]), [100]);
+    layers
+}
+
+/// The CP of the labels of `depth` that a new pass expands, if it reaches them with `labels`.
+fn expanded(layers: &mut Layers<Label>, depth: u16, most_slow: u8, labels: &[Label]) -> Vec<u16> {
+    let mut layer = Layer::default();
+    labels.iter().for_each(|&x| layer.push(x).unwrap());
+    let queued = QueuedLayer { depth, layer };
+    let split = |labels: SortedLabels<Label>| labels.partition(|x| x.least_slow <= most_slow);
+    let sources = layers.advance(queued, (), |_| true, split).unwrap();
+    sources.as_slice().iter().map(|x| x.state.cp).collect()
+}
+
+#[test]
+fn a_higher_limit_admits_each_label_once() {
+    let mut layers = after_the_root();
+    let labels = [label(150, 4, 2), label(160, 5, 3)];
+    assert_eq!(expanded(&mut layers, 1, 3, &labels), []);
+    assert_eq!(next_limit(&layers, None), Some(4));
+    assert_eq!(expanded(&mut layers, 1, 4, &[]), [150]);
+    assert_eq!(next_limit(&layers, None), Some(5));
+    assert_eq!(expanded(&mut layers, 1, 5, &[]), [160]);
+    assert_eq!(next_limit(&layers, None), None);
+}
+
+#[test]
+fn a_label_removes_the_worse_ones_that_wait() {
+    let mut layers = after_the_root();
+    assert_eq!(expanded(&mut layers, 1, 3, &[label(150, 5, 3)]), []);
+    assert_eq!(expanded(&mut layers, 1, 4, &[label(150, 4, 2)]), [150]);
+    assert_eq!(next_limit(&layers, None), None);
+}
+
+#[test]
+fn an_expanded_label_removes_the_worse_ones_of_a_later_pass() {
+    let mut layers = after_the_root();
+    // The second label waits, so a later pass can find new labels of depth 2.
+    let first = [label(150, 3, 3), label(160, 4, 4)];
+    assert_eq!(expanded(&mut layers, 1, 3, &first), [150]);
+    assert_eq!(expanded(&mut layers, 2, 3, &[label(140, 3, 5)]), []);
+    assert_eq!(expanded(&mut layers, 2, 3, &[label(170, 3, 5)]), [170]);
+    assert_eq!(expanded(&mut layers, 1, 4, &[]), [160]);
+    let second = [label(165, 4, 5), label(168, 4, 4), label(180, 4, 6)];
+    assert_eq!(expanded(&mut layers, 2, 4, &second), [180, 168]);
+}
+
+#[test]
+fn only_a_slower_label_cannot_improve_the_best_macro() {
+    let mut layers = after_the_root();
+    expanded(&mut layers, 1, 3, &[label(150, 5, 2)]);
+    assert_eq!(next_limit(&layers, Some(label(0, 5, 20))), Some(5));
+    assert_eq!(next_limit(&layers, Some(label(0, 4, 20))), None);
 }

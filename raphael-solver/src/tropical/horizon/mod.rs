@@ -4,18 +4,20 @@
 //! rewards can reject a prefix, but only an exhausted layer can win.
 //! If Horizon gives up at a length, Contour solves the whole craft from the start.
 mod bound;
-mod deferred;
 mod durability;
 mod length_table;
 mod settings;
 
 use super::{
-    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality, bound_table,
+    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics,
+    algebra::Monomial,
+    best_quality, bound_table,
     contour::{ColumnWidth, PooledQualityBound},
+    expanded::{Layers, Steps},
     graph::{BoundError, NodeId},
-    label_list::append,
-    layer::{Pending, PendingLabel, PrunedLayer},
+    layer::{EffectsKey, Pending, PendingLabel},
     shared_action::SharedAction,
+    skyline::Skyline,
     trace::{Entry, Recorded, Trace},
 };
 use crate::{
@@ -24,7 +26,6 @@ use crate::{
     utils::ScopedTimer,
 };
 use bound::{Axis, Bound, Frozen, LayerBound, SlowLimit};
-use deferred::Deferred;
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use settings::{CapExcluded, HorizonSettings};
@@ -69,6 +70,16 @@ impl PendingLabel for Label {
         self.action
     }
 
+    type KeyRest = (u16, u16);
+
+    // A larger progress value can force premature completion. Keep it exact.
+    fn key(&self) -> (EffectsKey, (u16, u16)) {
+        (
+            EffectsKey::new(self.state.effects),
+            (self.state.progress, self.state.durability),
+        )
+    }
+
     type Rule = ();
 
     fn prune(labels: &mut Vec<Self>, depth: u16, (): ()) {
@@ -76,23 +87,38 @@ impl PendingLabel for Label {
     }
 }
 
-impl Label {
-    // A larger progress value can force premature completion. Keep it exact.
-    fn key(&self) -> (u64, u16, u16) {
-        (
-            self.state.effects.into_bits(),
-            self.state.progress,
-            self.state.durability,
+impl Skyline<3> for Label {
+    type Context = Steps<()>;
+
+    fn same_run(self, other: Self) -> bool {
+        self.key() == other.key()
+    }
+
+    fn term(self, steps: Steps<()>) -> Monomial<3> {
+        let time = match steps {
+            Steps::Same(()) => i32::from(u16::MAX - self.duration),
+            // Any finish of the longer label also works from the shorter one. No macro with fewer
+            // steps reaches the cap, so the longer label has no finish that does.
+            Steps::Fewer => 0,
+        };
+        Monomial::new(
+            self.state.cp.into(),
+            [
+                self.state.quality.into(),
+                best_quality(self.state) as i32,
+                time,
+            ],
         )
     }
+}
+
+impl Label {
     fn entry(&self) -> Entry {
         self.action.map(|action| (self.parent, action))
     }
     fn covers(&self, other: &Self) -> bool {
-        self.state.cp >= other.state.cp
-            && self.state.quality >= other.state.quality
-            && best_quality(self.state) >= best_quality(other.state)
-            && self.duration <= other.duration
+        let term = |label: &Self| label.term(Steps::Same(()));
+        term(self).covers(term(other))
     }
     /// Whether this finished macro is better than `other`, which has the same length.
     fn faster_than(&self, other: &Self) -> bool {
@@ -153,24 +179,11 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
     labels.truncate(used);
 }
 
-/// Split the labels into parts of at most `PART`. A part can hold several
-/// small groups, so that a small layer is still expanded in one step.
-fn into_parts(layer: PrunedLayer<Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
-    let mut parts: Vec<Vec<Label>> = Vec::new();
-    for labels in layer.into_groups() {
-        match parts.last_mut() {
-            Some(part) if part.len() + labels.len() <= PART => append(part, &labels)?,
-            _ => {
-                for chunk in labels.chunks(PART) {
-                    let mut part = Vec::new();
-                    append(&mut part, chunk)?;
-                    parts.try_reserve(1)?;
-                    parts.push(part);
-                }
-            }
-        }
-    }
-    Ok(parts)
+/// The least limit that admits another label, unless every label is slower than `best`. A label
+/// that is as fast as `best` can still lead to more quality.
+fn next_limit(labels: &Layers<Label>, best: Option<Label>) -> Option<u8> {
+    let least = labels.waiting().map(|label| label.least_slow).min();
+    least.filter(|&least| best.is_none_or(|best| least <= best.least_slow))
 }
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
@@ -475,16 +488,15 @@ impl<'a> HorizonSolver<'a> {
             };
             let mut pending = Pending::new();
             let mut trace = Trace::new();
-            pending.push(initial)?;
+            let mut labels = Layers::new(initial);
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
-            let mut deferred = Deferred::default();
             let mut written_bytes = 0;
             loop {
                 // If the limit can rise, the tables are read again, so do not free any part.
                 let freeable = if price_slow { 0 } else { written_bytes };
                 let Some(bound) = layers.next_layer(freeable) else {
-                    let Some(limit) = deferred.next_limit(best) else {
+                    let Some(limit) = next_limit(&labels, best) else {
                         break;
                     };
                     most_slow = limit;
@@ -499,15 +511,23 @@ impl<'a> HorizonSolver<'a> {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
-                let current = into_parts(deferred.advance(most_slow, &mut pending)?)?;
-                let count = current.iter().map(Vec::len).sum::<usize>();
+                let current = labels.advance(
+                    pending.advance(),
+                    (),
+                    |label| best.is_none_or(|best| label.least_slow <= best.least_slow),
+                    |labels| labels.partition(|label| label.least_slow <= most_slow),
+                )?;
+                let count = current.len();
                 // The sum over all layers can exceed `usize` on the web.
                 written_bytes =
                     written_bytes.saturating_add(count.saturating_mul(size_of::<Label>()));
                 let durability =
                     Self::durability_bound(settings, stop, bound, &self.durability, count, stats)?;
+                // The closure makes formal verification easier than a method path does.
+                #[expect(clippy::redundant_closure_for_method_calls)]
+                let current = trace.record(current.as_slice(), |label| label.entry())?;
                 // Bound transient storage even when one layer fans out widely.
-                for input in current {
+                for input in current.chunks(PART) {
                     if stop.is_set() {
                         return Err(SolverException::Interrupted);
                     }
@@ -517,9 +537,6 @@ impl<'a> HorizonSolver<'a> {
                         quality_bound: query.cached_quality_bound(),
                         durability,
                     };
-                    // The closure makes formal verification easier than a method path does.
-                    #[expect(clippy::redundant_closure_for_method_calls)]
-                    let input = trace.record(&input, |label| label.entry())?;
                     let siblings = input
                         .par_chunks(CHUNK)
                         .map(|chunk| checks.expand(&chunk))

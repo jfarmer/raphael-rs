@@ -27,7 +27,8 @@ use crate::{
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics,
         algebra::Monomial,
-        layer::{EffectsKey, Pending, PendingLabel, QueuedLayer},
+        expanded::Steps,
+        layer::{EffectsKey, Pending, PendingLabel},
         skyline::{self, Skyline},
         trace::{Entry, Recorded, Trace},
     },
@@ -83,6 +84,12 @@ impl PendingLabel for Label {
         self.action
     }
 
+    type KeyRest = u16;
+
+    fn key(&self) -> (EffectsKey, u16) {
+        (EffectsKey::new(self.effects), self.progress)
+    }
+
     type Rule = Ceiling;
 
     fn prune(labels: &mut Vec<Self>, _depth: u16, ceiling: Ceiling) {
@@ -127,10 +134,6 @@ impl Label {
         self.action.map(|action| (self.parent, action))
     }
 
-    fn key(&self) -> (EffectsKey, u16) {
-        (EffectsKey::new(self.effects), self.progress)
-    }
-
     /// A pass expands the labels with the highest ranks. The others wait.
     fn rank(&self) -> u64 {
         let fields = [self.upper, self.quality, self.cp, u16::MAX - self.duration];
@@ -138,19 +141,11 @@ impl Label {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Steps {
-    Same(Ceiling),
-    /// Any finish of the longer label also works from the shorter one. It then gives at least the
-    /// same quality in fewer steps, so the durations do not matter.
-    Fewer,
-}
-
 // Removing covered labels is exact at a fixed depth, and also if the covering label has fewer
 // steps and was expanded. Higher durability may
 // upgrade an underfunded last Groundwork but cannot shorten a live prefix.
 impl Skyline<4> for Label {
-    type Context = Steps;
+    type Context = Steps<Ceiling>;
 
     fn same_run(self, other: Self) -> bool {
         self.key() == other.key()
@@ -159,12 +154,14 @@ impl Skyline<4> for Label {
     // The final quality of any suffix is min(quality + b, best_quality + a), where
     // a and b depend only on the suffix, or `u16::MAX` if that is less. If both qualities
     // are greater then the final quality is greater, unless both final qualities reach the cap.
-    fn term(self, steps: Steps) -> Monomial<4> {
+    fn term(self, steps: Steps<Ceiling>) -> Monomial<4> {
         let (time, needed) = match steps {
             Steps::Same(ceiling) => {
                 let time = i32::from(u16::MAX - self.duration);
                 (time, if ceiling.below_cap() { 0 } else { time })
             }
+            // Any finish of the longer label also works from the shorter one. It then gives at least
+            // the same quality in fewer steps, so the durations do not matter.
             Steps::Fewer => (0, 0),
         };
         // One point of quality is worth more than any duration.

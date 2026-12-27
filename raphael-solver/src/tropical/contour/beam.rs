@@ -3,12 +3,16 @@
 //! macro is optimal when no label waits.
 use std::{collections::TryReserveError, num::NonZeroUsize};
 
-use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
+use crate::{
+    SolverException,
+    actions::ActionCombo,
+    tropical::{expanded::Layers, trace::Recorded},
+};
 
 use super::{
     Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
     expand::{Cut, Expansion},
-    layers::Layers,
+    layers::split,
 };
 
 /// The duration of a macro with more steps might not fit in a `u16`. No action takes more
@@ -20,7 +24,7 @@ const MAX_STEPS: u16 = u16::MAX / 3;
 const BLOCK: usize = 32_768;
 
 pub(super) struct Beam {
-    layers: Layers,
+    layers: Layers<Label>,
     pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
     trace: Trace,
@@ -118,8 +122,14 @@ impl Beam {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
         let queued = self.pending.advance();
-        let expansion = Expansion::new(solver, queued.depth, cut);
-        let sources = (self.layers).advance(queued, width, cut, solver.quality_bound.ceiling())?;
+        let depth = queued.depth;
+        let expansion = Expansion::new(solver, depth, cut);
+        let sources = self.layers.advance(
+            queued,
+            solver.quality_bound.ceiling(),
+            |label| cut.eligible(label.upper, depth),
+            |labels| split(labels, width),
+        )?;
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         let recorded = self
@@ -150,7 +160,7 @@ impl Beam {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::synthesis_only, *};
+    use super::{super::layers::sorted, super::tests::synthesis_only, *};
     use crate::{
         AtomicFlag,
         tropical::{ProgressReporter, Query},
@@ -175,7 +185,7 @@ mod tests {
             })
             .collect();
         let mut beam = Beam {
-            layers: Layers::with_waiting(labels, solver.quality_bound.ceiling()),
+            layers: Layers::with_waiting(sorted(labels, solver.quality_bound.ceiling())),
             ..Beam::new(&solver)
         };
         let mut stats = Statistics::default();

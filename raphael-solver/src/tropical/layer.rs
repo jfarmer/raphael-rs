@@ -31,6 +31,11 @@ pub(super) trait PendingLabel: Copy {
     /// The action that led to this label, or `None` for the initial state.
     fn action(&self) -> Option<ActionCombo>;
 
+    /// A label may be compared only with labels that have the same key.
+    fn key(&self) -> (EffectsKey, Self::KeyRest);
+
+    type KeyRest: Copy + Ord;
+
     /// What `prune` needs besides the labels and their depth.
     type Rule: Copy + Sync;
 
@@ -98,18 +103,6 @@ impl<L: PendingLabel + Send> Layer<L> {
         self.groups.iter().map(|group| group.count()).sum()
     }
 
-    pub fn append(&mut self, other: Self) -> Result<(), TryReserveError> {
-        for (to, mut from) in self.groups.iter_mut().zip(other.groups) {
-            to.chunks.try_reserve(from.chunks.len())?;
-            to.chunks.append(&mut from.chunks);
-        }
-        Ok(())
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &L> {
-        self.groups.iter().flat_map(|group| &group.chunks).flatten()
-    }
-
     pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
         let small = self.count() <= SMALL_LAYER;
         let retain = |group: &mut LabelList<L>| {
@@ -157,29 +150,6 @@ impl<L: PendingLabel + Send> Layer<L> {
 impl<L> PrunedLayer<L> {
     pub fn into_groups(self) -> [Vec<L>; GROUPS] {
         self.groups
-    }
-
-    /// Remove the labels for which `remove` is true, and return them. The others are still sorted.
-    pub fn split_off(
-        &mut self,
-        remove: impl Fn(&L) -> bool + Sync,
-    ) -> Result<Layer<L>, TryReserveError>
-    where
-        L: Copy + Send + Sync,
-    {
-        let mut removed = Layer::default();
-        self.groups
-            .par_iter_mut()
-            .zip(&mut removed.groups)
-            .try_for_each(|(group, removed)| -> Result<(), TryReserveError> {
-                group
-                    .iter()
-                    .filter(|x| remove(x))
-                    .try_for_each(|&x| removed.push(x))?;
-                group.retain(|x| !remove(x));
-                Ok(())
-            })?;
-        Ok(removed)
     }
 
     /// Allow new labels again.
