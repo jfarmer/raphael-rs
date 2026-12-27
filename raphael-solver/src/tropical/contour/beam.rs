@@ -8,7 +8,7 @@ use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
 use super::{
     Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
     expand::{Cut, Expansion},
-    layers::{Expanded, ExpandedLayer, SortedLabels, into_sources},
+    layers::{Expanded, SortedLabels, into_sources},
     progress::Breakpoints,
     quality_bound::Ceiling,
 };
@@ -32,8 +32,6 @@ pub(super) struct Beam {
     /// The labels of each depth that no pass has expanded yet.
     waiting: Vec<SortedLabels>,
     expanded: Expanded,
-    /// The last layer of this pass.
-    last: ExpandedLayer,
     pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
     trace: Trace,
@@ -43,8 +41,7 @@ impl Beam {
     pub fn new(roots: Vec<Label>, ceiling: Ceiling) -> Self {
         Self {
             waiting: vec![SortedLabels::new(roots, ceiling)],
-            expanded: Expanded::new(),
-            last: ExpandedLayer::default(),
+            expanded: Expanded::default(),
             pending: Pending::new(),
             incumbent: None,
             trace: Trace::new(),
@@ -125,16 +122,14 @@ impl Beam {
             self.waiting.push(SortedLabels::default());
         }
         let waiting = std::mem::take(&mut self.waiting[row]);
-        let last = std::mem::take(&mut self.last);
-        let mut sources = into_sources(queued, waiting, cut, ceiling, &last, &self.expanded)?;
-        drop(last);
+        let mut sources = into_sources(queued, waiting, cut, ceiling, &self.expanded)?;
         self.waiting[row] = sources.split_off_worst(pass.width)?;
         // A later pass adds labels to this layer only if labels of a shorter length wait.
-        if self.waiting[..row].iter().all(SortedLabels::is_empty) {
-            self.expanded.free(depth);
+        let sources = if self.waiting[..row].iter().all(SortedLabels::is_empty) {
+            self.expanded.finish(depth, sources)
         } else {
-            self.expanded.add(depth, &sources)?;
-        }
+            self.expanded.add(depth, sources)?
+        };
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         let recorded = self
@@ -146,17 +141,11 @@ impl Beam {
             depth,
             cut,
         };
-        self.expand(pass, expansion, &recorded, stats)?;
-        self.last = ExpandedLayer {
-            depth,
-            labels: sources,
-        };
-        Ok(())
+        self.expand(pass, expansion, &recorded, stats)
     }
 
     pub fn run(&mut self, pass: Pass<'_>, stats: &mut Statistics) -> Result<(), SolverException> {
         self.pending = Pending::new();
-        self.last = ExpandedLayer::default();
         while self.pending.waiting() || usize::from(self.pending.next_depth()) < self.waiting.len()
         {
             if pass.solver.query.stop().is_set() {

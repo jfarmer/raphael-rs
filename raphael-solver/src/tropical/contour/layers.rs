@@ -1,11 +1,11 @@
 //! The labels of one depth and the history of expanded ones.
-use super::{Label, QueuedLayer, Steps, append, expand::Cut, prune, quality_bound::Ceiling};
+use super::{Label, QueuedLayer, Steps, expand::Cut, prune, quality_bound::Ceiling};
 use crate::tropical::{
-    layer::{GROUPS, SMALL_LAYER},
+    layer::{EffectsKey, GROUPS, SMALL_LAYER},
     skyline::{Kept, Skyline},
 };
 use rayon::prelude::*;
-use std::{cmp::Reverse, collections::TryReserveError};
+use std::{cmp::Reverse, collections::TryReserveError, sync::Arc};
 
 /// Labels sorted by `Label::key`. Only this module creates them.
 #[derive(Default)]
@@ -18,12 +18,28 @@ impl SortedLabels {
         Self(labels)
     }
 
-    /// `Label::key` starts with the `EffectsKey`, so the groups are in order.
-    fn join(groups: &[Vec<Label>]) -> Result<Self, TryReserveError> {
+    /// Merge the two sorted lists of each group of a `Layer`. `Label::key` starts with the
+    /// `EffectsKey`, so the groups are in order.
+    fn merge(groups: &[(&[Label], &[Label])]) -> Result<Self, TryReserveError> {
+        let mut all = groups.iter().flat_map(|(old, new)| old.iter().chain(*new));
+        let Some(&first) = all.next() else {
+            return Ok(Self::default());
+        };
+        let count = groups.iter().map(|(old, new)| old.len() + new.len()).sum();
         let mut labels = Vec::new();
-        labels.try_reserve_exact(groups.iter().map(Vec::len).sum())?;
-        for group in groups {
-            append(&mut labels, group)?;
+        labels.try_reserve_exact(count)?;
+        labels.resize(count, first);
+        let mut rest = labels.as_mut_slice();
+        let mut parts = Vec::with_capacity(groups.len());
+        for &(old, new) in groups {
+            let (merged, after) = rest.split_at_mut(old.len() + new.len());
+            parts.push((old, new, merged));
+            rest = after;
+        }
+        if count <= SMALL_LAYER {
+            parts.into_iter().for_each(merge_group);
+        } else {
+            parts.into_par_iter().for_each(merge_group);
         }
         debug_assert!(labels.is_sorted_by_key(Label::key));
         Ok(Self(labels))
@@ -80,6 +96,17 @@ impl SortedLabels {
     }
 }
 
+/// The labels from the first one whose key is not below `key`. It is usually near the start, so
+/// look there first.
+fn skip_below(labels: &[Label], key: (EffectsKey, u16)) -> &[Label] {
+    let mut size = 1;
+    while size < labels.len() && labels[size - 1].key() < key {
+        size *= 2;
+    }
+    let near = &labels[..size.min(labels.len())];
+    &labels[near.partition_point(|a| a.key() < key)..]
+}
+
 /// Remove the labels that a label of `covering` covers. Both are sorted by `Label::key`.
 fn remove_covered(covering: &[Label], labels: &mut Vec<Label>, steps: Steps) {
     debug_assert!(labels.is_sorted_by_key(Label::key));
@@ -90,7 +117,7 @@ fn remove_covered(covering: &[Label], labels: &mut Vec<Label>, steps: Steps) {
         let key = label.key();
         if last != Some(key) {
             last = Some(key);
-            rest = &rest[rest.partition_point(|a| a.key() < key)..];
+            rest = skip_below(rest, key);
             kept.clear();
             rest.iter()
                 .take_while(|a| a.key() == key)
@@ -100,53 +127,40 @@ fn remove_covered(covering: &[Label], labels: &mut Vec<Label>, steps: Steps) {
     });
 }
 
-/// Both are sorted by `Label::key`, and so is the result.
-fn merge(old: &[Label], new: &[Label]) -> Result<Vec<Label>, TryReserveError> {
-    let mut merged = Vec::new();
-    merged.try_reserve_exact(old.len() + new.len())?;
-    let mut i = 0;
-    for &label in old {
-        while i < new.len() && new[i].key() < label.key() {
-            merged.push(new[i]);
+/// `old` and `new` are sorted by `Label::key`, and `merged` has room for both.
+fn merge_group((old, new, merged): (&[Label], &[Label], &mut [Label])) {
+    let (mut i, mut j) = (0, 0);
+    for label in merged {
+        if j == new.len() || i < old.len() && old[i].key() <= new[j].key() {
+            *label = old[i];
             i += 1;
+        } else {
+            *label = new[j];
+            j += 1;
         }
-        merged.push(label);
     }
-    while i < new.len() {
-        merged.push(new[i]);
-        i += 1;
-    }
-    Ok(merged)
-}
-
-/// The labels of one depth that were expanded.
-#[derive(Default)]
-pub(super) struct ExpandedLayer {
-    pub depth: u16,
-    pub labels: SortedLabels,
 }
 
 /// Return the labels that `cut` allows and no other label dominates. `waiting` is what
-/// `split_off_worst` returned for this depth in the last pass. `last` holds the labels one step
-/// shorter that this pass expanded, and `history` those that were expanded.
+/// `split_off_worst` returned for this depth in the last pass.
 pub(super) fn into_sources(
     queued: QueuedLayer<Label>,
     waiting: SortedLabels,
     cut: Cut,
     ceiling: Ceiling,
-    last: &ExpandedLayer,
-    history: &Expanded,
+    expanded: &Expanded,
 ) -> Result<SortedLabels, TryReserveError> {
     let QueuedLayer { depth, mut layer } = queued;
     let small = layer.count() + waiting.len() <= SMALL_LAYER;
     layer.retain(|label| cut.eligible(label.upper, depth));
-    let last = if last.depth + 1 == depth {
-        last.labels.as_slice()
+    let (last_depth, last) = &expanded.last;
+    let last = if last_depth + 1 == depth {
+        last.as_slice()
     } else {
         &[]
     };
-    let row = |depth| history.rows.get(usize::from(depth));
-    // This row contains `last`, unless it was freed.
+    let row = |depth| expanded.rows.get(usize::from(depth));
+    // This row contains `last`, unless `last` finished it.
     let shorter = (depth.checked_sub(1).and_then(row)).filter(|row| !row.is_empty());
     let shorter = shorter.map_or(last, SortedLabels::as_slice);
     let same = row(depth).map_or(&[][..], SortedLabels::as_slice);
@@ -154,7 +168,7 @@ pub(super) fn into_sources(
     // An earlier pass compared the waiting labels with each other and with the labels that were
     // expanded before this pass, so only `last` and the new labels can cover them.
     let add_waiting =
-        |(mut new, waiting): (Vec<Label>, &[Label])| -> Result<Vec<Label>, TryReserveError> {
+        |(mut new, waiting): (Vec<Label>, &[Label])| -> Result<(Vec<Label>, Vec<Label>), TryReserveError> {
             let mut old = Vec::new();
             old.try_reserve_exact(waiting.len())?;
             old.extend((waiting.iter()).filter(|label| cut.eligible(label.upper, depth)));
@@ -163,7 +177,7 @@ pub(super) fn into_sources(
             remove_covered(same, &mut new, steps);
             remove_covered(&old, &mut new, steps);
             remove_covered(&new, &mut old, steps);
-            merge(&old, &new)
+            Ok((old, new))
         };
     let new = layer.prune(depth, ceiling)?.into_groups();
     let groups: Vec<_> = if small {
@@ -174,7 +188,10 @@ pub(super) fn into_sources(
         groups.map(add_waiting).collect::<Result<_, _>>()?
     };
     drop(waiting);
-    SortedLabels::join(&groups)
+    let groups: Vec<_> = (groups.iter())
+        .map(|(old, new)| (old.as_slice(), new.as_slice()))
+        .collect();
+    SortedLabels::merge(&groups)
 }
 
 /// Add empty rows until `rows` has the index `row`.
@@ -187,33 +204,43 @@ fn grow<T: Default>(rows: &mut Vec<T>, row: usize) -> Result<(), TryReserveError
     Ok(())
 }
 
-/// The labels that were expanded, by depth.
+/// The labels that were expanded.
+#[derive(Default)]
 pub(super) struct Expanded {
+    /// The labels of each depth. The row of a finished depth is empty.
     rows: Vec<SortedLabels>,
+    /// The depth and the labels of the last call of `add` or `finish`.
+    last: (u16, Arc<SortedLabels>),
 }
 
 impl Expanded {
-    pub fn new() -> Self {
-        Self { rows: Vec::new() }
+    /// Add labels to a depth that a later pass might add more labels to.
+    pub fn add(
+        &mut self,
+        depth: u16,
+        sources: SortedLabels,
+    ) -> Result<Arc<SortedLabels>, TryReserveError> {
+        let sources = Arc::new(sources);
+        self.last = (depth, Arc::clone(&sources));
+        // `merge` would only copy the row.
+        if !sources.is_empty() {
+            let row = usize::from(depth);
+            grow(&mut self.rows, row)?;
+            let old = self.rows[row].groups();
+            let groups: Vec<_> = old.into_iter().zip(sources.groups()).collect();
+            self.rows[row] = SortedLabels::merge(&groups)?;
+        }
+        Ok(sources)
     }
 
-    /// Free the row of `depth`.
-    pub fn free(&mut self, depth: u16) {
+    /// Add the last labels of a depth. Only the next depth of this pass is compared with them.
+    pub fn finish(&mut self, depth: u16, sources: SortedLabels) -> Arc<SortedLabels> {
+        let sources = Arc::new(sources);
+        self.last = (depth, Arc::clone(&sources));
         if let Some(row) = self.rows.get_mut(usize::from(depth)) {
             *row = SortedLabels::default();
         }
-    }
-
-    pub fn add(&mut self, depth: u16, sources: &SortedLabels) -> Result<(), TryReserveError> {
-        // `merge` would only copy the row.
-        if sources.is_empty() {
-            return Ok(());
-        }
-        let row = usize::from(depth);
-        grow(&mut self.rows, row)?;
-        let merged = merge(self.rows[row].as_slice(), sources.as_slice())?;
-        self.rows[row] = SortedLabels(merged);
-        Ok(())
+        sources
     }
 }
 
@@ -297,8 +324,7 @@ fn groups_give_the_same_sources_as_one_sort() {
             SortedLabels::default(),
             cut,
             ceiling,
-            &ExpandedLayer::default(),
-            &Expanded::new(),
+            &Expanded::default(),
         )
         .unwrap()
         .0;
@@ -335,7 +361,7 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
     let cut = Cut::new(None, 0, 1000);
     // `for_each_group` uses several threads only for the second count.
     for count in [20_000_u32, 100_000] {
-        let sources = |depth, part: Option<u32>, last: &ExpandedLayer, history: &Expanded| {
+        let sources = |depth, part: Option<u32>, expanded: &Expanded| {
             let mut layer = Layer::default();
             (0..count)
                 .filter(|i| part.is_none_or(|part| i % 4 == part))
@@ -345,22 +371,16 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
                 SortedLabels::default(),
                 cut,
                 ceiling,
-                last,
-                history,
+                expanded,
             )
             .unwrap()
         };
-        let none = ExpandedLayer::default();
-        let mut history = Expanded::new();
-        for (depth, part) in [(4, 1), (5, 2)] {
-            let row = sources(depth, Some(part), &none, &Expanded::new());
-            history.add(depth, &row).unwrap();
+        let mut expanded = Expanded::default();
+        for (depth, part) in [(4, 1), (5, 2), (4, 0)] {
+            let row = sources(depth, Some(part), &Expanded::default());
+            expanded.add(depth, row).unwrap();
         }
-        let last = ExpandedLayer {
-            depth: 4,
-            labels: sources(4, Some(0), &none, &Expanded::new()),
-        };
-        let left = sources(5, None, &last, &history).0;
+        let left = sources(5, None, &expanded).0;
         assert!(left.is_sorted_by_key(Label::key));
         let mut parents: Vec<u32> = left.iter().map(|label| label.parent).collect();
         parents.sort_unstable();
@@ -388,7 +408,7 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
         .flat_map(|ceiling| [1, 4].map(|losses| (ceiling, losses)))
     {
         let steps = Steps::Same(ceiling);
-        let mut expanded = Expanded::new();
+        let mut expanded = Expanded::default();
         let mut before: Vec<Label> = Vec::new();
         for _ in 0..4 {
             let mut sources: Vec<Label> = (0..200)
@@ -424,17 +444,17 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
             if let Some(row) = expanded.rows.get(3) {
                 remove_covered(row.as_slice(), &mut sources.0, steps);
             }
-            expanded.add(3, &sources).unwrap();
-            let sources = sources.0;
+            let sources = expanded.add(3, sources).unwrap();
+            let sources = sources.as_slice();
             assert_eq!(sources.iter().map(fields).collect::<Vec<_>>(), expected);
             dropped += total - sources.len();
-            before.extend(&sources);
+            before.extend(sources);
             assert_eq!(expanded.rows[3].len(), before.len());
             assert!(expanded.rows[3].0.is_sorted_by_key(Label::key));
         }
-        expanded.free(2);
+        expanded.finish(2, SortedLabels::default());
         assert_eq!(expanded.rows[3].len(), before.len());
-        expanded.free(3);
+        expanded.finish(3, SortedLabels::default());
         assert_eq!(expanded.rows[3].len(), 0);
     }
     assert!(dropped > 0);
@@ -448,7 +468,7 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
 
     let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let cut = super::expand::Cut::new(None, 0, 1000);
-    let sources = |depth, duration, last: &ExpandedLayer, history: &Expanded| {
+    let sources = |depth, duration, expanded: &Expanded| {
         let mut layer = Layer::default();
         let label = Label::from(LabelFields {
             state,
@@ -464,30 +484,25 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
             SortedLabels::default(),
             cut,
             Ceiling::without_table(100),
-            last,
-            history,
+            expanded,
         )
         .unwrap()
     };
-    let none = ExpandedLayer::default();
-    let slow = sources(3, 9, &none, &Expanded::new());
-    let mut history = Expanded::new();
-    history.add(3, &slow).unwrap();
-    for (depth, left) in [(2, 1), (3, 1), (4, 0), (5, 1)] {
-        assert_eq!(sources(depth, 6, &none, &history).len(), left, "{depth}");
+    let slow = || sources(3, 9, &Expanded::default());
+    // The row and the last labels, only the row, and only the last labels.
+    let mut both = Expanded::default();
+    both.add(3, slow()).unwrap();
+    let mut row = Expanded::default();
+    row.add(3, slow()).unwrap();
+    row.add(9, SortedLabels::default()).unwrap();
+    let mut last = Expanded::default();
+    last.finish(3, slow());
+    for expanded in [&both, &row, &last] {
+        for (depth, left) in [(2, 1), (3, 1), (4, 0), (5, 1)] {
+            assert_eq!(sources(depth, 6, expanded).len(), left, "{depth}");
+        }
     }
-    assert_eq!(sources(3, 9, &none, &history).len(), 0);
-    let last = ExpandedLayer {
-        depth: 3,
-        labels: slow,
-    };
-    for (depth, left) in [(2, 1), (3, 1), (4, 0), (5, 1)] {
-        assert_eq!(
-            sources(depth, 6, &last, &Expanded::new()).len(),
-            left,
-            "{depth}"
-        );
-    }
+    assert_eq!(sources(3, 9, &row).len(), 0);
 }
 
 #[test]
@@ -530,38 +545,33 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
                     })
                     .collect()
             };
-            let sources =
-                |labels: &[Label], waiting, floor, last: &ExpandedLayer, history: &Expanded| {
-                    let mut layer = Layer::default();
-                    for &label in labels {
-                        layer.push(label).unwrap();
-                    }
-                    let queued = QueuedLayer { depth: 4, layer };
-                    into_sources(queued, waiting, cut(floor), ceiling, last, history).unwrap()
-                };
+            let sources = |labels: &[Label], waiting, floor, expanded: &Expanded| {
+                let mut layer = Layer::default();
+                for &label in labels {
+                    layer.push(label).unwrap();
+                }
+                let queued = QueuedLayer { depth: 4, layer };
+                into_sources(queued, waiting, cut(floor), ceiling, expanded).unwrap()
+            };
             let [shorter, first, last, second] = std::array::from_fn(|_| labels());
             let none = SortedLabels::default;
-            let mut history = Expanded::new();
-            history
-                .add(3, &SortedLabels::new(shorter, ceiling))
+            let mut expanded = Expanded::default();
+            expanded
+                .add(3, SortedLabels::new(shorter, ceiling))
                 .unwrap();
-            let mut waiting = sources(&first, none(), 0, &ExpandedLayer::default(), &history);
-            let expanded = waiting.len() / 3;
-            let rest = waiting.split_off_worst(expanded).unwrap();
-            assert_eq!(waiting.len(), expanded);
+            let mut waiting = sources(&first, none(), 0, &expanded);
+            let width = waiting.len() / 3;
+            let rest = waiting.split_off_worst(width).unwrap();
+            assert_eq!(waiting.len(), width);
             assert!(
                 waiting.0.iter().map(Label::rank).min() >= rest.0.iter().map(Label::rank).max()
             );
-            history.add(4, &waiting).unwrap();
-            let last = ExpandedLayer {
-                depth: 3,
-                labels: SortedLabels::new(last, ceiling),
-            };
-            history.add(3, &last.labels).unwrap();
+            expanded.add(4, waiting).unwrap();
+            expanded.add(3, SortedLabels::new(last, ceiling)).unwrap();
 
             let all = [rest.0.as_slice(), &second].concat();
-            let expected = sources(&all, none(), 3, &last, &history);
-            let actual = sources(&second, rest, 3, &last, &history);
+            let expected = sources(&all, none(), 3, &expanded);
+            let actual = sources(&second, rest, 3, &expanded);
             assert!(actual.0.is_sorted_by_key(Label::key));
             let parents = |labels: &SortedLabels| {
                 let mut parents: Vec<_> = labels.0.iter().map(|label| label.parent).collect();

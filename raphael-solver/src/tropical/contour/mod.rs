@@ -25,7 +25,6 @@ use crate::{
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics,
         algebra::Monomial,
-        label_list::append,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer},
         skyline::{self, Skyline},
         trace::{Entry, Recorded, Trace},
