@@ -1121,7 +1121,6 @@ impl Bound {
         // are upper bounds.
         let whole = ChildBound {
             bound: self,
-            length: steps,
             steps_left: steps,
         };
         let least = whole.least_slow_left(root);
@@ -1142,7 +1141,6 @@ impl Bound {
             .extend_to(usize::from(horizon - 1), stop, stats, |_| true)?;
         Ok(RemainingLayers {
             bound: self,
-            length: horizon,
             remaining: horizon,
         })
     }
@@ -1161,7 +1159,6 @@ pub(super) enum SlowLimit {
 /// every length below `remaining`, the number of steps left for the labels of the next layer.
 pub(super) struct RemainingLayers<'a> {
     bound: &'a mut Bound,
-    length: u8,
     remaining: u8,
 }
 
@@ -1179,7 +1176,6 @@ impl RemainingLayers<'_> {
         }
         Some(LayerBound {
             bound: self.bound,
-            length: self.length,
             remaining,
         })
     }
@@ -1190,8 +1186,6 @@ impl RemainingLayers<'_> {
 #[derive(Clone, Copy)]
 pub(super) struct LayerBound<'a> {
     bound: &'a Bound,
-    /// The steps of the whole macro.
-    length: u8,
     remaining: u8,
 }
 
@@ -1199,8 +1193,6 @@ pub(super) struct LayerBound<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct ChildBound<'a> {
     bound: &'a Bound,
-    /// The steps of the whole macro.
-    length: u8,
     steps_left: u8,
 }
 
@@ -1218,7 +1210,6 @@ impl<'a> LayerBound<'a> {
     pub(super) fn after(self, steps: NonZeroU8) -> Option<ChildBound<'a>> {
         Some(ChildBound {
             bound: self.bound,
-            length: self.length,
             steps_left: self.remaining.checked_sub(steps.get())?,
         })
     }
@@ -1303,11 +1294,6 @@ impl ChildBound<'_> {
     #[inline]
     pub(super) fn steps_left(self) -> u8 {
         self.steps_left
-    }
-
-    #[inline]
-    pub(super) fn steps_taken(self) -> u8 {
-        self.length - self.steps_left
     }
 
     /// Whether this is the end of the macro.

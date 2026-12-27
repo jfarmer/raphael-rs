@@ -941,7 +941,7 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
                         },
                         ..state
                     },
-                    duration: 0,
+                    slow_steps: 0,
                     least_slow: 0,
                     parent: 0,
                     action: None,
