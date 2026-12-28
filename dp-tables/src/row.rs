@@ -196,9 +196,6 @@ impl<'a, V: Value> Rows<'a, V> {
     #[inline(always)]
     pub fn source(&self, row: usize, gain: u16, weight: V::Weight, end: End) -> Source<'a, V> {
         let row = &self.cells[row * self.len..][..self.len];
-        if self.only_shifts {
-            return Source::shifted(row, gain, weight);
-        }
         // Most moves cover no columns.
         if gain == 0 && end == End::Forbidden {
             let start = self.offset.min(row.len());
@@ -209,6 +206,9 @@ impl<'a, V: Value> Rows<'a, V> {
                 cells: &row[start..start + size],
                 weight,
             };
+        }
+        if self.only_shifts {
+            return Source::shifted(row, gain, weight);
         }
         let end = match end {
             End::Allowed => self.end,
