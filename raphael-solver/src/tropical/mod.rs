@@ -1,25 +1,19 @@
 //! Try full quality at successive fixed lengths, then resolve any remaining
 //! query with Contour's all-length search.
-mod algebra;
 mod bound_table;
 mod contour;
 mod graph;
 mod horizon;
-mod label_list;
 mod layer;
-mod memory;
-mod number;
 mod query;
-mod reach;
 mod repair;
 mod shared_action;
-mod skyline;
 mod state_block;
-mod strip;
 mod trace;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;
+use dp_tables::{label_list, length_table, memory, reach, strip};
 use horizon::HorizonSolver;
 use memory::Budget;
 use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};

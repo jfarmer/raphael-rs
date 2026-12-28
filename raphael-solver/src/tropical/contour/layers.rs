@@ -1,11 +1,9 @@
 //! The labels of one depth and the history of expanded ones.
 use super::{Label, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling};
-use crate::tropical::{
-    layer::{EffectsKey, GROUPS, SMALL_LAYER},
-    skyline::{Kept, Skyline},
-};
+use crate::tropical::layer::{EffectsKey, GROUPS, SMALL_LAYER};
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::Arc};
+use tropical_algebra::skyline::{Kept, Skyline};
 
 /// Labels sorted by `Label::key`.
 #[derive(Default)]

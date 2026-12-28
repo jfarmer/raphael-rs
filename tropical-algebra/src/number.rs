@@ -1,8 +1,8 @@
-//! One `i32` or eight, so that a formula is written once for a state and for a `StateBlock`.
+//! One `i32` or eight, so that a formula is written once for both.
 use std::ops::{Add, Mul, Shr};
 use wide::{CmpGt, CmpLt, f32x8, i32x8};
 
-pub(super) trait Number:
+pub trait Number:
     Copy
     + Add<Output = Self>
     + Add<i32, Output = Self>
@@ -11,12 +11,15 @@ pub(super) trait Number:
 {
     fn splat(value: i32) -> Self;
 
+    #[must_use]
     fn at_least(self, bound: i32) -> Self;
 
+    #[must_use]
     fn at_most(self, bound: i32) -> Self;
 
     /// `self / divisor`, rounded down. `self` is not negative, `divisor` is positive, and the
     /// result is below 2^22.
+    #[must_use]
     fn quotient(self, divisor: i32) -> Self;
 }
 
@@ -69,25 +72,10 @@ impl Number for i32x8 {
     }
 }
 
-/// `durability.div_ceil(5)`. This can be 1 too high from 43688, which only loosens a bound.
-#[inline(always)]
-pub(super) fn durability_units<N: Number>(durability: N) -> N {
-    ((durability + 4) * 26215) >> 17
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rand::{Rng, SeedableRng, rngs::StdRng};
-
-    #[test]
-    fn durability_units_round_up() {
-        for durability in 0..=i32::from(u16::MAX) {
-            let expected = (durability as u32).div_ceil(5) as i32;
-            let units = durability_units(durability);
-            assert!(units == expected || (durability >= 43_688 && units == expected + 1));
-        }
-    }
 
     #[test]
     fn eight_quotients_equal_integer_division() {

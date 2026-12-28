@@ -2,11 +2,12 @@ use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{LossSamples, NodeId, Outcome, Relaxation, Step};
 use crate::tropical::label_list::append;
-use crate::tropical::number::{Number, durability_units};
 use crate::tropical::repair::Repair;
+use crate::tropical::repair::durability_units;
 use crate::tropical::strip::W;
 use raphael_sim::*;
 use std::collections::TryReserveError;
+use tropical_algebra::number::Number;
 
 #[derive(Clone, Copy)]
 pub(super) struct Grid {

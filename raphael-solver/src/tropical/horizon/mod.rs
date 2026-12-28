@@ -5,13 +5,10 @@
 //! If Horizon gives up at a length, Contour solves the whole craft from the start.
 mod bound;
 mod durability;
-mod length_table;
 mod settings;
 
 use super::{
-    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics,
-    algebra::Monomial,
-    best_quality,
+    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
     graph::{BoundError, NodeId},
@@ -37,6 +34,7 @@ use std::cmp::Reverse;
 use std::collections::TryReserveError;
 use std::num::NonZeroU8;
 use std::ops::AddAssign;
+use tropical_algebra::Monomial;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;

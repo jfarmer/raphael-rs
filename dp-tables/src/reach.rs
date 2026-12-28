@@ -4,18 +4,18 @@
 //! quality, because there are far fewer of those.
 //! A merged row has the moves of all its rows, so the result can be too high but never too low.
 //! Formal verification therefore does not depend on which rows are merged.
-use super::{
-    algebra::Monomial,
-    skyline::{self, Skyline},
-    strip::{Lanes, Strip, W},
-};
+use super::strip::{Lanes, Strip, W};
 use crate::AtomicFlag;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::{hash::Hash, num::NonZeroU16};
+use tropical_algebra::{
+    Monomial,
+    skyline::{self, Skyline},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReachError {
+pub enum ReachError {
     Interrupted,
     /// More cells than the limit.
     TooLarge,
@@ -24,12 +24,12 @@ pub(super) enum ReachError {
 
 /// A move of a table without its value.
 #[derive(Clone, Copy)]
-pub(super) struct Move {
-    pub(super) child: usize,
-    pub(super) gain: u16,
-    pub(super) delay: NonZeroU16,
+pub struct Move {
+    pub child: usize,
+    pub gain: u16,
+    pub delay: NonZeroU16,
     /// The least budget with this move.
-    pub(super) start: u16,
+    pub start: u16,
 }
 
 impl Skyline<2> for Move {
@@ -65,12 +65,12 @@ impl Walk {
 }
 
 /// The moves of each merged row. The first row contains the root.
-pub(super) struct Merged(Vec<Vec<Move>>);
+pub struct Merged(Vec<Vec<Move>>);
 
 impl Merged {
     /// Merge the rows with the same group. `rows` has the number, the group and the moves of every
     /// row, and begins with the root.
-    pub(super) fn new<G: Eq + Hash, M: Iterator<Item = Move>>(
+    pub fn new<G: Eq + Hash, M: Iterator<Item = Move>>(
         rows: impl ExactSizeIterator<Item = (usize, G, M)> + Clone,
     ) -> Self {
         let mut index = FxHashMap::default();
@@ -204,7 +204,7 @@ impl Most {
 }
 
 /// The most progress with each budget up to the budget of the root.
-pub(super) struct Reach {
+pub struct Reach {
     from_root: Vec<Most>,
     from_any: Vec<Most>,
     /// The most progress of a macro. The last value of `from_root` can be higher, because
@@ -214,7 +214,7 @@ pub(super) struct Reach {
 
 impl Reach {
     /// `h` is the budget of the root.
-    pub(super) fn new(
+    pub fn new(
         merged: &Merged,
         h: usize,
         cell_limit: usize,
@@ -254,7 +254,7 @@ impl Reach {
     ///
     /// Return `None` if the limits show that no macro makes the progress of `target`. They can be
     /// too high, so a table can still show this for other crafts.
-    pub(super) fn strips(&self, target: usize) -> Option<Vec<Strip>> {
+    pub fn strips(&self, target: usize) -> Option<Vec<Strip>> {
         if self.of_macro.within(target) < target {
             return None;
         }
@@ -268,7 +268,7 @@ impl Reach {
     }
 
     /// The last column of the layer with budget `t` before `strip` rounds it.
-    pub(super) fn last_column(&self, t: usize, target: usize) -> usize {
+    pub fn last_column(&self, t: usize, target: usize) -> usize {
         self.from_any[t].within(target)
     }
 }

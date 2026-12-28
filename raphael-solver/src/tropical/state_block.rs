@@ -1,10 +1,8 @@
 //! Check an action for several states at once.
-use super::{
-    number::Number,
-    shared_action::{SharedAction, StateChange},
-};
+use super::shared_action::{SharedAction, StateChange};
 use crate::actions::FULL_SEARCH_ACTIONS;
 use raphael_sim::SimulationState;
+use tropical_algebra::number::Number;
 use wide::i32x8;
 
 // `StateBlock::kept` has one bit for each action.

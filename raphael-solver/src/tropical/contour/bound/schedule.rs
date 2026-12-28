@@ -7,16 +7,16 @@ use crate::AtomicFlag;
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{self, LossLevel, Moves, Node, NodeId, Outcomes};
-use crate::tropical::{
-    algebra::Monomial,
-    skyline::{self, Skyline},
-    strip::Strip,
-};
+use crate::tropical::strip::Strip;
 use raphael_sim::{Effects, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use std::cmp::Reverse;
 use std::num::{NonZeroU16, NonZeroUsize};
+use tropical_algebra::{
+    Monomial,
+    skyline::{self, Skyline},
+};
 
 /// Only reachable nodes get a row, in descending order of remaining budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

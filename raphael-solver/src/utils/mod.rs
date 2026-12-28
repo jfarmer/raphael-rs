@@ -1,7 +1,6 @@
-mod atomic_flag;
 mod quality_curve;
 
-pub use atomic_flag::AtomicFlag;
+pub use dp_tables::AtomicFlag;
 pub use quality_curve::{ProgressScale, QualityCurve, QualityCurveBuilder};
 use raphael_sim::*;
 

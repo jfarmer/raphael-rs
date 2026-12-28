@@ -2,7 +2,7 @@
 //! not depend on what is searched.
 
 /// The tables and labels of a search. Each search decides which part it can do without.
-pub(super) trait SearchMemory {
+pub trait SearchMemory {
     fn bytes(&self) -> usize;
 
     /// Free the part that helps the search least. The search then can take longer, but its result
@@ -12,10 +12,10 @@ pub(super) trait SearchMemory {
 
 /// The search needs more memory than its budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct OutOfMemory;
+pub struct OutOfMemory;
 
 #[derive(Clone, Copy)]
-pub(super) struct Budget {
+pub struct Budget {
     search: usize,
 }
 

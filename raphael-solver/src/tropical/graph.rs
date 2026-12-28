@@ -1,6 +1,7 @@
 //! The graph of effects behind both bounds. Only adversarial mode uses the second
 //! outcome of a touch and the second case of a state.
 use super::CheckedSettings;
+pub(super) use super::length_table::NodeId;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use raphael_sim::{
@@ -242,11 +243,6 @@ impl WorstCase {
         quality.into() + self.extra
     }
 }
-
-/// The index of a node in `Nodes::by_id`.
-#[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq)]
-#[repr(transparent)]
-pub(super) struct NodeId(pub(super) usize);
 
 struct NodeIndex {
     /// One map for each `LossLevel`.
