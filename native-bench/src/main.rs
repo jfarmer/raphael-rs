@@ -2,7 +2,7 @@
 //! `web-bench/src/lib.rs`. A solve is interrupted after 60 seconds, or the
 //! number in the environment variable `LIMIT`.
 use raphael_sim::{Action, ActionMask, Settings, SimulationState};
-use raphael_solver::{AtomicFlag, SolverException, SolverSettings, MacroSolver};
+use raphael_solver::{AtomicFlag, SolverException, SolverSettings, TropicalSolver};
 use std::time::{Duration, Instant};
 
 /// The CPU seconds of all threads and the peak resident bytes of this process.
@@ -59,7 +59,7 @@ fn main() {
         signal.set();
     });
     let threads = rayon::current_num_threads();
-    let mut solver = MacroSolver::new(
+    let mut solver = TropicalSolver::new(
         solver_settings,
         Box::new(|_| {}),
         Box::new(|_| {}),
