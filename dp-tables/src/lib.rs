@@ -8,5 +8,6 @@ pub mod reach;
 pub mod recurrence;
 pub mod row;
 pub mod strip;
+pub mod table;
 
 pub use atomic_flag::AtomicFlag;
