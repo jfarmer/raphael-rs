@@ -165,7 +165,7 @@ impl Relaxation for Grid {
         Edge {
             to: Move {
                 child: outcome.child,
-                gain: gain as usize,
+                gain: gain.try_into().expect("an action gains few columns"),
                 delay: NonZeroU16::new(steps).expect("an action is a step"),
                 // Even a zero demand requires an actual finishing synthesis, so another action needs
                 // a step after it. A walk only ends without a step left, so `end` does not need to
@@ -683,7 +683,7 @@ impl PriceTables {
     /// Free the lengths above `end`. `extend_to` fills them again.
     fn shorten_to(&mut self, end: usize) {
         for table in &mut self.tables {
-            table.table.shorten_to(end);
+            table.table.shorten_to(end + 1);
         }
     }
 
@@ -928,7 +928,7 @@ impl PriceTable {
         stats: &mut Statistics,
     ) -> Result<(), FillError> {
         let count = self.table.values().count();
-        let result = self.table.extend(end, stop);
+        let result = self.table.extend(end + 1, stop);
         let values = self.table.values();
         let added = (count..values.count()).map(|k| values.layout().filled_cells(k));
         stats.bound_values = stats.bound_values.saturating_add(added.sum());

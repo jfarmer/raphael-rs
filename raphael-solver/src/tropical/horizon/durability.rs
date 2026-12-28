@@ -208,11 +208,11 @@ impl Table {
         // progress per eight CP. Any nonnegative vector is safe.
         let base = i32::from(sim.base_progress);
         let price = i32x4::new([0, base / 32, base / 16, base / 8]);
-        let longest = usize::from(DEFAULT_HORIZON);
-        let needed = Needed::everything(rows.len(), 1, longest + 1);
+        let layers = usize::from(DEFAULT_HORIZON) + 1;
+        let needed = Needed::everything(rows.len(), 1, layers);
         let layout = Layout::new(needed);
         let mut table = table::Table::new(StepMoves { rows, price }, layout);
-        table.extend(longest, stop)?;
+        table.extend(layers, stop)?;
         let values = table.into_values();
         stats.bound_values += 4 * values.layout().cells();
         Ok(Self {

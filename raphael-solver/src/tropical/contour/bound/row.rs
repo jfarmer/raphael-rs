@@ -175,7 +175,7 @@ mod tests {
                         } else {
                             End::Forbidden
                         };
-                        rows.source(0, gain.into(), quality, end)
+                        rows.source(0, gain, quality, end)
                     };
                     let added = [gain, quality];
                     others.push((low, from, added, expected));

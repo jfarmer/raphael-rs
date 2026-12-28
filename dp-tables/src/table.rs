@@ -23,7 +23,7 @@ const LEAST_ROWS: usize = 16;
 pub struct Move<W> {
     pub child: NodeId,
     /// The columns that the move covers.
-    pub gain: usize,
+    pub gain: u16,
     /// The cost of the move.
     pub delay: NonZeroU16,
     /// The least cost that must be available for the move. It is at least `delay`.
@@ -476,14 +476,10 @@ impl<R: Rules> Table<R> {
         rows.sum()
     }
 
-    /// Fill the layers up to `end`. After an error, the table still has the layers that were
+    /// Fill the first `count` layers. After an error, the table still has the layers that were
     /// finished, and another call continues with the next one.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the layout does not have layer `end`.
-    pub fn extend(&mut self, end: usize, stop: &AtomicFlag) -> Result<(), FillError> {
-        while self.values.count <= end {
+    pub fn extend(&mut self, count: usize, stop: &AtomicFlag) -> Result<(), FillError> {
+        while self.values.count < count {
             if stop.is_set() {
                 return Err(FillError::Interrupted);
             }
@@ -615,20 +611,22 @@ impl<R: Rules> Table<R> {
         Ok(())
     }
 
-    /// Free the layers above `end`. `extend` fills them again.
-    pub fn shorten_to(&mut self, end: usize) {
+    /// Free all but the first `count` layers. `extend` fills them again.
+    pub fn shorten_to(&mut self, count: usize) {
         let Values {
             layout,
             groups,
-            count,
+            count: filled,
             ..
         } = &mut self.values;
-        if end >= *count || end + 1 == *count {
+        if count >= *filled {
             return;
         }
-        groups.truncate(layout.layers[end].group + 1);
-        *count = if !self.keeps_recent {
-            end + 1
+        let first_freed = layout.layers[count].group;
+        let shares = count > 0 && layout.layers[count - 1].group == first_freed;
+        groups.truncate(first_freed + usize::from(shares));
+        *filled = if !self.keeps_recent {
+            count
         } else {
             // The cells of a group do not tell the values of each of its layers, so filling begins
             // with layer 0 again.
@@ -659,12 +657,12 @@ impl<R: Rules> Table<R> {
         let next = match self.values.read(
             layer,
             self.values.layout.row(m.child),
-            column.saturating_sub(m.gain),
+            column.saturating_sub(m.gain.into()),
         ) {
             Cell::Value(value) => Some(value),
             Cell::Unneeded => None,
         };
-        let end = if m.end == End::Allowed && m.gain >= column {
+        let end = if m.end == End::Allowed && usize::from(m.gain) >= column {
             self.rules.end(layer)
         } else {
             None
@@ -713,7 +711,7 @@ impl<R: Rules> Table<R> {
             }
             t -= usize::from(m.delay.get());
             node = m.child;
-            column = column.saturating_sub(m.gain);
+            column = column.saturating_sub(m.gain.into());
         }
     }
 }
@@ -813,7 +811,7 @@ mod tests {
                 assert!(i + 1 < walk.len() || m.end == End::Allowed);
                 t -= usize::from(m.delay.get());
                 node = m.child.0;
-                c = c.saturating_sub(m.gain);
+                c = c.saturating_sub(m.gain.into());
                 value += m.weight.0;
             }
             assert_eq!(c, 0);
@@ -828,12 +826,12 @@ mod tests {
             }
             let mut value = |m: Move<Value>| {
                 let left = t - usize::from(m.delay.get());
-                let end = if m.end == End::Allowed && m.gain >= c {
+                let end = if m.end == End::Allowed && usize::from(m.gain) >= c {
                     0
                 } else {
                     Self::LEAST.0
                 };
-                self.best(memo, left, m.child.0, c.saturating_sub(m.gain))
+                self.best(memo, left, m.child.0, c.saturating_sub(m.gain.into()))
                     .max(end)
                     + m.weight.0
             };
@@ -859,7 +857,7 @@ mod tests {
             let rows = (0..self.items.len()).map(|node| {
                 let moves = self.all(node).map(|m| reach::Move {
                     child: m.child,
-                    gain: m.gain as u16,
+                    gain: m.gain,
                     delay: m.delay.get(),
                     start: m.start,
                 });
@@ -891,7 +889,7 @@ mod tests {
         while let Some((t, node, c)) = todo.pop() {
             for m in bag.all(node).filter(|m| usize::from(m.start) <= t) {
                 let left = t - usize::from(m.delay.get());
-                let next = (left, m.child.0, c.saturating_sub(m.gain));
+                let next = (left, m.child.0, c.saturating_sub(m.gain.into()));
                 if reached.insert(next) {
                     todo.push(next);
                 }
@@ -923,18 +921,18 @@ mod tests {
                 table.share(shared.try_into().unwrap());
                 let bytes = table.bytes();
                 // Filling in parts, and filling again after layers were freed, gives the same cells.
-                for end in [3, 11, H - 1, H] {
-                    table.extend(end, &never).unwrap();
+                for count in [4, 12, H, H + 1] {
+                    table.extend(count, &never).unwrap();
                     let vecs = (table.values.groups.iter()).chain(&table.recent);
                     let used = vecs.chain([&table.spare]).map(Vec::capacity).sum::<usize>();
                     assert!(used * size_of::<Value>() <= bytes);
                 }
                 let once = table.values.groups.clone();
-                table.shorten_to(usize::MAX);
-                assert!(table.values.groups == once);
-                table.shorten_to(7);
-                table.extend(H, &never).unwrap();
-                assert!(table.values.groups == once);
+                for count in [usize::MAX, 8, 0] {
+                    table.shorten_to(count);
+                    table.extend(H + 1, &never).unwrap();
+                    assert!(table.values.groups == once);
+                }
                 let cells: usize = table.values.groups.iter().map(Vec::len).sum();
                 assert_eq!(cells, table.values().layout().cells());
                 // A shared cell has the best value of its layers.

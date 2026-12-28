@@ -32,7 +32,7 @@ impl From<Arc> for Move<u16> {
     fn from(arc: Arc) -> Self {
         Self {
             child: arc.child.into(),
-            gain: arc.gain.into(),
+            gain: arc.gain,
             delay: arc.delay,
             start: arc.start,
             // The last action of a craft adds progress.
@@ -80,8 +80,8 @@ impl Table {
         stop: &AtomicFlag,
     ) -> Result<Self, (TableError, Box<Plan>)> {
         let mut plan = plan.into_plan();
-        let last = plan.table.values().layout().layers() - 1;
-        match plan.table.extend(last, stop) {
+        let layers = plan.table.values().layout().layers();
+        match plan.table.extend(layers, stop) {
             Ok(()) => Ok(Self {
                 schedule: plan.schedule,
                 values: plan.table.into_values(),

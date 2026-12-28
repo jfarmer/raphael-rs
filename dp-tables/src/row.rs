@@ -80,8 +80,8 @@ impl<'a, V: Value> Source<'a, V> {
     ///
     /// Panics if `cells` is empty.
     #[inline]
-    pub fn shifted(cells: &'a [V], gain: usize, weight: V::Weight) -> Self {
-        let covered = gain.min(cells.len());
+    fn shifted(cells: &'a [V], gain: u16, weight: V::Weight) -> Self {
+        let covered = usize::from(gain).min(cells.len());
         Self {
             covered,
             covered_value: cells[0] * weight,
@@ -194,7 +194,7 @@ impl<'a, V: Value> Rows<'a, V> {
     /// with the move.
     // This is called at three places, so the compiler does not inline it by itself.
     #[inline(always)]
-    pub fn source(&self, row: usize, gain: usize, weight: V::Weight, end: End) -> Source<'a, V> {
+    pub fn source(&self, row: usize, gain: u16, weight: V::Weight, end: End) -> Source<'a, V> {
         let row = &self.cells[row * self.len..][..self.len];
         if self.only_shifts {
             return Source::shifted(row, gain, weight);
@@ -214,9 +214,10 @@ impl<'a, V: Value> Rows<'a, V> {
             End::Allowed => self.end,
             End::Forbidden => None,
         };
+        let gain = usize::from(gain);
         // If a walk can end here, column `gain` gets the same value as the columns before it.
         let start = usize::from(end.is_some());
-        let covered = gain.saturating_add(start);
+        let covered = gain + start;
         if covered <= self.offset {
             let start = (self.offset - gain).min(row.len());
             let size = self.width.min(row.len() - start);
@@ -300,7 +301,7 @@ fn a_move_reads_a_partial_row_a_column_at_a_time() {
     let weight = MaxPlus(-7);
     for first in [0, 8, 16] {
         for low in [first, first + 8, first + 40] {
-            for gain in [0, 1, 7, 8, 20, 60, usize::MAX - 1, usize::MAX] {
+            for gain in [0, 1, 7, 8, 20, 60, u16::MAX] {
                 let [from, to] = [(first, 16), (low, 24)]
                     .map(|(first, width)| Strip::covering(first, first + width - 1));
                 let rows = Rows::new(&cells, from, to, Some(MaxPlus(150)), MaxPlus(200));
@@ -312,7 +313,7 @@ fn a_move_reads_a_partial_row_a_column_at_a_time() {
                 let mut raised = [MaxPlus(-1000); 24];
                 rows.source(0, gain, weight, end).relax(&mut raised);
                 for (column, value) in (low..).zip(raised) {
-                    let left = column.saturating_sub(gain);
+                    let left = column.saturating_sub(gain.into());
                     let expected = match left.checked_sub(first) {
                         None => 200 - 7,
                         Some(0) if first == 0 && gain > 0 => 150 - 7,

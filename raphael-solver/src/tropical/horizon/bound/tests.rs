@@ -353,7 +353,7 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
             }
         }
         let after = |e: &Edge| {
-            let column = p.saturating_sub(e.to.gain);
+            let column = p.saturating_sub(e.to.gain.into());
             let v = match k.checked_sub(e.to.start.into()) {
                 None => NEG,
                 Some(_) if k == e.to.delay.get().into() && column == 0 => 0,
