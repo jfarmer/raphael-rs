@@ -535,8 +535,6 @@ struct PriceTables {
     g: Graph,
     plan: PricePlan,
     tables: Vec<PriceTable>,
-    /// The number of tables that were ever added.
-    added: usize,
 }
 
 impl PriceTables {
@@ -619,7 +617,6 @@ impl PriceTables {
     fn add(&mut self, horizon: usize, price: Prices, stats: &mut Statistics) -> Option<()> {
         self.tables
             .push(PriceTable::new(&self.g, horizon, price, stats)?);
-        self.added += 1;
         Some(())
     }
 
@@ -651,7 +648,6 @@ impl PriceTables {
         };
         table.extend(&self.g, end, stop, stats)?;
         self.tables.insert(at, table);
-        self.added += 1;
         Ok(Some(at))
     }
 
@@ -1004,16 +1000,6 @@ impl Bound {
         nodes * width
     }
 
-    /// The number of price tables that were ever added. The labels of two lengths compare only if
-    /// this is the same.
-    pub(super) fn added_tables(&self) -> usize {
-        self.prices.added
-    }
-
-    pub(super) fn prices_slow_steps(&self) -> bool {
-        self.prices.price_slow_steps()
-    }
-
     pub(super) fn axis(&self) -> Axis {
         self.prices.g.nodes.relaxation.axis
     }
@@ -1044,7 +1030,6 @@ impl Bound {
             g,
             plan,
             tables: Vec::with_capacity(plan.price_limit(horizon)),
-            added: 0,
         };
         let mut price = Prices::default();
         let mut current = 1;

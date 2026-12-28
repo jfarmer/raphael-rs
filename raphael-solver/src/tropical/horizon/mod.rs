@@ -202,6 +202,32 @@ struct Checks<'a> {
 }
 
 impl Checks<'_> {
+    /// How many of the labels the bounds still allow with one and with two steps fewer. Contour's
+    /// bound does not depend on the steps.
+    fn fewer_steps(&self, labels: &[Label]) -> [usize; 2] {
+        let mut counts = [0; 2];
+        let bounds =
+            [NonZeroU8::MIN, NonZeroU8::MIN.saturating_add(1)].map(|steps| self.bound.after(steps));
+        for v in labels {
+            for (count, bound) in counts.iter_mut().zip(&bounds) {
+                let Some(Child::Unfinished(bound)) = bound else {
+                    break;
+                };
+                let steps_left = bound.steps_left().get();
+                if bound.least_slow_left(v.state).is_none()
+                    || self
+                        .durability
+                        .is_some_and(|b| !b.allows(v.state, steps_left))
+                {
+                    // Fewer steps allow no more.
+                    break;
+                }
+                *count += 1;
+            }
+        }
+        counts
+    }
+
     fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
         // An unfinished child cannot finish if its bound is negative.
         let min_upper = 0;
@@ -254,19 +280,6 @@ impl Checks<'_> {
     }
 }
 
-// Scheduling only. If the last two failed lengths took a and b
-// expansions, continuing the growth rate predicts b*b/a next.
-// The alphabet cap limits an unstable forecast when a was tiny.
-// Neither the extrapolation nor its cap is a bound on live labels.
-fn forecast_large(attempts: &[Attempt]) -> bool {
-    let [.., older, recent] = attempts else {
-        return false;
-    };
-    let n = recent.expanded as u64;
-    let predicted = (n * n / older.expanded as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
-    predicted > LARGE_LENGTH
-}
-
 /// When to build Contour's bound if the search has not stalled and memory does not run short.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BoundTiming {
@@ -294,36 +307,34 @@ fn quality_bound_is_due(
     Ok(work.is_none_or(|work| updates >= work))
 }
 
-/// The bounds that remove labels and were not built at the start of the search.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct OptionalBounds {
-    quality: bool,
-    durability: bool,
-    slow_steps: bool,
-    added_tables: usize,
-}
-
-/// A length that has no solution.
+/// The labels of a length that has no solution.
 #[derive(Clone, Copy)]
 struct Attempt {
     /// The number of labels that the search expanded. It is not zero, because the search
     /// expands the initial state.
     expanded: usize,
-    /// The optional bounds at the start of this length.
-    bounds: OptionalBounds,
+    /// How many of them the same bounds allow with one and with two steps fewer. The search
+    /// expanded other numbers at those lengths if it has built bounds since.
+    fewer_steps: [usize; 2],
 }
 
-/// The work grows faster with each length until one succeeds. If the growth slows, full
-/// quality is probably out of reach. A bound built during these lengths removes labels,
-/// so the counts do not compare.
-fn stalled(attempts: &[Attempt], bounds: OptionalBounds) -> bool {
-    let same = |last| attempts.iter().rev().take(last).all(|x| x.bounds == bounds);
-    let shrinks = matches!(attempts, [.., older, recent]
-        if recent.expanded <= older.expanded && same(2));
-    let slows = matches!(attempts, [.., oldest, older, recent]
-        if recent.expanded + oldest.expanded <= 2 * older.expanded
-            && same(3));
-    shrinks || slows
+impl Attempt {
+    /// The work grows faster with each length until one succeeds. If the growth slows, full
+    /// quality is probably out of reach.
+    fn stalled(self) -> bool {
+        let [one, two] = self.fewer_steps;
+        self.expanded + two <= 2 * one
+    }
+
+    // Scheduling only. If the last two lengths took a and b expansions, continuing the growth
+    // rate predicts b*b/a next. The alphabet cap limits an unstable forecast when a was tiny.
+    // Neither the extrapolation nor its cap is a bound on live labels.
+    fn forecast_large(self) -> bool {
+        let n = self.expanded as u64;
+        let most = n * FULL_SEARCH_ACTIONS.len() as u64;
+        let predicted = (n * n).checked_div(self.fewer_steps[0] as u64);
+        predicted.is_some_and(|predicted| predicted.min(most) > LARGE_LENGTH)
+    }
 }
 
 pub(super) enum HorizonResult {
@@ -420,16 +431,6 @@ impl<'a> HorizonSolver<'a> {
         Ok(table.as_ref())
     }
 
-    fn optional_bounds(&self) -> OptionalBounds {
-        let quality_bound = self.query.cached_quality_bound();
-        OptionalBounds {
-            quality: quality_bound.is_some_and(PooledQualityBound::has_table),
-            durability: self.durability.get().is_some_and(Option::is_some),
-            slow_steps: self.bound.prices_slow_steps(),
-            added_tables: self.bound.added_tables(),
-        }
-    }
-
     fn search(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
         let query = self.query;
         let settings = self.settings;
@@ -445,7 +446,7 @@ impl<'a> HorizonSolver<'a> {
         // Both budgets are empirical. Only work at shorter, exhausted
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
-        let mut attempts: Vec<Attempt> = Vec::new();
+        let mut last: Option<Attempt> = None;
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
         // If lower quality is allowed and the cap is out of reach then Contour needs the bound
@@ -459,13 +460,13 @@ impl<'a> HorizonSolver<'a> {
         let mut price_slow = cfg!(test);
         let mut table_work = 0;
         for horizon in lengths.filter_map(NonZeroU8::new) {
-            let stalled = stalled(&attempts, self.optional_bounds());
+            let stalled = last.is_some_and(Attempt::stalled);
             let built_quality_bound = query.cached_quality_bound().is_some();
             if stalled && built_quality_bound {
                 return Ok(HorizonResult::Handoff);
             }
-            let large =
-                stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
+            let large = stats.expanded_labels > self.bound.layer_size()
+                || last.is_some_and(Attempt::forecast_large);
             let untested = !built_quality_bound && settings.allow_non_max_quality_solutions;
             let expensive = horizon.get() - first >= MISSES || large;
             // A table with wide columns seldom shows that the cap is out of reach.
@@ -504,7 +505,7 @@ impl<'a> HorizonSolver<'a> {
                     None => {}
                 }
             }
-            let bounds = self.optional_bounds();
+            let mut fewer_steps = [0; 2];
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
             let Some(mut layers) = prepared else {
                 return Ok(HorizonResult::Handoff);
@@ -558,10 +559,15 @@ impl<'a> HorizonSolver<'a> {
                     let input = trace.record(&input, |label| label.entry())?;
                     let siblings = input
                         .par_chunks(CHUNK)
-                        .map(|chunk| checks.expand(&chunk))
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .map(|chunk| {
+                            Ok((checks.expand(&chunk)?, checks.fewer_steps(chunk.labels())))
+                        })
+                        .collect::<Result<Vec<_>, TryReserveError>>()?;
                     stats.expanded_labels += input.labels().len();
-                    for out in siblings {
+                    for (out, fewer) in siblings {
+                        for (total, count) in fewer_steps.iter_mut().zip(fewer) {
+                            *total += count;
+                        }
                         stats.generated_labels += out.len();
                         for v in out {
                             if best.is_some_and(|best| v.least_slow > best.least_slow) {
@@ -615,9 +621,9 @@ impl<'a> HorizonSolver<'a> {
                 };
                 return Ok(HorizonResult::Solved(candidate));
             }
-            attempts.push(Attempt {
+            last = Some(Attempt {
                 expanded: stats.expanded_labels - before,
-                bounds,
+                fewer_steps,
             });
         }
         Ok(HorizonResult::Handoff)

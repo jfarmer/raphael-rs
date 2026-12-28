@@ -111,7 +111,6 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
         ..Prices::default()
     };
     let mut prices = PriceTables {
-        added: 0,
         plan: PricePlan::new(203).unwrap(),
         tables: (0..6)
             .map(|cp| PriceTable::new(&g, 30, price(cp), &mut stats).unwrap())
@@ -907,7 +906,6 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         let newest = table(SlowPrice::Zero, [1, 5, 10, 50, 0]);
         let mut bound = Bound {
             prices: PriceTables {
-                added: 0,
                 tables: slow.into_iter().chain([newest]).collect(),
                 plan: PricePlan::new(203).unwrap(),
                 g,
@@ -1012,7 +1010,7 @@ fn least_slow_steps_never_exclude_a_real_macro() {
             .ok()
             .unwrap();
         assert!(matches!(limit, SlowLimit::AtMost(_)), "{actions:?}");
-        priced += usize::from(bound.prices_slow_steps());
+        priced += usize::from(bound.prices.price_slow_steps());
         let mut layers = bound.prepare(steps, &stop, &mut stats).ok().unwrap();
         let mut layer = layers.next_layer(0).unwrap();
         let mut state = SimulationState::new(sim);
