@@ -8,9 +8,9 @@ permissions:
   contents: read
 
 env:
-  BASE: d7f46611f02e6afb11f41afbd6741ab956cad972
-  FOLLOWUP: 2eb013fbbe331008f6d3322f944e1888c69bc111
-  NEW: cde9192bb2600cfff79519c7ad4ce584ed557072
+  BASE: cde9192bb2600cfff79519c7ad4ce584ed557072
+  FOLLOWUP: 95d6d2fad9c28664b82fdd0d7161f3245abbfef5
+  NEW: 2eb013fbbe331008f6d3322f944e1888c69bc111
 
 jobs:
   check:
