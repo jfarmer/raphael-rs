@@ -38,5 +38,9 @@
   } catch (error) {
     out.end = `error: ${error}`;
   }
-  await fetch(`/done?id=${id}`, { method: "POST", body: JSON.stringify(out) });
+  const next = await (await fetch(`/done?id=${id}`, { method: "POST", body: JSON.stringify(out) })).text();
+  if (next) {
+    query.set("craft", next);
+    location.search = query;
+  }
 </script>

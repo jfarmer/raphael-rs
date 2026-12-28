@@ -15,7 +15,7 @@ RANDOM_CRAFTS = 36
 BELLWETHER_RUNS = 3
 LIMIT = 60
 
-replies, logs, arrived = {}, {}, threading.Condition()
+replies, logs, waiting, arrived = {}, {}, {}, threading.Condition()
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -34,6 +34,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return parse_qs(urlparse(self.path).query)["id"][0]
 
     def do_GET(self):
+        if self.path.endswith(".wasm"):
+            # Chrome reuses the compiled code of a file that it has seen. An extra section with other contents
+            # makes each file new, so that every craft starts with code that is not optimized yet.
+            mark = b"\x04mark" + str(time.time_ns()).encode()
+            body = (HERE / "site" / self.path.lstrip("/")).read_bytes() + bytes([0, len(mark)]) + mark
+            self.send_response(200)
+            self.send_header("Content-Type", "application/wasm")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return self.wfile.write(body)
         if not self.path.startswith("/crashed"):
             return super().do_GET()
         crashed = b"1" if "RuntimeError" in logs[self.query_id()].read_text(errors="replace") else b"0"
@@ -44,37 +55,55 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         reply = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.send_response(204)
-        self.end_headers()
         with arrived:
-            replies[self.query_id()] = reply
+            replies[self.query_id()].append(reply)
+            # The page solves the next craft, unless this one failed.
+            more = waiting[self.query_id()] if reply["end"] == "finished" else []
+            body = more.pop(0).encode() if more else b""
             arrived.notify_all()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
 
 
 def solve(port, version, craft, runs):
+    return solve_all(port, version, [craft], runs)[0]
+
+
+def solve_all(port, version, crafts, runs):
+    """Solves the crafts in one Chrome, each on a new page. Starts a new Chrome after a craft that fails."""
+    done = []
+    while len(done) < len(crafts):
+        done += solve_some(port, version, crafts[len(done):], runs)
+    return done
+
+
+def solve_some(port, version, crafts, runs):
     id, profile = str(time.time_ns()), Path(tempfile.mkdtemp(prefix="web-bench-"))
-    logs[id] = profile / "log"
-    url = f"http://127.0.0.1:{port}/?" + urlencode(dict(version=version, craft=craft, limit=LIMIT, runs=runs, id=id))
+    logs[id], replies[id], waiting[id] = profile / "log", [], list(crafts[1:])
+    url = f"http://127.0.0.1:{port}/?" + urlencode(dict(version=version, craft=crafts[0], limit=LIMIT, runs=runs, id=id))
     flags = ["--headless=new", f"--user-data-dir={profile}", "--no-first-run", "--disable-extensions", "--disable-sync",
              "--disable-background-networking", "--disable-component-update", "--use-mock-keychain", "--enable-logging=stderr"]
     with open(logs[id], "w") as log:
         chrome = subprocess.Popen([CHROME, *flags, url], stdout=log, stderr=log, start_new_session=True)
         try:
-            with arrived:
-                # Leaves time for Chrome to start, for up to 10 s of repeated solves, and for the last one to stop.
-                if arrived.wait_for(lambda: id in replies, LIMIT + 50):
-                    return replies.pop(id)
-            return dict(answers=[], seconds=[], bytes=None, threads=None, end="no reply: " + logs[id].read_text(errors="replace")[-600:])
+            for i in range(len(crafts)):
+                with arrived:
+                    # Leaves time for Chrome to start, for up to 10 s of repeated solves, and for the last one to stop.
+                    if not arrived.wait_for(lambda: len(replies[id]) > i, LIMIT + 50):
+                        end = "no reply: " + logs[id].read_text(errors="replace")[-600:]
+                        return replies[id] + [dict(answers=[], seconds=[], bytes=None, threads=None, end=end)]
+                    if replies[id][i]["end"] != "finished":
+                        break
+            return replies[id]
         finally:
-            os.killpg(chrome.pid, signal.SIGTERM)
-            try:
-                chrome.wait(5)
-            except subprocess.TimeoutExpired:
-                os.killpg(chrome.pid, signal.SIGKILL)
-                chrome.wait()
+            # Chrome often needs over 5 s to end by itself, and nothing of its profile is kept.
+            os.killpg(chrome.pid, signal.SIGKILL)
+            chrome.wait()
             shutil.rmtree(profile, ignore_errors=True)
 
 
