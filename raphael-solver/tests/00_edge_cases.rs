@@ -590,16 +590,16 @@ fn high_max_stellar_steady_hand_charges() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 4412382,
-                processed_nodes: 483188,
+                inserted_nodes: 5026770,
+                processed_nodes: 561245,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 15175788,
                 values: 215451643,
             },
             step_lb_stats: StepLbSolverStats {
-                states: 1055617,
-                values: 19338952,
+                states: 265959,
+                values: 3725319,
             },
         }
     "#]];

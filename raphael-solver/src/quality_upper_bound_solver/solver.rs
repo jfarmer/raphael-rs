@@ -181,90 +181,85 @@ impl<'alloc> QualityUbSolver<'alloc> {
 
         // States are computed in order of less CP to more CP.
         // States currently being computed assume that child states have already been computed.
-        // This is the reason why states with HeartAndSoul and QuickInnovation available must be computed separately.
-        // HeartAndSoul enables the use of TricksOfTrade, which restores CP.
-        // QuickInnovation requires no CP (and no durability, so durability cost in terms of CP is 0).
-        for (heart_and_soul, quick_innovation) in
-            [(false, false), (false, true), (true, false), (true, true)]
-        {
-            let max_charges = self
-                .context
-                .settings
-                .simulator_settings
-                .stellar_steady_hand_charges;
-            for stellar_steady_hand in 0..=max_charges {
-                let mut templates: Vec<_> = all_templates
-                    .iter()
-                    .filter(|template| {
-                        template.data.effects.heart_and_soul_available() == heart_and_soul
-                            && template.data.effects.quick_innovation_available()
-                                == quick_innovation
-                            && template.data.effects.stellar_steady_hand_charges()
-                                == stellar_steady_hand
-                    })
-                    .copied()
-                    .collect();
-                // 2 * durability_cost is the minimum CP a state must have to not be considered "final".
-                // See `ReducedState::is_final` for details.
-                for cp in (min_solved_cp..=self.context.settings.max_cp()).step_by(2) {
-                    if self.context.interrupt_signal.is_set() {
-                        return Err(SolverException::Interrupted);
-                    }
-                    let solved_states = templates
-                        .par_iter_mut()
-                        // Avoid initializing too many builders and allocators.
-                        .with_min_len(16)
-                        .filter_map(|template| {
-                            template.instantiate(cp).map(|state| (template, state))
-                        })
-                        .map_init(
-                            || {
-                                (
-                                    QualityCurveBuilder::new(&self.context.scale),
-                                    self.context.allocator.get(),
-                                )
-                            },
-                            |(curve_builder, allocator),
-                             (template, state)|
-                             -> Result<_, SolverException> {
-                                let curve =
-                                    self.solve_precompute_state(curve_builder, allocator, state)?;
-                                let template_is_maximal = {
-                                    // A template is "maximal" if there is no benefit of solving it with higher CP
-                                    let required_quality =
-                                        self.context.settings.max_quality().saturating_sub(
-                                            self.context.iq_quality_lut
-                                                [usize::from(state.effects.inner_quiet())],
-                                        );
-                                    curve
-                                        .get(
-                                            self.context.settings.max_progress(),
-                                            &self.context.scale,
-                                        )
-                                        .is_some_and(|quality| quality >= required_quality)
-                                };
-                                if template_is_maximal {
-                                    template.required_cp_for_max_progress_and_quality = Some(cp);
-                                }
-                                Ok((template.data, curve))
-                            },
-                        )
-                        .collect::<Result<Vec<_>, SolverException>>()?;
-                    self.stats.states += solved_states.len();
-                    for (template_data, curve) in solved_states {
-                        self.stats.values += curve.num_values(&self.context.scale);
-                        let slots = &mut self.templates.get_mut(&template_data).unwrap().slots;
-                        let index = usize::from((cp - min_solved_cp) / 2);
-                        slots[index] = Some(curve);
-                    }
+        // HeartAndSoul enables the use of TricksOfTheTrade, which restores CP, and QuickInnovation has no cost.
+        // Both spend a limited use, so states with fewer remaining uses are computed first.
+        let remaining_uses = |template: &Template| {
+            [
+                LimitedUse::HeartAndSoul,
+                LimitedUse::QuickInnovation,
+                LimitedUse::StellarSteadyHand,
+            ]
+            .into_iter()
+            .map(|limited_use| template.data.effects.remaining_uses(limited_use))
+            .sum::<u8>()
+        };
+        let max_remaining_uses = all_templates.iter().map(remaining_uses).max().unwrap_or(0);
+        for uses in 0..=max_remaining_uses {
+            let mut templates: Vec<_> = all_templates
+                .iter()
+                .filter(|template| remaining_uses(template) == uses)
+                .copied()
+                .collect();
+            // 2 * durability_cost is the minimum CP a state must have to not be considered "final".
+            // See `ReducedState::is_final` for details.
+            for cp in (min_solved_cp..=self.context.settings.max_cp()).step_by(2) {
+                if self.context.interrupt_signal.is_set() {
+                    return Err(SolverException::Interrupted);
                 }
-                for template in templates {
+                let solved_states = templates
+                    .par_iter_mut()
+                    // Avoid initializing too many builders and allocators.
+                    .with_min_len(16)
+                    .filter_map(|template| template.instantiate(cp).map(|state| (template, state)))
+                    .map_init(
+                        || {
+                            (
+                                QualityCurveBuilder::new(&self.context.scale),
+                                self.context.allocator.get(),
+                            )
+                        },
+                        |(curve_builder, allocator),
+                         (template, state)|
+                         -> Result<_, SolverException> {
+                            let curve =
+                                self.solve_precompute_state(curve_builder, allocator, state)?;
+                            let template_is_maximal = {
+                                // A template is "maximal" if there is no benefit of solving it with higher CP
+                                let required_quality =
+                                    self.context.settings.max_quality().saturating_sub(
+                                        self.context.iq_quality_lut
+                                            [usize::from(state.effects.inner_quiet())],
+                                    );
+                                curve
+                                    .get(self.context.settings.max_progress(), &self.context.scale)
+                                    .is_some_and(|quality| quality >= required_quality)
+                            };
+                            if template_is_maximal {
+                                template.required_cp_for_max_progress_and_quality = Some(cp);
+                            }
+                            Ok((template.data, curve))
+                        },
+                    )
+                    .collect::<Result<Vec<_>, SolverException>>()?;
+                self.stats.states += solved_states.len();
+                for (template_data, curve) in solved_states {
+                    self.stats.values += curve.num_values(&self.context.scale);
+                    let slots = &mut self.templates.get_mut(&template_data).unwrap().slots;
+                    let index = usize::from((cp - min_solved_cp) / 2);
+                    slots[index] = Some(curve);
+                }
+                // Drop the templates that don't need to be solved with higher CP.
+                templates.retain(|template| {
                     if let Some(required_cp) = template.required_cp_for_max_progress_and_quality {
                         self.templates
                             .get_mut(&template.data)
                             .unwrap()
                             .required_cp_for_max = Some(required_cp);
                     }
+                    template.instantiate(cp + 2).is_some()
+                });
+                if templates.is_empty() {
+                    break;
                 }
             }
         }

@@ -42,15 +42,13 @@ pub fn compute_iq_quality_lut(settings: &SolverSettings) -> [u16; 11] {
         // TODO: implement this for adversarial mode
         return [0; 11];
     }
-    if settings
-        .simulator_settings
-        .is_action_allowed::<HeartAndSoul>()
-    {
-        // TODO: implement this for heart and soul
-        return [0; 11];
-    }
+    // Replenish Heart and Soul at every Inner Quiet count. Allowing extra Precise
+    // Touches can only lower the minimum quality needed to reach a given count.
+    let heart = LimitedUse::HeartAndSoul;
+    let uses = Effects::initial(&settings.simulator_settings).remaining_uses(heart);
     let mut result = [u16::MAX; 11];
     result[0] = 0;
+    // Let Reflect and Hasty Touch contribute even if the action mask excludes Basic Touch.
     for iq in 0..10 {
         let state = SimulationState {
             cp: 500,
@@ -60,7 +58,10 @@ pub fn compute_iq_quality_lut(settings: &SolverSettings) -> [u16; 11] {
             unreliable_quality: 0,
             effects: Effects::new()
                 .with_special_quality_state(SpecialQualityState::AdversarialGuard)
-                .with_inner_quiet(iq),
+                .with_combo(Combo::SynthesisBegin)
+                .with_stellar_steady_hand(1)
+                .with_inner_quiet(iq)
+                .with_remaining_uses(heart, uses),
         };
         for action in FULL_SEARCH_ACTIONS {
             if let Ok(new_state) = use_action_combo(settings, state, action) {
@@ -69,7 +70,7 @@ pub fn compute_iq_quality_lut(settings: &SolverSettings) -> [u16; 11] {
                     let action_quality = new_state.quality;
                     result[usize::from(new_iq)] = std::cmp::min(
                         result[usize::from(new_iq)],
-                        result[usize::from(iq)] + action_quality,
+                        result[usize::from(iq)].saturating_add(action_quality),
                     );
                 }
             }
@@ -159,6 +160,22 @@ mod tests {
             backload_progress: false,
             stellar_steady_hand_charges: 0,
         }
+    }
+
+    #[test]
+    fn heart_and_soul_lowers_the_quality_floor_for_two_stacks() {
+        let mut settings = SolverSettings {
+            simulator_settings: settings(100),
+            allow_non_max_quality_solutions: false,
+        };
+        let regular = compute_iq_quality_lut(&settings);
+        assert_eq!(regular[2], 200); // Preparatory Touch
+        settings.simulator_settings.allowed_actions =
+            ActionMask::regular().add(Action::HeartAndSoul);
+        let specialist = compute_iq_quality_lut(&settings);
+        assert_eq!(specialist[2], 150); // Precise Touch
+        settings.simulator_settings.adversarial = true;
+        assert_eq!(compute_iq_quality_lut(&settings), [0; 11]);
     }
 
     #[test]
