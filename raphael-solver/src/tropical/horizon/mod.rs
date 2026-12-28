@@ -11,7 +11,8 @@ mod settings;
 use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics,
     algebra::Monomial,
-    best_quality, bound_table,
+    best_quality,
+    bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
     graph::{BoundError, NodeId},
     label_list::append,
@@ -19,6 +20,7 @@ use super::{
     reversed,
     shared_action::SharedAction,
     sort_key,
+    state_block::{StateBlock, States},
     trace::{Entry, Recorded, Trace},
 };
 use crate::{
@@ -26,7 +28,7 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound, Child, Frozen, LayerBound};
+use bound::{Axis, Bound, Child, ChildBound, Frozen, LayerBound};
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use settings::{CapExcluded, HorizonSettings};
@@ -34,6 +36,7 @@ use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
 use std::num::NonZeroU8;
+use std::ops::AddAssign;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
@@ -100,8 +103,8 @@ impl Label {
             ],
         )
     }
-    /// Whether a macro that starts with these steps can still be better than the finished macro
-    /// `best`, which has the same length. Its last step is a synthesis, which is slow.
+    /// Whether this unfinished macro can still be better than the finished macro `best`, which has
+    /// the same length. It still needs a final synthesis, which is a slow step.
     fn may_improve(&self, best: &Self) -> bool {
         self.slow_steps < best.slow_steps
     }
@@ -202,6 +205,42 @@ struct Checks<'a> {
 }
 
 impl Checks<'_> {
+    fn durability_allows(&self, bound: ChildBound<'_>, state: SimulationState) -> bool {
+        self.durability
+            .is_none_or(|b| b.allows(state, bound.steps_left().get()))
+    }
+
+    /// Contour's bound is not checked, because its result is the same for every number of steps.
+    fn count(&self, labels: &[Label]) -> LabelCounts {
+        let runs = || labels.chunk_by(|a, b| a.state.effects == b.state.effects);
+        let allowed = |steps_fewer| runs().map(|run| self.count_run(run, steps_fewer)).sum();
+        LabelCounts {
+            expanded: labels.len(),
+            one_fewer: allowed(NonZeroU8::MIN),
+            two_fewer: allowed(const { NonZeroU8::new(2).unwrap() }),
+        }
+    }
+
+    /// The number of labels in `run` that the bounds allow with `steps_fewer` steps fewer. All of
+    /// them have the same effects.
+    fn count_run(&self, run: &[Label], steps_fewer: NonZeroU8) -> usize {
+        let Some(Child::Unfinished(bound)) = self.bound.after(steps_fewer) else {
+            return 0;
+        };
+        let Some(frozen) = self.bound.freeze(run[0].state.effects, steps_fewer) else {
+            let allowed =
+                |v: &&Label| bound.allows(v.state) && self.durability_allows(bound, v.state);
+            return run.iter().filter(allowed).count();
+        };
+        let counts = run.chunks(StateBlock::LEN).map(|labels| {
+            let uppers = frozen.upper(States::new(labels.iter().map(|v| v.state)));
+            (labels.iter().zip(uppers.to_array()))
+                .filter(|&(v, upper)| upper >= 0 && self.durability_allows(bound, v.state))
+                .count()
+        });
+        counts.sum()
+    }
+
     fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
         // An unfinished child cannot finish if its bound is negative.
         let min_upper = 0;
@@ -231,9 +270,7 @@ impl Checks<'_> {
             Child::Unfinished(bound) => {
                 debug_assert!(upper.is_none() || bound.allows(state));
                 (upper.is_some() || bound.allows(state))
-                    && self
-                        .durability
-                        .is_none_or(|b| b.allows(state, bound.steps_left().get()))
+                    && self.durability_allows(bound, state)
                     && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
             }
         };
@@ -247,19 +284,6 @@ impl Checks<'_> {
             action: Some(shared.action()),
         })
     }
-}
-
-// Scheduling only. If the last two failed lengths took a and b
-// expansions, continuing the growth rate predicts b*b/a next.
-// The alphabet cap limits an unstable forecast when a was tiny.
-// Neither the extrapolation nor its cap is a bound on live labels.
-fn forecast_large(attempts: &[Attempt]) -> bool {
-    let [.., older, recent] = attempts else {
-        return false;
-    };
-    let n = recent.expanded as u64;
-    let predicted = (n * n / older.expanded as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
-    predicted > LARGE_LENGTH
 }
 
 /// When to build Contour's bound if the search has not stalled and memory does not run short.
@@ -289,34 +313,44 @@ fn quality_bound_is_due(
     Ok(work.is_none_or(|work| updates >= work))
 }
 
-/// The bounds that remove labels and were not built at the start of the search.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct OptionalBounds {
-    quality: bool,
-    durability: bool,
-}
-
-/// A length that has no solution.
-#[derive(Clone, Copy)]
-struct Attempt {
-    /// The number of labels that the search expanded. It is not zero, because the search
-    /// expands the initial state.
+/// The labels of a length that has no solution. The durability table can be built in the middle of
+/// a length. The labels expanded before that count, even if this table excludes them.
+#[derive(Clone, Copy, Default)]
+struct LabelCounts {
     expanded: usize,
-    /// The optional bounds at the start of this length.
-    bounds: OptionalBounds,
+    /// How many of them the bounds of this length allow with one step fewer. The search of the
+    /// shorter length can have expanded another number, because the bounds have changed since.
+    one_fewer: usize,
+    /// The same with two steps fewer.
+    two_fewer: usize,
 }
 
-/// The work grows faster with each length until one succeeds. If the growth slows, full
-/// quality is probably out of reach. A bound built during these lengths removes labels,
-/// so the counts do not compare.
-fn stalled(attempts: &[Attempt], bounds: OptionalBounds) -> bool {
-    let same = |last| attempts.iter().rev().take(last).all(|x| x.bounds == bounds);
-    let shrinks = matches!(attempts, [.., older, recent]
-        if recent.expanded <= older.expanded && same(2));
-    let slows = matches!(attempts, [.., oldest, older, recent]
-        if recent.expanded + oldest.expanded <= 2 * older.expanded
-            && same(3));
-    shrinks || slows
+impl AddAssign for LabelCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.expanded += other.expanded;
+        self.one_fewer += other.one_fewer;
+        self.two_fewer += other.two_fewer;
+    }
+}
+
+impl LabelCounts {
+    /// The work grows faster with each length until one succeeds. If the growth slows, full
+    /// quality is probably out of reach. A length that the tables exclude counts as zero labels.
+    fn stalled(self) -> bool {
+        self.expanded + self.two_fewer <= 2 * self.one_fewer
+    }
+
+    // Scheduling only. If the last failed length took b expansions, and its
+    // bounds allow a of them with one step fewer, continuing the growth rate
+    // predicts b*b/a next.
+    // The alphabet cap limits an unstable forecast when a was tiny.
+    // Neither the extrapolation nor its cap is a bound on live labels.
+    fn forecast_large(self) -> bool {
+        let n = self.expanded as u64;
+        let predicted =
+            (n * n / self.one_fewer.max(1) as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
+        predicted > LARGE_LENGTH
+    }
 }
 
 pub(super) enum HorizonResult {
@@ -413,14 +447,6 @@ impl<'a> HorizonSolver<'a> {
         Ok(table.as_ref())
     }
 
-    fn optional_bounds(&self) -> OptionalBounds {
-        let quality_bound = self.query.cached_quality_bound();
-        OptionalBounds {
-            quality: quality_bound.is_some_and(PooledQualityBound::has_table),
-            durability: self.durability.get().is_some_and(Option::is_some),
-        }
-    }
-
     fn search(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
         let query = self.query;
         let settings = self.settings;
@@ -435,7 +461,7 @@ impl<'a> HorizonSolver<'a> {
         // Both budgets are empirical. Only work at shorter, exhausted
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
-        let mut attempts: Vec<Attempt> = Vec::new();
+        let mut counts: Option<LabelCounts> = None;
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
         // If lower quality is allowed and the cap is out of reach then Contour needs the bound
@@ -446,13 +472,14 @@ impl<'a> HorizonSolver<'a> {
             BoundTiming::AfterEqualWork
         };
         for horizon in lengths.filter_map(NonZeroU8::new) {
-            let stalled = stalled(&attempts, self.optional_bounds());
+            let previous = counts.take();
+            let stalled = previous.is_some_and(LabelCounts::stalled);
             let built_quality_bound = query.cached_quality_bound().is_some();
             if stalled && built_quality_bound {
                 return Ok(HorizonResult::Handoff);
             }
-            let large =
-                stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
+            let large = stats.expanded_labels > self.bound.layer_size()
+                || previous.is_some_and(LabelCounts::forecast_large);
             let untested = !built_quality_bound && settings.allow_non_max_quality_solutions;
             let expensive = horizon.get() - first >= MISSES || large;
             // A table with wide columns seldom shows that the cap is out of reach.
@@ -471,8 +498,6 @@ impl<'a> HorizonSolver<'a> {
                     return Ok(HorizonResult::Handoff);
                 }
             }
-            let before = stats.expanded_labels;
-            let bounds = self.optional_bounds();
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
             let Some(mut layers) = prepared else {
                 return Ok(HorizonResult::Handoff);
@@ -483,6 +508,7 @@ impl<'a> HorizonSolver<'a> {
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
             let mut written_bytes = 0;
+            let mut expanded = LabelCounts::default();
             while let Some(bound) = layers.next_layer(written_bytes) {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
@@ -510,10 +536,11 @@ impl<'a> HorizonSolver<'a> {
                     let input = trace.record(&input, |label| label.entry())?;
                     let siblings = input
                         .par_chunks(CHUNK)
-                        .map(|chunk| checks.expand(&chunk))
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .map(|chunk| Ok((checks.expand(&chunk)?, checks.count(chunk.labels()))))
+                        .collect::<Result<Vec<_>, TryReserveError>>()?;
                     stats.expanded_labels += input.labels().len();
-                    for out in siblings {
+                    for (out, counts) in siblings {
+                        expanded += counts;
                         stats.generated_labels += out.len();
                         for v in out {
                             if v.state.progress >= sim.max_progress {
@@ -564,10 +591,7 @@ impl<'a> HorizonSolver<'a> {
                 };
                 return Ok(HorizonResult::Solved(candidate));
             }
-            attempts.push(Attempt {
-                expanded: stats.expanded_labels - before,
-                bounds,
-            });
+            counts = Some(expanded);
         }
         Ok(HorizonResult::Handoff)
     }

@@ -356,7 +356,7 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
             };
             let frozen = bound.freeze(node.effects).unwrap();
             for cp in 0..=sim.max_cp {
-                let upper = frozen.upper(StatesAfter {
+                let upper = frozen.upper(States {
                     cp: i32x8::splat(cp.into()),
                     durability: i32x8::splat(sim.max_durability.into()),
                     progress: i32x8::new(progress.map(i32::from)),

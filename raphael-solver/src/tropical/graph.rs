@@ -1,6 +1,6 @@
 //! The graph of effects behind both bounds. Only adversarial mode uses the second
 //! outcome of a touch and the second case of a state.
-use super::{CheckedSettings, best_quality, state_block::StatesAfter};
+use super::{CheckedSettings, best_quality, state_block::States};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use raphael_sim::{
@@ -198,7 +198,7 @@ impl<T> Cases<T> {
     /// earned, and is negative if the case excludes the state. The cases are those of
     /// `WorstCase::split`.
     #[inline]
-    pub(super) fn least(&self, states: &StatesAfter, value: impl Fn(&T, i32x8) -> i32x8) -> i32x8 {
+    pub(super) fn least(&self, states: &States, value: impl Fn(&T, i32x8) -> i32x8) -> i32x8 {
         let normal = value(&self.normal, states.quality + states.unreliable_quality);
         let Some(poor) = &self.poor else {
             return normal;
