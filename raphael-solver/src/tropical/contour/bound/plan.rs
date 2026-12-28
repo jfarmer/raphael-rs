@@ -6,12 +6,12 @@ use super::{
     schedule::{Graph, Nodes, PackedRows, Place, Schedule},
     table::QualityMoves,
 };
+use crate::tropical::CraftSettings;
 use crate::tropical::contour::policy;
-use crate::tropical::{CraftSettings, MEMORY};
 use crate::{AtomicFlag, SolverException};
 use dp_tables::{
     strip::Strip,
-    table::{Layout, Needed, Table},
+    table::{Layout, Table},
 };
 use std::num::NonZeroUsize;
 
@@ -20,13 +20,12 @@ pub(super) struct Plan {
     pub(super) schedule: Schedule,
     /// No layer is filled.
     pub(super) table: Table<QualityMoves>,
-    /// The table without the rows that `PackedRows::counted_limits` leaves out. Its size decides the
-    /// grid. `Table::bytes` has all rows and buffers, and decides whether the table fits in memory.
-    counted: Layout,
+    /// See `PackedRows::counted_limits`.
+    pub(super) counted_limits: Vec<usize>,
 }
 
 /// A plan whose table has at most `TABLE_CELLS` cells, without the rows that
-/// `PackedRows::counted_limits` leaves out. Filling the table takes at most `MEMORY.table()` bytes.
+/// `PackedRows::counted_limits` leaves out. Filling the table takes at most `TABLE_BYTES` bytes.
 /// Only `Plan::fitting` creates one.
 pub(super) struct FittingPlan(Plan);
 
@@ -56,12 +55,8 @@ impl Plan {
             counted_limits,
         } = packed;
         let last = rows.iter().map(|row| row.limit as usize).collect();
-        let layout = |strips, last| Layout::new(Needed { strips, last });
-        let counted = layout(
-            strips.clone(),
-            counted_limits.into_iter().map(|l| l as usize).collect(),
-        );
-        let table = Table::new(QualityMoves::new(rows, scale), layout(strips, last));
+        let layout = Layout::new(strips, last);
+        let table = Table::new(QualityMoves::new(rows, scale), layout);
         let layout = table.values().layout();
         let places = places.into_iter().map(|place| {
             let Place { potential, row } = place?;
@@ -74,18 +69,25 @@ impl Plan {
                 budget,
                 places: places.collect(),
             },
-            counted,
+            counted_limits: counted_limits.into_iter().map(|l| l as usize).collect(),
             table,
         }
     }
 
     pub(super) fn share(&mut self, layers: NonZeroUsize) {
         self.table.share(layers);
-        self.counted.share(layers);
+    }
+
+    /// The cells of the table without the rows that `PackedRows::counted_limits` leaves out. They
+    /// decide the grid.
+    fn counted_cells(&self) -> usize {
+        let layout = self.table.values().layout();
+        layout.cells_for(self.counted_limits.clone())
     }
 
     pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
-        if self.counted.cells() <= policy::TABLE_CELLS && self.table.bytes() <= MEMORY.table() {
+        if self.counted_cells() <= policy::TABLE_CELLS && self.table.bytes() <= policy::TABLE_BYTES
+        {
             Ok(FittingPlan(self))
         } else {
             Err(Box::new(self))
@@ -105,10 +107,6 @@ impl FittingPlan {
     pub(super) fn column_width(&self) -> ColumnWidth {
         self.0.schedule.budget.grid.column_width()
     }
-
-    fn work(&self) -> u64 {
-        self.0.table.work()
-    }
 }
 
 /// Horizon can ask for the work after every batch of labels, so compute it only once.
@@ -119,7 +117,7 @@ pub(super) struct EstimatedPlan {
 
 impl EstimatedPlan {
     pub(super) fn new(plan: FittingPlan) -> Self {
-        let work = plan.work();
+        let work = plan.0.table.work();
         Self { plan, work }
     }
 
@@ -166,7 +164,7 @@ fn exact_node_limit(
     let layers = NonZeroUsize::new((policy::BLOCK_CP / cp_step) as usize);
     plan.share(layers.expect("the largest block has a layer"));
     let nodes = policy::TABLE_CELLS as u64 * priced.nodes.by_id().len() as u64
-        / plan.counted.cells().max(1) as u64;
+        / plan.counted_cells().max(1) as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
 
@@ -275,7 +273,6 @@ mod tests {
     use super::super::{
         PlannedBound,
         schedule::tests::{TOUCHES, adversarial, compile},
-        tests::small_plan,
     };
     use super::*;
     use crate::tropical::{CheckedSettings, Statistics, tests::settings};
@@ -330,7 +327,7 @@ mod tests {
         let cells: usize = (strips.iter().enumerate())
             .map(|(t, strip)| rows(t) * strip.width())
             .sum();
-        assert_eq!(plan.counted.cells(), cells);
+        assert_eq!(plan.counted_cells(), cells);
         assert!(cells < layout.cells());
 
         plan.share(3.try_into().unwrap());
@@ -339,21 +336,7 @@ mod tests {
             let strip = strips.iter().copied().reduce(Strip::union).unwrap();
             cells += rows(3 * group + 1) * strip.width();
         }
-        assert_eq!(plan.counted.cells(), cells);
-    }
-
-    #[test]
-    fn the_counted_cells_have_a_limit() {
-        for (width, fits) in [
-            (policy::TABLE_CELLS, true),
-            (policy::TABLE_CELLS + 1, false),
-        ] {
-            let mut plan = small_plan();
-            let strips = vec![Strip::first(width)];
-            let last = vec![0];
-            plan.counted = Layout::new(Needed { strips, last });
-            assert_eq!(plan.fitting().is_ok(), fits, "{width}");
-        }
+        assert_eq!(plan.counted_cells(), cells);
     }
 
     /// A plan with `width` columns in every layer, in which no row counts for the choice of the
@@ -379,8 +362,16 @@ mod tests {
         let settings = CheckedSettings::new(settings).unwrap();
         for (width, fits) in [(W, true), (1 << 30, false), (1 << (usize::BITS - 1), false)] {
             let plan = plan_with_width(settings, width);
-            assert_eq!(plan.table.bytes() <= MEMORY.table(), fits);
+            assert_eq!(plan.table.bytes() <= policy::TABLE_BYTES, fits);
             assert_eq!(plan.fitting().is_ok(), fits, "{width}");
+        }
+        for (more, fits) in [(0, true), (1, false)] {
+            let width = 1 << 14;
+            let mut plan = plan_with_width(settings, width);
+            let layers = plan.table.values().layout().layers();
+            let most = policy::TABLE_CELLS / (layers * width);
+            plan.counted_limits = vec![layers - 1; most + more];
+            assert_eq!(plan.fitting().is_ok(), fits, "{more}");
         }
     }
 

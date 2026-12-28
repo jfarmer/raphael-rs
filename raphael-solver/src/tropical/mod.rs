@@ -18,9 +18,10 @@ use horizon::HorizonSolver;
 use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
 use raphael_sim::{Action, SimulationState};
 
-/// A web page cannot have more than 4 GiB. The budget is the same on all platforms, so that a craft
-/// has the same tables everywhere.
-const MEMORY: Budget = Budget::for_application(1 << 32);
+/// A web page cannot have more than 4 GiB. The search gets nine tenths of it. The rest is for what
+/// the search does not count, such as temporary copies. The budget is the same on all platforms, so
+/// that a craft has the same tables everywhere.
+const MEMORY: Budget = Budget(((1u64 << 32) / 10 * 9) as usize);
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Statistics {

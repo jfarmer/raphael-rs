@@ -79,17 +79,21 @@ impl Table {
         plan: FittingPlan,
         stop: &AtomicFlag,
     ) -> Result<Self, (TableError, Box<Plan>)> {
-        let mut plan = plan.into_plan();
-        let layers = plan.table.values().layout().layers();
-        match plan.table.extend(layers, stop) {
-            Ok(()) => Ok(Self {
-                schedule: plan.schedule,
-                values: plan.table.into_values(),
-            }),
-            Err(error) => {
-                plan.table.clear();
-                Err((error.into(), Box::new(plan)))
-            }
+        let Plan {
+            schedule,
+            table,
+            counted_limits,
+        } = plan.into_plan();
+        match table.fill(stop) {
+            Ok(values) => Ok(Self { schedule, values }),
+            Err((error, table)) => Err((
+                error.into(),
+                Box::new(Plan {
+                    schedule,
+                    table: *table,
+                    counted_limits,
+                }),
+            )),
         }
     }
 
@@ -276,6 +280,9 @@ mod tests {
                 for demand in first.saturating_sub(1)..=first + cells.len() {
                     let [value, upper] = [&exact, &table].map(|x| x.upper(t, row, demand, 0));
                     assert!(upper >= value, "{size} {t} {row:?} {demand}");
+                    let earned = u32::from(u16::MAX);
+                    let after = table.upper(t, row, demand, earned);
+                    assert!(after >= upper.map(|upper| upper + earned));
                 }
             }
         }

@@ -355,13 +355,8 @@ impl Reach {
         if !self.of_whole_walk.covers(target) {
             return None;
         }
-        let strips: Vec<_> = (0..self.from_any.len())
-            .map(|t| self.strip(t, target))
-            .collect();
-        // `Rows::new` subtracts the first column of an earlier layer from that of a later one.
-        // Otherwise the values of a table could be too low.
-        assert!(strips.is_sorted_by_key(|strip| strip.lo()));
-        Some(strips)
+        let layers = 0..self.from_any.len();
+        Some(layers.map(|t| self.strip(t, target)).collect())
     }
 
     /// The last column of the layer with budget `t` before `strip` rounds it.

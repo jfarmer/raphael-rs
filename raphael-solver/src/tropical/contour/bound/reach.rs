@@ -12,7 +12,8 @@ use std::cmp::Reverse;
 
 fn reach(rows: &[Arcs], stop: &AtomicFlag) -> Result<Reach, ReachError> {
     let mut nodes: Vec<_> = (0..rows.len()).map(NodeId).collect();
-    // All delays are positive, so only the root has the highest limit.
+    // All delays are positive, so only the root has the highest limit. `Merged::new` needs fewer
+    // rounds if most moves lead to later rows.
     nodes.sort_by_key(|node| Reverse(rows[node.0].limit));
     let merged = Merged::new(nodes.iter().map(|&node| {
         let row = &rows[node.0];

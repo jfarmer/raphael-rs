@@ -6,8 +6,8 @@ use dp_tables::{reach::ReachError, table::FillError};
 pub(super) enum Refusal {
     /// More effect states than the limit.
     GraphTooLarge,
-    /// More than `TABLE_CELLS` cells, without the rows that `PackedRows::counted_limits` leaves out, or
-    /// more than `MEMORY.table()` bytes with its buffers.
+    /// More than `TABLE_CELLS` cells without the rows that `PackedRows::counted_limits` leaves out,
+    /// or more than `TABLE_BYTES` bytes with all rows and the buffers.
     TableTooLarge,
     OutOfMemory,
     /// A value does not fit its packed type, or no offsets were found that

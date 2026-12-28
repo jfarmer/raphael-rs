@@ -521,6 +521,7 @@ impl RowIndex<'_> {
         let child_limit = self.limits[child];
         let child = self.places[child]?;
         let delay = delay(offset, cost, child.potential.offset);
+        // `Layout::new` needs the child in every layer that this arc reads.
         if limit - delay > child_limit {
             return None;
         }
