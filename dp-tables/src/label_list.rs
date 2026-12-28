@@ -2,7 +2,7 @@ use std::collections::TryReserveError;
 
 /// A list that grows without moving its labels. A growing `Vec` holds its old and its new
 /// buffer while it copies, and then up to half of the new one is unused.
-pub(super) struct LabelList<L> {
+pub struct LabelList<L> {
     pub chunks: Vec<Vec<L>>,
 }
 
@@ -65,7 +65,7 @@ impl<L> LabelList<L> {
 }
 
 /// Append `labels` to `list`. Unlike `Vec::extend`, this returns an error if there is no memory.
-pub(super) fn append<L: Copy>(list: &mut Vec<L>, labels: &[L]) -> Result<(), TryReserveError> {
+pub fn append<L: Copy>(list: &mut Vec<L>, labels: &[L]) -> Result<(), TryReserveError> {
     list.try_reserve_exact(labels.len())?;
     list.extend_from_slice(labels);
     Ok(())

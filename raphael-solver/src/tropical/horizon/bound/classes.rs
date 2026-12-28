@@ -7,20 +7,20 @@
 //! monomial after it divided by the monomial before it. A class has the moves of all its states,
 //! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
 //! nonnegative value, so the value at any prices is an upper bound.
-use super::{
-    Graph, PERFECTION_UNITS, budget,
-    simplex::{Simplex, Solution, Unsolved},
-};
+use super::{Graph, PERFECTION_UNITS, budget};
 use crate::{
     AtomicFlag,
     tropical::{
-        algebra::Monomial,
         graph::{LossLevel, Node, NodeId},
         repair::Repair,
     },
 };
 use raphael_sim::*;
 use rustc_hash::FxHashMap;
+use tropical_algebra::{
+    Monomial,
+    simplex::{Simplex, Solution, Unsolved},
+};
 
 /// The coefficient is the reward. The variables are in the order of the constants below.
 type Holdings = Monomial<9>;

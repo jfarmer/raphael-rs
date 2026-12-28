@@ -15,6 +15,10 @@ use std::num::NonZeroUsize;
 
 use raphael_sim::*;
 use rayon::prelude::*;
+use tropical_algebra::{
+    Monomial,
+    skyline::{self, Skyline},
+};
 
 #[cfg(test)]
 use crate::{
@@ -26,11 +30,8 @@ use crate::{
     actions::ActionCombo,
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics,
-        algebra::Monomial,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
-        reversed,
-        skyline::{self, Skyline},
-        sort_key,
+        reversed, sort_key,
         trace::{Entry, Recorded, Trace},
     },
     utils::ScopedTimer,
