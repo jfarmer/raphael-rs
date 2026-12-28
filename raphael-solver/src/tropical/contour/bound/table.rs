@@ -7,7 +7,7 @@ use super::{
 use crate::AtomicFlag;
 use crate::tropical::Statistics;
 use dp_tables::{
-    length_table::NodeId,
+    NodeId,
     table::{Cell, End, Move, MoveOf, Row, Rules, Values},
 };
 

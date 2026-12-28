@@ -26,9 +26,8 @@ pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::{
     memory::SearchMemory,
-    recurrence::FillError,
     strip::Strip,
-    table::{Cell, Cells, Choice, End, Layout, Move, MoveOf, Needed, Rules, Table},
+    table::{Cell, Cells, Choice, End, FillError, Layout, Move, MoveOf, Needed, Rules, Table},
 };
 use raphael_sim::*;
 use std::{

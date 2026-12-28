@@ -2,10 +2,8 @@
 //! can spend the cost of the layer, and must cover the columns that are left.
 pub use crate::row::End;
 use crate::{
-    AtomicFlag,
-    length_table::NodeId,
+    AtomicFlag, NodeId,
     memory::OutOfMemory,
-    recurrence::FillError,
     row::{Rows, Source, Value},
     strip::Strip,
 };
@@ -56,6 +54,18 @@ impl<W> Move<W> {
 }
 
 pub type MoveOf<R> = Move<<<R as Rules>::Value as Value>::Weight>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillError {
+    Interrupted,
+    OutOfMemory,
+}
+
+impl From<OutOfMemory> for FillError {
+    fn from(OutOfMemory: OutOfMemory) -> Self {
+        Self::OutOfMemory
+    }
+}
 
 /// What a table needs to know about a problem.
 pub trait Rules: Sync {
@@ -613,7 +623,7 @@ impl<R: Rules> Table<R> {
             count,
             ..
         } = &mut self.values;
-        if end + 1 >= *count {
+        if end >= *count || end + 1 == *count {
             return;
         }
         groups.truncate(layout.layers[end].group + 1);
@@ -906,22 +916,49 @@ mod tests {
             if let Some(needed) = bag.needed(H, TARGET) {
                 layouts.extend((1..=4).map(|n| (Layout::new(needed.clone()), n)));
             }
+            let mut separate = None;
             for (layout, shared) in layouts {
                 let exact = shared == 1;
                 let mut table = Table::new(bag.clone(), layout);
                 table.share(shared.try_into().unwrap());
                 let bytes = table.bytes();
                 // Filling in parts, and filling again after layers were freed, gives the same cells.
-                for end in [3, 11, H] {
+                for end in [3, 11, H - 1, H] {
                     table.extend(end, &never).unwrap();
+                    let vecs = (table.values.groups.iter()).chain(&table.recent);
+                    let used = vecs.chain([&table.spare]).map(Vec::capacity).sum::<usize>();
+                    assert!(used * size_of::<Value>() <= bytes);
                 }
-                assert!(table.values().bytes() <= bytes);
                 let once = table.values.groups.clone();
+                table.shorten_to(usize::MAX);
+                assert!(table.values.groups == once);
                 table.shorten_to(7);
                 table.extend(H, &never).unwrap();
                 assert!(table.values.groups == once);
                 let cells: usize = table.values.groups.iter().map(Vec::len).sum();
                 assert_eq!(cells, table.values().layout().cells());
+                // A shared cell has the best value of its layers.
+                if !exact && let Some(separate) = &separate {
+                    let mut best = table.values.groups.clone();
+                    best.iter_mut().for_each(|cells| cells.fill(Bag::LEAST));
+                    let separate: &Table<Bag> = separate;
+                    let layout = &separate.values.layout;
+                    for (t, row) in (0..=H).flat_map(|t| layout.rows.iter().map(move |r| (t, r))) {
+                        let Some(from) = separate.values.cells(t, *row) else {
+                            continue;
+                        };
+                        let Layer {
+                            needed,
+                            group,
+                            stored,
+                        } = table.values.layout.layers[t];
+                        let first = row.index * stored.width() + needed.lo() - stored.lo();
+                        for (cell, &value) in best[group][first..].iter_mut().zip(from.cells) {
+                            *cell += value;
+                        }
+                    }
+                    assert!(best == table.values.groups);
+                }
                 for (t, node) in (0..=H).flat_map(|t| (0..6).map(move |node| (t, node))) {
                     for c in 0..=TARGET {
                         let best = bag.best(&mut memo, t, node, c).max(NONE);
@@ -947,6 +984,9 @@ mod tests {
                             }
                         }
                     }
+                }
+                if exact {
+                    separate = Some(table);
                 }
             }
         }

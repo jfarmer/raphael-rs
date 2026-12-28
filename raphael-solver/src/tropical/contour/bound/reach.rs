@@ -3,7 +3,7 @@ use super::{refusal::TableError, row::Code, schedule::Arcs};
 use crate::AtomicFlag;
 use crate::tropical::contour::policy;
 use dp_tables::{
-    length_table::NodeId,
+    NodeId,
     reach::{Merged, Move, Reach, ReachError},
     strip::Strip,
 };

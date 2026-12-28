@@ -147,72 +147,6 @@ impl<'a, V: Value> Source<'a, V> {
     }
 }
 
-/// A row of an earlier layer that stores only the columns of a `Strip`.
-#[derive(Clone, Copy, Debug)]
-pub struct PartialRow<'a, V> {
-    /// The column of the first cell.
-    pub first: usize,
-    pub cells: &'a [V],
-}
-
-/// The values that a `PartialRow` does not store.
-#[derive(Clone, Copy, Debug)]
-pub struct Unstored<V> {
-    /// The value at the end of a walk, when no column is left. A move that covers no columns does
-    /// not get this value, so it cannot be the last one.
-    pub end: V,
-    /// The value of the columns before the first one of a layer.
-    pub before: V,
-}
-
-impl<'a, V: Value> PartialRow<'a, V> {
-    /// The values that a move gives to a row with the columns of `to`, which must not begin before
-    /// this row. Otherwise the values can be too low. The move covers `gain` columns, so column `c`
-    /// reads column `c - gain` of this row.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `cells` is empty.
-    #[inline]
-    pub fn source(
-        self,
-        to: Strip,
-        gain: usize,
-        weight: V::Weight,
-        unstored: Unstored<V>,
-    ) -> Source<'a, V> {
-        let (first, width) = (to.lo(), to.width());
-        let len = self.cells.len();
-        if gain == 0 {
-            let cells = &self.cells[(first - self.first).min(len)..];
-            return Source {
-                covered: 0,
-                covered_value: unstored.before,
-                cells: &cells[..cells.len().min(width)],
-                weight,
-            };
-        }
-        let shift = self.first + gain;
-        let (covered_value, cut) = if self.first == 0 {
-            let mut value = self.cells[0];
-            value += unstored.end;
-            // Column `gain` also reads column 0, so it gets the same value.
-            (value * weight, shift + 1)
-        } else {
-            (unstored.before * weight, shift)
-        };
-        let covered = cut.saturating_sub(first).min(width);
-        let start = (first.max(cut) - shift).min(len);
-        let size = (width - covered).min(len - start);
-        Source {
-            covered,
-            covered_value,
-            cells: &self.cells[start..start + size],
-            weight,
-        }
-    }
-}
-
 /// Whether a walk can end with a move. It ends only if the move covers all columns that are left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum End {
@@ -281,7 +215,8 @@ impl<'a, V: Value> Rows<'a, V> {
             End::Forbidden => None,
         };
         // If a walk can end here, column `gain` gets the same value as the columns before it.
-        let covered = gain + usize::from(end.is_some());
+        let start = usize::from(end.is_some());
+        let covered = gain.saturating_add(start);
         if covered <= self.offset {
             let start = (self.offset - gain).min(row.len());
             let size = self.width.min(row.len() - start);
@@ -300,7 +235,6 @@ impl<'a, V: Value> Rows<'a, V> {
             }
             None => self.before.unwrap_or(row[0]),
         };
-        let start = covered - gain;
         let covered = (covered - self.offset).min(self.width);
         let size = (self.width - covered).min(row.len() - start);
         Source {
@@ -363,21 +297,20 @@ fn raise_all<V: Value>(cells: &mut [V], value: V) {
 #[test]
 fn a_move_reads_a_partial_row_a_column_at_a_time() {
     let cells = std::array::from_fn::<_, 16, _>(|i| MaxPlus(100 - i as i32));
-    let unstored = Unstored {
-        end: MaxPlus(150),
-        before: MaxPlus(200),
-    };
     let weight = MaxPlus(-7);
     for first in [0, 8, 16] {
         for low in [first, first + 8, first + 40] {
-            for gain in [0, 1, 7, 8, 20, 60] {
-                let row = PartialRow {
-                    first,
-                    cells: &cells,
+            for gain in [0, 1, 7, 8, 20, 60, usize::MAX - 1, usize::MAX] {
+                let [from, to] = [(first, 16), (low, 24)]
+                    .map(|(first, width)| Strip::covering(first, first + width - 1));
+                let rows = Rows::new(&cells, from, to, Some(MaxPlus(150)), MaxPlus(200));
+                let end = if gain > 0 {
+                    End::Allowed
+                } else {
+                    End::Forbidden
                 };
-                let to = Strip::covering(low, low + 23);
                 let mut raised = [MaxPlus(-1000); 24];
-                row.source(to, gain, weight, unstored).relax(&mut raised);
+                rows.source(0, gain, weight, end).relax(&mut raised);
                 for (column, value) in (low..).zip(raised) {
                     let left = column.saturating_sub(gain);
                     let expected = match left.checked_sub(first) {

@@ -3,8 +3,8 @@
 use super::CheckedSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
-pub(super) use dp_tables::length_table::NodeId;
-use dp_tables::{memory::OutOfMemory, reach::ReachError, recurrence::FillError};
+pub(super) use dp_tables::NodeId;
+use dp_tables::{memory::OutOfMemory, reach::ReachError, table::FillError};
 use raphael_sim::{
     Action, Combo, Effects, LimitedUse, Settings, SimulationState, TricksOfTheTrade,
 };

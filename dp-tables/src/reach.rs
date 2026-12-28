@@ -2,9 +2,8 @@
 //!
 //! Each table chooses which rows to merge. A merged row has the moves of all its rows, so the result
 //! can be too high but never too low.
-use super::length_table::NodeId;
 use super::strip::{Strip, W};
-use crate::AtomicFlag;
+use crate::{AtomicFlag, NodeId};
 use bytemuck::allocation::try_zeroed_vec;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -23,7 +22,7 @@ pub enum ReachError {
     OutOfMemory,
 }
 
-/// A move of a table without its value.
+/// A move without its value. Unlike a move that fills a table, it can have no cost.
 #[derive(Clone, Copy, Debug)]
 pub struct Move {
     pub child: NodeId,
@@ -237,7 +236,7 @@ struct Values {
 
 impl Values {
     fn new(rows: usize, h: usize, byte_limit: usize) -> Result<Self, ReachError> {
-        let stride = (h + 1).next_multiple_of(W) + W;
+        let stride = (h / W + 2).checked_mul(W).ok_or(ReachError::TooLarge)?;
         let len = (rows.checked_mul(stride))
             .filter(|&len| len <= byte_limit / size_of::<u16>())
             .ok_or(ReachError::TooLarge)?;
@@ -345,7 +344,7 @@ impl Reach {
         let strips: Vec<_> = (0..self.from_any.len())
             .map(|t| self.strip(t, target))
             .collect();
-        // `PartialRow::source` subtracts the first column of an earlier layer from that of a later one.
+        // `Rows::new` subtracts the first column of an earlier layer from that of a later one.
         // Otherwise the values of a table could be too low.
         assert!(strips.is_sorted_by_key(|strip| strip.lo()));
         Some(strips)
@@ -461,6 +460,15 @@ mod tests {
         });
         // The first columns are 10, 26 to 40, 42 to 48 and 50.
         assert_eq!(strips, [8..16, 24..48, 40..56, 48..56]);
+    }
+
+    #[test]
+    fn the_largest_budget_is_too_large() {
+        let rows = [(NodeId(0), (), [a_move(0, 1, 1, 1)].into_iter())];
+        let merged = Merged::new(rows.into_iter());
+        let reaches = |h| merged.reaches(1, h, 64, &AtomicFlag::new());
+        assert_eq!(reaches(1), Ok(true));
+        assert_eq!(reaches(usize::MAX), Err(ReachError::TooLarge));
     }
 
     #[test]

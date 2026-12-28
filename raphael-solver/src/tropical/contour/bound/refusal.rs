@@ -1,6 +1,6 @@
 use crate::SolverException;
 use crate::tropical::graph::GraphError;
-use dp_tables::{reach::ReachError, recurrence::FillError};
+use dp_tables::{reach::ReachError, table::FillError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refusal {
