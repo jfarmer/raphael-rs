@@ -9,8 +9,8 @@ permissions:
 
 env:
   BASE: 3552ba0e
-  FOLLOWUP: 646628e6104596cf497ffa7f23f793b400b39c7d
-  NEW: 620d04ed1dfb54fccb8481daec4be8e7d36f2434
+  FOLLOWUP: 69796fe990e57efa3e06e719ce153597712bc2cb
+  NEW: 9206c86867952d7072b8d8fee0e5fc8ccb42645a
 
 jobs:
   check:
@@ -30,8 +30,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: git checkout "$NEW" && rustup toolchain install && ${{ matrix.task }}
-        env:
-          UPDATE_EXPECT: 1
       # The recorded work may change, but not the answers.
       - run: git diff > counts.diff; if grep -E '^[-+] ' counts.diff | grep -vE 'states:|values:|_nodes:'; then exit 1; fi
       - uses: actions/upload-artifact@v7
