@@ -10,20 +10,20 @@ mod schedule;
 mod table;
 
 use crate::tropical::bound_table::{Finished, FrozenBound};
-use crate::tropical::graph::{Cases, Node, NodeId, WorstCase};
+use crate::tropical::graph::{LossLevel, Node, NodeId, WorstCase};
 use crate::tropical::number::Number;
-use crate::tropical::state_block::{StateBlock, States};
+use crate::tropical::state_block::States;
 use crate::tropical::{CraftSettings, Statistics};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
-use model::Account;
 pub(in crate::tropical) use model::ColumnWidth;
+use model::{Account, Potential};
 use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
-use schedule::{ActiveRow, Nodes, Place};
+use schedule::{Nodes, Place, Schedule};
 use table::{Lookup, Table};
-use wide::i32x8;
+use wide::{CmpGt, i32x8};
 
 /// The first table that fits, before it is filled.
 pub(in crate::tropical) struct PlannedBound {
@@ -111,15 +111,11 @@ pub(super) struct Bound {
 /// What the table needs besides the states after an action.
 pub(in crate::tropical) struct Frozen<'a> {
     bound: &'a Bound,
-    places: Cases<FrozenPlace>,
+    account: Account,
+    /// `None` if the table has no row for the level.
+    by_loss: [Option<Place>; LossLevel::COUNT],
     /// The progress that a state without progress needs besides the bonus of Muscle Memory.
     progress_needed: i32,
-}
-
-/// What `Frozen` holds for one `WorstCase`.
-struct FrozenPlace {
-    row: ActiveRow,
-    account: Account,
 }
 
 impl Bound {
@@ -135,14 +131,14 @@ impl Bound {
     /// Return `None` if the table has no row for `effects`.
     pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
         let nodes = &self.nodes;
-        let places = Cases::find(effects, |node| {
-            let Place { row, potential } = self.locate(node)?;
-            let account = self.table.schedule().budget.account(effects, potential);
-            Some(FrozenPlace { row, account })
-        })?;
+        let Schedule { budget, places, .. } = self.table.schedule();
+        let by_loss = nodes.find_levels(effects).map(|node| places[node?.0]);
+        // All levels have the same phase, because it depends only on the effects.
+        let Potential { phase, .. } = by_loss.iter().flatten().next()?.potential;
         Some(Frozen {
             bound: self,
-            places,
+            account: budget.account(effects, phase),
+            by_loss,
             progress_needed: i32::from(nodes.settings.max_progress())
                 - i32::from(nodes.muscle_memory(effects)),
         })
@@ -150,18 +146,15 @@ impl Bound {
 
     /// Return `None` if the state cannot finish.
     pub(super) fn upper(&self, s: SimulationState) -> Option<u32> {
-        let (normal, poor) = WorstCase::split(s);
-        let bound = self.upper_in(s, normal)?;
-        match poor {
-            Some(poor) => Some(bound.min(self.upper_in(s, poor)?)),
-            None => Some(bound),
-        }
+        // `None` is less than every value.
+        WorstCase::split(s.unreliable_quality, self.nodes.loss_samples)
+            .least(|case| self.upper_in(s, case))
     }
 
     // `case` must be one of the cases of `s`.
     fn upper_in(&self, s: SimulationState, case: WorstCase) -> Option<u32> {
         match self.locate(case.node(s.effects)) {
-            Some(place) => self.upper_at(place, s, case.earned()),
+            Some(place) => self.upper_at(place, s, case.earned(s.quality)),
             None => Some(u32::from(self.table.schedule().scale.target)),
         }
     }
@@ -194,25 +187,49 @@ impl FrozenBound for Frozen<'_> {
     /// The unit is one point of quality. This is -1 if a state cannot finish.
     #[inline(always)]
     fn upper(&self, states: States) -> i32x8 {
-        let budget = self.bound.table.schedule().budget;
+        let table = &self.bound.table;
+        let Schedule { budget, scale, .. } = table.schedule();
+        let target = i32::from(scale.target);
         let demand = budget.demand(i32x8::splat(self.progress_needed) - states.progress);
         let demand = demand.to_array();
-        self.places.least(&states, |place, earned| {
-            let t = budget.layer(states.cp.at_least(0), states.durability, place.account);
-            let (t, earned) = (t.to_array(), earned.to_array());
-            let mut upper = [-1; StateBlock::LEN];
-            for (i, earned) in earned.into_iter().enumerate() {
-                let cell = Lookup {
-                    row: place.row,
-                    demand: demand[i] as usize,
-                    earned: earned as u32,
-                };
-                if let Some(value) = self.bound.table.read(t[i] as usize, cell) {
-                    upper[i] = value as i32;
-                }
-            }
-            i32x8::new(upper)
-        })
+        let layer = budget.layer(states.cp.at_least(0), states.durability, self.account);
+        let quality = states.quality.to_array();
+        let read = |i: usize, row, layer, earned| {
+            let demand = demand[i] as usize;
+            let cell = Lookup {
+                row,
+                demand,
+                earned,
+            };
+            table
+                .read(layer as usize, cell)
+                .map_or(-1, |value| value as i32)
+        };
+        if !states.unreliable_quality.simd_gt(i32x8::ZERO).any() {
+            let Some(Place { row, potential }) = self.by_loss[LossLevel::NONE.index()] else {
+                return i32x8::splat(target);
+            };
+            let layer = (layer + potential.offset).to_array();
+            return i32x8::new(std::array::from_fn(|i| {
+                read(i, row, layer[i], quality[i] as u32)
+            }));
+        }
+        let layer = layer.to_array();
+        let read_case = |i: usize, case: WorstCase| {
+            self.by_loss[case.loss().index()].map_or(target, |Place { row, potential }| {
+                read(
+                    i,
+                    row,
+                    layer[i] + potential.offset,
+                    case.earned(quality[i] as u32),
+                )
+            })
+        };
+        let unreliable_quality = states.unreliable_quality.to_array();
+        let samples = self.bound.nodes.loss_samples;
+        i32x8::new(std::array::from_fn(|i| {
+            WorstCase::split(unreliable_quality[i] as u32, samples).least(|case| read_case(i, case))
+        }))
     }
 }
 

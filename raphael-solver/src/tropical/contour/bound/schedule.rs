@@ -6,7 +6,7 @@ use super::{
 use crate::AtomicFlag;
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
-use crate::tropical::graph::{self, Moves, NodeId};
+use crate::tropical::graph::{self, LossLevel, Moves, Node, NodeId, Outcomes};
 use crate::tropical::{
     algebra::Monomial,
     skyline::{self, Skyline},
@@ -14,8 +14,9 @@ use crate::tropical::{
 };
 use raphael_sim::{Effects, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use std::cmp::Reverse;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroUsize};
 
 /// Only reachable nodes get a row, in descending order of remaining budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +107,83 @@ impl EdgeCosts {
     }
 }
 
+/// Groups of nodes with the same effects.
+struct Partition {
+    /// The nodes with the effects of each node, see `Nodes::find_levels`.
+    same_effects: Vec<[Option<NodeId>; LossLevel::COUNT]>,
+    /// The first node of the group of each node, in the order of their levels.
+    first: Vec<NodeId>,
+}
+
+impl Partition {
+    /// One group for all nodes with the same effects.
+    fn by_effects(nodes: &Nodes) -> Self {
+        let same_effects: Vec<_> = (nodes.by_id().par_iter())
+            .map(|node| nodes.find_levels(node.effects))
+            .collect();
+        let first = same_effects.iter().map(|nodes| {
+            let first = nodes.iter().flatten().next();
+            *first.expect("a node is one of the nodes with its effects")
+        });
+        Self {
+            first: first.collect(),
+            same_effects,
+        }
+    }
+
+    /// Split the groups until all nodes of a group are `same`. `same` can depend on the groups.
+    fn refine_until_stable(mut self, same: impl Fn(&Self, NodeId, NodeId) -> bool + Sync) -> Self {
+        loop {
+            let finer = self.split(|a, b| same(&self, a, b));
+            if finer == self.first {
+                return self;
+            }
+            self.first = finer;
+        }
+    }
+
+    /// `first` after each group is split into the nodes that are `same`.
+    fn split(&self, same: impl Fn(NodeId, NodeId) -> bool + Sync) -> Vec<NodeId> {
+        (0..self.first.len())
+            .into_par_iter()
+            .map(|i| {
+                let node = NodeId(i);
+                let group = self.same_effects[i].into_iter().flatten();
+                let mut group = group.filter(|other| self.first[other.0] == self.first[i]);
+                (group.find(|&other| other == node || same(other, node)))
+                    .expect("a node is in its own group")
+            })
+            .collect()
+    }
+}
+
+/// The nodes of a group have equal moves to the same groups, so they have equal values. Such nodes
+/// differ in a loss that no touch can use up, for example.
+fn equal_nodes(nodes: &Nodes, edges: &[Moves<Edge>]) -> Partition {
+    Partition::by_effects(nodes).refine_until_stable(|groups, NodeId(a), NodeId(b)| {
+        merged_moves(&edges[a], &groups.first).eq(merged_moves(&edges[b], &groups.first))
+    })
+}
+
+/// The moves with `first[i]` instead of each child i. If both outcomes of a pair then lead to the
+/// same node, only the second one is kept. It has less quality, so its value is the smaller one.
+fn merged_moves(moves: &Moves<Edge>, first: &[NodeId]) -> impl Iterator<Item = Outcomes<Edge>> {
+    let with_child = |edge: &Edge| Edge {
+        child: first[edge.child.0],
+        ..*edge
+    };
+    let single = (moves.single.iter()).map(move |edge| Outcomes::Single(with_child(edge)));
+    let either = moves.either.iter().map(move |pair| {
+        let [lower, higher] = pair.each_ref().map(with_child);
+        if lower.child == higher.child {
+            Outcomes::Single(higher)
+        } else {
+            Outcomes::Either([lower, higher])
+        }
+    });
+    single.chain(either)
+}
+
 pub(super) type Nodes = graph::Nodes<Specialists>;
 
 pub(super) struct Graph {
@@ -121,7 +199,7 @@ impl Graph {
         node_limit: usize,
     ) -> Result<Self, TableError> {
         let graph::Graph {
-            nodes,
+            mut nodes,
             mut edges,
             tick,
         } = graph::Graph::build(specialists, settings, node_limit, stop)?;
@@ -131,6 +209,19 @@ impl Graph {
                     child,
                     ..Edge::default()
                 });
+            }
+        }
+        // Without adversarial mode no node has a possible loss, so all nodes have different effects.
+        if settings.simulator_settings.adversarial {
+            let Partition { first, .. } = equal_nodes(&nodes, &edges);
+            nodes.replace(&first);
+            for (i, row) in edges.iter_mut().enumerate() {
+                let mut merged = Moves::new();
+                // No edge leads to a replaced node, so its moves are not needed.
+                if first[i] == NodeId(i) {
+                    merged_moves(row, &first).for_each(|outcomes| merged.push(outcomes));
+                }
+                *row = merged;
             }
         }
         Ok(Self { nodes, edges })
@@ -194,7 +285,7 @@ impl Graph {
         let mut filled: Vec<_> = active.into_iter().map(|(node, _)| node).collect();
         filled.sort_unstable_by_key(|&NodeId(i)| {
             let node = self.nodes.by_id()[i];
-            (node.after_poor, node.effects)
+            (node.loss, node.effects)
         });
         let mut by_id = vec![FillRow(0); filled.len()];
         for (row, &NodeId(i)) in (0..).zip(&filled) {
@@ -214,11 +305,26 @@ impl Graph {
         let filled = index.rows()?;
         let RowIndex {
             budget_schedule: BudgetSchedule { budget, .. },
+            filled: nodes,
             places,
             by_id,
             ..
         } = index;
-        Some((budget, places, Rows { filled, by_id }))
+        let mut counted = FxHashSet::default();
+        let counted_limits = (by_id.iter().map(|&row| usize::from(row)))
+            .filter(|&row| {
+                let NodeId(i) = nodes[row];
+                let Node { effects, loss } = self.nodes.by_id()[i];
+                loss == LossLevel::NONE || counted.insert(effects)
+            })
+            .map(|row| filled[row].limit)
+            .collect();
+        let rows = Rows {
+            filled,
+            by_id,
+            counted_limits,
+        };
+        Some((budget, places, rows))
     }
 
     #[cfg(test)]
@@ -299,6 +405,19 @@ pub(super) struct Rows {
     pub(super) filled: Vec<Row>,
     /// Indexed by `RowId`. The first one is the root. The limits of these rows never increase.
     pub(super) by_id: Vec<FillRow>,
+    /// The limits of the rows that count for the choice of the grid, in the order of `by_id`. The
+    /// rows with a possible loss count as one row for the same effects. Otherwise more loss levels
+    /// would lead to a coarser grid. In measurements that cost more labels than the levels saved.
+    pub(super) counted_limits: Vec<u32>,
+}
+
+impl Rows {
+    pub(super) fn longest_delay(&self) -> NonZeroUsize {
+        let delays = (self.filled.iter())
+            .flat_map(|row| row.arcs.iter())
+            .map(|arc| arc.delay);
+        NonZeroUsize::from(delays.max().unwrap_or(NonZeroU16::MIN))
+    }
 }
 
 /// A row and its limit. Keeping them together makes formal verification easier, because the limit
@@ -482,16 +601,16 @@ impl RowIndex<'_> {
 
     fn pairs(&self, parent: Place, edges: &[[Edge; 2]]) -> Option<Vec<[Arc; 2]>> {
         let mut either: Vec<[Arc; 2]> = Vec::new();
-        for [normal, poor] in edges {
-            if let (Packed::Active(normal), Packed::Active(poor)) =
-                (self.pack(parent, normal)?, self.pack(parent, poor)?)
+        for [lower, higher] in edges {
+            if let (Packed::Active(lower), Packed::Active(higher)) =
+                (self.pack(parent, lower)?, self.pack(parent, higher)?)
             {
                 // The outcomes have the same cost, and `Budget::phase` reads only effects.
-                debug_assert_eq!(normal.start, poor.start);
-                insert_pair(&mut either, [normal, poor]);
+                debug_assert_eq!(lower.start, higher.start);
+                insert_pair(&mut either, [lower, higher]);
             }
         }
-        either.sort_unstable_by_key(|[normal, _]| normal.start);
+        either.sort_unstable_by_key(|[lower, _]| lower.start);
         Some(either)
     }
 
@@ -516,10 +635,11 @@ impl RowIndex<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::tropical::graph::LossSamples;
     use crate::tropical::tests::settings;
-    use raphael_sim::{Action, Combo};
+    use raphael_sim::{Action, Combo, Condition};
 
     #[test]
     fn active_rows_reorder_nodes_and_keep_discovery_order_at_ties() {
@@ -559,6 +679,117 @@ mod tests {
         assert_eq!(id(&places, last + 1).map(usize::from), Some(last + 1));
     }
 
+    pub(in super::super) fn adversarial(actions: &[Action]) -> CheckedSettings {
+        let mut settings = settings(actions);
+        settings.simulator_settings.adversarial = true;
+        CheckedSettings::new(settings).unwrap()
+    }
+
+    pub(in super::super) fn compile(settings: CheckedSettings) -> Graph {
+        let stop = AtomicFlag::new();
+        Graph::compile(settings, &stop, Specialists::Exact, policy::GRAPH_LIMIT).unwrap()
+    }
+
+    /// Touches with losses at every level.
+    pub(in super::super) const TOUCHES: [Action; 5] = [
+        Action::BasicTouch,
+        Action::PreparatoryTouch,
+        Action::ByregotsBlessing,
+        Action::Innovation,
+        Action::GreatStrides,
+    ];
+
+    #[test]
+    fn four_steps_cover_the_largest_loss() {
+        let settings = adversarial(&TOUCHES);
+        let sim = &settings.simulator_settings;
+        let graph = compile(settings);
+        let mut largest = 0;
+        for node in graph.nodes.by_id() {
+            let mut state = SimulationState::new(sim);
+            state.effects = node.effects;
+            for action in TOUCHES {
+                if let Ok(after) = state.use_action(action, Condition::Normal, sim) {
+                    largest = largest.max(after.unreliable_quality);
+                }
+            }
+        }
+        assert_eq!(largest, sim.base_quality * 15 / 2);
+        let step = 2 * sim.base_quality;
+        assert!(largest < 4 * step);
+        assert_eq!(graph.nodes.loss_samples, LossSamples::multiples_of(step));
+    }
+
+    #[test]
+    fn nodes_with_equal_moves_share_a_row() {
+        // With only Basic Touch, some nodes differ only in the node that one step leads to.
+        for (actions, merges) in [(&TOUCHES[..], true), (&[Action::BasicTouch], false)] {
+            let settings = adversarial(actions);
+            let graph::Graph { nodes, edges, tick } = graph::Graph::build(
+                Specialists::Exact,
+                settings,
+                policy::GRAPH_LIMIT,
+                &AtomicFlag::new(),
+            )
+            .unwrap();
+            let graph = compile(settings);
+            let find = |&node| graph.nodes.find(node).unwrap();
+            let first: Vec<_> = nodes.by_id().iter().map(find).collect();
+            for (i, &NodeId(first_id)) in first.iter().enumerate() {
+                assert_eq!(nodes.by_id()[i].effects, nodes.by_id()[first_id].effects);
+                let [a, b] = [i, first_id].map(|i| merged_moves(&edges[i], &first));
+                assert!(a.eq(b));
+                let [a, b] = [i, first_id].map(|i| first[tick[i].0]);
+                assert_eq!(a, b);
+            }
+            let merged = (0..)
+                .map(NodeId)
+                .zip(&first)
+                .any(|(id, first)| id != *first);
+            assert_eq!(merged, merges);
+            let mut pairs = graph.edges.iter().flat_map(|row| &row.either);
+            assert!(pairs.all(|[lower, higher]| lower.child != higher.child));
+        }
+    }
+
+    #[test]
+    fn a_pair_that_leads_to_one_node_keeps_the_smaller_outcome() {
+        let edge = |child, quality| Edge {
+            child: NodeId(child),
+            quality,
+            ..Edge::default()
+        };
+        let pair = [edge(1, 20), edge(2, 10)];
+        let mut moves = Moves::new();
+        moves.push(Outcomes::Either(pair));
+        let merged = |first: [usize; 3]| merged_moves(&moves, &first.map(NodeId)).next();
+        assert_eq!(merged([0, 1, 2]), Some(Outcomes::Either(pair)));
+        assert_eq!(merged([0, 1, 1]), Some(Outcomes::Single(edge(1, 10))));
+    }
+
+    #[test]
+    fn rows_that_differ_in_a_possible_loss_count_once() {
+        let settings = adversarial(&[&TOUCHES[..], &[Action::BasicSynthesis]].concat());
+        let graph = compile(settings);
+        let grid = Grid {
+            cp_step: 1,
+            progress_scale: policy::WIDTHS[0],
+        };
+        let (_, places, rows) = graph.pack_rows(grid).unwrap();
+        let mut counted = std::collections::BTreeMap::new();
+        for (node, place) in graph.nodes.by_id().iter().zip(places) {
+            if let Some(place) = place {
+                let key = (node.effects.into_bits(), node.loss == LossLevel::NONE);
+                let limit = counted.entry(key).or_insert(0);
+                *limit = place.row.limit.max(*limit);
+            }
+        }
+        let mut limits: Vec<_> = counted.into_values().collect();
+        limits.sort_unstable_by_key(|&limit| Reverse(limit));
+        assert_eq!(rows.counted_limits, limits);
+        assert!(limits.len() < rows.by_id.len());
+    }
+
     #[test]
     fn a_sufficient_offset_is_one_with_a_positive_delay() {
         for layers in -3..=4 {
@@ -580,9 +811,7 @@ mod tests {
     fn limits_and_packing_agree_on_the_first_layer_with_an_edge() {
         // A repair makes durability cheap enough for a refund to have a negative cost.
         let settings = CheckedSettings::new(settings(&[Action::MasterMend])).unwrap();
-        let stop = AtomicFlag::new();
-        let graph =
-            Graph::compile(settings, &stop, Specialists::Exact, policy::GRAPH_LIMIT).unwrap();
+        let graph = compile(settings);
         for cp_step in policy::QUANTA {
             let grid = Grid {
                 cp_step,

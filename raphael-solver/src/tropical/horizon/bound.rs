@@ -18,7 +18,8 @@ use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
     bound_table::{BoundTable, Finished, FrozenBound},
     graph::{
-        self, BoundError, Cases, GraphError, Moves, NodeId, Outcome, Relaxation, Step, WorstCase,
+        self, BoundError, GraphError, LossLevel, LossSamples, Moves, Node, NodeId, Nodes, Outcome,
+        Relaxation, Step, WorstCase,
     },
     number::{Number, durability_units},
     repair::{MANIPULATION_UNITS, Repair},
@@ -33,7 +34,7 @@ use std::{
     num::NonZeroU8,
     ops::{Range, RangeInclusive},
 };
-use wide::{CmpLt, i32x8};
+use wide::{CmpGt, CmpLt, i32x8};
 
 const NEG: i32 = -1_000_000_000;
 const UNIT: i32 = 64;
@@ -166,6 +167,10 @@ impl Relaxation for Grid {
             limited: step.limited_use(),
             reward,
         }
+    }
+
+    fn loss_samples(self, _: &Settings) -> LossSamples {
+        LossSamples::NONE_AND_ANY
     }
 }
 
@@ -1239,9 +1244,45 @@ impl<'a> LayerBound<'a> {
     }
 }
 
+/// The nodes for the two cases of the states with the same effects.
+struct Cases {
+    normal: NodeId,
+    /// `None` if the graph has no node for the Poor case. Without adversarial mode that is always
+    /// so.
+    poor: Option<NodeId>,
+}
+
+impl Cases {
+    /// Return `None` if the graph has no node for the Normal case.
+    fn find(nodes: &Nodes<Grid>, effects: Effects) -> Option<Self> {
+        let find = |loss| nodes.find(Node { effects, loss });
+        Some(Self {
+            normal: find(LossLevel::NONE)?,
+            poor: find(nodes.loss_samples.any_loss()),
+        })
+    }
+
+    /// The smaller value of the cases of each state. `value` gets the quality that the case has
+    /// earned, and is negative if the case excludes the state. The cases are those of
+    /// `WorstCase::split`, because `Grid` uses `LossSamples::NONE_AND_ANY`.
+    #[inline]
+    fn least(&self, states: &States, value: impl Fn(NodeId, i32x8) -> i32x8) -> i32x8 {
+        let normal = value(self.normal, states.quality + states.unreliable_quality);
+        let Some(poor) = self.poor else {
+            return normal;
+        };
+        let has_poor = states.unreliable_quality.simd_gt(i32x8::ZERO);
+        let excluded = normal.simd_lt(i32x8::ZERO);
+        if !(has_poor & !excluded).any() {
+            return normal;
+        }
+        has_poor.blend(normal.min(value(poor, states.quality)), normal)
+    }
+}
+
 pub(super) struct Frozen<'a> {
     child: ChildBound<'a>,
-    nodes: Cases<NodeId>,
+    nodes: Cases,
     effects: Effects,
     /// The progress that a state without progress needs besides the bonus of Muscle Memory.
     progress_needed: i32,
@@ -1257,7 +1298,7 @@ impl<'a> BoundTable for LayerBound<'a> {
         let nodes = &self.bound.prices.g.nodes;
         Some(Frozen {
             child,
-            nodes: Cases::find(effects, |node| nodes.find(node))?,
+            nodes: Cases::find(nodes, effects)?,
             effects,
             progress_needed: i32::from(nodes.settings.max_progress())
                 - i32::from(nodes.muscle_memory(effects)),
@@ -1279,7 +1320,7 @@ impl FrozenBound for Frozen<'_> {
         let quality = i32x8::splat(nodes.settings.max_quality().into());
         let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
         let resources = Resources::from(states);
-        self.nodes.least(&states, |&node, earned| {
+        self.nodes.least(&states, |node, earned| {
             let (demand, reward) =
                 (nodes.relaxation).project(progress, (quality - earned).at_least(0));
             let demand = demand.to_array();
@@ -1309,10 +1350,10 @@ impl ChildBound<'_> {
     #[inline]
     pub(super) fn allows(self, state: SimulationState) -> bool {
         let nodes = &self.bound.prices.g.nodes;
-        let (normal, poor) = WorstCase::split(state);
-        [Some(normal), poor].into_iter().flatten().all(|case| {
+        let cases = WorstCase::split(state.unreliable_quality, nodes.loss_samples);
+        cases.as_slice().iter().all(|case| {
             (nodes.find(case.node(state.effects)))
-                .is_none_or(|node| self.node_allows(node, state, case.earned()))
+                .is_none_or(|node| self.node_allows(node, state, case.earned(state.quality)))
         })
     }
 

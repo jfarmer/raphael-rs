@@ -35,10 +35,10 @@ pub(super) fn strips(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        model::{Grid, Potential, Specialists},
+        model::{Grid, Potential},
         plan::Plan,
         row::{Added, Code},
-        schedule::{Arc, FillRow, Graph, Group, Row},
+        schedule::{Arc, FillRow, Group, Row, tests::compile},
         table::Table,
     };
     use super::*;
@@ -74,7 +74,12 @@ mod tests {
     /// Rows for which `FillRow` and `RowId` are the same order.
     fn rows(filled: Vec<Row>) -> Rows {
         let by_id = (0..filled.len() as u32).map(FillRow::new).collect();
-        Rows { filled, by_id }
+        let counted_limits = filled.iter().map(|row| row.limit).collect();
+        Rows {
+            filled,
+            by_id,
+            counted_limits,
+        }
     }
 
     // The limit is compared before `strip` rounds it to `W` columns, which would hide small
@@ -98,8 +103,7 @@ mod tests {
             sim.max_progress = rng.random_range(100..=1500);
             sim.adversarial = rng.random();
             let settings = CheckedSettings::new(settings).unwrap();
-            let graph =
-                Graph::compile(settings, &stop, Specialists::Exact, policy::GRAPH_LIMIT).unwrap();
+            let graph = compile(settings);
             let grid = Grid {
                 cp_step: rng.random_range(1..=2),
                 progress_scale: policy::WIDTHS[0],
