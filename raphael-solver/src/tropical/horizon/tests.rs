@@ -66,7 +66,6 @@ fn early_pruning_preserves_each_pending_frontier() {
                 ..SimulationState::new(&s.simulator_settings)
             },
             slow_steps,
-            least_slow: 0,
             parent: 0,
             action: Some(action),
         };
@@ -220,7 +219,6 @@ fn cp_sweep_matches_pairwise_dominance() {
                 Label {
                     state,
                     slow_steps: (i % (usize::from(most_slow) + 1)) as u8,
-                    least_slow: 0,
                     action: None,
                     parent: i as u32,
                 }
@@ -270,7 +268,6 @@ fn prune_keeps_a_label_with_more_unreliable_quality() {
         Label {
             state,
             slow_steps: 0,
-            least_slow: 0,
             action: None,
             parent: 0,
         }
@@ -293,7 +290,6 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
             let label = Label {
                 state,
                 slow_steps: (i % 7) as u8,
-                least_slow: 0,
                 parent: i,
                 action: None,
             };
@@ -378,7 +374,6 @@ fn expansion_matches_the_simulator() {
                             ..state
                         },
                         slow_steps: 3,
-                        least_slow: 0,
                         parent: 0,
                         action: None,
                     }));
@@ -400,34 +395,24 @@ fn expansion_matches_the_simulator() {
                         let Ok(state) = use_action_combo(&settings, label.state, action) else {
                             continue;
                         };
-                        let left = match after {
+                        let allowed = match after {
                             Child::Last => {
-                                let capped =
-                                    state.progress >= max_progress && state.quality >= max_quality;
-                                capped.then_some(0)
+                                state.progress >= max_progress && state.quality >= max_quality
                             }
-                            Child::Unfinished(_) if state.is_final(&sim) => None,
-                            Child::Unfinished(bound) => bound.least_slow_left(state),
+                            Child::Unfinished(_) if state.is_final(&sim) => false,
+                            Child::Unfinished(bound) => bound.allows(state),
                         };
-                        if let Some(left) = left {
+                        if allowed {
                             finished += usize::from(is_last);
                             let slow_steps = label.slow_steps + action.slow_steps();
-                            expected.push((state, slow_steps, slow_steps + left, i as u32, action));
+                            expected.push((state, slow_steps, i as u32, action));
                         }
                     }
                 }
                 let mut trace = Trace::new();
                 let recorded = trace.record(&labels, Label::entry).unwrap();
                 let result: Vec<_> = (checks.expand(&recorded).unwrap().iter())
-                    .map(|v| {
-                        (
-                            v.state,
-                            v.slow_steps,
-                            v.least_slow,
-                            v.parent,
-                            v.action.unwrap(),
-                        )
-                    })
+                    .map(|v| (v.state, v.slow_steps, v.parent, v.action.unwrap()))
                     .collect();
                 assert_eq!(result, expected, "{axis:?}, {remaining} steps left");
                 kept += result.len();
@@ -541,14 +526,13 @@ fn lengths_compare_only_with_the_same_bounds() {
     let none = OptionalBounds {
         quality: false,
         durability: false,
-        slow_steps: false,
     };
     let durability = OptionalBounds {
         durability: true,
         ..none
     };
-    let slow_steps = OptionalBounds {
-        slow_steps: true,
+    let quality = OptionalBounds {
+        quality: true,
         ..none
     };
     let attempts = |lengths: &[(usize, OptionalBounds)]| {
@@ -565,8 +549,8 @@ fn lengths_compare_only_with_the_same_bounds() {
     ));
     assert!(stalled(&attempts(&[(30, none), (30, none)]), none));
     assert!(!stalled(&attempts(&[(30, none), (30, none)]), durability));
-    let other = attempts(&[(30, slow_steps), (30, durability)]);
-    assert!(!stalled(&other, durability) && !stalled(&other, slow_steps));
+    let other = attempts(&[(30, quality), (30, durability)]);
+    assert!(!stalled(&other, durability) && !stalled(&other, quality));
     let between = attempts(&[(10, none), (30, durability), (50, none)]);
     assert!(!stalled(&between, none));
     let oldest = attempts(&[(10, durability), (30, none), (50, none)]);
