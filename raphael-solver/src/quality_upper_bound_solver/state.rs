@@ -4,7 +4,6 @@ use crate::{
 };
 
 use raphael_sim::*;
-use strum::IntoEnumIterator;
 
 /// A high enough value to make sure that no action combo fails due to missing durability.
 const MAX_DURABILITY: u16 = 100;
@@ -18,10 +17,14 @@ pub struct Template {
 
 impl Template {
     /// Actions that do not cost CP always lead to an earlier group.
-    pub fn group_id(self) -> u8 {
-        LimitedUse::iter()
-            .map(|limited_use| self.effects.remaining_uses(limited_use))
-            .sum()
+    pub fn group_id(self) -> [u8; 4] {
+        [
+            LimitedUse::TrainedPerfection,
+            LimitedUse::HeartAndSoul,
+            LimitedUse::QuickInnovation,
+            LimitedUse::StellarSteadyHand,
+        ]
+        .map(|limited_use| self.effects.remaining_uses(limited_use))
     }
 
     /// Rounding can make `compressed_unreliable_quality` too high by one.
