@@ -112,7 +112,8 @@ impl Table {
     }
 
     /// The quality that a state has earned and can still add with the budget of layer `t`. `demand`
-    /// is the progress that it needs. Return `None` if it cannot finish.
+    /// is the progress that it needs. This is the target if `demand` is below the columns of the
+    /// layer. Return `None` if the state cannot finish.
     #[inline]
     pub(super) fn upper(&self, t: usize, row: Row, demand: usize, earned: u32) -> Option<u32> {
         let scale = self.schedule.scale;
@@ -280,9 +281,10 @@ mod tests {
                 for demand in first.saturating_sub(1)..=first + cells.len() {
                     let [value, upper] = [&exact, &table].map(|x| x.upper(t, row, demand, 0));
                     assert!(upper >= value, "{size} {t} {row:?} {demand}");
-                    let earned = u32::from(u16::MAX);
-                    let after = table.upper(t, row, demand, earned);
-                    assert!(after >= upper.map(|upper| upper + earned));
+                    // Quality above the target does not count.
+                    let target = u32::from(table.schedule.scale.target);
+                    let after = table.upper(t, row, demand, u16::MAX.into());
+                    assert_eq!(after.map(|after| after.min(target)), upper.map(|_| target));
                 }
             }
         }
