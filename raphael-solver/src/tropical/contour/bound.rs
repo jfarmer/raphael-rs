@@ -12,7 +12,7 @@ mod table;
 use crate::tropical::bound_table::{Finished, FrozenBound};
 use crate::tropical::graph::{Cases, Node, NodeId, WorstCase};
 use crate::tropical::number::Number;
-use crate::tropical::state_block::{StateBlock, StatesAfter};
+use crate::tropical::state_block::{StateBlock, States};
 use crate::tropical::{CraftSettings, Statistics};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
@@ -193,7 +193,7 @@ impl FrozenBound for Frozen<'_> {
 
     /// The unit is one point of quality. This is -1 if a state cannot finish.
     #[inline(always)]
-    fn upper(&self, states: StatesAfter) -> i32x8 {
+    fn upper(&self, states: States) -> i32x8 {
         let budget = self.bound.table.schedule().budget;
         let demand = budget.demand(i32x8::splat(self.progress_needed) - states.progress);
         let demand = demand.to_array();
