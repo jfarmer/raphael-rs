@@ -13,14 +13,16 @@ use dp_tables::{
     strip::Strip,
     table::{Layout, Needed, Table},
 };
-use std::{cmp::Reverse, num::NonZeroUsize};
+use std::num::NonZeroUsize;
 
 /// Everything that filling a table needs.
 pub(super) struct Plan {
     pub(super) schedule: Schedule,
     /// No layer is filled.
     pub(super) table: Table<QualityMoves>,
-    counted: CountedSize,
+    /// The table without the rows that `PackedRows::counted_limits` leaves out. Its size decides the
+    /// grid. `Table::bytes` has all rows and buffers, and decides whether the table fits in memory.
+    counted: Layout,
 }
 
 /// A plan whose table has at most `TABLE_CELLS` cells, without the rows that
@@ -57,7 +59,7 @@ impl Plan {
         let layout = |strips, last| Layout::new(Needed { strips, last });
         let counted = layout(
             strips.clone(),
-            counted_limits.iter().map(|&limit| limit as usize).collect(),
+            counted_limits.into_iter().map(|l| l as usize).collect(),
         );
         let table = Table::new(QualityMoves::new(rows, scale), layout(strips, last));
         let layout = table.values().layout();
@@ -72,14 +74,14 @@ impl Plan {
                 budget,
                 places: places.collect(),
             },
-            counted: CountedSize::new(counted, counted_limits, table.longest_delay()),
+            counted,
             table,
         }
     }
 
     pub(super) fn share(&mut self, layers: NonZeroUsize) {
         self.table.share(layers);
-        self.counted.stored.share(layers);
+        self.counted.share(layers);
     }
 
     pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
@@ -87,42 +89,6 @@ impl Plan {
             Ok(FittingPlan(self))
         } else {
             Err(Box::new(self))
-        }
-    }
-}
-
-/// The size that decides the grid. It has only the rows of `PackedRows::counted_limits`, and it does
-/// not count all buffers that filling the table takes. `Table::bytes` does, and decides whether the
-/// table fits in memory.
-struct CountedSize {
-    stored: Layout,
-    max_recent_live_cells: usize,
-}
-
-impl CountedSize {
-    fn new(stored: Layout, mut limits: Vec<u32>, longest_delay: NonZeroUsize) -> Self {
-        limits.sort_unstable_by_key(|&limit| Reverse(limit));
-        let mut widest_by_remainder = vec![0usize; longest_delay.get()];
-        for t in 0..stored.layers() {
-            let live = limits.partition_point(|&limit| limit as usize >= t);
-            let widest = &mut widest_by_remainder[t % longest_delay];
-            *widest = (*widest).max(live.saturating_mul(stored.needed(t).width()));
-        }
-        let widest = widest_by_remainder.iter().copied().max().unwrap_or(0);
-        Self {
-            stored,
-            max_recent_live_cells: widest_by_remainder
-                .into_iter()
-                .fold(widest, usize::saturating_add),
-        }
-    }
-
-    fn cells(&self) -> usize {
-        let cells = self.stored.cells();
-        if self.stored.shared() == NonZeroUsize::MIN {
-            cells
-        } else {
-            cells.saturating_add(self.max_recent_live_cells)
         }
     }
 }
@@ -373,30 +339,20 @@ mod tests {
             let strip = strips.iter().copied().reduce(Strip::union).unwrap();
             cells += rows(3 * group + 1) * strip.width();
         }
-        assert_eq!(
-            plan.counted.cells(),
-            cells + plan.counted.max_recent_live_cells
-        );
+        assert_eq!(plan.counted.cells(), cells);
     }
 
     #[test]
-    fn only_shared_layers_count_recent_layers() {
-        let mut single = small_plan();
-        assert_eq!(single.counted.cells(), single.counted.stored.cells());
-        single.counted.max_recent_live_cells = usize::MAX;
-        assert!(single.fitting().is_ok());
-
-        let pairs = || {
+    fn the_counted_cells_have_a_limit() {
+        for (width, fits) in [
+            (policy::TABLE_CELLS, true),
+            (policy::TABLE_CELLS + 1, false),
+        ] {
             let mut plan = small_plan();
-            plan.share(2.try_into().unwrap());
-            plan
-        };
-        let free = policy::TABLE_CELLS - pairs().counted.stored.cells();
-        for (max_recent_live_cells, fits) in [(free, true), (free + 1, false), (usize::MAX, false)]
-        {
-            let mut plan = pairs();
-            plan.counted.max_recent_live_cells = max_recent_live_cells;
-            assert_eq!(plan.fitting().is_ok(), fits, "{max_recent_live_cells}");
+            let strips = vec![Strip::first(width)];
+            let last = vec![0];
+            plan.counted = Layout::new(Needed { strips, last });
+            assert_eq!(plan.fitting().is_ok(), fits, "{width}");
         }
     }
 
@@ -507,17 +463,5 @@ mod tests {
         let FittingPlan(plan) = &mut estimated.plan;
         plan.table = plan_with_width(*settings, 1 << (usize::BITS - 1)).table;
         assert!(build(too_large) == build(planned()));
-    }
-
-    #[test]
-    fn the_cells_of_recent_layers_do_not_wrap() {
-        let cells = |width| {
-            let strips = vec![Strip::covering(0, width - 1); 2];
-            let last = vec![1];
-            let layout = Layout::new(Needed { strips, last });
-            CountedSize::new(layout, vec![1], 2.try_into().unwrap()).max_recent_live_cells
-        };
-        assert_eq!(cells(W), 3 * W);
-        assert_eq!(cells(1 << (usize::BITS - 1)), usize::MAX);
     }
 }

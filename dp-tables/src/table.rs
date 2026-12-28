@@ -440,10 +440,6 @@ impl<R: Rules> Table<R> {
         self.spare = Vec::new();
     }
 
-    pub fn longest_delay(&self) -> NonZeroUsize {
-        self.longest_delay
-    }
-
     /// The memory that filling all layers needs, or `usize::MAX` if it is larger.
     pub fn bytes(&self) -> usize {
         let layout = &self.values.layout;
