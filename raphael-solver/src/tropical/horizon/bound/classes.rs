@@ -15,7 +15,7 @@ use crate::{
     AtomicFlag,
     tropical::{
         algebra::Monomial,
-        graph::{Node, NodeId},
+        graph::{LossLevel, Node, NodeId},
         repair::Repair,
     },
 };
@@ -117,17 +117,19 @@ impl<'a> Partition<'a> {
     /// The moves of all nodes, each with its class.
     ///
     /// A touch that Poor can hit is worth the smaller of its two outcomes. The move for Normal alone
-    /// therefore gives an upper bound. Only Poor leads to the nodes with `after_poor`, so their
-    /// moves are left out.
+    /// therefore gives an upper bound. Only Poor leads to the nodes with a possible loss, so
+    /// their moves are left out. This needs `LossSamples::NONE_AND_ANY`: with more samples both
+    /// outcomes can have a possible loss.
     fn moves(&self) -> impl Iterator<Item = (usize, Move)> {
         let g = self.g;
         let rows = self.nodes.iter().zip(&g.edges).zip(&g.tick);
         let rows = rows
             .zip(g.nodes.by_id())
-            .filter(|(_, node)| !node.after_poor);
+            .filter(|(_, node)| node.loss == LossLevel::NONE);
         rows.flat_map(move |(((&(class, before), row), &tick), _)| {
             let before = before.powi(-1);
             let to = move |NodeId(id): NodeId, term: Holdings| {
+                debug_assert_eq!(g.nodes.by_id()[id].loss, LossLevel::NONE);
                 let (child, after) = self.nodes[id];
                 let term = term * before * after;
                 (class, Move { child, term })

@@ -1,6 +1,6 @@
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
-use crate::tropical::graph::{NodeId, Outcome, Relaxation, Step};
+use crate::tropical::graph::{LossSamples, NodeId, Outcome, Relaxation, Step};
 use crate::tropical::label_list::append;
 use crate::tropical::number::{Number, durability_units};
 use crate::tropical::repair::Repair;
@@ -166,8 +166,8 @@ impl Budget {
         (p.at_least(0) * 1000 + (column - 1)).quotient(column)
     }
 
-    /// The part of `state` that does not depend on CP or durability.
-    pub(super) fn account(self, effects: Effects, potential: Potential) -> Account {
+    /// The part of `state` that does not depend on CP or durability, without the offset.
+    pub(super) fn account(self, effects: Effects, phase: i32) -> Account {
         let units = i32::from(effects.manipulation())
             + if effects.trained_perfection_available() || effects.trained_perfection_active() {
                 5
@@ -181,10 +181,7 @@ impl Budget {
             // the simulator can reach.
             heart_cp: i32::from(TricksOfTheTrade::CP_RESTORE)
                 * i32::from(effects.heart_and_soul_available() || effects.heart_and_soul_active()),
-            scaled: self.specialists.credit(effects) * self.den
-                + units * self.num
-                + potential.phase,
-            offset: potential.offset,
+            scaled: self.specialists.credit(effects) * self.den + units * self.num + phase,
         }
     }
 
@@ -194,13 +191,13 @@ impl Budget {
         let extra = ((cp + account.heart_cp) * extra).quotient(refund);
         let scaled =
             cp * self.den + durability_units(durability) * self.num + extra + account.scaled;
-        scaled.quotient(self.grid.cp_step * self.den) + account.offset
+        scaled.quotient(self.grid.cp_step * self.den)
     }
 
     #[inline(always)]
     pub(super) fn state(self, s: SimulationState, potential: Potential) -> i32 {
-        let account = self.account(s.effects, potential);
-        self.layer(i32::from(s.cp), i32::from(s.durability), account)
+        let account = self.account(s.effects, potential.phase);
+        self.layer(i32::from(s.cp), i32::from(s.durability), account) + potential.offset
     }
 }
 
@@ -208,7 +205,6 @@ impl Budget {
 pub(super) struct Account {
     heart_cp: i32,
     scaled: i32,
-    offset: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,6 +285,11 @@ impl Relaxation for Specialists {
             dur: step.dur,
             quality: i32::from(outcome.quality),
         }
+    }
+
+    /// Poor costs at most about 7.5 times the base quality, which is less than four of these steps.
+    fn loss_samples(self, sim: &Settings) -> LossSamples {
+        LossSamples::multiples_of(sim.base_quality.saturating_mul(2))
     }
 }
 
