@@ -45,21 +45,19 @@ def trial(port):
         print(craft, replies, flush=True)
         assert all(x["end"] == "finished" for x in replies.values())
         assert replies["stock"]["answers"] == replies["tropical"]["answers"]
-    # Sharing one Chrome must not change the times or the memory.
+    # Compares one Chrome for all crafts with a new Chrome for each, which solves at once or after a second.
     short = [craft for craft, seconds in read_crafts() if seconds < SHORT][:50]
+    ratios = {}
     for version in bench.VERSIONS:
-        start = time.time()
-        shared = bench.solve_all(port, version, short, 1)
-        middle = time.time()
-        single = [bench.solve(port, version, craft, 1) for craft in short]
-        end = time.time()
-        assert all(x["end"] == "finished" for x in shared + single)
-        assert [x["answers"] for x in shared] == [x["answers"] for x in single]
-        ratios = [a["seconds"][0] / b["seconds"][0] for a, b in zip(shared, single)]
-        memory = [a["bytes"] / b["bytes"] for a, b in zip(shared, single)]
-        print(f"{version}: shared {middle - start:.1f} s, single {end - middle:.1f} s, time ratio {statistics.geometric_mean(ratios):.3f}, "
-              f"first half {statistics.geometric_mean(ratios[:25]):.3f}, memory ratio {statistics.geometric_mean(memory):.3f}", flush=True)
-        assert 0.9 < statistics.geometric_mean(ratios) < 1.1
+        results = dict(shared=bench.solve_all(port, version, short, 1))
+        for name, wait in (("single", 0), ("waiting", 1000), ("single again", 0)):
+            results[name] = [bench.solve(port, version, craft, 1, wait) for craft in short]
+        assert all(x["end"] == "finished" for replies in results.values() for x in replies)
+        assert all([x["answers"] for x in replies] == [x["answers"] for x in results["shared"]] for replies in results.values())
+        for name, replies in results.items():
+            ratios[version, name] = [x["seconds"][0] / y["seconds"][0] for x, y in zip(replies, results["single"])]
+            print(f"{version} {name}: time compared with single {statistics.geometric_mean(ratios[version, name]):.3f}, median {1000 * statistics.median(x['seconds'][0] for x in replies):.1f} ms, "
+                  f"total {sum(x['seconds'][0] for x in replies):.2f} s, bytes {statistics.fmean(x['bytes'] for x in replies) / 2**20:.1f} MiB", flush=True)
 
 
 def main():

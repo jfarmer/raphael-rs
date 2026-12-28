@@ -11,6 +11,7 @@
     // The thread count that the website chooses.
     out.threads = Math.min(8, Math.max(2, navigator.hardwareConcurrency >> 1));
     await module.initThreadPool(out.threads);
+    await sleep(Number(query.get("wait") ?? 0));
     const begin = performance.now();
     while (out.end === "finished" && out.seconds.length < runs && (out.seconds.length === 0 || performance.now() - begin < 10000)) {
       const start = performance.now();

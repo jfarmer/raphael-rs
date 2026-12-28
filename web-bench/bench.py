@@ -70,8 +70,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def solve(port, version, craft, runs):
-    return solve_all(port, version, [craft], runs)[0]
+def solve(port, version, craft, runs, wait=0):
+    return solve_some(port, version, [craft], runs, wait)[0]
 
 
 def solve_all(port, version, crafts, runs):
@@ -82,10 +82,10 @@ def solve_all(port, version, crafts, runs):
     return done
 
 
-def solve_some(port, version, crafts, runs):
+def solve_some(port, version, crafts, runs, wait=0):
     id, profile = str(time.time_ns()), Path(tempfile.mkdtemp(prefix="web-bench-"))
     logs[id], replies[id], waiting[id] = profile / "log", [], list(crafts[1:])
-    url = f"http://127.0.0.1:{port}/?" + urlencode(dict(version=version, craft=crafts[0], limit=LIMIT, runs=runs, id=id))
+    url = f"http://127.0.0.1:{port}/?" + urlencode(dict(version=version, craft=crafts[0], limit=LIMIT, runs=runs, id=id, wait=wait))
     flags = ["--headless=new", f"--user-data-dir={profile}", "--no-first-run", "--disable-extensions", "--disable-sync",
              "--disable-background-networking", "--disable-component-update", "--use-mock-keychain", "--enable-logging=stderr"]
     with open(logs[id], "w") as log:
