@@ -257,7 +257,7 @@ impl Specialists {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Edge {
     pub(super) child: NodeId,
     pub(super) cp: i32,
