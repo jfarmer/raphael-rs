@@ -266,7 +266,7 @@ mod tests {
     use crate::SolverSettings;
     use crate::tropical::{
         bound_table::{Finished, FrozenBound},
-        state_block::StatesAfter,
+        state_block::States,
     };
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
     use raphael_sim::{ActionMask, Settings, StellarSteadyHand};
@@ -287,7 +287,7 @@ mod tests {
     impl FrozenBound for Infallible {
         const FINISHED: Finished = Finished::Keep;
 
-        fn upper(&self, _: StatesAfter) -> i32x8 {
+        fn upper(&self, _: States) -> i32x8 {
             match *self {}
         }
     }

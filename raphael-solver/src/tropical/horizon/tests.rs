@@ -345,7 +345,7 @@ fn expansion_matches_the_simulator() {
         let mut layers = bound
             .prepare(11.try_into().unwrap(), &stop, &mut stats)
             .unwrap();
-        let (mut kept, mut finished, mut possible) = (0, 0, 0);
+        let (mut kept, mut finished, mut possible, mut fewer) = (0, 0, 0, 0);
         for remaining in (1..=11u8).rev() {
             let bound = layers.next_layer(0).unwrap();
             for _ in 0..20 {
@@ -409,6 +409,17 @@ fn expansion_matches_the_simulator() {
                         }
                     }
                 }
+                let allowed = |steps_fewer: u8| {
+                    let allows = |label: &&Label| {
+                        matches!(bound.after(steps_fewer.try_into().unwrap()),
+                            Some(Child::Unfinished(bound)) if bound.allows(label.state))
+                    };
+                    labels.iter().filter(allows).count()
+                };
+                let counts = checks.count(&labels);
+                assert_eq!(counts.expanded, labels.len());
+                assert_eq!([counts.one_fewer, counts.two_fewer], [1, 2].map(allowed));
+                fewer += usize::from(counts.two_fewer < counts.one_fewer);
                 let mut trace = Trace::new();
                 let recorded = trace.record(&labels, Label::entry).unwrap();
                 let result: Vec<_> = (checks.expand(&recorded).unwrap().iter())
@@ -420,6 +431,7 @@ fn expansion_matches_the_simulator() {
             }
         }
         assert!(finished > 50, "{finished} finished");
+        assert!(fewer > 20, "{fewer}");
         assert!(
             kept > possible / 20 && kept < possible / 2,
             "{kept} of {possible}"
@@ -522,65 +534,32 @@ fn a_table_with_wide_columns_is_built_later() {
 }
 
 #[test]
-fn lengths_compare_only_with_the_same_bounds() {
-    let none = OptionalBounds {
-        quality: false,
-        durability: false,
+fn a_length_stalls_if_the_growth_slows() {
+    let stalled = |two, one, expanded| {
+        LabelCounts {
+            expanded,
+            one_fewer: one,
+            two_fewer: two,
+        }
+        .stalled()
     };
-    let durability = OptionalBounds {
-        durability: true,
-        ..none
-    };
-    let quality = OptionalBounds {
-        quality: true,
-        ..none
-    };
-    let attempts = |lengths: &[(usize, OptionalBounds)]| {
-        let attempt = |&(expanded, bounds)| Attempt { expanded, bounds };
-        lengths.iter().map(attempt).collect::<Vec<_>>()
-    };
-    assert!(!stalled(
-        &attempts(&[(10, none), (30, none), (90, none)]),
-        none
-    ));
-    assert!(stalled(
-        &attempts(&[(10, none), (30, none), (50, none)]),
-        none
-    ));
-    assert!(stalled(&attempts(&[(30, none), (30, none)]), none));
-    assert!(!stalled(&attempts(&[(30, none), (30, none)]), durability));
-    let other = attempts(&[(30, quality), (30, durability)]);
-    assert!(!stalled(&other, durability) && !stalled(&other, quality));
-    let between = attempts(&[(10, none), (30, durability), (50, none)]);
-    assert!(!stalled(&between, none));
-    let oldest = attempts(&[(10, durability), (30, none), (50, none)]);
-    assert!(!stalled(&oldest, none));
+    assert!(!stalled(0, 0, 1) && !stalled(10, 30, 90) && !stalled(10, 30, 51));
+    assert!(stalled(10, 30, 50) && stalled(30, 30, 30));
 }
 
 #[test]
-fn a_quality_bound_without_a_table_is_not_in_use() {
-    // One Basic Synthesis and one Basic Touch finish this craft.
-    let mut s = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
-    s.simulator_settings.max_progress = 100;
-    s.simulator_settings.max_quality = 100;
-    let stop = AtomicFlag::new();
-    let mut stats = Statistics::default();
-    for table in [true, false] {
-        let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        if !table {
-            query = query.without_table();
+fn a_length_is_large_if_the_growth_continues() {
+    let large = |one_fewer, expanded| {
+        LabelCounts {
+            expanded,
+            one_fewer,
+            two_fewer: 0,
         }
-        query.quality_bound(&mut stats).unwrap();
-        let settings = HorizonSettings::new(query.settings());
-        let bound = Bound::build(settings, Axis::Quality, &stop, &mut stats);
-        let solver = HorizonSolver {
-            query: &query,
-            settings,
-            bound: bound.unwrap().unwrap(),
-            durability: OnceCell::new(),
-        };
-        assert_eq!(solver.optional_bounds().quality, table);
-    }
+        .forecast_large()
+    };
+    // The limit is 8 in tests.
+    assert!(!large(2, 4) && large(2, 5));
+    assert!(!large(0, 2) && large(0, 3));
 }
 
 #[test]

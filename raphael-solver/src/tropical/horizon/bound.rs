@@ -23,7 +23,7 @@ use crate::tropical::{
     },
     number::{Number, durability_units},
     repair::{MANIPULATION_UNITS, Repair},
-    state_block::StatesAfter,
+    state_block::States,
 };
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
@@ -218,9 +218,9 @@ impl From<SimulationState> for Resources<i32> {
     }
 }
 
-impl From<StatesAfter> for Resources<i32x8> {
+impl From<States> for Resources<i32x8> {
     #[inline]
-    fn from(states: StatesAfter) -> Self {
+    fn from(states: States) -> Self {
         Self {
             cp: states.cp,
             units: durability_units(states.durability),
@@ -1097,7 +1097,7 @@ impl FrozenBound for Frozen<'_> {
     /// The least amount by which a table exceeds the reward that is still needed, in units of
     /// `1 / UNIT`. It is negative if a table excludes the state.
     #[inline(always)]
-    fn upper(&self, states: StatesAfter) -> i32x8 {
+    fn upper(&self, states: States) -> i32x8 {
         let ChildBound { bound, steps_left } = self.child;
         let nodes = &bound.prices.g.nodes;
         let k = usize::from(steps_left.get());
