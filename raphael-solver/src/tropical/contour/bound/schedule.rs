@@ -20,17 +20,17 @@ use tropical_algebra::{
 /// A node of the table, which fills its rows in this order. Only reachable nodes get a row.
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
 #[repr(transparent)]
-pub(super) struct Row(u32);
+pub(super) struct TableNode(u32);
 
-impl Row {
+impl TableNode {
     #[cfg(test)]
     pub(super) fn new(row: u32) -> Self {
         Self(row)
     }
 }
 
-impl From<Row> for NodeId {
-    fn from(row: Row) -> Self {
+impl From<TableNode> for NodeId {
+    fn from(row: TableNode) -> Self {
         Self(row.0 as usize)
     }
 }
@@ -322,14 +322,14 @@ pub(super) struct Arc {
     pub(super) start: u16,
     /// Formal verification needs a positive delay, so that a layer reads only earlier layers.
     pub(super) delay: NonZeroU16,
-    pub(super) child: Row,
+    pub(super) child: TableNode,
     /// In progress columns.
     pub(super) gain: u16,
     pub(super) quality: u16,
 }
 
 // Every budget layer scans these arcs. Keep all fields packed.
-const _: () = assert!(size_of::<Arc>() == size_of::<Row>() + 4 * size_of::<u16>());
+const _: () = assert!(size_of::<Arc>() == size_of::<TableNode>() + 4 * size_of::<u16>());
 
 impl Skyline<3> for Arc {
     type Context = ();
@@ -380,14 +380,14 @@ impl Group {
     }
 }
 
-pub(super) struct Arcs {
+pub(super) struct PackedRow {
     /// The highest layer that has the row.
     pub(super) limit: u32,
     pub(super) group: Group,
     arcs: Moves<Arc>,
 }
 
-impl Arcs {
+impl PackedRow {
     pub(super) fn new(limit: u32, group: Group, mut arcs: Moves<Arc>) -> Self {
         arcs.single.sort_unstable_by_key(|arc| arc.start);
         // Both arcs of a pair have the same start.
@@ -406,9 +406,9 @@ impl Arcs {
 pub(super) struct PackedRows {
     pub(super) budget: Budget,
     /// Indexed by the `NodeId` of the graph.
-    pub(super) places: Vec<Option<Place<Row>>>,
-    /// Indexed by `Row`.
-    pub(super) rows: Vec<Arcs>,
+    pub(super) places: Vec<Option<Place<TableNode>>>,
+    /// Indexed by `TableNode`.
+    pub(super) rows: Vec<PackedRow>,
     /// The limits of the rows that count for the choice of the grid. The rows with a possible loss
     /// count as one row for the same effects. Otherwise more loss levels would lead to a coarser
     /// grid. In measurements that cost more labels than the levels saved.
@@ -444,8 +444,8 @@ fn delay(parent_offset: i32, cost: i32, child_offset: i32) -> i32 {
 }
 
 impl BudgetSchedule {
-    /// The place of each node. `filled` has the node of each `Row`.
-    fn places(&self, filled: &[NodeId]) -> Option<Vec<Option<Place<Row>>>> {
+    /// The place of each node. `filled` has the node of each `TableNode`.
+    fn places(&self, filled: &[NodeId]) -> Option<Vec<Option<Place<TableNode>>>> {
         let mut places = vec![None; self.phase.len()];
         for (row, &NodeId(i)) in filled.iter().enumerate() {
             places[i] = Some(Place {
@@ -453,7 +453,7 @@ impl BudgetSchedule {
                     phase: self.phase[i],
                     offset: self.offset[i],
                 },
-                row: Row(u32::try_from(row).ok()?),
+                row: TableNode(u32::try_from(row).ok()?),
             });
         }
         Some(places)
@@ -494,9 +494,9 @@ impl BudgetSchedule {
 struct RowIndex<'a> {
     graph: &'a Graph,
     budget_schedule: BudgetSchedule,
-    /// The node of each `Row`.
+    /// The node of each `TableNode`.
     filled: Vec<NodeId>,
-    places: Vec<Option<Place<Row>>>,
+    places: Vec<Option<Place<TableNode>>>,
     /// The highest layer of each node.
     limits: Vec<i32>,
 }
@@ -564,12 +564,12 @@ impl RowIndex<'_> {
         Some(either)
     }
 
-    fn row(&self, node: NodeId) -> Option<Arcs> {
+    fn row(&self, node: NodeId) -> Option<PackedRow> {
         let NodeId(i) = node;
         let edges = &self.graph.edges[i];
         let arcs = self.singles(node, &edges.single)?;
         let either = self.pairs(node, &edges.either)?;
-        Some(Arcs::new(
+        Some(PackedRow::new(
             u32::try_from(self.limits[i]).ok()?,
             Group::new(
                 self.graph.nodes.by_id()[i].effects,
@@ -582,7 +582,7 @@ impl RowIndex<'_> {
         ))
     }
 
-    fn rows(&self) -> Option<Vec<Arcs>> {
+    fn rows(&self) -> Option<Vec<PackedRow>> {
         self.filled.par_iter().map(|&node| self.row(node)).collect()
     }
 }
@@ -609,13 +609,16 @@ pub(super) mod tests {
             offset: vec![0; nodes.len()],
             root_budget: 0,
         };
-        let row = |places: &[Option<Place<Row>>], i: usize| places[i].map(|place| place.row);
+        let row = |places: &[Option<Place<TableNode>>], i: usize| places[i].map(|place| place.row);
         let places = schedule.places(&nodes[..=last]).unwrap();
-        assert_eq!(row(&places, last), Some(Row(u32::from(u16::MAX))));
+        assert_eq!(row(&places, last), Some(TableNode(u32::from(u16::MAX))));
         assert_eq!(row(&places, last + 1), None);
         let places = schedule.places(&nodes).unwrap();
-        assert_eq!(row(&places, 0), Some(Row(0)));
-        assert_eq!(row(&places, last + 1), Some(Row(u32::from(u16::MAX) + 1)));
+        assert_eq!(row(&places, 0), Some(TableNode(0)));
+        assert_eq!(
+            row(&places, last + 1),
+            Some(TableNode(u32::from(u16::MAX) + 1))
+        );
     }
 
     pub(in super::super) fn adversarial(actions: &[Action]) -> CheckedSettings {

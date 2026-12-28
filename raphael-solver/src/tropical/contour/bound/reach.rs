@@ -1,5 +1,5 @@
 //! The columns that each layer of the table needs.
-use super::{refusal::TableError, row::Code, schedule::Arcs};
+use super::{refusal::TableError, row::Code, schedule::PackedRow};
 use crate::AtomicFlag;
 use crate::tropical::contour::policy;
 use dp_tables::{
@@ -10,7 +10,7 @@ use dp_tables::{
 };
 use std::cmp::Reverse;
 
-fn reach(rows: &[Arcs], stop: &AtomicFlag) -> Result<Reach, ReachError> {
+fn reach(rows: &[PackedRow], stop: &AtomicFlag) -> Result<Reach, ReachError> {
     let mut nodes: Vec<_> = (0..rows.len()).map(NodeId).collect();
     // All delays are positive, so only the root has the highest limit. `Merged::new` needs fewer
     // rounds if most moves lead to later rows.
@@ -26,7 +26,7 @@ fn reach(rows: &[Arcs], stop: &AtomicFlag) -> Result<Reach, ReachError> {
 
 /// The columns of each layer, or `NoSolution` if `Reach::strips` has none.
 pub(super) fn strips(
-    rows: &[Arcs],
+    rows: &[PackedRow],
     target: usize,
     stop: &AtomicFlag,
 ) -> Result<Vec<Strip>, TableError> {
@@ -40,7 +40,7 @@ mod tests {
         model::{Grid, Potential},
         plan::Plan,
         row::{Code, Scale},
-        schedule::{Arc, Arcs, Group, Row, tests::compile},
+        schedule::{Arc, Group, PackedRow, TableNode, tests::compile},
         table::Table,
     };
     use super::*;
@@ -53,14 +53,14 @@ mod tests {
         Group::new(Effects::new(), Potential { phase: 0, offset })
     }
 
-    fn row(limit: u32, single: Vec<Arc>) -> Arcs {
+    fn row(limit: u32, single: Vec<Arc>) -> PackedRow {
         let either = Vec::new();
-        Arcs::new(limit, group(0), Moves { single, either })
+        PackedRow::new(limit, group(0), Moves { single, either })
     }
 
     fn arc(child: u32, gain: u16, delay: u16, start: u16) -> Arc {
         Arc {
-            child: Row::new(child),
+            child: TableNode::new(child),
             delay: delay.try_into().unwrap(),
             start,
             gain,
@@ -138,7 +138,7 @@ mod tests {
         let single = arc(0, 50, 2, 10);
         let either = [arc(0, 40, 2, 10); 2];
         for (single, either, most) in [(vec![single], vec![], 50), (vec![], vec![either], 40)] {
-            let row = Arcs::new(10, group(0), Moves { single, either });
+            let row = PackedRow::new(10, group(0), Moves { single, either });
             let rows = [row];
             let stop = AtomicFlag::new();
             assert!(strips(&rows, most, &stop).is_ok());

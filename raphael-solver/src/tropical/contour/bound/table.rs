@@ -2,7 +2,7 @@ use super::{
     plan::{FittingPlan, Plan},
     refusal::TableError,
     row::{Code, Scale},
-    schedule::{Arc, Arcs, Schedule},
+    schedule::{Arc, PackedRow, Schedule},
 };
 use crate::AtomicFlag;
 use crate::tropical::Statistics;
@@ -13,13 +13,13 @@ use dp_tables::{
 
 /// The arcs of the rows of a table. The weight of a move is the quality that it adds.
 pub(super) struct QualityMoves {
-    rows: Vec<Arcs>,
+    rows: Vec<PackedRow>,
     /// The code of a finish without more quality.
     finish: Code,
 }
 
 impl QualityMoves {
-    pub(super) fn new(rows: Vec<Arcs>, scale: Scale) -> Self {
+    pub(super) fn new(rows: Vec<PackedRow>, scale: Scale) -> Self {
         Self {
             rows,
             finish: scale.finish(),
