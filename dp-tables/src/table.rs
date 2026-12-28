@@ -523,15 +523,21 @@ impl<R: Rules> Table<R> {
         self.recent = Self::empty_recent(&self.values.layout);
     }
 
-    /// The memory that filling all layers needs, or `usize::MAX` if it is larger.
-    pub fn bytes(&self) -> usize {
-        let layout = &self.values.layout;
+    /// The cells that filling all layers needs in addition to the stored cells, or `usize::MAX` if
+    /// the number is larger.
+    pub fn buffer_cells(&self) -> usize {
         let buffers = match self.recent {
             Some(_) => self.longest_delay.get() + 1,
             None => 0,
         };
-        let buffers = (0..buffers).map(|t| layout.buffer_cells(t, buffers));
-        let cells = buffers.fold(layout.cells(), usize::saturating_add);
+        let cells = (0..buffers).map(|t| self.values.layout.buffer_cells(t, buffers));
+        cells.fold(0, usize::saturating_add)
+    }
+
+    /// The memory that filling all layers needs, or `usize::MAX` if it is larger.
+    pub fn bytes(&self) -> usize {
+        let cells = self.values.layout.cells();
+        let cells = cells.saturating_add(self.buffer_cells());
         cells.saturating_mul(size_of::<R::Value>())
     }
 

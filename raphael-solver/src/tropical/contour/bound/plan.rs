@@ -24,7 +24,7 @@ pub(super) struct Plan {
     pub(super) counted_limits: Vec<usize>,
 }
 
-/// A plan whose table has at most `TABLE_CELLS` cells, without the rows that
+/// A plan whose table and buffers have at most `TABLE_CELLS` cells, without the rows that
 /// `PackedRows::counted_limits` leaves out. Filling the table takes at most `TABLE_BYTES` bytes.
 /// Only `Plan::fitting` creates one.
 pub(super) struct FittingPlan(Plan);
@@ -78,11 +78,12 @@ impl Plan {
         self.table.share(layers);
     }
 
-    /// The cells of the table without the rows that `PackedRows::counted_limits` leaves out. They
-    /// decide the grid.
+    /// The cells that filling the table needs, without the stored rows that
+    /// `PackedRows::counted_limits` leaves out. They decide the grid.
     fn counted_cells(&self) -> usize {
-        let layout = self.table.values().layout();
-        layout.cells_for(self.counted_limits.clone())
+        let stored = self.table.values().layout();
+        let stored = stored.cells_for(self.counted_limits.clone());
+        stored.saturating_add(self.table.buffer_cells())
     }
 
     pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
@@ -327,7 +328,7 @@ mod tests {
         let cells: usize = (strips.iter().enumerate())
             .map(|(t, strip)| rows(t) * strip.width())
             .sum();
-        assert_eq!(plan.counted_cells(), cells);
+        assert_eq!(plan.counted_cells(), cells + plan.table.buffer_cells());
         assert!(cells < layout.cells());
 
         plan.share(3.try_into().unwrap());
@@ -336,7 +337,7 @@ mod tests {
             let strip = strips.iter().copied().reduce(Strip::union).unwrap();
             cells += rows(3 * group + 1) * strip.width();
         }
-        assert_eq!(plan.counted_cells(), cells);
+        assert_eq!(plan.counted_cells(), cells + plan.table.buffer_cells());
     }
 
     /// A plan with `width` columns in every layer, in which no row counts for the choice of the
@@ -369,7 +370,7 @@ mod tests {
             let width = 1 << 14;
             let mut plan = plan_with_width(settings, width);
             let layers = plan.table.values().layout().layers();
-            let most = policy::TABLE_CELLS / (layers * width);
+            let most = (policy::TABLE_CELLS - plan.table.buffer_cells()) / (layers * width);
             plan.counted_limits = vec![layers - 1; most + more];
             assert_eq!(plan.fitting().is_ok(), fits, "{more}");
         }
