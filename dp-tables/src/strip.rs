@@ -1,6 +1,5 @@
-//! A range of columns. The width is a multiple of the SIMD width and
-//! every strip starts at such a multiple, so that whole blocks of two strips
-//! line up.
+//! A range of columns. Strips from `covering` start at a multiple of the SIMD width and have such a
+//! width, so that whole blocks of two strips line up.
 pub const W: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +9,11 @@ pub struct Strip {
 }
 
 impl Strip {
+    /// The columns `0..width`. Rows are filled fastest if `width` is a multiple of `W`.
+    pub fn first(width: usize) -> Self {
+        Self { lo: 0, width }
+    }
+
     /// The columns from `lo` rounded down to at least `high`, or one block.
     pub fn covering(lo: usize, high: usize) -> Self {
         let lo = lo / W * W;

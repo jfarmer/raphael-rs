@@ -9,7 +9,9 @@ use wide::i32x4;
 /// weight of a move that leads to the cell.
 ///
 /// `+=` must be a maximum, because a cell can be raised to the same value twice.
-pub trait Value: Copy + Send + Sync + AddAssign + Mul<Self::Weight, Output = Self> {
+pub trait Value:
+    Copy + PartialEq + Send + Sync + AddAssign + Mul<Self::Weight, Output = Self>
+{
     type Weight: Copy;
 
     #[must_use]
@@ -164,6 +166,48 @@ pub struct Unstored<V> {
 }
 
 impl<'a, V: Value> PartialRow<'a, V> {
+    /// The values that a move gives to a row with the columns of `to`, which must not begin before
+    /// this row. Otherwise the values can be too low. The move covers `gain` columns, so column `c`
+    /// reads column `c - gain` of this row.
+    ///
+    /// If a walk can end with the move, `end` is its value then. Columns before those of this row
+    /// have the value `before`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `cells` is empty.
+    #[inline]
+    pub fn moved(
+        self,
+        to: Strip,
+        gain: usize,
+        weight: V::Weight,
+        end: Option<V>,
+        before: V,
+    ) -> Source<'a, V> {
+        let (first, width) = (to.lo(), to.width());
+        let shift = self.first + gain;
+        let mut value = before;
+        let mut cut = shift;
+        if self.first == 0 {
+            value = self.cells[0];
+            if let Some(end) = end {
+                value += end;
+                // Column `gain` also reads column 0, so it gets the same value.
+                cut += 1;
+            }
+        }
+        let covered = cut.saturating_sub(first).min(width);
+        let start = (first.max(cut) - shift).min(self.cells.len());
+        let size = (width - covered).min(self.cells.len() - start);
+        Source {
+            covered,
+            covered_value: value * weight,
+            cells: &self.cells[start..start + size],
+            weight,
+        }
+    }
+
     /// The values that a move gives to a row with the columns of `to`, which must not begin before
     /// this row. Otherwise the values can be too low. The move covers `gain` columns, so column `c`
     /// reads column `c - gain` of this row.

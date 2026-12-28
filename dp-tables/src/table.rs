@@ -5,10 +5,10 @@ use crate::{
     length_table::NodeId,
     memory::OutOfMemory,
     recurrence::FillError,
-    row::{PartialRow, Source, Unstored, Value},
+    row::{PartialRow, Source, Value},
     strip::Strip,
 };
-use bytemuck::Zeroable;
+use bytemuck::{Zeroable, allocation::try_zeroed_vec};
 use rayon::prelude::*;
 use std::{
     cmp::Reverse,
@@ -16,7 +16,7 @@ use std::{
     num::{NonZeroU16, NonZeroUsize},
 };
 
-/// Whether a walk can end with a move.
+/// Whether a walk can end with a move. It ends only if the move covers all columns that are left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     Allowed,
@@ -34,6 +34,27 @@ pub struct Move<W> {
     pub start: u16,
     pub end: End,
     pub weight: W,
+}
+
+impl<W> Move<W> {
+    pub fn with_weight<X>(self, weight: X) -> Move<X> {
+        let Self {
+            child,
+            gain,
+            delay,
+            start,
+            end,
+            weight: _,
+        } = self;
+        Move {
+            child,
+            gain,
+            delay,
+            start,
+            end,
+            weight,
+        }
+    }
 }
 
 pub type MoveOf<R> = Move<<<R as Rules>::Value as Value>::Weight>;
@@ -58,94 +79,124 @@ pub trait Rules: Sync {
     }
 }
 
-/// The row of a node.
+/// The stored row of a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
     index: usize,
+    /// The highest layer that has the row.
     last: usize,
 }
 
-/// The cells of a table and how they are stored.
+/// The cells that a table needs. Every move from one of them must lead to another one, to fewer
+/// columns than the layer has, or to more columns than can be covered.
+#[derive(Clone, Debug)]
+pub struct Needed {
+    /// The columns of each layer. The first column never decreases from one layer to the next.
+    pub strips: Vec<Strip>,
+    /// The highest layer of each node.
+    pub last: Vec<usize>,
+}
+
+impl Needed {
+    pub fn everything(nodes: usize, width: usize, layers: usize) -> Self {
+        Self {
+            strips: vec![Strip::first(width); layers],
+            last: vec![layers - 1; nodes],
+        }
+    }
+}
+
+/// How the cells of a table are stored.
 #[derive(Clone, Debug)]
 pub struct Layout {
-    /// The columns of each layer.
     strips: Vec<Strip>,
-    /// Indexed by `NodeId`.
+    /// The nodes whose moves fill a row. A layer is filled in this order.
+    owners: Vec<NodeId>,
+    /// The position in `owners` of the node whose row each node reads.
+    filled: Vec<usize>,
+    /// The stored row that each node reads.
     rows: Vec<Row>,
-    /// The node of each row, from the highest last layer to the lowest.
-    nodes: Vec<NodeId>,
+    /// The position in `owners` of each stored row, from the highest last layer to the lowest.
+    stored: Vec<usize>,
     /// The number of layers that share cells. Each cell has the best of their values. Layer 0 shares
     /// with no other layer.
     shared: NonZeroUsize,
     /// The columns and the number of rows of each group of layers.
     groups: Vec<(Strip, usize)>,
-    longest_delay: NonZeroUsize,
 }
 
 impl Layout {
-    /// `strips` has the columns that each layer needs, and `last` the highest layer that each node
-    /// needs. Every move from a cell of the layout must lead to the layout, to fewer columns than it
-    /// has, or to more columns than can be covered.
-    pub fn new(
-        strips: Vec<Strip>,
-        last: &[usize],
-        longest_delay: NonZeroUsize,
-        shared: NonZeroUsize,
-    ) -> Self {
-        let mut nodes: Vec<_> = (0..last.len()).map(NodeId).collect();
-        nodes.sort_by_key(|&NodeId(node)| Reverse(last[node]));
-        let mut rows: Vec<_> = last.iter().map(|&last| Row { index: 0, last }).collect();
-        for (index, &NodeId(node)) in nodes.iter().enumerate() {
-            rows[node].index = index;
+    /// Every node reads the row that is filled for `owner(node)`. Its values must be upper bounds
+    /// for the node. `owner` must return itself for the nodes that it returns.
+    pub fn new(needed: Needed, owner: impl Fn(NodeId) -> NodeId, shared: NonZeroUsize) -> Self {
+        let Needed { strips, mut last } = needed;
+        let mut owners = Vec::new();
+        let mut position = vec![usize::MAX; last.len()];
+        for node in 0..last.len() {
+            let NodeId(owned) = owner(NodeId(node));
+            last[owned] = last[owned].max(last[node]);
+            if owned == node {
+                position[node] = owners.len();
+                owners.push(NodeId(node));
+            }
         }
+        let filled: Vec<_> = (0..last.len())
+            .map(|node| position[owner(NodeId(node)).0])
+            .collect();
+        let last_of = |position: usize| last[owners[position].0];
+        let mut stored: Vec<_> = (0..owners.len()).collect();
+        stored.sort_by_key(|&position| Reverse(last_of(position)));
+        let mut index = vec![0; owners.len()];
+        for (row, &position) in stored.iter().enumerate() {
+            index[position] = row;
+        }
+        let rows = filled.iter().map(|&position| Row {
+            index: index[position],
+            last: last_of(position),
+        });
         let mut groups: Vec<(Strip, usize)> = Vec::new();
         for (t, &strip) in strips.iter().enumerate() {
             if t.div_ceil(shared.get()) == groups.len() {
-                let live = nodes.partition_point(|&NodeId(node)| last[node] >= t);
+                let live = stored.partition_point(|&position| last_of(position) >= t);
                 groups.push((strip, live));
             } else if let Some((group, _)) = groups.last_mut() {
                 *group = group.union(strip);
             }
         }
         Self {
+            rows: rows.collect(),
             strips,
-            rows,
-            nodes,
+            owners,
+            filled,
+            stored,
             shared,
             groups,
-            longest_delay,
         }
-    }
-
-    /// A layout with every cell.
-    pub fn full(nodes: usize, width: usize, layers: usize, longest_delay: NonZeroUsize) -> Self {
-        let strips = vec![Strip::covering(0, width - 1); layers];
-        Self::new(
-            strips,
-            &vec![layers - 1; nodes],
-            longest_delay,
-            NonZeroUsize::MIN,
-        )
     }
 
     pub fn row(&self, NodeId(node): NodeId) -> Row {
         self.rows[node]
     }
 
-    /// The number of stored cells.
+    /// The number of stored cells of all layers.
     pub fn cells(&self) -> usize {
         let groups = self.groups.iter();
         groups.map(|(strip, rows)| strip.width() * rows).sum()
     }
 
+    /// The group of layer `t`.
+    #[inline]
     fn group(&self, t: usize) -> usize {
-        t.div_ceil(self.shared.get())
+        if self.shared == NonZeroUsize::MIN {
+            t
+        } else {
+            t.div_ceil(self.shared.get())
+        }
     }
 
-    /// Whether the stored cells of a layer are those of the layer itself, in the order of the nodes.
+    /// Whether the stored cells are those of each layer, in the order in which they are filled.
     fn stores_layers(&self) -> bool {
-        let in_order = (self.rows.iter().enumerate()).all(|(node, row)| row.index == node);
-        self.shared == NonZeroUsize::MIN && in_order
+        self.shared == NonZeroUsize::MIN && self.stored.is_sorted()
     }
 }
 
@@ -157,16 +208,57 @@ pub enum Cell<V> {
     Unneeded,
 }
 
+/// The cells of a node in one layer.
+#[derive(Clone, Copy, Debug)]
+pub struct Cells<'a, V> {
+    /// The columns that the layer needs.
+    needed: Strip,
+    /// The column of the first one of `cells`.
+    first: usize,
+    cells: &'a [V],
+    /// The value if no walk covers the columns.
+    none: V,
+}
+
+impl<V: Copy> Cells<'_, V> {
+    #[inline]
+    pub fn at(&self, column: usize) -> Cell<V> {
+        if column < self.needed.lo() {
+            Cell::Unneeded
+        } else if self.needed.contains(column) {
+            Cell::Value(self.cells[column - self.first])
+        } else {
+            Cell::Value(self.none)
+        }
+    }
+}
+
+/// A move in the order of `Rules::moves`, or an outcome in the order of `Rules::pairs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Move(usize),
+    Pair(usize, usize),
+}
+
+/// One move of a walk, and the node before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub node: NodeId,
+    pub choice: Choice,
+}
+
 pub struct Table<R: Rules> {
     rules: R,
     layout: Layout,
     /// The cells of each group.
     groups: Vec<Vec<R::Value>>,
-    /// The last layers in the order of the nodes, the newest one first. Empty if `groups` has the
-    /// same cells, or if the table is complete.
+    /// The last layers in the order of `Layout::owners`, the newest one first. Empty if `groups` has
+    /// the same cells, or if the table is complete.
     recent: VecDeque<Vec<R::Value>>,
-    /// The next layer to fill.
-    next: usize,
+    /// The most layers that `recent` needs.
+    longest_delay: usize,
+    /// The number of layers that are filled.
+    count: usize,
 }
 
 /// The layers before layer `t`.
@@ -178,6 +270,7 @@ struct Earlier<'a, R: Rules> {
 
 impl<R: Rules> Earlier<'_, R> {
     /// The values that `m` gives to layer `t`, or `None` if it needs more.
+    // This is called at three places, so the compiler does not inline it by itself.
     #[inline(always)]
     fn read(&self, m: MoveOf<R>) -> Option<Source<'_, R::Value>> {
         if usize::from(m.start) > self.t {
@@ -196,65 +289,78 @@ impl<R: Rules> Earlier<'_, R> {
         let strip = layout.strips[layer];
         let row = PartialRow {
             first: strip.lo(),
-            cells: &cells[m.child.0 * strip.width()..][..strip.width()],
+            cells: &cells[layout.filled[m.child.0] * strip.width()..][..strip.width()],
         };
-        let end = match m.end {
-            End::Allowed => rules.end(layer),
-            End::Forbidden => R::NONE,
-        };
-        let unstored = Unstored {
-            end,
-            before: R::MOST,
-        };
-        Some(row.source(self.to, m.gain, m.weight, unstored))
+        let end = (m.end == End::Allowed).then(|| rules.end(layer));
+        Some(row.moved(self.to, m.gain, m.weight, end, R::MOST))
     }
 }
 
 impl<R: Rules> Table<R> {
     pub fn new(rules: R, layout: Layout) -> Self {
+        let longest_delay = if layout.stores_layers() {
+            0
+        } else {
+            let nodes = layout.owners.iter();
+            let delays = nodes.flat_map(|&node| {
+                let pairs = rules.pairs(node).flatten();
+                rules.moves(node).chain(pairs).map(|m| m.delay.get())
+            });
+            delays.max().unwrap_or(0).into()
+        };
         Self {
             rules,
             layout,
             groups: Vec::new(),
             recent: VecDeque::new(),
-            next: 0,
+            longest_delay,
+            count: 0,
         }
     }
 
-    /// Fill the layers up to `end`.
+    /// Fill the layers up to `end`. After an error, the table still has the layers that were
+    /// finished, and another call continues with the next one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the layout does not have layer `end`.
     pub fn extend(&mut self, end: usize, stop: &AtomicFlag) -> Result<(), FillError> {
-        let last = self.layout.strips.len() - 1;
-        while self.next <= end.min(last) {
+        while self.count <= end {
             if stop.is_set() {
                 return Err(FillError::Interrupted);
             }
-            let layer = self.fill_layer(self.next)?;
+            let layer = self.fill_layer(self.count)?;
             self.store(layer)?;
-            self.next += 1;
+            self.count += 1;
         }
-        if self.next > last {
-            self.recent.clear();
+        if self.count == self.layout.strips.len() {
+            self.recent = VecDeque::new();
         }
         Ok(())
     }
 
     fn fill_layer(&self, t: usize) -> Result<Vec<R::Value>, OutOfMemory> {
         let to = self.layout.strips[t];
-        let len = self.layout.rows.len() * to.width();
-        let mut layer = Vec::new();
-        layer.try_reserve_exact(len)?;
-        layer.resize(len, R::NONE);
+        let Layout { owners, rows, .. } = &self.layout;
+        // If the layer is stored as it is, the rows that it needs come first.
+        let rows_filled = if self.longest_delay == 0 {
+            self.layout.groups[t].1
+        } else {
+            owners.len()
+        };
+        // Native programs get zeroed memory from the operating system. Writing the initial values of
+        // all rows here would move the first rows out of the cache before they are filled.
+        let mut layer = try_zeroed_vec(rows_filled * to.width()).map_err(|()| OutOfMemory)?;
         let earlier = Earlier { table: self, t, to };
-        (layer.par_chunks_mut(to.width()).zip(&self.layout.rows))
-            .enumerate()
-            .filter(|(_, (_, row))| t <= row.last)
-            .for_each(|(node, (cells, _))| {
-                for m in self.rules.moves(NodeId(node)) {
-                    if let Some(source) = earlier.read(m) {
-                        source.relax(cells);
-                    }
+        (layer.par_chunks_mut(to.width()).zip(owners))
+            // No move from a needed cell leads to the rows that are left out.
+            .filter(|(_, node)| t <= rows[node.0].last)
+            .for_each(|(cells, &node)| {
+                cells.fill(R::NONE);
+                for source in self.rules.moves(node).filter_map(|m| earlier.read(m)) {
+                    source.relax(cells);
                 }
-                for [a, b] in self.rules.pairs(NodeId(node)) {
+                for [a, b] in self.rules.pairs(node) {
                     if let (Some(a), Some(b)) = (earlier.read(a), earlier.read(b)) {
                         a.relax_worse(b, cells);
                     }
@@ -264,69 +370,159 @@ impl<R: Rules> Table<R> {
     }
 
     fn store(&mut self, layer: Vec<R::Value>) -> Result<(), OutOfMemory> {
-        if self.layout.stores_layers() {
+        let t = self.count;
+        if self.longest_delay == 0 {
+            self.groups.try_reserve(1)?;
             self.groups.push(layer);
             return Ok(());
         }
-        let group = self.layout.group(self.next);
+        let group = self.layout.group(t);
         let (strip, live) = self.layout.groups[group];
         if group == self.groups.len() {
             let mut cells = Vec::new();
             cells.try_reserve_exact(live * strip.width())?;
             cells.resize(live * strip.width(), R::NONE);
+            self.groups.try_reserve(1)?;
             self.groups.push(cells);
         }
-        let from = self.layout.strips[self.next];
-        let Layout { nodes, rows, .. } = &self.layout;
-        for (cells, &NodeId(node)) in
-            (self.groups[group].chunks_exact_mut(strip.width())).zip(nodes)
-        {
-            if rows[node].last >= self.next {
+        let from = self.layout.strips[t];
+        let Layout {
+            owners,
+            rows,
+            stored,
+            ..
+        } = &self.layout;
+        let live = stored.partition_point(|&position| rows[owners[position].0].last >= t);
+        (self.groups[group].par_chunks_exact_mut(strip.width()))
+            .zip(&stored[..live])
+            .for_each(|(cells, &position)| {
                 let cells = &mut cells[from.lo() - strip.lo()..][..from.width()];
-                for (cell, &value) in cells.iter_mut().zip(&layer[node * from.width()..]) {
+                for (cell, &value) in cells.iter_mut().zip(&layer[position * from.width()..]) {
                     *cell += value;
                 }
-            }
-        }
-        self.recent.truncate(self.layout.longest_delay.get() - 1);
+            });
+        self.recent.truncate(self.longest_delay - 1);
         self.recent.push_front(layer);
         Ok(())
     }
 
     /// Free the layers above `end`. `extend` fills them again.
     pub fn shorten_to(&mut self, end: usize) {
-        if end + 1 >= self.next {
+        if end + 1 >= self.count {
             return;
         }
-        if self.layout.stores_layers() {
-            self.groups.truncate(end + 1);
-            self.next = end + 1;
+        self.groups.truncate(self.layout.group(end) + 1);
+        self.count = if self.longest_delay == 0 {
+            end + 1
         } else {
             // The cells of a group do not tell the values of each of its layers, so filling begins
             // with layer 0 again.
-            self.groups.truncate(self.layout.group(end) + 1);
-            self.recent.clear();
-            self.next = 0;
-        }
+            0
+        };
+        self.recent.clear();
+    }
+
+    pub fn rules(&self) -> &R {
+        &self.rules
     }
 
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
 
-    /// An upper bound for the value of a walk. It is exact if no layers share cells.
+    /// The number of layers that are filled.
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The memory of the cells.
+    pub fn bytes(&self) -> usize {
+        let layers = self.groups.iter().chain(&self.recent);
+        layers.map(Vec::len).sum::<usize>() * size_of::<R::Value>()
+    }
+
+    /// Upper bounds for the values of the walks from `row` that can spend `t`. They are exact for the
+    /// cells that a walk from the root needs, if no nodes and no layers share cells. Return `None` if
+    /// the layout does not need the row in this layer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the layer is not filled.
     #[inline]
-    pub fn read(&self, t: usize, row: Row, column: usize) -> Cell<R::Value> {
-        let own = self.layout.strips[t];
-        if t > row.last || column < own.lo() {
-            return Cell::Unneeded;
-        }
-        if !own.contains(column) {
-            return Cell::Value(R::NONE);
+    pub fn cells(&self, t: usize, row: Row) -> Option<Cells<'_, R::Value>> {
+        if t > row.last {
+            return None;
         }
         let group = self.layout.group(t);
         let (strip, _) = self.layout.groups[group];
-        Cell::Value(self.groups[group][row.index * strip.width() + column - strip.lo()])
+        Some(Cells {
+            needed: self.layout.strips[t],
+            first: strip.lo(),
+            cells: &self.groups[group][row.index * strip.width()..][..strip.width()],
+            none: R::NONE,
+        })
+    }
+
+    /// The cell of `node` in layer `t`. See `cells`.
+    #[inline]
+    pub fn read(&self, t: usize, node: NodeId, column: usize) -> Cell<R::Value> {
+        let cells = self.cells(t, self.layout.row(node));
+        cells.map_or(Cell::Unneeded, |cells| cells.at(column))
+    }
+
+    /// The value of a walk that begins with `m`, and whether it ends there.
+    fn value(&self, t: usize, m: MoveOf<R>, column: usize) -> Option<(R::Value, bool)> {
+        let layer = t.checked_sub(m.start.into())? + usize::from(m.start - m.delay.get());
+        if m.end == End::Allowed && m.gain >= column {
+            let end = self.rules.end(layer);
+            let mut best = end;
+            if let Cell::Value(value) = self.read(layer, m.child, 0) {
+                best += value;
+            }
+            return Some((best * m.weight, best == end));
+        }
+        match self.read(layer, m.child, column.saturating_sub(m.gain)) {
+            Cell::Value(value) => Some((value * m.weight, false)),
+            Cell::Unneeded => None,
+        }
+    }
+
+    /// A walk from `node` with the value of its cell. If a row is shared, the walk is one of the node
+    /// that owns it. At a tie, prefer the first move, and moves over pairs.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no walk covers the columns, or if layers share cells.
+    pub fn best_walk(&self, mut t: usize, mut node: NodeId, mut column: usize) -> Vec<Step> {
+        assert!(self.layout.shared == NonZeroUsize::MIN);
+        let mut walk = Vec::new();
+        loop {
+            node = self.layout.owners[self.layout.filled[node.0]];
+            let Cell::Value(best) = self.read(t, node, column) else {
+                panic!("the table does not have layer {t} column {column}");
+            };
+            let moves = (self.rules.moves(node).enumerate())
+                .map(|(i, m)| (Choice::Move(i), m, self.value(t, m, column)));
+            let pairs = (self.rules.pairs(node).enumerate()).filter_map(|(i, pair)| {
+                let [a, b] = pair.map(|m| self.value(t, m, column));
+                let outcome = usize::from(a?.0.worse(b?.0) != a?.0);
+                Some((Choice::Pair(i, outcome), pair[outcome], [a, b][outcome]))
+            });
+            let (choice, m, ends) = moves
+                .chain(pairs)
+                .find_map(|(choice, m, value)| match value {
+                    Some((value, ends)) if value == best => Some((choice, m, ends)),
+                    _ => None,
+                })
+                .expect("a move has the value of the cell");
+            walk.push(Step { node, choice });
+            if ends {
+                return walk;
+            }
+            t -= usize::from(m.delay.get());
+            node = m.child;
+            column = column.saturating_sub(m.gain);
+        }
     }
 }
 
@@ -384,7 +580,7 @@ mod tests {
                     gain,
                     delay: NonZeroU16::new(delay).unwrap(),
                     start: delay + rng.random_range(0..3),
-                    end: if gain > 0 {
+                    end: if rng.random_bool(0.7) {
                         End::Allowed
                     } else {
                         End::Forbidden
@@ -410,6 +606,26 @@ mod tests {
                     })
                     .collect(),
             }
+        }
+
+        /// The value of `walk`, which must be possible and cover `c` columns.
+        fn follow(&self, walk: &[Step], mut t: usize, mut node: usize, mut c: usize) -> i32 {
+            let mut value = 0;
+            for (i, step) in walk.iter().enumerate() {
+                assert_eq!(step.node, NodeId(node));
+                let m = match step.choice {
+                    Choice::Move(i) => self.items[node][i],
+                    Choice::Pair(i, outcome) => self.pairs[node][i][outcome],
+                };
+                assert!(usize::from(m.start) <= t);
+                assert!(i + 1 < walk.len() || m.end == End::Allowed);
+                t -= usize::from(m.delay.get());
+                node = m.child.0;
+                c = c.saturating_sub(m.gain);
+                value += m.weight.0;
+            }
+            assert_eq!(c, 0);
+            value
         }
 
         /// The definition of a cell, without a table.
@@ -447,7 +663,7 @@ mod tests {
         }
 
         /// The cells that a walk from node 0 with cost `h` and `target` columns can need.
-        fn needed(&self, h: usize, target: usize) -> Option<(Vec<Strip>, Vec<usize>)> {
+        fn needed(&self, h: usize, target: usize) -> Option<Needed> {
             let rows = (0..self.items.len()).map(|node| {
                 let moves = self.all(node).map(|m| reach::Move {
                     child: m.child,
@@ -469,7 +685,10 @@ mod tests {
                 }
             }
             let last = last.into_iter().map(|last| last.unwrap_or(0)).collect();
-            Some((reach.strips(target)?, last))
+            Some(Needed {
+                strips: reach.strips(target)?,
+                last,
+            })
         }
     }
 
@@ -493,18 +712,19 @@ mod tests {
     fn one_table_serves_every_layout() {
         const H: usize = 30;
         const TARGET: usize = 40;
-        let (never, longest) = (AtomicFlag::new(), NonZeroUsize::new(5).unwrap());
+        let never = AtomicFlag::new();
         let mut rng = StdRng::seed_from_u64(0);
-        let (mut left_out, mut above) = (0, 0);
+        let (mut left_out, mut above, mut walks) = (0, 0, 0);
         for _ in 0..40 {
             let bag = Bag::random(&mut rng, 6);
             let reached = reached(&bag, H, TARGET);
             let mut memo = vec![None; (H + 1) * 6 * 64];
-            let mut layouts = vec![Layout::full(6, TARGET + 1, H + 1, longest)];
-            if let Some((strips, last)) = bag.needed(H, TARGET) {
+            let everything = Needed::everything(6, TARGET + 1, H + 1);
+            let mut layouts = vec![Layout::new(everything, |node| node, NonZeroUsize::MIN)];
+            if let Some(needed) = bag.needed(H, TARGET) {
                 for shared in 1..=4 {
                     let shared = NonZeroUsize::new(shared).unwrap();
-                    layouts.push(Layout::new(strips.clone(), &last, longest, shared));
+                    layouts.push(Layout::new(needed.clone(), |node| node, shared));
                 }
             }
             for layout in layouts {
@@ -521,16 +741,20 @@ mod tests {
                 let cells: usize = table.groups.iter().map(Vec::len).sum();
                 assert_eq!(cells, table.layout().cells());
                 for (t, node) in (0..=H).flat_map(|t| (0..6).map(move |node| (t, node))) {
-                    let row = table.layout().row(NodeId(node));
                     for c in 0..=TARGET {
                         let best = bag.best(&mut memo, t, node, c).max(NONE);
                         let is_reached = reached.contains(&(t, node, c));
-                        match table.read(t, row, c) {
+                        match table.read(t, NodeId(node), c) {
                             Cell::Value(MaxPlus(value)) => {
                                 let value = value.max(NONE);
                                 assert!(value >= best);
                                 assert!(value == best || !(exact && is_reached));
                                 above += usize::from(is_reached && value > best);
+                                if exact && is_reached && best > NONE {
+                                    let walk = table.best_walk(t, NodeId(node), c);
+                                    assert_eq!(bag.follow(&walk, t, node, c), best);
+                                    walks += 1;
+                                }
                             }
                             Cell::Unneeded => {
                                 assert!(!is_reached);
@@ -541,6 +765,32 @@ mod tests {
                 }
             }
         }
-        assert!(left_out > 0 && above > 0);
+        assert!(left_out > 0 && above > 0 && walks > 0);
+    }
+
+    #[test]
+    fn nodes_with_the_same_moves_can_share_a_row() {
+        const H: usize = 20;
+        let never = AtomicFlag::new();
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut bag = Bag::random(&mut rng, 6);
+        bag.items[4] = bag.items[2].clone();
+        bag.pairs[4] = bag.pairs[2].clone();
+        let owner = |NodeId(node)| NodeId(if node == 4 { 2 } else { node });
+        let everything = Needed::everything(6, 20, H + 1);
+        let table = |owner: &dyn Fn(NodeId) -> NodeId| {
+            let layout = Layout::new(everything.clone(), owner, NonZeroUsize::MIN);
+            let mut table = Table::new(bag.clone(), layout);
+            table.extend(H, &never).unwrap();
+            table
+        };
+        let (full, shared) = (table(&|node| node), table(&owner));
+        assert_eq!(shared.bytes() * 6, full.bytes() * 5);
+        assert!(shared.recent.is_empty());
+        for (t, node) in (0..=H).flat_map(|t| (0..6).map(move |node| (t, NodeId(node)))) {
+            for c in 0..20 {
+                assert_eq!(shared.read(t, node, c), full.read(t, node, c));
+            }
+        }
     }
 }
