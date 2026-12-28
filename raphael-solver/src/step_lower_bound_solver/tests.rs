@@ -118,9 +118,10 @@ fn step_lower_bound_unreachable_quality_no_panic() {
 
 #[test_case::test_matrix(
     [20, 35, 60, 80],
-    [REGULAR_ACTIONS, NO_MANIPULATION, WITH_SPECIALIST_ACTIONS]
+    [REGULAR_ACTIONS, NO_MANIPULATION, WITH_SPECIALIST_ACTIONS],
+    [1, 3]
 )]
-fn consistency(max_durability: u16, allowed_actions: ActionMask) {
+fn consistency(max_durability: u16, allowed_actions: ActionMask, stellar_steady_hand_charges: u8) {
     let simulator_settings = Settings {
         max_progress: 2000,
         max_quality: 2000,
@@ -132,7 +133,7 @@ fn consistency(max_durability: u16, allowed_actions: ActionMask) {
         allowed_actions,
         adversarial: false,
         backload_progress: false,
-        stellar_steady_hand_charges: 1,
+        stellar_steady_hand_charges,
     };
     let solver_settings = SolverSettings {
         simulator_settings,

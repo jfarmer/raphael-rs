@@ -64,6 +64,11 @@ impl ReducedState {
         effects.set_manipulation(0);
         // Make it so that QuickInnovation can be used an arbitrary amount of times instead of just once.
         effects.set_quick_innovation_available(true);
+        // Do the same for StellarSteadyHand if it has more than one charge, so that there are no
+        // separate states for each number of remaining charges.
+        if settings.simulator_settings.stellar_steady_hand_charges > 1 {
+            effects.set_stellar_steady_hand_charges(1);
+        }
 
         // Make the effect of GreatStrides last forever.
         // This decreases the number of unique states as now the effect only has 2 possible states instead of [0,3].

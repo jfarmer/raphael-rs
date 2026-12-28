@@ -42,13 +42,10 @@ pub fn compute_iq_quality_lut(settings: &SolverSettings) -> [u16; 11] {
         // TODO: implement this for adversarial mode
         return [0; 11];
     }
-    if settings
-        .simulator_settings
-        .is_action_allowed::<HeartAndSoul>()
-    {
-        // TODO: implement this for heart and soul
-        return [0; 11];
-    }
+    // Replenish Heart and Soul at every Inner Quiet count. Allowing extra Precise
+    // Touches can only lower the minimum quality needed to reach a given count.
+    let heart = LimitedUse::HeartAndSoul;
+    let uses = Effects::initial(&settings.simulator_settings).remaining_uses(heart);
     let mut result = [u16::MAX; 11];
     result[0] = 0;
     for iq in 0..10 {
@@ -60,7 +57,12 @@ pub fn compute_iq_quality_lut(settings: &SolverSettings) -> [u16; 11] {
             unreliable_quality: 0,
             effects: Effects::new()
                 .with_special_quality_state(SpecialQualityState::AdversarialGuard)
-                .with_inner_quiet(iq),
+                // Reflect needs `SynthesisBegin`, and Hasty Touch needs Stellar Steady Hand.
+                // They can be the only actions that increase Inner Quiet when Basic Touch is not allowed.
+                .with_combo(Combo::SynthesisBegin)
+                .with_stellar_steady_hand(1)
+                .with_inner_quiet(iq)
+                .with_remaining_uses(heart, uses),
         };
         for action in FULL_SEARCH_ACTIONS {
             if let Ok(new_state) = use_action_combo(settings, state, action) {
@@ -69,7 +71,7 @@ pub fn compute_iq_quality_lut(settings: &SolverSettings) -> [u16; 11] {
                     let action_quality = new_state.quality;
                     result[usize::from(new_iq)] = std::cmp::min(
                         result[usize::from(new_iq)],
-                        result[usize::from(iq)] + action_quality,
+                        result[usize::from(iq)].saturating_add(action_quality),
                     );
                 }
             }
@@ -143,6 +145,8 @@ pub fn maximum_muscle_memory_utilization(settings: &Settings) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utils::*;
+
     use super::*;
 
     fn settings(base_progress: u16) -> Settings {
@@ -159,6 +163,43 @@ mod tests {
             backload_progress: false,
             stellar_steady_hand_charges: 0,
         }
+    }
+
+    #[test_case::test_matrix(
+        [REGULAR_ACTIONS, WITH_SPECIALIST_ACTIONS],
+        [false, true]
+    )]
+    fn iq_quality_lut_is_lower_bound(allowed_actions: ActionMask, adversarial: bool) {
+        let mut settings = SolverSettings {
+            simulator_settings: settings(100),
+            allow_non_max_quality_solutions: true,
+        };
+        settings.simulator_settings.allowed_actions = allowed_actions;
+        settings.simulator_settings.adversarial = adversarial;
+        settings.simulator_settings.stellar_steady_hand_charges = 1;
+        let iq_quality_lut = compute_iq_quality_lut(&settings);
+        for state in generate_random_states(settings, 100_000) {
+            let min_quality = iq_quality_lut[usize::from(state.effects.inner_quiet())];
+            assert!(state.quality >= min_quality, "{state:?}");
+        }
+    }
+
+    #[test_case::test_case(ActionMask::regular(), false, 200; "preparatory touch")]
+    #[test_case::test_case(ActionMask::regular().add(Action::HeartAndSoul), false, 150; "precise touch")]
+    #[test_case::test_case(ActionMask::none().add(Action::Reflect), false, 300; "reflect")]
+    #[test_case::test_case(ActionMask::none().add(Action::HastyTouch), false, 210; "two hasty touches")]
+    fn iq_quality_lut_two_inner_quiet(
+        allowed_actions: ActionMask,
+        adversarial: bool,
+        expected: u16,
+    ) {
+        let mut settings = SolverSettings {
+            simulator_settings: settings(100),
+            allow_non_max_quality_solutions: false,
+        };
+        settings.simulator_settings.allowed_actions = allowed_actions;
+        settings.simulator_settings.adversarial = adversarial;
+        assert_eq!(compute_iq_quality_lut(&settings)[2], expected);
     }
 
     #[test]
