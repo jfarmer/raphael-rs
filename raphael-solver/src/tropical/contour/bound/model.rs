@@ -1,10 +1,10 @@
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{LossSamples, NodeId, Outcome, Relaxation, Step};
-use crate::tropical::label_list::append;
 use crate::tropical::repair::Repair;
 use crate::tropical::repair::durability_units;
-use crate::tropical::strip::W;
+use dp_tables::label_list::append;
+use dp_tables::strip::W;
 use raphael_sim::*;
 use std::collections::TryReserveError;
 use tropical_algebra::number::Number;
@@ -161,7 +161,7 @@ impl Budget {
     pub(super) fn phase(self, effects: Effects) -> i32 {
         policy::phase(self.num, effects.inner_quiet()).rem_euclid(self.grid.cp_step * self.den)
     }
-    #[inline(always)]
+    #[inline]
     pub(super) fn demand<N: Number>(self, p: N) -> N {
         let column = self.base * self.grid.progress_scale;
         (p.at_least(0) * 1000 + (column - 1)).quotient(column)
@@ -186,7 +186,7 @@ impl Budget {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn layer<N: Number>(self, cp: N, durability: N, account: Account) -> N {
         let Credit { extra, refund } = self.credit;
         let extra = ((cp + account.heart_cp) * extra).quotient(refund);
@@ -195,7 +195,7 @@ impl Budget {
         scaled.quotient(self.grid.cp_step * self.den)
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn state(self, s: SimulationState, potential: Potential) -> i32 {
         let account = self.account(s.effects, potential.phase);
         self.layer(i32::from(s.cp), i32::from(s.durability), account) + potential.offset

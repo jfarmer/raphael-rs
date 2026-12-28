@@ -63,7 +63,7 @@ impl StateBlock {
         }));
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn after<P>(&self, change: &StateChange<P>, max_cp: i32) -> States {
         let durability = self.states.durability + i32::from(change.durability);
         let max_durability = i32x8::splat(change.max_durability_after.into());

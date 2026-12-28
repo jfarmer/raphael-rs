@@ -13,9 +13,8 @@ mod trace;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;
-use dp_tables::{label_list, length_table, memory, reach, strip};
+use dp_tables::memory::Budget;
 use horizon::HorizonSolver;
-use memory::Budget;
 use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
 use raphael_sim::{Action, SimulationState};
 
@@ -87,7 +86,8 @@ impl<'a> TropicalSolver<'a> {
     /// - [SolverException::Interrupted] for cancellation.
     /// - [SolverException::SearchQueueCapacityExceeded] if the search expands more labels
     ///   than a `u32` can index, or goes past 21,842 steps.
-    /// - [SolverException::OutOfMemory] if there is no memory left for the search.
+    /// - [SolverException::OutOfMemory] if there is no memory left for the search, or if it needs
+    ///   more than its budget, which is the same on all platforms.
     /// - [SolverException::InternalError] if the simulator rejects the macro that was found.
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = Statistics::default();

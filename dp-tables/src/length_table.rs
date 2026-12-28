@@ -1,13 +1,14 @@
+use crate::memory::OutOfMemory;
+use bytemuck::{Zeroable, allocation::try_zeroed_vec};
 use rayon::prelude::*;
-use std::collections::TryReserveError;
 
-/// The index of a node in its graph.
+/// The index of a node. Each table can number its nodes in its own way.
 #[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct NodeId(pub usize);
 
 /// The dimensions of one length of a `LengthTable` in which no nodes share a row.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shape {
     pub nodes: usize,
     /// The number of values in the row of a node.
@@ -34,10 +35,18 @@ pub struct LengthTable<T> {
     lengths: Vec<Vec<T>>,
 }
 
-impl<T: Copy + Send + Sync> LengthTable<T> {
-    /// Each node reads the row that is filled for `owner(node)`. Return `None` if the size of a
-    /// length overflows.
-    pub fn new(shape: Shape, owner: impl Fn(NodeId) -> NodeId) -> Option<Self> {
+impl<T: Copy + Send + Sync + Zeroable> LengthTable<T> {
+    /// Each node reads the row that is filled for `owner(node)`. `fill_first` fills each row of
+    /// length 0.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shape has no columns, or if an owner is not in the shape.
+    pub fn new(
+        shape: Shape,
+        owner: impl Fn(NodeId) -> NodeId,
+        fill_first: impl Fn(&mut [T]) + Sync,
+    ) -> Result<Self, OutOfMemory> {
         let mut owners = Vec::new();
         let mut row_of = vec![None; shape.nodes];
         let rows: Vec<_> = (0..shape.nodes)
@@ -49,14 +58,17 @@ impl<T: Copy + Send + Sync> LengthTable<T> {
                 })
             })
             .collect();
-        Some(Self {
+        let size = owners.len().checked_mul(shape.width);
+        let mut table = Self {
             width: shape.width,
-            size: owners.len().checked_mul(shape.width)?,
+            size: size.ok_or(OutOfMemory)?,
             // Without shared rows, the rows are in the order of the nodes.
             rows: (owners.len() < shape.nodes).then_some(rows),
             owners,
             lengths: Vec::new(),
-        })
+        };
+        table.add(|_, _, row| fill_first(row))?;
+        Ok(table)
     }
 
     /// The number of values of each length.
@@ -74,16 +86,15 @@ impl<T: Copy + Send + Sync> LengthTable<T> {
     }
 
     /// Add the next length. `fill` gets the shorter lengths, the owner of a row and its new row,
-    /// where every value is `initial`.
-    pub fn add(
+    /// which it must fill.
+    pub(crate) fn add(
         &mut self,
-        initial: T,
         fill: impl Fn(&Self, NodeId, &mut [T]) + Sync,
-    ) -> Result<(), TryReserveError> {
+    ) -> Result<(), OutOfMemory> {
         self.lengths.try_reserve(1)?;
-        let mut values = Vec::new();
-        values.try_reserve_exact(self.size)?;
-        values.resize(self.size, initial);
+        // Native programs get zeroed memory from the operating system. Writing the initial values of
+        // all rows here would move the first rows out of the cache before they are filled.
+        let mut values = try_zeroed_vec(self.size).map_err(|()| OutOfMemory)?;
         values
             .par_chunks_mut(self.width)
             .zip(&self.owners)
@@ -97,6 +108,9 @@ impl<T: Copy + Send + Sync> LengthTable<T> {
         self.lengths.truncate(end + 1);
     }
 
+    /// # Panics
+    ///
+    /// Panics if the table does not have the length.
     #[inline]
     pub fn row(&self, length: usize, NodeId(id): NodeId) -> &[T] {
         let row = self.rows.as_ref().map_or(id, |rows| rows[id]);

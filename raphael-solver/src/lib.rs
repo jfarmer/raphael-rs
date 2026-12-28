@@ -48,6 +48,12 @@ impl From<std::collections::TryReserveError> for SolverException {
     }
 }
 
+impl From<dp_tables::memory::OutOfMemory> for SolverException {
+    fn from(_: dp_tables::memory::OutOfMemory) -> Self {
+        Self::OutOfMemory
+    }
+}
+
 impl std::fmt::Debug for SolverException {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

@@ -8,9 +8,9 @@ use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 use super::{
     MEMORY, Statistics,
     contour::{ColumnWidth, PlannedBound, PooledQualityBound},
-    memory::{OutOfMemory, SearchMemory},
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
+use dp_tables::memory::SearchMemory;
 
 /// Settings that `check_supported` accepted. The bounds rely on these limits.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,24 +165,22 @@ impl<'a> Query<'a> {
         let bound = self
             .cached_quality_bound()
             .map_or(0, PooledQualityBound::bytes);
-        MEMORY
-            .make_room(other.saturating_add(bound), memory)
-            .map_err(|OutOfMemory| SolverException::OutOfMemory)
+        Ok(MEMORY.make_room(other.saturating_add(bound), memory)?)
     }
 
-    /// The same as `make_room`, but also for building the shared bound.
-    pub(super) fn make_room_for_quality_bound(
+    /// Make room for the shared bound, which is not built yet, and build it.
+    pub(super) fn build_quality_bound(
         &self,
         other: usize,
         memory: &mut impl SearchMemory,
-    ) -> Result<(), SolverException> {
-        let needed = match self.cached_quality_bound() {
-            Some(_) => 0,
-            // The closure makes formal verification easier than a method path does.
-            #[expect(clippy::redundant_closure_for_method_calls)]
-            None => self.read_plan(|planned| planned.bytes())?,
-        };
-        self.make_room(other.saturating_add(needed), memory)
+        stats: &mut Statistics,
+    ) -> Result<&PooledQualityBound, SolverException> {
+        debug_assert!(self.cached_quality_bound().is_none());
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        let needed = self.read_plan(|planned| planned.bytes())?;
+        self.make_room(other.saturating_add(needed), memory)?;
+        self.quality_bound(stats)
     }
 
     pub(super) fn cached_quality_bound(&self) -> Option<&PooledQualityBound> {

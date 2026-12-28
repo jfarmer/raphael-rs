@@ -335,6 +335,7 @@ mod feasibility {
 mod stellar {
     use super::{independent::Rank, *};
     use crate::tropical::ProgressReporter;
+    use dp_tables::memory::SearchMemory;
 
     // In this alphabet every action consumes CP, durability or a charge.
     // Enumerate without dominance, progress classes or a time horizon.
@@ -465,11 +466,12 @@ mod stellar {
                     continue;
                 };
                 let solver = ContourSolver::new(&query, &mut stats).unwrap();
-                for first in 1..5 {
+                for (first, forget) in (1..5).flat_map(|first| [(first, false), (first, true)]) {
                     let mut beam = Beam::new(&solver);
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
                         beam.run(&solver, width, &mut stats).unwrap();
+                        while forget && beam.free_least_useful().is_some() {}
                         let found = beam.incumbent.as_ref();
                         let optimal = found.is_some_and(|x| x.score.rank(sim.max_quality) == best);
                         if beam.is_finished() {

@@ -24,46 +24,46 @@ pub trait Number:
 }
 
 impl Number for i32 {
-    #[inline(always)]
+    #[inline]
     fn splat(value: i32) -> Self {
         value
     }
 
-    #[inline(always)]
+    #[inline]
     fn at_least(self, bound: i32) -> Self {
         self.max(bound)
     }
 
-    #[inline(always)]
+    #[inline]
     fn at_most(self, bound: i32) -> Self {
         self.min(bound)
     }
 
-    #[inline(always)]
+    #[inline]
     fn quotient(self, divisor: i32) -> Self {
         self / divisor
     }
 }
 
 impl Number for i32x8 {
-    #[inline(always)]
+    #[inline]
     fn splat(value: i32) -> Self {
         Self::splat(value)
     }
 
-    #[inline(always)]
+    #[inline]
     fn at_least(self, bound: i32) -> Self {
         self.max(Self::splat(bound))
     }
 
-    #[inline(always)]
+    #[inline]
     fn at_most(self, bound: i32) -> Self {
         self.min(Self::splat(bound))
     }
 
     // There is no vector division of integers. The two conversions and the division each have a
     // relative error of at most 2^-24, so the estimate is off by at most 1.
-    #[inline(always)]
+    #[inline]
     fn quotient(self, divisor: i32) -> Self {
         let estimate = (f32x8::from_i32x8(self) / f32x8::splat(divisor as f32)).fast_trunc_int();
         let rest = self - estimate * divisor;

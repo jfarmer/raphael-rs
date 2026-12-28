@@ -195,7 +195,7 @@ impl FrozenBound for Frozen<'_> {
     const FINISHED: Finished = Finished::Keep;
 
     /// The unit is one point of quality. This is -1 if a state cannot finish.
-    #[inline(always)]
+    #[inline]
     fn upper(&self, states: States) -> i32x8 {
         let table = &self.bound.table;
         let Schedule { budget, scale, .. } = table.schedule();

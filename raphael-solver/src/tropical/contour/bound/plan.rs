@@ -6,9 +6,9 @@ use super::{
     schedule::{Graph, Nodes, Rows, Schedule},
 };
 use crate::tropical::contour::policy;
-use crate::tropical::strip::Strip;
 use crate::tropical::{CraftSettings, MEMORY};
 use crate::{AtomicFlag, SolverException};
+use dp_tables::strip::Strip;
 use std::{iter, num::NonZeroUsize};
 
 /// Everything that filling a table needs. The table keeps only the parts that lookups read. This
@@ -83,8 +83,8 @@ impl Plan {
         Some(self)
     }
 
-    // The size that decides whether to fill this table. It does not count all memory of the buffers
-    // of `fill_layers`: a higher count would refuse tables that fit in memory.
+    // `fitting` compares this with `TABLE_CELLS`, which decides the grid. It does not count all
+    // buffers of `fill_layers`. `bytes` does, and decides whether the table fits in memory.
     fn cells(&self) -> usize {
         let sizes = &self.counted_sizes;
         // This cannot overflow, because `Blocks::new` checked the size with at least as many rows.
@@ -139,7 +139,7 @@ impl FittingPlan {
             cells.push(sum);
         }
         (plan.rows.filled.iter())
-            .map(|row| row.arcs.iter().count() as u64 * cells[row.limit as usize])
+            .map(|row| row.arcs().iter().count() as u64 * cells[row.limit as usize])
             .sum()
     }
 }
@@ -415,7 +415,6 @@ mod tests {
     use super::super::{
         PlannedBound,
         model::Potential,
-        row::Added,
         schedule::{
             Arc, FillRow, Group, Row,
             tests::{TOUCHES, adversarial, compile},
@@ -423,7 +422,8 @@ mod tests {
         tests::small_plan,
     };
     use super::*;
-    use crate::tropical::{Statistics, graph::Moves, strip::W, tests::settings};
+    use crate::tropical::{Statistics, graph::Moves, tests::settings};
+    use dp_tables::strip::W;
     use raphael_sim::{Action, ActionMask, Effects};
     use std::cell::RefCell;
 
@@ -610,26 +610,24 @@ mod tests {
             start: 2,
             delay: 2.try_into().unwrap(),
             child: FillRow::new(0),
-            added: Added {
-                gain: 0,
-                quality: 0,
-            },
+            gain: 0,
+            quality: 0,
         };
         let rows = Rows {
-            filled: vec![Row {
-                limit: 1,
-                group: Group::new(
+            filled: vec![Row::new(
+                1,
+                Group::new(
                     Effects::new(),
                     Potential {
                         phase: 0,
                         offset: 0,
                     },
                 ),
-                arcs: Moves {
+                Moves {
                     single: vec![arc],
                     either: Vec::new(),
                 },
-            }],
+            )],
             by_id: vec![FillRow::new(0)],
             counted_limits: vec![1],
         };

@@ -1,11 +1,9 @@
-//! A range of progress columns. The width is a multiple of the SIMD width and
+//! A range of columns. The width is a multiple of the SIMD width and
 //! every strip starts at such a multiple, so that whole blocks of two strips
 //! line up.
-pub use wide::u16x8 as Lanes;
-
 pub const W: usize = 8;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Strip {
     lo: usize,
     width: usize,
@@ -29,18 +27,18 @@ impl Strip {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn lo(self) -> usize {
         self.lo
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn width(self) -> usize {
         self.width
     }
 
-    #[inline(always)]
-    pub fn contains(self, demand: usize) -> bool {
-        demand >= self.lo && demand - self.lo < self.width
+    #[inline]
+    pub fn contains(self, column: usize) -> bool {
+        column >= self.lo && column - self.lo < self.width
     }
 }

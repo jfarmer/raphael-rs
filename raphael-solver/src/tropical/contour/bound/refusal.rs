@@ -1,5 +1,7 @@
 use crate::SolverException;
-use crate::tropical::{graph::GraphError, reach::ReachError};
+use crate::tropical::graph::GraphError;
+use dp_tables::reach::ReachError;
+use std::collections::TryReserveError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refusal {
@@ -34,6 +36,12 @@ impl TableError {
 impl From<Refusal> for TableError {
     fn from(refusal: Refusal) -> Self {
         Self::Refused(refusal)
+    }
+}
+
+impl From<TryReserveError> for TableError {
+    fn from(_: TryReserveError) -> Self {
+        Self::Refused(Refusal::OutOfMemory)
     }
 }
 
