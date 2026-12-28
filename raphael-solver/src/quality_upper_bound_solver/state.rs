@@ -25,15 +25,13 @@ impl Template {
     }
 
     /// Rounding can make `compressed_unreliable_quality` too high by one.
-    pub fn rounding_variants(self) -> [Self; 2] {
-        let rounded_down = self.compressed_unreliable_quality.saturating_sub(1);
-        [
-            self,
-            Self {
+    pub fn rounding_variants(self) -> impl Iterator<Item = Self> {
+        let rounded_down =
+            (self.compressed_unreliable_quality.checked_sub(1)).map(|rounded_down| Self {
                 compressed_unreliable_quality: rounded_down,
                 ..self
-            },
-        ]
+            });
+        std::iter::once(self).chain(rounded_down)
     }
 }
 
