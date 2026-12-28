@@ -1,4 +1,4 @@
-use std::num::{NonZero, NonZeroU8};
+use std::num::NonZeroU8;
 
 use crate::{
     SolverException, SolverSettings,
@@ -6,16 +6,42 @@ use crate::{
     utils::{self, ProgressScale, QualityCurve, QualityCurveBuilder},
 };
 
+use super::{
+    state::{ReducedState, ResourceUsage},
+    template_graph::{TemplateGraph, TemplateId},
+};
 use bump_scope::{BumpPool, BumpPoolGuard};
 use raphael_sim::*;
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
-
-use super::state::{ReducedState, ResourceUsage};
 
 const MAX_PRICE_UPDATES: usize = 10;
 
-pub type SolvedStates<'alloc> = FxHashMap<ReducedState, QualityCurve<'alloc, i32>>;
+/// The curves of each step budget, indexed by template.
+#[derive(Default)]
+struct SolvedStates<'alloc> {
+    curves: Vec<Vec<Option<QualityCurve<'alloc, i32>>>>,
+}
+
+impl<'alloc> SolvedStates<'alloc> {
+    fn get(&self, template: TemplateId, step_budget: u8) -> Option<QualityCurve<'alloc, i32>> {
+        *self
+            .curves
+            .get(usize::from(step_budget))?
+            .get(template as usize)?
+    }
+
+    fn insert(&mut self, template: TemplateId, step_budget: u8, curve: QualityCurve<'alloc, i32>) {
+        let curves = &mut self.curves[usize::from(step_budget)];
+        if curves.len() <= template as usize {
+            curves.resize(template as usize + 1, None);
+        }
+        curves[template as usize] = Some(curve);
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &QualityCurve<'alloc, i32>> {
+        self.curves.iter().flatten().flatten()
+    }
+}
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct StepLbSolverStats {
@@ -95,6 +121,7 @@ impl StepLbSolverContext<'_> {
 
 pub struct StepLbSolver<'alloc> {
     context: StepLbSolverContext<'alloc>,
+    graph: TemplateGraph,
     solved_states: SolvedStates<'alloc>,
     precomputed_budget: Option<u8>,
 }
@@ -121,6 +148,7 @@ impl<'alloc> StepLbSolver<'alloc> {
                 ),
                 scale: ProgressScale::new(&settings),
             },
+            graph: TemplateGraph::default(),
             solved_states: SolvedStates::default(),
             precomputed_budget: None,
         }
@@ -145,7 +173,7 @@ impl<'alloc> StepLbSolver<'alloc> {
             }
             log::debug!("Step LB Solver: {prices:?} at {initial_step_lb} steps");
             self.context.prices = prices;
-            self.solved_states.clear();
+            self.solved_states = SolvedStates::default();
             initial_step_lb = self.solve_step_lower_bound(initial_state, initial_step_lb)?;
         }
         self.precomputed_budget = Some(initial_step_lb);
@@ -156,7 +184,7 @@ impl<'alloc> StepLbSolver<'alloc> {
     fn best_macro(&self, step_budget: NonZeroU8) -> Option<ResourceUsage> {
         let context = &self.context;
         let get = |state: ReducedState, missing_progress: u16| {
-            (self.solved_states.get(&state)?).get(missing_progress, &context.scale)
+            (self.get_curve(state)?).get(missing_progress, &context.scale)
         };
         let mut state =
             ReducedState::from_state(context.initial_state, step_budget, &context.settings);
@@ -280,10 +308,9 @@ impl<'alloc> StepLbSolver<'alloc> {
             state.effects.set_muscle_memory(0);
         }
         let reduced_state = ReducedState::from_state(state, step_budget, &self.context.settings);
-        let curve = if let Some(solution) = self.solved_states.get(&reduced_state).copied() {
-            solution
-        } else {
-            solve_state_parallel(reduced_state, &self.context, &mut self.solved_states)?
+        let curve = match self.get_curve(reduced_state) {
+            Some(curve) => curve,
+            None => self.solve_state_parallel(state, step_budget)?,
         };
         Ok((self.context).quality_upper_bound(&curve, &state, required_progress, step_budget))
     }
@@ -315,11 +342,11 @@ impl<'alloc> StepLbSolver<'alloc> {
         loop {
             let reduced_state =
                 ReducedState::from_state(state, step_budget, &self.context.settings);
-            let Some(curve) = self.solved_states.get(&reduced_state) else {
+            let Some(curve) = self.get_curve(reduced_state) else {
                 return Ok(step_budget.get());
             };
             let quality_ub =
-                (self.context).quality_upper_bound(curve, &state, required_progress, step_budget);
+                (self.context).quality_upper_bound(&curve, &state, required_progress, step_budget);
             if quality_ub
                 .is_some_and(|quality_ub| quality_ub >= self.context.settings.max_quality().into())
             {
@@ -332,198 +359,156 @@ impl<'alloc> StepLbSolver<'alloc> {
         }
     }
 
+    fn get_curve(&self, state: ReducedState) -> Option<QualityCurve<'alloc, i32>> {
+        let template = self.graph.find(state)?;
+        self.solved_states.get(template, state.steps_budget.get())
+    }
+
+    /// Returns the unsolved templates that are needed for each step budget.
+    fn discover_unsolved_templates(
+        &mut self,
+        seed: TemplateId,
+        max_budget: NonZeroU8,
+    ) -> Vec<Vec<TemplateId>> {
+        let mut layers = vec![Vec::new(); usize::from(max_budget.get()) + 1];
+        let mut discovered: Vec<Vec<bool>> = vec![Vec::new(); layers.len()];
+        layers[usize::from(max_budget.get())].push(seed);
+        for budget in (1..=max_budget.get()).rev() {
+            let layer = std::mem::take(&mut layers[usize::from(budget)]);
+            self.graph.expand(&layer, &self.context.settings);
+            for &template in &layer {
+                for index in 0..self.graph.transitions(template).len() {
+                    let transition = self.graph.transitions(template)[index];
+                    let Some(child_budget) =
+                        (budget.checked_sub(transition.steps)).and_then(NonZeroU8::new)
+                    else {
+                        continue;
+                    };
+                    for child in [transition.child, transition.rounded_child]
+                        .into_iter()
+                        .flatten()
+                    {
+                        let child = self.graph.limit(child, child_budget);
+                        let discovered = &mut discovered[usize::from(child_budget.get())];
+                        if discovered.len() < self.graph.len() {
+                            discovered.resize(self.graph.len(), false);
+                        }
+                        if !std::mem::replace(&mut discovered[child as usize], true)
+                            && self.solved_states.get(child, child_budget.get()).is_none()
+                        {
+                            layers[usize::from(child_budget.get())].push(child);
+                        }
+                    }
+                }
+            }
+            layers[usize::from(budget)] = layer;
+        }
+        layers
+    }
+
+    fn solve_state_parallel(
+        &mut self,
+        state: SimulationState,
+        step_budget: NonZeroU8,
+    ) -> Result<QualityCurve<'alloc, i32>, SolverException> {
+        let seed = ReducedState::from_state(state, NonZeroU8::MAX, &self.context.settings);
+        let seed = self.graph.insert(seed);
+        let seed = self.graph.limit(seed, step_budget);
+        let layers = self.discover_unsolved_templates(seed, step_budget);
+        if self.solved_states.curves.len() < layers.len() {
+            self.solved_states.curves.resize(layers.len(), Vec::new());
+        }
+        for (budget, layer) in (1..).zip(&layers[1..]) {
+            let step_budget = NonZeroU8::new(budget).unwrap();
+            let curves = (layer.par_iter())
+                .map_init(
+                    || {
+                        (
+                            QualityCurveBuilder::new(&self.context.scale),
+                            self.context.allocator.get(),
+                        )
+                    },
+                    |(curve_builder, allocator), template| {
+                        construct_solution(
+                            *template,
+                            step_budget,
+                            &self.context,
+                            &self.graph,
+                            &self.solved_states,
+                            curve_builder,
+                            allocator,
+                        )
+                    },
+                )
+                .collect::<Result<Vec<_>, SolverException>>()?;
+            for (template, curve) in layer.iter().zip(curves) {
+                self.solved_states.insert(*template, budget, curve);
+            }
+        }
+        self.solved_states
+            .get(seed, step_budget.get())
+            .ok_or_else(|| {
+                internal_error!(
+                    "State not found in memoization table after solving.",
+                    self.context.settings,
+                    self.graph.state(seed)
+                )
+            })
+    }
+
     pub fn runtime_stats(&self) -> StepLbSolverStats {
         StepLbSolverStats {
-            states: self.solved_states.len(),
+            states: self.solved_states.iter().count(),
             values: self
                 .solved_states
-                .values()
+                .iter()
                 .map(|curve| curve.num_values(&self.context.scale))
                 .sum(),
         }
     }
 }
 
-/// Sharded hash set for parallel deduplication of discovered states.
-struct ShardedStateSet {
-    shards: Vec<std::sync::Mutex<FxHashSet<ReducedState>>>,
-}
-
-impl ShardedStateSet {
-    /// Must be a power of two.
-    const NUM_SHARDS: usize = 256;
-
-    fn new() -> Self {
-        Self {
-            shards: (0..Self::NUM_SHARDS)
-                .map(|_| std::sync::Mutex::new(FxHashSet::default()))
-                .collect(),
-        }
-    }
-
-    /// Returns `true` if the state was not yet in the set.
-    fn insert(&self, state: ReducedState) -> bool {
-        use std::hash::{BuildHasher, Hasher};
-        let mut hasher = rustc_hash::FxBuildHasher.build_hasher();
-        std::hash::Hash::hash(&state, &mut hasher);
-        // Need to remix the hash to avoid bucket collisions in the inner hash sets.
-        let remixed = hasher.finish().wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let shard = (remixed >> (64 - Self::NUM_SHARDS.trailing_zeros())) as usize;
-        self.shards[shard].lock().unwrap().insert(state)
-    }
-}
-
-fn discover_unsolved_states_parallel(
-    seed_state: ReducedState,
-    settings: &SolverSettings,
-    has_solution: impl Fn(ReducedState) -> bool + Sync,
-) -> Vec<ReducedState> {
-    let max_budget = usize::from(seed_state.steps_budget.get());
-    let mut pending: Vec<Vec<ReducedState>> = vec![Vec::new(); max_budget + 1];
-    let mut layers: Vec<Vec<ReducedState>> = Vec::new();
-    let discovered = ShardedStateSet::new();
-    if has_solution(seed_state) {
-        return Vec::new();
-    }
-    pending[max_budget].push(seed_state);
-    for budget in (1..=max_budget).rev() {
-        let mut layer = std::mem::take(&mut pending[budget]);
-        if layer.is_empty() {
-            continue;
-        }
-        // Make the order of states within a layer independent of thread scheduling.
-        layer.par_sort_unstable_by_key(|state| (state.effects, state.cuq));
-        let has_solution = &has_solution;
-        let discovered = &discovered;
-        let children: Vec<ReducedState> = layer
-            .par_iter()
-            .with_min_len(64)
-            .flat_map_iter(|parent| {
-                let parent_budget = parent.steps_budget;
-                parent
-                    .transitions(settings)
-                    .filter_map(move |(steps, full_child, _)| {
-                        let step_budget =
-                            NonZero::try_from(parent_budget.get().saturating_sub(steps)).ok()?;
-                        if full_child.is_final(&settings.simulator_settings) {
-                            return None;
-                        }
-                        Some(ReducedState::from_state(full_child, step_budget, settings))
-                    })
-                    .flat_map(|child| {
-                        let cuq = child.cuq;
-                        // Need to cover `cuq - 1` as well because of rounding.
-                        (cuq.saturating_sub(1)..=cuq).map(move |cuq| ReducedState { cuq, ..child })
-                    })
-                    .filter(move |child| !has_solution(*child) && discovered.insert(*child))
-            })
-            .collect();
-        for child in children {
-            pending[usize::from(child.steps_budget.get())].push(child);
-        }
-        layers.push(layer);
-    }
-    layers.into_iter().rev().flatten().collect()
-}
-
 fn construct_solution<'alloc>(
-    state: ReducedState,
+    template: TemplateId,
+    step_budget: NonZeroU8,
     context: &StepLbSolverContext<'alloc>,
+    graph: &TemplateGraph,
+    solved_states: &SolvedStates<'alloc>,
     curve_builder: &mut QualityCurveBuilder<i32>,
-    get_solution: impl Fn(ReducedState) -> Option<QualityCurve<'alloc, i32>>,
     allocator: &BumpPoolGuard<'alloc>,
 ) -> Result<QualityCurve<'alloc, i32>, SolverException> {
     curve_builder.clear();
-    for (steps, child_state, usage) in state.transitions(&context.settings) {
-        if state.steps_budget.get() < steps {
+    for transition in graph.transitions(template) {
+        let Some(new_step_budget) = step_budget.get().checked_sub(transition.steps) else {
             continue;
-        }
-        let new_step_budget = state.steps_budget.get() - steps;
-        let progress = child_state.progress;
-        let score = context.prices.score(&usage);
-        if let Ok(new_step_budget) = NonZeroU8::try_from(new_step_budget)
-            && !child_state.is_final(&context.settings.simulator_settings)
+        };
+        let score = context.prices.score(&transition.usage);
+        if let Some(child) = transition.child
+            && new_step_budget != 0
         {
-            let child_state =
-                ReducedState::from_state(child_state, new_step_budget, &context.settings);
-            if let Some(child_curve) = get_solution(child_state) {
-                curve_builder.push(child_curve, progress, score);
-            } else {
-                return Err(internal_error!(
-                    "Required child state does not exist.",
-                    context.settings,
-                    state,
-                    child_state
-                ));
-            }
-        } else if progress != 0 {
-            curve_builder.push_final(progress, score);
+            let child_curve = (graph.get_limited(child, new_step_budget))
+                .and_then(|child| solved_states.get(child, new_step_budget))
+                .ok_or_else(|| {
+                    internal_error!(
+                        "Required child state does not exist.",
+                        context.settings,
+                        graph.state(template),
+                        graph.state(child)
+                    )
+                })?;
+            curve_builder.push(child_curve, transition.progress, score);
+        } else if transition.progress != 0 {
+            curve_builder.push_final(transition.progress, score);
         }
     }
     let curve = curve_builder.finish(i32::MAX).ok_or_else(|| {
         internal_error!(
             "StepLbSolver state has no actions.",
             context.settings,
-            state
+            graph.state(template)
         )
     })?;
     Ok(curve.copy_to(allocator))
-}
-
-fn solve_state_parallel<'alloc>(
-    seed_state: ReducedState,
-    context: &StepLbSolverContext<'alloc>,
-    solved_states: &mut SolvedStates<'alloc>,
-) -> Result<QualityCurve<'alloc, i32>, SolverException> {
-    let unsolved_states = {
-        let has_solution = |state| solved_states.contains_key(&state);
-        discover_unsolved_states_parallel(seed_state, &context.settings, has_solution)
-    };
-    solved_states.reserve(unsolved_states.len());
-    let mut idx_begin = 0;
-    let mut idx_end = 0;
-    while idx_begin < unsolved_states.len() {
-        let current_step_budget = unsolved_states[idx_begin].steps_budget;
-        while idx_end < unsolved_states.len()
-            && unsolved_states[idx_end].steps_budget == current_step_budget
-        {
-            idx_end += 1;
-        }
-        let current_batch = &unsolved_states[idx_begin..idx_end];
-        let current_batch_solutions = {
-            let get_solution = |state| solved_states.get(&state).copied();
-            current_batch
-                .par_iter()
-                .map_init(
-                    || {
-                        (
-                            QualityCurveBuilder::new(&context.scale),
-                            context.allocator.get(),
-                        )
-                    },
-                    |(curve_builder, allocator), state| -> Result<_, SolverException> {
-                        let solution = construct_solution(
-                            *state,
-                            context,
-                            curve_builder,
-                            get_solution,
-                            allocator,
-                        )?;
-                        Ok((*state, solution))
-                    },
-                )
-                .collect::<Result<Vec<_>, SolverException>>()?
-        };
-        solved_states.extend(current_batch_solutions);
-        idx_begin = idx_end;
-    }
-    solved_states.get(&seed_state).copied().ok_or_else(|| {
-        internal_error!(
-            "State not found in memoization table after solving.",
-            context.settings,
-            seed_state
-        )
-    })
 }
 
 /// CP cost and restored units of 5 durability of each allowed action.

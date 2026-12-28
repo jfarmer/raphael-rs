@@ -72,6 +72,27 @@ impl ReducedState {
             effects.set_great_strides(3);
         }
 
+        // Having more unreliable_quality is never worse, so rounding up is admissible.
+        let cuq = (state.unreliable_quality).div_ceil(2 * settings.base_quality()) as u8;
+
+        Self {
+            steps_budget,
+            cuq,
+            effects,
+        }
+        .limit_effects(steps_budget)
+    }
+
+    pub fn with_steps_budget(self, steps_budget: NonZeroU8) -> Self {
+        Self {
+            steps_budget,
+            ..self
+        }
+    }
+
+    pub fn limit_effects(self, steps_budget: NonZeroU8) -> Self {
+        let mut effects = self.effects;
+
         // The remaining Stellar Steady Hand effect is enough to last until the end of the synthesis,
         // so there is no need to ever use Stellar Steady Hand again.
         if effects.stellar_steady_hand() >= steps_budget.get() {
@@ -92,14 +113,7 @@ impl ReducedState {
             effects.set_stellar_steady_hand(steps_budget.get());
         }
 
-        // Having more unreliable_quality is never worse, so rounding up is admissible.
-        let cuq = (state.unreliable_quality).div_ceil(2 * settings.base_quality()) as u8;
-
-        Self {
-            steps_budget,
-            cuq,
-            effects,
-        }
+        Self { effects, ..self }
     }
 
     pub fn to_state(self, settings: &SolverSettings) -> SimulationState {
