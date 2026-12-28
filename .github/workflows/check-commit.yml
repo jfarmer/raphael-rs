@@ -2,14 +2,14 @@ name: Follow-up
 
 on:
   push:
-    branches: ["bench/step-lb-graph"]
+    branches: ["bench/step-lb-graph-2"]
 
 permissions:
   contents: read
 
 env:
   BASE: 9c9727f7a351e6e7764570dbbcd4a4b73f49f17e
-  FOLLOWUP: b52b1f8d07d098a35aed64a7644a0e1f221d9d74
+  FOLLOWUP: d9bbaccc3d297c5ac85768a2337188a2c03df06d
   WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
   WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
   BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
