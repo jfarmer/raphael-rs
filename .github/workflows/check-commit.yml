@@ -10,6 +10,7 @@ permissions:
 env:
   BASE: d7f46611f02e6afb11f41afbd6741ab956cad972
   FOLLOWUP: 2eb013fbbe331008f6d3322f944e1888c69bc111
+  NEW: cde9192bb2600cfff79519c7ad4ce584ed557072
 
 jobs:
   check:
@@ -51,6 +52,8 @@ jobs:
           cargo build --release && cp target/release/native-bench bin/base
           git -C source checkout "$FOLLOWUP"
           cargo build --release && cp target/release/native-bench bin/followup
+          git -C source checkout "$NEW"
+          cargo build --release && cp target/release/native-bench bin/new
       - uses: actions/upload-artifact@v7
         with:
           name: programs
