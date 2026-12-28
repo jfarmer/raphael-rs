@@ -1,0 +1,52 @@
+name: alignment
+on:
+  push:
+    branches: ["bench/alignment"]
+permissions:
+  contents: read
+env:
+  BASE: 961e9a54af9886915d9f2cea294bd1e44005fb81
+  FOLLOWUP: c71b20ee7736bdb990d64c43d94fc301a19d449b
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          git worktree add --detach native-bench/source "$BASE"
+          cd native-bench && mkdir bin
+          for name in base followup; do
+            [ $name = base ] || git -C source checkout "$FOLLOWUP"
+            RUSTFLAGS="-Ctarget-cpu=x86-64-v2" cargo build --release && cp target/release/native-bench bin/$name
+            RUSTFLAGS="-Ctarget-cpu=x86-64-v2 -Cllvm-args=-align-all-functions=6" cargo build --release && cp target/release/native-bench bin/${name}64
+          done
+          for f in bin/*; do echo "$f: functions of raphael_solver at the start of a cache line: $(nm $f | grep raphael_solver | grep -i ' t ' | grep -cE '^[0-9a-f]*[048c]0 ') of $(nm $f | grep raphael_solver | grep -ic ' t ')"; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: native-bench/bin
+  run:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs
+          path: bin
+      - run: chmod +x bin/* && lscpu | grep 'Model name' && python3 native-bench/align.py ${{ matrix.shard }} 16 out-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: out-${{ matrix.shard }}
+          path: out-${{ matrix.shard }}.jsonl
