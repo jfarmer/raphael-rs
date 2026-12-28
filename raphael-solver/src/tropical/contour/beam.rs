@@ -3,7 +3,11 @@
 //! macro is optimal when no label waits.
 use std::{collections::TryReserveError, num::NonZeroUsize};
 
-use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
+use crate::{
+    SolverException,
+    actions::ActionCombo,
+    tropical::{memory::SearchMemory, trace::Recorded},
+};
 
 use super::{
     Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
@@ -24,6 +28,16 @@ pub(super) struct Beam {
     pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
     trace: Trace,
+}
+
+impl SearchMemory for Beam {
+    fn bytes(&self) -> usize {
+        self.layers.bytes() + self.pending.bytes() + self.trace.bytes()
+    }
+
+    fn free_least_useful(&mut self) -> Option<()> {
+        self.layers.forget_expanded()
+    }
 }
 
 impl Beam {
@@ -88,6 +102,7 @@ impl Beam {
             if solver.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
+            solver.query.make_room(0, self)?;
             let batches = expansion.block(&block)?;
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
             self.accept_all(expansion, batches, stats)?;

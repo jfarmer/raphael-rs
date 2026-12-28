@@ -12,6 +12,10 @@ use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::A
 pub(super) struct SortedLabels(Vec<Label>);
 
 impl SortedLabels {
+    fn bytes(&self) -> usize {
+        self.0.capacity() * size_of::<Label>()
+    }
+
     /// Merge the two sorted lists of each group of a `Layer`. `Label::key` starts with the
     /// `EffectsKey`, so the groups are in order.
     fn merge(groups: &[(&[Label], &[Label])]) -> Result<Self, TryReserveError> {
@@ -227,6 +231,21 @@ impl Expanded {
         Ok(sources)
     }
 
+    fn bytes(&self) -> usize {
+        let (depth, last) = &self.last;
+        // A row can be the same allocation as `last`.
+        let shared = (self.rows.get(usize::from(*depth))).is_some_and(|row| Arc::ptr_eq(row, last));
+        let rows = self.rows.iter().map(|row| row.bytes()).sum::<usize>();
+        rows + if shared { 0 } else { last.bytes() }
+    }
+
+    /// Free the row of the least depth. Return `None` if all rows are empty.
+    fn free_first(&mut self) -> Option<()> {
+        let row = self.rows.iter_mut().find(|row| !row.is_empty())?;
+        *row = Arc::default();
+        Some(())
+    }
+
     fn free_before(&mut self, depth: u16) {
         for row in self.rows.iter_mut().take(depth.into()) {
             *row = Arc::default();
@@ -246,6 +265,16 @@ impl Layers {
             waiting: vec![SortedLabels(vec![root])],
             expanded: Expanded::default(),
         }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.waiting.iter().map(SortedLabels::bytes).sum::<usize>() + self.expanded.bytes()
+    }
+
+    /// Forget the expanded labels of the least depth. A later pass can then expand labels that they
+    /// cover, but `last` still covers those of the next depth. Return `None` if none are left.
+    pub fn forget_expanded(&mut self) -> Option<()> {
+        self.expanded.free_first()
     }
 
     pub fn is_finished(&self) -> bool {
