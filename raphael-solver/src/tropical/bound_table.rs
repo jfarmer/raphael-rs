@@ -3,7 +3,7 @@ use super::{
     CheckedSettings,
     layer::PendingLabel,
     shared_action::{SharedAction, StateChange},
-    state_block::{StateBlock, StatesAfter},
+    state_block::{StateBlock, States},
     trace::Recorded,
 };
 use raphael_sim::Effects;
@@ -27,7 +27,7 @@ pub(super) trait FrozenBound {
 
     /// An upper bound for each state that is neither unpaid nor finished. The other states must be
     /// accepted, but their values are not used. The unit depends on the table.
-    fn upper(&self, states: StatesAfter) -> i32x8;
+    fn upper(&self, states: States) -> i32x8;
 }
 
 /// What to do with a child that finishes the craft.
@@ -154,7 +154,7 @@ mod tests {
             impl FrozenBound for $name {
                 const FINISHED: Finished = $finished;
 
-                fn upper(&self, _: StatesAfter) -> i32x8 {
+                fn upper(&self, _: States) -> i32x8 {
                     i32x8::splat(self.0)
                 }
             }
