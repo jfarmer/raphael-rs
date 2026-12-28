@@ -89,6 +89,14 @@ impl<const N: usize, T> Monomial<N, T> {
 }
 
 impl<const N: usize> Monomial<N> {
+    /// The same monomial with numbers of a larger type, so that `eval` does not overflow.
+    pub fn widen<T: From<i32>>(self) -> Monomial<N, T> {
+        Monomial {
+            coefficient: self.coefficient.into(),
+            powers: self.powers.map(T::from),
+        }
+    }
+
     /// Multiplicative identity. Every price vector evaluates it to zero.
     pub const ONE: Self = Self::new(0, [0; N]);
 

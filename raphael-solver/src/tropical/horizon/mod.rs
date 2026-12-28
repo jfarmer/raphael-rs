@@ -28,7 +28,7 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound, Child, ChildBound, Frozen, LayerBound};
+use bound::{Axis, Bound, Child, ChildBound, Frozen, LayerBound, LengthCheck};
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use settings::{CapExcluded, HorizonSettings};
@@ -49,7 +49,7 @@ const CHUNK: usize = 96;
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
 /// The number of cell updates (see `FittingPlan::work`) that filling Contour's table does in the
 /// time in which Horizon expands one label. This is the median of 476 crafts in a native build on
-/// a GitHub runner.
+/// a GitHub runner. `Bound::choose_prices` assumes that updates of Horizon's tables take as long.
 const UPDATES_PER_LABEL: u64 = 3_900;
 
 const PART: usize = CHUNK * 512;
@@ -296,7 +296,13 @@ enum BoundTiming {
     AfterEqualWork,
 }
 
-/// Whether the search has cost as much as filling the table of Contour's bound.
+/// The number of cell updates that take as long as expanding the labels so far.
+fn search_work(stats: &Statistics) -> u64 {
+    (stats.expanded_labels as u64).saturating_mul(UPDATES_PER_LABEL)
+}
+
+/// Whether the search has cost as much as filling the table of Contour's bound. The tables that
+/// `Bound::choose_prices` added are part of that cost.
 fn quality_bound_is_due(
     query: &Query<'_>,
     bound: LayerBound<'_>,
@@ -304,13 +310,13 @@ fn quality_bound_is_due(
 ) -> Result<bool, SolverException> {
     // Planning takes time too, so do not plan the bound for a small search. Tests always plan it.
     let small = if cfg!(test) { 0 } else { bound.layer_size() };
-    if stats.expanded_labels <= small {
+    let work = search_work(stats).saturating_add(bound.chosen_work());
+    if work <= (small as u64).saturating_mul(UPDATES_PER_LABEL) {
         return Ok(false);
     }
-    let updates = (stats.expanded_labels as u64).saturating_mul(UPDATES_PER_LABEL);
     // If no table fits then the bound costs nothing, and `search` stops once its work slows.
-    let work = query.quality_bound_work()?;
-    Ok(work.is_none_or(|work| updates >= work))
+    let table_work = query.quality_bound_work()?;
+    Ok(table_work.is_none_or(|table_work| work >= table_work))
 }
 
 /// The labels of a length that has no solution. The durability table can be built in the middle of
@@ -461,7 +467,8 @@ impl<'a> HorizonSolver<'a> {
         // Both budgets are empirical. Only work at shorter, exhausted
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
-        let mut counts: Option<LabelCounts> = None;
+        // The counts of the last length, unless its tables excluded it.
+        let mut last_counts: Option<LabelCounts> = None;
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
         // If lower quality is allowed and the cap is out of reach then Contour needs the bound
@@ -472,16 +479,16 @@ impl<'a> HorizonSolver<'a> {
             BoundTiming::AfterEqualWork
         };
         for horizon in lengths.filter_map(NonZeroU8::new) {
-            let previous = counts.take();
+            let previous = last_counts.take();
             let stalled = previous.is_some_and(LabelCounts::stalled);
             let built_quality_bound = query.cached_quality_bound().is_some();
             if stalled && built_quality_bound {
                 return Ok(HorizonResult::Handoff);
             }
-            let large = stats.expanded_labels > self.bound.layer_size()
-                || previous.is_some_and(LabelCounts::forecast_large);
             let untested = !built_quality_bound && settings.allow_non_max_quality_solutions;
-            let expensive = horizon.get() - first >= MISSES || large;
+            let expensive = horizon.get() - first >= MISSES
+                || stats.expanded_labels > self.bound.layer_size()
+                || previous.is_some_and(LabelCounts::forecast_large);
             // A table with wide columns seldom shows that the cap is out of reach.
             if untested
                 && expensive
@@ -498,6 +505,10 @@ impl<'a> HorizonSolver<'a> {
                     return Ok(HorizonResult::Handoff);
                 }
             }
+            let check = (self.bound).choose_prices(horizon, search_work(stats), stop, stats)?;
+            if check == LengthCheck::Excluded {
+                continue;
+            }
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
             let Some(mut layers) = prepared else {
                 return Ok(HorizonResult::Handoff);
@@ -508,12 +519,13 @@ impl<'a> HorizonSolver<'a> {
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
             let mut written_bytes = 0;
-            let mut expanded = LabelCounts::default();
+            let mut total = LabelCounts::default();
             while let Some(bound) = layers.next_layer(written_bytes) {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
-                let current = into_parts(pending.advance().into_depth_and_layer().1.prune(())?)?;
+                let (_, layer) = pending.advance().into_depth_and_layer();
+                let current = into_parts(layer.prune(())?)?;
                 let count = current.iter().map(Vec::len).sum::<usize>();
                 // The sum over all layers can exceed `usize` on the web.
                 written_bytes =
@@ -538,9 +550,9 @@ impl<'a> HorizonSolver<'a> {
                         .par_chunks(CHUNK)
                         .map(|chunk| Ok((checks.expand(&chunk)?, checks.count(chunk.labels()))))
                         .collect::<Result<Vec<_>, TryReserveError>>()?;
-                    stats.expanded_labels += input.labels().len();
                     for (out, counts) in siblings {
-                        expanded += counts;
+                        total += counts;
+                        stats.expanded_labels += counts.expanded;
                         stats.generated_labels += out.len();
                         for v in out {
                             if v.state.progress >= sim.max_progress {
@@ -591,7 +603,7 @@ impl<'a> HorizonSolver<'a> {
                 };
                 return Ok(HorizonResult::Solved(candidate));
             }
-            counts = Some(expanded);
+            last_counts = Some(total);
         }
         Ok(HorizonResult::Handoff)
     }
