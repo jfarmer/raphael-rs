@@ -9,9 +9,7 @@ use crate::{
 
 use bump_scope::{BumpPool, BumpPoolGuard};
 use raphael_sim::*;
-use rayon::iter::{
-    IndexedParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator,
-};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use rustc_hash::FxHashMap;
 
 use super::state::ReducedState;
@@ -33,6 +31,45 @@ struct QualityUbSolverContext<'alloc> {
     scale: ProgressScale,
     initial_template_data: TemplateData,
     initial_reduced_cp: u16,
+}
+
+impl QualityUbSolverContext<'_> {
+    /// Uses every action once, with `template_index` returning the index for each new template.
+    fn transitions(
+        &self,
+        data: TemplateData,
+        mut template_index: impl FnMut(TemplateData) -> u32,
+    ) -> Box<[Transition]> {
+        let max_cp = self.settings.max_cp();
+        let mut settings = self.settings;
+        // Make room for the CP restored by TricksOfTheTrade.
+        settings.simulator_settings.max_cp *= 2;
+        let state = ReducedState {
+            cp: max_cp,
+            compressed_unreliable_quality: data.compressed_unreliable_quality,
+            effects: data.effects,
+        };
+        FULL_SEARCH_ACTIONS
+            .into_iter()
+            .filter_map(|action| {
+                let (new_state, progress, quality) = state.use_action(
+                    action,
+                    &settings,
+                    self.durability_cost,
+                    self.largest_progress_increase,
+                )?;
+                Some(Transition {
+                    record_index: template_index(TemplateData::new(
+                        new_state.effects,
+                        new_state.compressed_unreliable_quality,
+                    )),
+                    cp_cost: max_cp.wrapping_sub(new_state.cp).cast_signed(),
+                    progress,
+                    quality,
+                })
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -58,12 +95,19 @@ impl<'alloc> TemplateRecord<'alloc> {
 /// action can be used.
 #[derive(Debug, Clone, Copy)]
 struct Transition {
-    /// Index into `records`, or `None` if the new state is final for every CP value.
-    record_index: Option<u32>,
-    required_cp: u16,
-    cp_change: i16,
+    /// Index into `records`.
+    record_index: u32,
+    /// Negative if the action restores CP.
+    cp_cost: i16,
     progress: u16,
     quality: u16,
+}
+
+impl Transition {
+    /// Returns `None` if `cp` is not enough to use the action.
+    fn new_cp(&self, cp: u16) -> Option<u16> {
+        Some(cp.checked_sub_signed(self.cp_cost)?.next_multiple_of(2))
+    }
 }
 
 pub struct QualityUbSolver<'alloc> {
@@ -118,59 +162,68 @@ impl<'alloc> QualityUbSolver<'alloc> {
         }
     }
 
-    fn generate_precompute_templates(&self) -> Box<[Template]> {
-        let mut max_instantiated_cp = FxHashMap::<TemplateData, u16>::default();
-        let mut heap = BinaryHeap::<(u16, TemplateData)>::default();
+    /// Returns all templates that can be reached, and the transitions of each template.
+    fn generate_precompute_templates(&mut self) -> (Vec<Template>, Vec<Box<[Transition]>>) {
+        let mut templates = Vec::<Template>::new();
+        let mut transitions = Vec::<Option<Box<[Transition]>>>::new();
+        let mut heap = BinaryHeap::<(u16, u32)>::default();
+
+        let mut template_index = |templates: &mut Vec<Template>, data| {
+            *self.templates.entry(data).or_insert_with(|| {
+                let index = templates.len() as u32;
+                templates.push(Template::new(index, data));
+                index
+            })
+        };
 
         heap.push((
             self.context.initial_reduced_cp,
-            self.context.initial_template_data,
+            template_index(&mut templates, self.context.initial_template_data),
         ));
 
-        while let Some((cp, template_data)) = heap.pop() {
-            let entry = max_instantiated_cp.entry(template_data).or_default();
-            if cp <= *entry {
+        while let Some((cp, index)) = heap.pop() {
+            let template = &mut templates[index as usize];
+            if cp <= template.max_instantiated_cp {
                 continue;
             }
-            *entry = cp;
-            let state = ReducedState {
-                cp,
-                compressed_unreliable_quality: template_data.compressed_unreliable_quality,
-                effects: template_data.effects,
-            };
-            let mut push_successor = |new_state: ReducedState| {
+            template.max_instantiated_cp = cp;
+            let data = template.data;
+            transitions.resize(templates.len(), None);
+            let template_transitions = transitions[index as usize].get_or_insert_with(|| {
+                self.context
+                    .transitions(data, |data| template_index(&mut templates, data))
+            });
+            let mut push_successor = |templates: &mut Vec<Template>, cp, data: TemplateData| {
                 // Need to cover `cuq - 1` as well because of rounding.
-                let cuq = new_state.compressed_unreliable_quality;
+                let cuq = data.compressed_unreliable_quality;
                 for cuq in cuq.saturating_sub(1)..=cuq {
-                    let new_template_data = TemplateData::new(new_state.effects, cuq);
-                    let known_cp = max_instantiated_cp
-                        .get(&new_template_data)
-                        .copied()
-                        .unwrap_or_default();
-                    if new_state.cp > known_cp {
-                        heap.push((new_state.cp, new_template_data));
+                    let index = template_index(templates, TemplateData::new(data.effects, cuq));
+                    if cp > templates[index as usize].max_instantiated_cp {
+                        heap.push((cp, index));
                     }
                 }
             };
-            for action in FULL_SEARCH_ACTIONS {
-                if let Some((new_state, _, _)) = state.use_action(
-                    action,
-                    &self.context.settings,
-                    self.context.durability_cost,
-                    self.context.largest_progress_increase,
-                ) {
-                    push_successor(new_state);
+            for transition in template_transitions {
+                if let Some(new_cp) = transition.new_cp(cp) {
+                    let new_data = templates[transition.record_index as usize].data;
+                    push_successor(&mut templates, new_cp, new_data);
                 }
             }
-            push_successor(
-                state.use_virtual_ticker(&self.context.settings, self.context.durability_cost),
-            );
+            let state = ReducedState {
+                cp,
+                compressed_unreliable_quality: data.compressed_unreliable_quality,
+                effects: data.effects,
+            };
+            let new_state =
+                state.use_virtual_ticker(&self.context.settings, self.context.durability_cost);
+            let new_data =
+                TemplateData::new(new_state.effects, new_state.compressed_unreliable_quality);
+            push_successor(&mut templates, new_state.cp, new_data);
         }
 
-        max_instantiated_cp
-            .into_iter()
-            .map(|(template_data, max_cp)| Template::new(max_cp, template_data))
-            .collect()
+        transitions.resize(templates.len(), None);
+        let transitions = transitions.into_iter().map(Option::unwrap_or_default);
+        (templates, transitions.collect())
     }
 
     fn min_solved_cp(&self) -> u16 {
@@ -189,13 +242,8 @@ impl<'alloc> QualityUbSolver<'alloc> {
 
     pub fn precompute(&mut self) -> Result<(), SolverException> {
         let min_solved_cp = self.min_solved_cp();
-        let mut all_templates = self.generate_precompute_templates();
-        all_templates.sort_unstable_by_key(|template| remaining_uses(template.data.effects));
+        let (mut all_templates, transitions) = self.generate_precompute_templates();
 
-        for (index, template) in all_templates.iter_mut().enumerate() {
-            template.record_index = index as u32;
-            self.templates.insert(template.data, template.record_index);
-        }
         self.records = all_templates
             .iter()
             .map(|template| {
@@ -209,15 +257,12 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 }
             })
             .collect();
-        let transitions: Vec<_> = all_templates
-            .par_iter()
-            .map(|template| self.transitions(template))
-            .collect();
 
         // States are computed in order of less CP to more CP.
         // States currently being computed assume that child states have already been computed.
         // HeartAndSoul enables the use of TricksOfTheTrade, which restores CP, and QuickInnovation has no cost.
         // Both spend a limited use, so states with fewer remaining uses are computed first.
+        all_templates.sort_unstable_by_key(|template| remaining_uses(template.data.effects));
         for templates in all_templates
             .chunk_by(|a, b| remaining_uses(a.data.effects) == remaining_uses(b.data.effects))
         {
@@ -290,45 +335,6 @@ impl<'alloc> QualityUbSolver<'alloc> {
         Ok(())
     }
 
-    fn transitions(&self, template: &Template) -> Box<[Transition]> {
-        let max_cp = self.context.settings.max_cp();
-        let mut settings = self.context.settings;
-        // Make room for the CP restored by TricksOfTheTrade.
-        settings.simulator_settings.max_cp *= 2;
-        let use_action = |cp, action| {
-            let state = ReducedState {
-                cp,
-                compressed_unreliable_quality: template.data.compressed_unreliable_quality,
-                effects: template.data.effects,
-            };
-            state.use_action(
-                action,
-                &settings,
-                self.context.durability_cost,
-                self.context.largest_progress_increase,
-            )
-        };
-        FULL_SEARCH_ACTIONS
-            .into_iter()
-            .filter_map(|action| {
-                let (new_state, progress, quality) = use_action(max_cp, action)?;
-                // Costs are rounded down to an even number, so the action may need 2 more CP.
-                let required_cp = (max_cp.saturating_sub(new_state.cp)..=max_cp)
-                    .step_by(2)
-                    .find(|cp| use_action(*cp, action).is_some())?;
-                let new_data =
-                    TemplateData::new(new_state.effects, new_state.compressed_unreliable_quality);
-                Some(Transition {
-                    record_index: self.templates.get(&new_data).copied(),
-                    required_cp,
-                    cp_change: new_state.cp.wrapping_sub(max_cp).cast_signed(),
-                    progress,
-                    quality,
-                })
-            })
-            .collect()
-    }
-
     fn solve_precompute_state(
         &self,
         curve_builder: &mut QualityCurveBuilder<u16>,
@@ -342,15 +348,12 @@ impl<'alloc> QualityUbSolver<'alloc> {
             );
         curve_builder.clear();
         for transition in transitions {
-            if state.cp < transition.required_cp {
+            let Some(new_cp) = transition.new_cp(state.cp) else {
                 continue;
-            }
-            let new_cp = state.cp.strict_add_signed(transition.cp_change);
+            };
             if !ReducedState::is_final(new_cp, self.context.durability_cost) {
-                let child_curve = transition.record_index.and_then(|index| {
-                    self.records[index as usize].curve(new_cp, self.min_solved_cp())
-                });
-                if let Some(child_curve) = child_curve {
+                let record = &self.records[transition.record_index as usize];
+                if let Some(child_curve) = record.curve(new_cp, self.min_solved_cp()) {
                     curve_builder.push(child_curve, transition.progress, transition.quality);
                 } else {
                     return Err(internal_error!(
@@ -506,11 +509,11 @@ struct Template {
 }
 
 impl Template {
-    pub fn new(max_cp: u16, data: TemplateData) -> Self {
+    pub fn new(record_index: u32, data: TemplateData) -> Self {
         Self {
-            max_instantiated_cp: max_cp,
+            max_instantiated_cp: 0,
             required_cp_for_max_progress_and_quality: None,
-            record_index: 0,
+            record_index,
             data,
         }
     }
