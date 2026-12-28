@@ -261,6 +261,10 @@ impl Table {
         })
     }
 
+    pub(super) fn bytes(&self) -> usize {
+        self.values.bytes()
+    }
+
     /// One upper bound for each price, or `None` if the table does not cover the state.
     fn upper(&self, s: SimulationState, k: u8) -> Option<[i32; 4]> {
         let k = usize::from(k);

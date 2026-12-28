@@ -6,8 +6,9 @@ use std::{
 use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
 use super::{
-    Statistics,
+    MEMORY, Statistics,
     contour::{ColumnWidth, PlannedBound, PooledQualityBound},
+    memory::{OutOfMemory, SearchMemory},
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
 
@@ -153,6 +154,35 @@ impl<'a> Query<'a> {
 
     pub(super) fn report(&self, processed: usize) {
         self.progress.report(processed);
+    }
+
+    /// See `Budget::make_room`. The shared bound counts too.
+    pub(super) fn make_room(
+        &self,
+        other: usize,
+        memory: &mut impl SearchMemory,
+    ) -> Result<(), SolverException> {
+        let bound = self
+            .cached_quality_bound()
+            .map_or(0, PooledQualityBound::bytes);
+        MEMORY
+            .make_room(other.saturating_add(bound), memory)
+            .map_err(|OutOfMemory| SolverException::OutOfMemory)
+    }
+
+    /// The same as `make_room`, but also for building the shared bound.
+    pub(super) fn make_room_for_quality_bound(
+        &self,
+        other: usize,
+        memory: &mut impl SearchMemory,
+    ) -> Result<(), SolverException> {
+        let needed = match self.cached_quality_bound() {
+            Some(_) => 0,
+            // The closure makes formal verification easier than a method path does.
+            #[expect(clippy::redundant_closure_for_method_calls)]
+            None => self.read_plan(|planned| planned.bytes())?,
+        };
+        self.make_room(other.saturating_add(needed), memory)
     }
 
     pub(super) fn cached_quality_bound(&self) -> Option<&PooledQualityBound> {

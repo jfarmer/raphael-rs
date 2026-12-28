@@ -7,6 +7,7 @@ mod graph;
 mod horizon;
 mod label_list;
 mod layer;
+mod memory;
 mod number;
 mod query;
 mod reach;
@@ -20,8 +21,13 @@ mod trace;
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;
 use horizon::HorizonSolver;
+use memory::Budget;
 use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
 use raphael_sim::{Action, SimulationState};
+
+/// A web page cannot have more than 4 GiB. The budget is the same on all platforms, so that a craft
+/// has the same tables everywhere.
+const MEMORY: Budget = Budget::for_application(1 << 32);
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Statistics {

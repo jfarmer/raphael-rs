@@ -81,6 +81,10 @@ impl Trace {
             .map_or(0, |layer| layer.first + layer.entries.len())
     }
 
+    pub fn bytes(&self) -> usize {
+        self.len() * size_of::<Entry>()
+    }
+
     /// Add a layer. Return an error without adding it if an index would not fit in
     /// a `u32` or if there is no memory.
     pub fn record<'a, L>(

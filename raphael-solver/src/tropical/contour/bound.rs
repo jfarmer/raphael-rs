@@ -51,6 +51,12 @@ impl PlannedBound {
         accepted.map(|(_, plan)| plan.work())
     }
 
+    /// The memory that `build` needs for the table and for filling it.
+    pub(in crate::tropical) fn bytes(&self) -> usize {
+        let accepted = self.first.accepted.as_ref();
+        accepted.map_or(0, |(_, plan)| plan.fitting().bytes())
+    }
+
     /// Return `None` if no table fits.
     pub(in crate::tropical) fn column_width(&self) -> Option<ColumnWidth> {
         let (_, plan) = self.first.accepted.as_ref()?;
@@ -126,6 +132,10 @@ impl Bound {
         #[cfg(test)]
         table.check(&nodes);
         Self { nodes, table }
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.table.bytes()
     }
 
     /// Return `None` if the table has no row for `effects`.

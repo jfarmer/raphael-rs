@@ -498,6 +498,7 @@ impl<'a> HorizonSolver<'a> {
                 timing = BoundTiming::AfterEqualWork;
             }
             if untested && (stalled || expensive && timing == BoundTiming::BeforeLength) {
+                query.make_room_for_quality_bound(0, &mut self.bound)?;
                 let quality_bound = query.quality_bound(stats)?;
                 // A bound without a table removes no labels, so the search would stay stalled.
                 let useless = stalled && !quality_bound.has_table();
@@ -537,6 +538,10 @@ impl<'a> HorizonSolver<'a> {
                     if stop.is_set() {
                         return Err(SolverException::Interrupted);
                     }
+                    let labels = count * size_of::<Label>() + pending.bytes() + trace.bytes();
+                    let other = durability.map_or(0, durability::Table::bytes) + labels;
+                    query.make_room(other, layers.tables())?;
+                    let bound = layers.current();
                     let checks = Checks {
                         settings,
                         bound,
@@ -572,6 +577,7 @@ impl<'a> HorizonSolver<'a> {
                             || timing == BoundTiming::AfterEqualWork
                                 && quality_bound_is_due(query, bound, stats)?)
                     {
+                        query.make_room_for_quality_bound(other, layers.tables())?;
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(HorizonResult::Handoff);

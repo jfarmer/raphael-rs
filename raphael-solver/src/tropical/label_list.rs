@@ -30,6 +30,11 @@ impl<L> LabelList<L> {
         self.chunks.iter().map(|chunk| chunk.len()).sum()
     }
 
+    pub fn bytes(&self) -> usize {
+        let capacity = self.chunks.iter().map(Vec::capacity).sum::<usize>();
+        capacity * size_of::<L>()
+    }
+
     pub fn push(&mut self, label: L) -> Result<(), TryReserveError> {
         match self.chunks.last_mut() {
             Some(chunk) if chunk.len() < chunk.capacity() => chunk.push(label),
