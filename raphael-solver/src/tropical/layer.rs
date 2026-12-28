@@ -36,9 +36,7 @@ pub(super) trait PendingLabel: Copy {
 
     /// Sort the labels and remove the dominated ones. A label may be compared only with labels
     /// that have the same effects.
-    fn prune(labels: &mut SameDepth<Self>, rule: Self::Rule)
-    where
-        Self: Sized;
+    fn prune(labels: &mut SameDepth<Self>, rule: Self::Rule);
 }
 
 /// Labels of one depth. Only this module creates one, so `PendingLabel::prune` can compare the
