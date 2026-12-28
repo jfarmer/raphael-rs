@@ -1,5 +1,6 @@
 //! Performance choices. They determine work and memory.
 
+use crate::tropical::MEMORY;
 use raphael_sim::TricksOfTheTrade;
 
 // The pooled table is the first one that fits in TABLE_CELLS. Widen the
@@ -18,12 +19,15 @@ pub(super) const QUANTA: [i32; 2] = [1, 2];
 // fit, and the smallest block that fits is taken.
 // The limit of 6 was chosen by measuring 35 setups that need blocks.
 pub(super) const BLOCK_CP: i32 = 6;
-// The graph, its schedules and most of the buffers that filling the table takes are allocated in
-// addition to these cells. So are the rows that `PackedRows::counted_limits` leaves out. In
-// measurements of adversarial crafts they added up to 31% more cells. `Plan::fitting` compares the
-// buffers and all rows with `Budget::table`. It does not check the memory of the graph and its
-// schedules, which only `GRAPH_LIMIT` limits.
+// The graph, its schedules and the buffers that filling the table takes are allocated in addition to
+// these cells. So are the rows that `PackedRows::counted_limits` leaves out. In measurements of
+// adversarial crafts they added up to 31% more cells. `Plan::fitting` compares the buffers and all
+// rows with `TABLE_BYTES`. It does not check the memory of the graph and its schedules, which only
+// `GRAPH_LIMIT` limits.
 pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
+// The most memory for a table, with what is needed to fill it. How much the labels need is not known
+// in advance, so half of the budget is left for them.
+pub(super) const TABLE_BYTES: usize = MEMORY.0 / 2;
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.
 // Both were chosen by measurement.

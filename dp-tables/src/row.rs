@@ -192,7 +192,8 @@ impl<'a, V: Value> Rows<'a, V> {
     /// The values that a move to `row` gives. The move covers `gain` columns, so column `c` reads
     /// column `c - gain` of `row`. If `end` allows it, a walk that has covered all columns can end
     /// with the move.
-    // This is called at three places, so the compiler does not inline it by itself.
+    // This is called at three places, so the compiler does not inline it by itself. As a call, it
+    // costs up to 20% more instructions in WebAssembly.
     #[inline(always)]
     pub fn source(&self, row: usize, gain: u16, weight: V::Weight, end: End) -> Source<'a, V> {
         let row = &self.cells[row * self.len..][..self.len];

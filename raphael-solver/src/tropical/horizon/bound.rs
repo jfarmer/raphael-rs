@@ -15,8 +15,8 @@ use super::{
 use crate::tropical::{
     bound_table::{BoundTable, Finished, FrozenBound},
     graph::{
-        self, BoundError, GraphError, LossLevel, LossSamples, Moves, Node, NodeId, Nodes, Outcome,
-        Relaxation, Step, WorstCase,
+        self, BoundError, LossLevel, LossSamples, Moves, Node, NodeId, Nodes, Outcome, Relaxation,
+        Step, WorstCase,
     },
     repair::{MANIPULATION_UNITS, Repair, durability_units},
     state_block::States,
@@ -27,7 +27,7 @@ use classes::{CapCheck, Classes};
 use dp_tables::{
     memory::SearchMemory,
     strip::Strip,
-    table::{Cell, Cells, Choice, End, FillError, Layout, Move, MoveOf, Needed, Rules, Table},
+    table::{Cell, Cells, Choice, End, FillError, Layout, Move, MoveOf, Row, Rules, Table},
 };
 use raphael_sim::*;
 use std::{
@@ -92,8 +92,8 @@ enum Heart {
 struct Grid {
     axis: Axis,
     base: i32,
-    /// The number of columns that cover the demand, rounded up to a multiple of `W`.
-    rows: usize,
+    /// The columns that cover the demand.
+    columns: Strip,
     specialist: bool,
     heart: Heart,
     stellar: bool,
@@ -113,13 +113,13 @@ impl Grid {
             } else {
                 Heart::Exact
             },
-            rows: 0,
+            columns: Strip::first(1),
             stellar: sim.stellar_steady_hand_charges != 0,
             specialist: sim.is_action_allowed::<HeartAndSoul>()
                 || sim.is_action_allowed::<QuickInnovation>(),
         };
         let (demand, _) = grid.root(sim);
-        grid.rows = Strip::covering(0, demand as usize).width();
+        grid.columns = Strip::covering(0, demand as usize);
         grid
     }
 
@@ -165,7 +165,8 @@ impl Relaxation for Grid {
         Edge {
             to: Move {
                 child: outcome.child,
-                gain: gain.try_into().expect("an action gains few columns"),
+                // `Graph::compile` limits the number of columns, so `u16::MAX` covers all of them.
+                gain: gain.try_into().unwrap_or(u16::MAX),
                 delay: NonZeroU16::new(steps).expect("an action is a step"),
                 // Even a zero demand requires an actual finishing synthesis, so another action needs
                 // a step after it. A walk only ends without a step left, so `end` does not need to
@@ -271,28 +272,16 @@ fn budget(state: SimulationState, k: usize) -> Term {
 
 type Graph = graph::Graph<Grid>;
 
-/// The dimensions of one length of a price table in which no nodes share a row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Shape {
-    nodes: usize,
-    /// The number of values in the row of a node.
-    width: usize,
-}
-
-impl Shape {
-    /// The number of values, or `None` if it overflows.
-    fn size(self) -> Option<usize> {
-        self.nodes.checked_mul(self.width)
-    }
-}
-
 impl Graph {
     fn compile(
         settings: CheckedSettings,
         axis: Axis,
         stop: &AtomicFlag,
-    ) -> Result<Self, GraphError> {
+    ) -> Result<Self, BoundError> {
         let grid = Grid::new(&settings.simulator_settings, axis);
+        if grid.columns.width() > usize::from(u16::MAX) + 1 {
+            return Err(BoundError::Unavailable);
+        }
         let mut graph = Self::build(grid, settings, super::NODE_LIMIT, stop)?;
         let key = |e: &Edge| {
             (
@@ -309,13 +298,9 @@ impl Graph {
         Ok(graph)
     }
 
-    /// The shape of the graph after `split_heart`, or `None` if its nodes already record the use.
-    fn split_shape(&self) -> Option<Shape> {
-        let Shape { nodes, width } = self.shape();
-        (self.nodes.relaxation.heart == Heart::Priced).then_some(Shape {
-            nodes: 2 * nodes,
-            width,
-        })
+    /// The number of nodes after `split_heart`, or `None` if the nodes already record the use.
+    fn split_nodes(&self) -> Option<usize> {
+        (self.nodes.relaxation.heart == Heart::Priced).then_some(2 * self.edges.len())
     }
 
     /// Record in the nodes whether Heart and Soul was used. It is still available in the first copy
@@ -346,13 +331,6 @@ impl Graph {
                 }
             }
             self.edges.push(copy);
-        }
-    }
-
-    fn shape(&self) -> Shape {
-        Shape {
-            nodes: self.edges.len(),
-            width: self.nodes.relaxation.rows,
         }
     }
 
@@ -480,19 +458,21 @@ impl PricePlan {
         (layers > usize::from(DEFAULT_HORIZON)).then_some(Self { layers })
     }
 
-    fn for_shape(shape: Shape) -> Option<Self> {
-        let bytes = shape.size()?.checked_mul(size_of::<MaxPlus<i32>>())?;
-        Self::new(MAXIMUM_TABLE_BYTES / bytes)
+    /// The plan for tables in which no nodes share a row.
+    fn for_nodes(nodes: usize, columns: Strip) -> Option<Self> {
+        let length = Layout::everything(nodes, columns, 1);
+        Self::new(MAXIMUM_TABLE_BYTES / length.bytes::<MaxPlus<i32>>())
     }
 
     // The best three prices are where up to four cuts meet, and each table
     // supplies one cut. Without room for four, keep the states that differ
     // only in Heart and Soul merged and charge a price for its use instead.
-    fn for_split(shape: Shape) -> Option<Self> {
-        if shape.nodes > super::NODE_LIMIT {
+    fn for_split(nodes: usize, columns: Strip) -> Option<Self> {
+        if nodes > super::NODE_LIMIT {
             return None;
         }
-        Self::for_shape(shape).filter(|plan| plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4)
+        Self::for_nodes(nodes, columns)
+            .filter(|plan| plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4)
     }
 
     // The number of prices whose tables all fit when they reach length `end`.
@@ -662,9 +642,9 @@ impl PriceTables {
     /// The number of cell updates that fill a table for all lengths up to `k`. A table whose rows
     /// are shared needs fewer.
     fn table_work(&self, k: usize) -> u64 {
-        let Rows { moves, width, .. } = &*self.rows.exact;
-        let updates = moves.iter().map(|row| row.iter().count());
-        updates.sum::<usize>() as u64 * *width as u64 * k as u64
+        let Rows { layout, moves, .. } = &*self.rows.exact;
+        // Length 0 has no updates, and all lengths have the same columns.
+        layout.work(k, |NodeId(row)| moves[row].iter().count())
     }
 
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
@@ -734,34 +714,35 @@ impl PriceTables {
 
 /// The rows of a price table and the moves that fill them.
 struct Rows {
-    /// The row of each node of the graph.
-    of: Vec<NodeId>,
-    /// The moves of each row. The weight of a move is what it spends and earns.
+    layout: Layout,
+    /// The row that each node of the graph reads.
+    of: Vec<Row>,
+    /// The moves of each node of the table. The weight of a move is what it spends and earns.
     moves: Vec<Moves<Move<Term>>>,
-    /// The number of columns.
-    width: usize,
 }
 
 impl Rows {
     /// Every node reads the row of `owner(node)`, whose values must be upper bounds for the node.
     /// `owner` must return itself for the nodes that it returns.
     fn new(g: &Graph, owner: impl Fn(NodeId) -> NodeId) -> Self {
-        let Shape { nodes, width } = g.shape();
-        let nodes = (0..nodes).map(NodeId);
-        let mut row = vec![NodeId(usize::MAX); nodes.len()];
-        let owners: Vec<_> = nodes.clone().filter(|&node| owner(node) == node).collect();
-        for (i, node) in owners.iter().enumerate() {
-            row[node.0] = NodeId(i);
+        let owner_of: Vec<_> = (0..g.edges.len()).map(|id| owner(NodeId(id))).collect();
+        let is_owner = |&id: &usize| owner_of[id] == NodeId(id);
+        let owners: Vec<_> = (0..g.edges.len()).filter(is_owner).collect();
+        // The table numbers only the owners.
+        let mut numbers = vec![NodeId(usize::MAX); owner_of.len()];
+        for (i, &id) in owners.iter().enumerate() {
+            numbers[id] = NodeId(i);
         }
-        let of: Vec<_> = nodes.map(|node| row[owner(node).0]).collect();
-        let moves = owners.iter().map(|node| {
-            let mut moves = g.edges[node.0].map(|e| Move {
-                child: of[e.to.child.0],
+        let number = |NodeId(id): NodeId| numbers[owner_of[id].0];
+        let moves = owners.iter().map(|&id| {
+            let mut moves = g.edges[id].map(|e| Move {
+                child: number(e.to.child),
                 ..e.to.with_weight(e.term())
             });
-            // One step without an action.
+            // One step without an action. It cannot be the last step. `Table::best_walk` prefers the
+            // first move at a tie, so `witness` never uses Waste Not if durability is free.
             let tick = Move {
-                child: of[g.tick[node.0].0],
+                child: number(g.tick[id]),
                 gain: 0,
                 delay: NonZeroU16::MIN,
                 start: 2,
@@ -771,10 +752,14 @@ impl Rows {
             moves.single.insert(0, tick);
             moves
         });
+        let moves = moves.collect();
+        let lengths = usize::from(MAX_HORIZON) + 1;
+        let layout = Layout::everything(owners.len(), g.nodes.relaxation.columns, lengths);
+        let of = (0..owner_of.len()).map(|id| layout.row(number(NodeId(id))));
         Self {
-            moves: moves.collect(),
-            of,
-            width,
+            of: of.collect(),
+            moves,
+            layout,
         }
     }
 }
@@ -829,7 +814,7 @@ impl PricedMoves {
         let moves = &self.rows.moves[step.node.0];
         match step.choice {
             Choice::Move(i) => moves.single[i].weight,
-            Choice::Pair(i, outcome) => moves.either[i][outcome].weight,
+            Choice::Pair { pair, outcome } => moves.either[pair][outcome].weight,
         }
     }
 }
@@ -891,9 +876,6 @@ impl PriceTable {
         if !Self::is_safe(radius) {
             return None;
         }
-        let last = usize::from(MAX_HORIZON);
-        let needed = Needed::everything(rows.moves.len(), rows.width, last + 1);
-        let layout = Layout::new(needed);
         let mut perfection = [MaxPlus(0); 4];
         for (available, active) in [(false, false), (true, false), (false, true), (true, true)] {
             let effects = Effects::new()
@@ -904,7 +886,7 @@ impl PriceTable {
         Some(Self {
             price,
             perfection,
-            table: Table::new(rules, layout),
+            table: Table::new(rules, rows.layout.clone()),
         })
     }
 
@@ -940,7 +922,7 @@ impl PriceTable {
     fn row(&self, k: usize, node: NodeId) -> Cells<'_, MaxPlus<i32>> {
         let values = self.table.values();
         let row = self.table.rules().rows.of[node.0];
-        let cells = values.cells(k, values.layout().row(row));
+        let cells = values.cells(k, row);
         cells.expect("the table has every row")
     }
 
@@ -956,6 +938,7 @@ impl PriceTable {
     }
 
     fn upper(&self, s: SimulationState, k: usize, node: NodeId, p: usize) -> i32 {
+        debug_assert!(self.table.values().layout().needed(k).contains(p));
         let v = value(self.row(k, node), p);
         if v.0 < NEG / 2 {
             return NEG;
@@ -1023,8 +1006,7 @@ impl SearchMemory for Bound {
 impl Bound {
     /// The number of values for one length in a table where no nodes share a row.
     pub(super) fn layer_size(&self) -> usize {
-        let Rows { of, width, .. } = &*self.prices.rows.exact;
-        of.len() * width
+        self.prices.rows.exact.layout.filled_cells(0)
     }
 
     pub(super) fn axis(&self) -> Axis {
@@ -1038,11 +1020,13 @@ impl Bound {
         stats: &mut Statistics,
     ) -> Result<Result<Self, CapExcluded>, BoundError> {
         let mut g = Graph::compile(*settings, axis, stop)?;
-        let plan = if let Some(plan) = g.split_shape().and_then(PricePlan::for_split) {
+        let columns = g.nodes.relaxation.columns;
+        let split = |nodes| PricePlan::for_split(nodes, columns);
+        let plan = if let Some(plan) = g.split_nodes().and_then(split) {
             g.split_heart();
             plan
         } else {
-            PricePlan::for_shape(g.shape()).ok_or(BoundError::Unavailable)?
+            PricePlan::for_nodes(g.edges.len(), columns).ok_or(BoundError::Unavailable)?
         };
         let mut horizon = usize::from(DEFAULT_HORIZON);
         let mut prices = PriceTables::new(&g, plan)?;

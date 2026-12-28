@@ -2,7 +2,7 @@ use super::{
     plan::{FittingPlan, Plan},
     refusal::TableError,
     row::{Code, Scale},
-    schedule::{Arc, Arcs, Schedule},
+    schedule::{Arc, PackedRow, Schedule},
 };
 use crate::AtomicFlag;
 use crate::tropical::Statistics;
@@ -13,13 +13,13 @@ use dp_tables::{
 
 /// The arcs of the rows of a table. The weight of a move is the quality that it adds.
 pub(super) struct QualityMoves {
-    rows: Vec<Arcs>,
+    rows: Vec<PackedRow>,
     /// The code of a finish without more quality.
     finish: Code,
 }
 
 impl QualityMoves {
-    pub(super) fn new(rows: Vec<Arcs>, scale: Scale) -> Self {
+    pub(super) fn new(rows: Vec<PackedRow>, scale: Scale) -> Self {
         Self {
             rows,
             finish: scale.finish(),
@@ -79,17 +79,21 @@ impl Table {
         plan: FittingPlan,
         stop: &AtomicFlag,
     ) -> Result<Self, (TableError, Box<Plan>)> {
-        let mut plan = plan.into_plan();
-        let layers = plan.table.values().layout().layers();
-        match plan.table.extend(layers, stop) {
-            Ok(()) => Ok(Self {
-                schedule: plan.schedule,
-                values: plan.table.into_values(),
-            }),
-            Err(error) => {
-                plan.table.clear();
-                Err((error.into(), Box::new(plan)))
-            }
+        let Plan {
+            schedule,
+            table,
+            counted_limits,
+        } = plan.into_plan();
+        match table.fill(stop) {
+            Ok(values) => Ok(Self { schedule, values }),
+            Err((error, table)) => Err((
+                error.into(),
+                Box::new(Plan {
+                    schedule,
+                    table: *table,
+                    counted_limits,
+                }),
+            )),
         }
     }
 
@@ -276,6 +280,9 @@ mod tests {
                 for demand in first.saturating_sub(1)..=first + cells.len() {
                     let [value, upper] = [&exact, &table].map(|x| x.upper(t, row, demand, 0));
                     assert!(upper >= value, "{size} {t} {row:?} {demand}");
+                    let earned = u32::from(u16::MAX);
+                    let after = table.upper(t, row, demand, earned);
+                    assert!(after >= upper.map(|upper| upper + earned));
                 }
             }
         }

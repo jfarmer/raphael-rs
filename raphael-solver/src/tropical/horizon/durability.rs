@@ -5,7 +5,8 @@
 use super::*;
 use dp_tables::{
     reach::{self, Merged},
-    table::{self, Cell, End, Layout, Move, MoveOf, Needed, Rules, Values},
+    strip::Strip,
+    table::{self, Cell, End, Layout, Move, MoveOf, Rules, Values},
 };
 use raphael_sim::{Effects, SpecialQualityState, TricksOfTheTrade};
 use rustc_hash::FxHashMap;
@@ -209,11 +210,9 @@ impl Table {
         let base = i32::from(sim.base_progress);
         let price = i32x4::new([0, base / 32, base / 16, base / 8]);
         let layers = usize::from(DEFAULT_HORIZON) + 1;
-        let needed = Needed::everything(rows.len(), 1, layers);
-        let layout = Layout::new(needed);
-        let mut table = table::Table::new(StepMoves { rows, price }, layout);
-        table.extend(layers, stop)?;
-        let values = table.into_values();
+        let layout = Layout::everything(rows.len(), Strip::first(1), layers);
+        let table = table::Table::new(StepMoves { rows, price }, layout);
+        let values = table.fill(stop).map_err(|(error, _)| error)?;
         stats.bound_values += 4 * values.layout().cells();
         Ok(Self {
             target: sim.max_progress,
@@ -235,9 +234,9 @@ impl Table {
         }
         let &node = self.index.get(&key(s))?;
         let cp = i32x4::splat(i32::from(s.cp));
-        let Cell::Value(MaxPlus(value)) = self.values.read(k, self.values.layout().row(node), 0)
-        else {
-            return None;
+        let row = self.values.layout().row(node);
+        let Cell::Value(MaxPlus(value)) = self.values.read(k, row, 0) else {
+            unreachable!("the table has every cell");
         };
         Some((value + self.price * cp).to_array())
     }

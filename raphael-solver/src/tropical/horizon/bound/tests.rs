@@ -13,7 +13,7 @@ use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 pub(super) fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Graph {
     let s = CheckedSettings::new(s).unwrap();
     let mut g = Graph::compile(s, axis, &AtomicFlag::new()).unwrap();
-    if heart == Heart::Exact && g.split_shape().is_some() {
+    if heart == Heart::Exact && g.split_nodes().is_some() {
         g.split_heart();
     }
     g
@@ -21,7 +21,7 @@ pub(super) fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Graph {
 
 fn row(table: &PriceTable, k: usize, node: NodeId) -> Vec<MaxPlus<i32>> {
     let row = table.row(k, node);
-    let columns = 0..table.table.rules().rows.width;
+    let columns = 0..table.table.values().layout().needed(k).width();
     columns.map(|column| value(row, column)).collect()
 }
 
@@ -314,12 +314,13 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
             heart: 70,
         };
         for price in [Prices::default(), priced] {
-            let shared = PriceTable::build(&TableRows::new(&g), 6, price, &stop).unwrap();
-            let mut full = PriceTable::build(&TableRows::new(&g), 0, price, &stop).unwrap();
-            let rows = TableRows::new(&g).exact;
-            let needed = Needed::everything(rows.moves.len(), rows.width, 7);
-            full.table = Table::new(PricedMoves::new(&rows, price), Layout::new(needed));
-            full.extend(6, &stop, &mut Statistics::default()).unwrap();
+            let rows = TableRows::new(&g);
+            let shared = PriceTable::build(&rows, 6, price, &stop).unwrap();
+            let rows = TableRows {
+                free_durability: Arc::clone(&rows.exact),
+                ..rows
+            };
+            let full = PriceTable::build(&rows, 6, price, &stop).unwrap();
             assert!(size(&shared) < size(&full));
             let mut equal = true;
             for (k, id) in (0..=6).flat_map(|k| (0..g.edges.len()).map(move |id| (k, id))) {
@@ -331,7 +332,9 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
                 }
             }
             assert_eq!(equal, exact);
-            for (k, p) in (1..=6).flat_map(|k| (0..g.nodes.relaxation.rows).map(move |p| (k, p))) {
+            for (k, p) in
+                (1..=6).flat_map(|k| (0..g.nodes.relaxation.columns.width()).map(move |p| (k, p)))
+            {
                 let [a, b] = [&shared, &full].map(|table| table.witness(root, k, p));
                 assert_eq!(a, b, "{k} {p}");
             }
@@ -343,8 +346,8 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
     let size = size(table);
     for index in 0..table.table.values().count() * size {
         let k = index / size;
-        let id = (index % size) / g.nodes.relaxation.rows;
-        let p = index % g.nodes.relaxation.rows;
+        let id = (index % size) / g.nodes.relaxation.columns.width();
+        let p = index % g.nodes.relaxation.columns.width();
         let mut best = NEG;
         if k > 1 {
             let MaxPlus(v) = value(table.row(k - 1, g.tick[id]), p);
@@ -491,7 +494,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
             assert_eq!(stats.bound_values, used * size(&table));
         }
         for k in 1..=6 {
-            for p in 0..g.nodes.relaxation.rows {
+            for p in 0..g.nodes.relaxation.columns.width() {
                 let cut = table.witness(root, k, p);
                 assert_eq!(cut.is_some(), table.upper(root, k, NodeId(0), p) != NEG);
             }
@@ -545,6 +548,18 @@ fn kink_between_reuse_and_the_unused_credit() {
 }
 
 #[test]
+fn a_graph_with_too_many_columns_is_declined() {
+    let mut s = settings(&[Action::BasicSynthesis, Action::TrainedEye]);
+    s.simulator_settings.max_quality = u16::MAX;
+    for (base_quality, declined) in [(6, true), (7, false)] {
+        s.simulator_settings.base_quality = base_quality;
+        let s = CheckedSettings::new(s).unwrap();
+        let g = Graph::compile(s, Axis::Quality, &AtomicFlag::new());
+        assert_eq!(g.is_err(), declined, "{base_quality}");
+    }
+}
+
+#[test]
 fn split_heart_needs_few_nodes_and_room_for_four_prices() {
     for (nodes, width, split) in [
         (24_000, 4, true),
@@ -552,7 +567,7 @@ fn split_heart_needs_few_nodes_and_room_for_four_prices() {
         (7_520, 364, true),
         (7_520, 368, false),
     ] {
-        let plan = PricePlan::for_split(Shape { nodes, width });
+        let plan = PricePlan::for_split(nodes, Strip::first(width));
         assert_eq!(plan.is_some(), split, "{nodes} {width}");
     }
 }

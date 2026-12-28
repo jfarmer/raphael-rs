@@ -45,7 +45,7 @@ impl PlannedBound {
         self.settings
     }
 
-    /// See `FittingPlan::work`. Return `None` if no table fits.
+    /// See `Table::work`. Return `None` if no table fits.
     pub(in crate::tropical) fn work(&self) -> Option<u64> {
         let accepted = self.first.accepted.as_ref();
         accepted.map(|(_, plan)| plan.work())
