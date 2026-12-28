@@ -1,11 +1,10 @@
 //! One `i32` or eight, so that a formula is written once for a state and for a `StateBlock`.
-use std::ops::{Add, Mul, Shr, Sub};
+use std::ops::{Add, Mul, Shr};
 use wide::{CmpGt, CmpLt, f32x8, i32x8};
 
 pub(super) trait Number:
     Copy
     + Add<Output = Self>
-    + Sub<Output = Self>
     + Add<i32, Output = Self>
     + Mul<i32, Output = Self>
     + Shr<i32, Output = Self>
