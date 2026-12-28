@@ -20,17 +20,17 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
-          for v in old=e94b7392 new=b83a6374 count=90c3753c; do
+          for v in old=e94b7392 new=fc506840; do
             git worktree add "../${v%=*}" "${v#*=}"
             mkdir -p "../${v%=*}/raphael-solver/examples"
             cp raphael-solver/examples/due.rs "../${v%=*}/raphael-solver/examples/"
           done
           pids=()
-          for d in ../old ../new ../count; do
+          for d in ../old ../new; do
             (cd "$d" && cargo build --release -p raphael-solver --example due) & pids+=($!)
           done
           for p in "${pids[@]}"; do wait "$p"; done
-          for v in old new count; do cp "../$v/target/release/examples/due" "bin/$v"; done
+          for v in old new; do cp "../$v/target/release/examples/due" "bin/$v"; done
       - uses: actions/upload-artifact@v7
         with:
           name: programs
