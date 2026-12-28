@@ -31,15 +31,15 @@ impl std::ops::AddAssign for ResourceUsage {
     }
 }
 
+/// A reduced state without its step budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ReducedState {
-    pub steps_budget: NonZeroU8,
+pub struct Template {
     /// Compressed unreliable_quality
     pub cuq: u8,
     pub effects: Effects,
 }
 
-impl ReducedState {
+impl Template {
     pub fn optimize_settings(settings: &mut Settings) {
         // Covered by the restoration step in `transitions`.
         settings.allowed_actions = (settings.allowed_actions)
@@ -72,6 +72,15 @@ impl ReducedState {
             effects.set_great_strides(3);
         }
 
+        // Having more unreliable_quality is never worse, so rounding up is admissible.
+        let cuq = (state.unreliable_quality).div_ceil(2 * settings.base_quality()) as u8;
+
+        Self { cuq, effects }.limit_effects(steps_budget)
+    }
+
+    pub fn limit_effects(self, steps_budget: NonZeroU8) -> Self {
+        let mut effects = self.effects;
+
         // The remaining Stellar Steady Hand effect is enough to last until the end of the synthesis,
         // so there is no need to ever use Stellar Steady Hand again.
         if effects.stellar_steady_hand() >= steps_budget.get() {
@@ -92,13 +101,13 @@ impl ReducedState {
             effects.set_stellar_steady_hand(steps_budget.get());
         }
 
-        // Having more unreliable_quality is never worse, so rounding up is admissible.
-        let cuq = (state.unreliable_quality).div_ceil(2 * settings.base_quality()) as u8;
+        Self { effects, ..self }
+    }
 
+    pub fn round_down(self) -> Self {
         Self {
-            steps_budget,
-            cuq,
-            effects,
+            cuq: self.cuq.saturating_sub(1),
+            ..self
         }
     }
 
