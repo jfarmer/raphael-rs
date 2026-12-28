@@ -1171,8 +1171,11 @@ impl Bound {
         for table in &prices.tables {
             cuts.extend(table.cuts(&prices.g, root, k, p));
         }
-        // Experiment: never add a table with a price for slow steps.
-        let mut missing = 0;
+        let mut missing = if prices.price_slow_steps() {
+            0
+        } else {
+            SLOW_PRICES
+        };
         let mut slow = 0;
         loop {
             // Find the least number of slow steps for which the cuts allow the reward.
