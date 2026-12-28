@@ -25,15 +25,12 @@ impl Template {
     }
 
     /// Rounding can make `compressed_unreliable_quality` too high by one.
-    pub fn rounding_variants(self) -> [Self; 2] {
-        let rounded_down = self.compressed_unreliable_quality.saturating_sub(1);
-        [
-            self,
-            Self {
-                compressed_unreliable_quality: rounded_down,
-                ..self
-            },
-        ]
+    pub fn rounding_variants(self) -> impl Iterator<Item = Self> {
+        let cuq = self.compressed_unreliable_quality;
+        (cuq.saturating_sub(1)..=cuq).map(move |cuq| Self {
+            compressed_unreliable_quality: cuq,
+            ..self
+        })
     }
 }
 

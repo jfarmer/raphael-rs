@@ -139,10 +139,16 @@ impl<'alloc> QualityUbSolver<'alloc> {
             })
             .collect();
 
-        for group in self.graph.groups() {
+        for mut group in self.graph.groups() {
             for cp in (self.context.min_cp()..=self.context.settings.max_cp()).step_by(2) {
                 if self.context.interrupt_signal.is_set() {
                     return Err(SolverException::Interrupted);
+                }
+                group.retain(|&id| {
+                    cp <= self.graph.nodes()[id].max_cp && !self.solved_templates[id].is_maximal
+                });
+                if group.is_empty() {
+                    break;
                 }
                 for (id, curve) in self.solve_group(&group, cp)? {
                     self.add_curve(id, curve);
@@ -167,8 +173,6 @@ impl<'alloc> QualityUbSolver<'alloc> {
         group
             .par_iter()
             .with_min_len(16)
-            .filter(|&&id| cp <= self.graph.nodes()[id].max_cp)
-            .filter(|&&id| !self.solved_templates[id].is_maximal)
             .map_init(create_worker_data, |(curve_builder, allocator), &id| {
                 let curve = self.solve_state(id, cp, curve_builder)?;
                 Ok((id, curve.copy_to(allocator)))
