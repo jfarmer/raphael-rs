@@ -1,0 +1,71 @@
+name: Old and new solver in Chrome
+
+on:
+  push:
+    branches: ["experiment/web-ci-tables"]
+
+permissions:
+  contents: read
+
+env:
+  OLD: e94b7392
+  NEW: b83a6374
+  WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
+  WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
+  BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install wasm-bindgen and wasm-opt
+        run: |
+          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          curl -sSfL -o wasm-bindgen.tar.gz "$WASM_BINDGEN"
+          curl -sSfL -o binaryen.tar.gz "$BINARYEN"
+          echo "$WASM_BINDGEN_SHA256  wasm-bindgen.tar.gz" | sha256sum -c
+          echo "$BINARYEN_SHA256  binaryen.tar.gz" | sha256sum -c
+          for x in *.tar.gz; do tar -xzf "$x" --strip-components=1; done
+          echo "$PWD" >> "$GITHUB_PATH"
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: Build both versions
+        run: |
+          rustup toolchain install
+          git worktree add web-bench/source "$OLD"
+          web-bench/build.sh old
+          git -C web-bench/source checkout "$NEW"
+          web-bench/build.sh new
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: web-bench/site
+          retention-days: 7
+
+  solve:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: web-bench/site
+      - run: python3 web-bench/bench.py ${{ matrix.shard }} web-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: web-${{ matrix.shard }}
+          path: web-${{ matrix.shard }}.jsonl

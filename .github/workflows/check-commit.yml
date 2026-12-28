@@ -2,7 +2,7 @@ name: Check commit
 
 on:
   push:
-    branches: ["preview", "main"]
+    branches: ["preview", "main", "experiment/web-ci-tables"]
   pull_request:
     branches: ["*"]
 
