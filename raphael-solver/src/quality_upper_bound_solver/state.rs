@@ -8,6 +8,15 @@ use raphael_sim::*;
 /// A high enough value to make sure that no action combo fails due to missing durability.
 const MAX_DURABILITY: u16 = 100;
 
+/// The limited actions that can be used in a `ReducedState`, with the CP cost of a use if
+/// `uses_as_cp` is set. HeartAndSoul enables the use of TricksOfTheTrade, which restores 20 CP. These
+/// are the lowest even costs for which each action leads to a state with less CP.
+pub const LIMITED_USES: [(LimitedUse, u16); 3] = [
+    (LimitedUse::HeartAndSoul, 22),
+    (LimitedUse::QuickInnovation, 2),
+    (LimitedUse::StellarSteadyHand, 2),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReducedState {
     pub cp: u16,
@@ -20,6 +29,7 @@ impl ReducedState {
         mut state: SimulationState,
         settings: &SolverSettings,
         durability_cost: u16,
+        uses_as_cp: bool,
     ) -> Self {
         // Turn all current durability +5 extra durability into CP.
         // The +5 extra durability is to account for the possibility of a 10-durability action being used at the end while at 5 durability, resulting in -5 durability.
@@ -40,6 +50,18 @@ impl ReducedState {
         }
 
         state.cp += refunded_durability * durability_cost;
+        if uses_as_cp {
+            // Turn all remaining uses into CP, and allow any number of uses.
+            let initial_effects = Effects::initial(&settings.simulator_settings);
+            for (limited_use, cp_cost) in LIMITED_USES {
+                state.cp += u16::from(state.effects.remaining_uses(limited_use)) * cp_cost;
+                let uses = initial_effects.remaining_uses(limited_use).min(1);
+                state.effects = state.effects.with_remaining_uses(limited_use, uses);
+            }
+            if !state.effects.quality_actions_allowed() {
+                state.effects = state.effects.strip_quality_effects();
+            }
+        }
         state.durability = MAX_DURABILITY;
         Self::from_state_inner(&state, settings, durability_cost).unwrap()
     }
@@ -112,6 +134,7 @@ impl ReducedState {
         settings: &SolverSettings,
         durability_cost: u16,
         max_muscle_memory_progress: u16,
+        uses_as_cp: bool,
     ) -> Option<(Self, u16, u16)> {
         match action {
             ActionCombo::Single(
@@ -121,6 +144,16 @@ impl ReducedState {
                 let state = self.to_simulation_state(settings);
                 match use_action_combo(settings, state, action) {
                     Ok(mut state) => {
+                        if uses_as_cp {
+                            let limited_use = action.actions().iter().find_map(|x| x.limited_use());
+                            for (limited_use, cp_cost) in LIMITED_USES
+                                .into_iter()
+                                .filter(|x| Some(x.0) == limited_use)
+                            {
+                                state.cp = state.cp.checked_sub(cp_cost)?;
+                                state.effects = state.effects.with_remaining_uses(limited_use, 1);
+                            }
+                        }
                         if state.effects.muscle_memory() != 0 {
                             state.effects.set_muscle_memory(0);
                             state.progress =

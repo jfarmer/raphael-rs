@@ -12,7 +12,7 @@ use raphael_sim::*;
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use rustc_hash::FxHashMap;
 
-use super::state::ReducedState;
+use super::state::{LIMITED_USES, ReducedState};
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct QualityUbSolverStats {
@@ -29,8 +29,11 @@ struct QualityUbSolverContext<'alloc> {
     durability_cost: u16,
     largest_progress_increase: u16,
     scale: ProgressScale,
+    initial_state: SimulationState,
     initial_template_data: TemplateData,
     initial_reduced_cp: u16,
+    /// Whether states turn remaining uses into CP. See `QualityUbSolver::precompute` for details.
+    uses_as_cp: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -55,10 +58,9 @@ impl<'alloc> QualityUbSolver<'alloc> {
         allocator: &'alloc BumpPool,
     ) -> Self {
         let durability_cost = durability_cost(&settings.simulator_settings);
-        let initial_reduced_state = {
-            let initial_state = SimulationState::new(&settings.simulator_settings);
-            ReducedState::from_state(initial_state, &settings, durability_cost)
-        };
+        let initial_state = SimulationState::new(&settings.simulator_settings);
+        let initial_reduced_state =
+            ReducedState::from_state(initial_state, &settings, durability_cost, false);
         let tricks_headroom = {
             let hs_allowed = settings
                 .simulator_settings
@@ -85,20 +87,22 @@ impl<'alloc> QualityUbSolver<'alloc> {
                     initial_reduced_state.compressed_unreliable_quality,
                 ),
                 initial_reduced_cp: initial_reduced_state.cp,
+                initial_state,
+                uses_as_cp: false,
             },
             templates: FxHashMap::default(),
             stats: QualityUbSolverStats::default(),
         }
     }
 
-    fn generate_precompute_templates(&self) -> Box<[Template]> {
+    fn generate_precompute_templates(
+        &self,
+        initial_template_data: TemplateData,
+    ) -> Box<[Template]> {
         let mut max_instantiated_cp = FxHashMap::<TemplateData, u16>::default();
         let mut heap = BinaryHeap::<(u16, TemplateData)>::default();
 
-        heap.push((
-            self.context.initial_reduced_cp,
-            self.context.initial_template_data,
-        ));
+        heap.push((self.context.initial_reduced_cp, initial_template_data));
 
         while let Some((cp, template_data)) = heap.pop() {
             let entry = max_instantiated_cp.entry(template_data).or_default();
@@ -131,6 +135,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
                     &self.context.settings,
                     self.context.durability_cost,
                     self.context.largest_progress_increase,
+                    self.context.uses_as_cp,
                 ) {
                     push_successor(new_state);
                 }
@@ -161,43 +166,85 @@ impl<'alloc> QualityUbSolver<'alloc> {
     }
 
     pub fn precompute(&mut self) -> Result<(), SolverException> {
-        let min_solved_cp = self.min_solved_cp();
-        let all_templates = self.generate_precompute_templates();
+        let initial_data = self.context.initial_template_data;
+        if remaining_uses(initial_data.effects) > 1 {
+            // Solve the states without remaining uses first. If they are enough to reach max Quality,
+            // then all other states turn their remaining uses into CP, so that there are no separate
+            // states for each number of remaining uses.
+            let mut data = initial_data;
+            for (limited_use, _) in LIMITED_USES {
+                data.effects = data.effects.with_remaining_uses(limited_use, 0);
+            }
+            self.precompute_reachable(data)?;
+            let state = ReducedState {
+                cp: self.context.initial_reduced_cp,
+                compressed_unreliable_quality: data.compressed_unreliable_quality,
+                effects: data.effects,
+            };
+            if self
+                .lookup_slot(&state)
+                .and_then(|curve| {
+                    curve.get(self.context.settings.max_progress(), &self.context.scale)
+                })
+                .is_some_and(|quality| quality >= self.context.settings.max_quality())
+            {
+                self.turn_uses_into_cp();
+            }
+        }
+        self.precompute_reachable(self.context.initial_template_data)
+    }
 
-        self.templates = all_templates
-            .iter()
-            .map(|template| {
-                let num_slots = 1 + template
-                    .max_instantiated_cp
-                    .saturating_sub(min_solved_cp)
-                    .div_ceil(2);
-                let record = TemplateRecord {
-                    slots: vec![None; usize::from(num_slots)],
-                    required_cp_for_max: None,
-                };
-                (template.data, record)
-            })
-            .collect();
+    fn turn_uses_into_cp(&mut self) {
+        let context = &mut self.context;
+        context.uses_as_cp = true;
+        let initial_reduced_state = ReducedState::from_state(
+            context.initial_state,
+            &context.settings,
+            context.durability_cost,
+            true,
+        );
+        context.settings.simulator_settings.max_cp +=
+            initial_reduced_state.cp - context.initial_reduced_cp;
+        context.initial_reduced_cp = initial_reduced_state.cp;
+        context.initial_template_data = TemplateData::new(
+            initial_reduced_state.effects,
+            initial_reduced_state.compressed_unreliable_quality,
+        );
+        self.templates.clear();
+    }
+
+    /// Solves all states that are reachable from `initial_template_data` and not solved yet.
+    fn precompute_reachable(
+        &mut self,
+        initial_template_data: TemplateData,
+    ) -> Result<(), SolverException> {
+        let min_solved_cp = self.min_solved_cp();
+        let mut all_templates = self.generate_precompute_templates(initial_template_data);
+
+        for template in &mut all_templates {
+            let num_slots = 1 + template
+                .max_instantiated_cp
+                .saturating_sub(min_solved_cp)
+                .div_ceil(2);
+            let record = self.templates.entry(template.data).or_default();
+            template.min_unsolved_cp = min_solved_cp + 2 * record.slots.len() as u16;
+            template.required_cp_for_max_progress_and_quality = record.required_cp_for_max;
+            if record.slots.len() < usize::from(num_slots) {
+                record.slots.resize(usize::from(num_slots), None);
+            }
+        }
 
         // States are computed in order of less CP to more CP.
         // States currently being computed assume that child states have already been computed.
         // HeartAndSoul enables the use of TricksOfTheTrade, which restores CP, and QuickInnovation has no cost.
         // Both spend a limited use, so states with fewer remaining uses are computed first.
-        let remaining_uses = |template: &Template| {
-            [
-                LimitedUse::HeartAndSoul,
-                LimitedUse::QuickInnovation,
-                LimitedUse::StellarSteadyHand,
-            ]
-            .into_iter()
-            .map(|limited_use| template.data.effects.remaining_uses(limited_use))
-            .sum::<u8>()
-        };
-        let max_remaining_uses = all_templates.iter().map(remaining_uses).max().unwrap_or(0);
-        for uses in 0..=max_remaining_uses {
+        for uses in 0..=remaining_uses(initial_template_data.effects) {
             let mut templates: Vec<_> = all_templates
                 .iter()
-                .filter(|template| remaining_uses(template) == uses)
+                .filter(|template| {
+                    remaining_uses(template.data.effects) == uses
+                        && template.required_cp_for_max_progress_and_quality.is_none()
+                })
                 .copied()
                 .collect();
             // 2 * durability_cost is the minimum CP a state must have to not be considered "final".
@@ -210,6 +257,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
                     .par_iter_mut()
                     // Avoid initializing too many builders and allocators.
                     .with_min_len(16)
+                    .filter(|template| cp >= template.min_unsolved_cp)
                     .filter_map(|template| template.instantiate(cp).map(|state| (template, state)))
                     .map_init(
                         || {
@@ -283,6 +331,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 &self.context.settings,
                 self.context.durability_cost,
                 self.context.largest_progress_increase,
+                self.context.uses_as_cp,
             ) {
                 if !new_state.is_final(self.context.durability_cost) {
                     if let Some(child_curve) = self.lookup_slot(&new_state) {
@@ -330,8 +379,12 @@ impl<'alloc> QualityUbSolver<'alloc> {
             state.effects.set_muscle_memory(0);
         }
 
-        let reduced_state =
-            ReducedState::from_state(state, &self.context.settings, self.context.durability_cost);
+        let reduced_state = ReducedState::from_state(
+            state,
+            &self.context.settings,
+            self.context.durability_cost,
+            self.context.uses_as_cp,
+        );
 
         let template_data = TemplateData::new(
             reduced_state.effects,
@@ -381,6 +434,14 @@ impl<'alloc> QualityUbSolver<'alloc> {
     }
 }
 
+/// The total number of remaining uses of the limited actions.
+fn remaining_uses(effects: Effects) -> u8 {
+    LIMITED_USES
+        .iter()
+        .map(|&(limited_use, _)| effects.remaining_uses(limited_use))
+        .sum()
+}
+
 /// Calculates the CP cost to "magically" restore 5 durability
 fn durability_cost(settings: &Settings) -> u16 {
     let mut cost = 100;
@@ -428,6 +489,9 @@ struct Template {
     /// This also takes into account the minimum existing Quality of the state (e.g. a template with 10 Inner Quiet must already have some Quality, so it's not necessary for the template to reach max Quality on its own).
     required_cp_for_max_progress_and_quality: Option<u16>,
 
+    /// The lowest CP for which the instantiated state is not solved yet.
+    min_unsolved_cp: u16,
+
     data: TemplateData,
 }
 
@@ -436,6 +500,7 @@ impl Template {
         Self {
             max_instantiated_cp: max_cp,
             required_cp_for_max_progress_and_quality: None,
+            min_unsolved_cp: 0,
             data,
         }
     }
