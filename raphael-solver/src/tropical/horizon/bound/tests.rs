@@ -1,7 +1,12 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::tropical::{CraftSettings, graph::Node, horizon::Label, tests::settings};
+use crate::tropical::{
+    CraftSettings,
+    graph::{LossLevel, Node},
+    horizon::Label,
+    tests::settings,
+};
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
@@ -35,7 +40,7 @@ fn find_ignores_effects_that_neither_bound_distinguishes() {
     let find = |effects| {
         g.nodes.find(Node {
             effects,
-            after_poor: false,
+            loss: LossLevel::NONE,
         })
     };
     let e = Effects::new()
@@ -582,9 +587,12 @@ fn exact_states_allow_one_heart_and_soul() {
         .fold(start, |state, action| {
             use_action_combo(&s, state, ActionCombo::Single(action)).unwrap()
         });
-    let find = |state| {
+    let find = |state: SimulationState| {
         g.nodes
-            .find(WorstCase::split(state).0.node(state.effects))
+            .find(
+                WorstCase::split(state.unreliable_quality, LossSamples::NONE_AND_ANY).as_slice()[0]
+                    .node(state.effects),
+            )
             .unwrap()
     };
     let (unused, used) = (find(start), find(after));
@@ -619,8 +627,9 @@ impl Check<'_> {
             }
         }
         if let Some(quality) = best
-            && let (normal, poor) = WorstCase::split(state)
-            && self.g.nodes.find(normal.node(state.effects)).is_some()
+            && let cases = WorstCase::split(state.unreliable_quality, LossSamples::NONE_AND_ANY)
+            && let cases = cases.as_slice()
+            && self.g.nodes.find(cases[0].node(state.effects)).is_some()
         {
             let demand = (self.settings.max_progress() - state.progress)
                 .saturating_sub(self.g.nodes.muscle_memory(state.effects));
@@ -631,9 +640,9 @@ impl Check<'_> {
             } else {
                 quality
             };
-            for case in [Some(normal), poor].into_iter().flatten() {
+            for case in cases {
                 let NodeId(id) = self.g.nodes.find(case.node(state.effects)).unwrap();
-                let missing = u32::from(q).saturating_sub(case.earned()) as u16;
+                let missing = u32::from(q).saturating_sub(case.earned(state.quality)) as u16;
                 let (columns, reward) = self
                     .g
                     .nodes
@@ -661,14 +670,14 @@ fn a_touch_has_the_outcomes_of_both_conditions() {
     s.simulator_settings.adversarial = false;
     let mut checked = 0;
     for (&node, row) in g.nodes.by_id().iter().zip(&g.edges) {
-        if node.after_poor {
+        if node.loss != LossLevel::NONE {
             continue;
         }
         if node.effects.adversarial_guard_active() {
             assert!(row.either.is_empty());
             continue;
         }
-        let state = node.state(2000, 100);
+        let state = node.state(2000, 100, LossSamples::NONE_AND_ANY);
         let outcomes = [Condition::Normal, Condition::Poor].map(|condition| {
             let after = state.use_action(Action::BasicTouch, condition, &s.simulator_settings);
             i32::from(after.unwrap().quality)
