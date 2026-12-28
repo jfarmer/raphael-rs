@@ -142,9 +142,11 @@ impl Layout {
     ///
     /// # Panics
     ///
-    /// Panics if a layer begins before the columns of an earlier one.
+    /// Panics if a layer begins before the columns of an earlier one, or if a node is needed in a
+    /// layer that does not exist.
     pub fn new(strips: Vec<Strip>, last: Vec<usize>) -> Self {
         assert!(strips.is_sorted_by_key(|strip| strip.lo()));
+        assert!(last.iter().all(|&last| last < strips.len()));
         let mut stored: Vec<_> = (0..last.len()).map(NodeId).collect();
         stored.sort_by_key(|node| Reverse(last[node.0]));
         let mut rows: Vec<_> = last
@@ -257,11 +259,12 @@ impl Layout {
     }
 
     /// The cells of each row in the first `count` layers times its moves, added up over all rows.
-    /// Filling these layers updates a cell at most once for each move.
+    /// Filling these layers updates a cell at most once for each move. Layer 0 has no updates,
+    /// because every move costs something.
     pub fn work(&self, count: usize, moves: impl Fn(NodeId) -> usize) -> u64 {
-        // The cells of a row in the layers before each one.
-        let mut cells = vec![0];
-        for layer in &self.layers[..count] {
+        // The cells of a row in the layers before each one, without layer 0.
+        let mut cells = vec![0, 0];
+        for layer in self.layers[..count].iter().skip(1) {
             cells.push(cells[cells.len() - 1] + layer.needed.width() as u64);
         }
         let rows = self.rows.iter().enumerate();
@@ -575,7 +578,14 @@ impl<R: Rules> Table<R> {
                     layer.resize(size, R::LEAST);
                     layer
                 }
-                None => next_group(),
+                None => {
+                    let mut layer = next_group();
+                    let group = self.values.layout.layers[t].group;
+                    // This writes nothing if `reserve` returned zeroed memory.
+                    let size = self.values.layout.groups[group].cells();
+                    layer.resize(size, R::Value::zeroed());
+                    layer
+                }
             };
             let layer = self.fill_layer(t, layer);
             let values = &mut self.values;
@@ -620,10 +630,10 @@ impl<R: Rules> Table<R> {
         let new = &layout.groups[groups.len()..=last];
         groups.try_reserve(new.len())?;
         let cells = new.iter().map(|group| {
-            if self.recent.is_none() {
-                // Native programs get zeroed memory from the operating system. Writing the initial
-                // values of all rows here would move the first rows out of the cache before they are
-                // filled.
+            // Native programs get zeroed memory from the operating system. In WebAssembly the
+            // allocator writes the zeros. Writing all layers here would move the first ones out of
+            // the cache before they are filled.
+            if self.recent.is_none() && cfg!(not(target_family = "wasm")) {
                 return try_zeroed_vec(group.cells()).map_err(|()| OutOfMemory);
             }
             let mut cells = Vec::new();

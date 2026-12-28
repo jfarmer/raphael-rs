@@ -643,8 +643,7 @@ impl PriceTables {
     /// are shared needs fewer.
     fn table_work(&self, k: usize) -> u64 {
         let Rows { layout, moves, .. } = &*self.rows.exact;
-        // Length 0 has no updates, and all lengths have the same columns.
-        layout.work(k, |NodeId(row)| moves[row].iter().count())
+        layout.work(k + 1, |NodeId(row)| moves[row].iter().count())
     }
 
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
