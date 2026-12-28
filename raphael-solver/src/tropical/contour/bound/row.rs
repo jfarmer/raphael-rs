@@ -1,10 +1,11 @@
+use bytemuck::Zeroable;
 use dp_tables::row::{Block, Value, raise_blocks};
 use std::ops::{AddAssign, Mul};
 use wide::u16x8;
 
 /// A cell of the table: whether the craft can finish from a state, and an upper bound on
 /// the quality that it can still add. `Scale` converts a cell to quality.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Zeroable)]
 #[repr(transparent)]
 pub(super) struct Code(u16);
 

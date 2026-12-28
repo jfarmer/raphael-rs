@@ -9,7 +9,7 @@ use dp_tables::{
 };
 use raphael_sim::{Effects, SpecialQualityState, TricksOfTheTrade};
 use rustc_hash::FxHashMap;
-use std::num::{NonZeroU16, NonZeroUsize, TryFromIntError};
+use std::num::{NonZeroU16, TryFromIntError};
 use tropical_algebra::MaxPlus;
 use wide::i32x4;
 
@@ -210,7 +210,7 @@ impl Table {
         let price = i32x4::new([0, base / 32, base / 16, base / 8]);
         let longest = usize::from(DEFAULT_HORIZON);
         let needed = Needed::everything(rows.len(), 1, longest + 1);
-        let layout = Layout::new(needed, |node| node, NonZeroUsize::MIN);
+        let layout = Layout::new(needed, |node| node);
         let mut table = table::Table::new(StepMoves { rows, price }, layout);
         table.extend(longest, stop)?;
         let values = table.into_values();

@@ -1,5 +1,5 @@
 //! The columns that each layer of the table needs.
-use super::{refusal::TableError, row::Code, schedule::Rows};
+use super::{refusal::TableError, row::Code, schedule::Arcs};
 use crate::AtomicFlag;
 use crate::tropical::contour::policy;
 use dp_tables::{
@@ -7,25 +7,29 @@ use dp_tables::{
     reach::{Merged, Move, Reach, ReachError},
     strip::Strip,
 };
+use std::cmp::Reverse;
 
-fn reach(rows: &Rows, stop: &AtomicFlag) -> Result<Reach, ReachError> {
-    let merged = Merged::new(rows.by_id.iter().map(|&id| {
-        let row = &rows.filled[usize::from(id)];
+fn reach(rows: &[Arcs], stop: &AtomicFlag) -> Result<Reach, ReachError> {
+    let mut nodes: Vec<_> = (0..rows.len()).map(NodeId).collect();
+    // All delays are positive, so only the root has the highest limit.
+    nodes.sort_by_key(|node| Reverse(rows[node.0].limit));
+    let merged = Merged::new(nodes.iter().map(|&node| {
+        let row = &rows[node.0];
         let moves = row.arcs().iter().map(|arc| Move {
-            child: NodeId(arc.child.into()),
+            child: arc.child.into(),
             gain: arc.gain,
             delay: arc.delay.get(),
             start: arc.start,
         });
-        (NodeId(id.into()), row.group, moves)
+        (node, row.group, moves)
     }));
-    let h = rows.filled[usize::from(rows.by_id[0])].limit as usize;
+    let h = rows[nodes[0].0].limit as usize;
     Reach::new(&merged, h, policy::TABLE_CELLS * size_of::<Code>(), stop)
 }
 
 /// The columns of each layer, or `NoSolution` if `Reach::strips` has none.
 pub(super) fn strips(
-    rows: &Rows,
+    rows: &[Arcs],
     target: usize,
     stop: &AtomicFlag,
 ) -> Result<Vec<Strip>, TableError> {

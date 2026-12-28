@@ -319,7 +319,7 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
             let rules = PricedMoves::new(&g, price);
             let Shape { nodes, width } = g.shape();
             let needed = Needed::everything(nodes, width, 7);
-            let layout = Layout::new(needed, |node| node, NonZeroUsize::MIN);
+            let layout = Layout::new(needed, |node| node);
             full.table = Table::new(rules, layout);
             full.extend(6, &stop, &mut Statistics::default()).unwrap();
             assert!(size(&shared) < size(&full));

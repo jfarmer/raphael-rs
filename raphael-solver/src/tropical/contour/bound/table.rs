@@ -1,25 +1,77 @@
 use super::{
-    plan::{Blocks, FittingPlan, Plan},
+    plan::{FittingPlan, Plan},
     refusal::TableError,
     row::{Code, Scale},
-    schedule::{ActiveRow, Arc, FillRow, Row, Schedule},
+    schedule::{Arc, Arcs, Schedule},
 };
 use crate::AtomicFlag;
 use crate::tropical::Statistics;
-use crate::tropical::contour::policy;
 use dp_tables::{
-    recurrence::{Layers, Read, ReadOf, Recurrence, fill_row},
-    row::{PartialRow, Source, Unstored, Value},
-    strip::Strip,
+    length_table::NodeId,
+    table::{Cell, End, Move, MoveOf, Row, Rules, Values},
 };
-use rayon::prelude::*;
 
-// A filled table. Only `build` creates one, so the cells always have the layout
-// of the schedule.
+/// The arcs of the rows of a table. The weight of a move is the quality that it adds.
+pub(super) struct QualityMoves {
+    rows: Vec<Arcs>,
+    /// The code of a finish without more quality.
+    finish: Code,
+}
+
+impl QualityMoves {
+    pub(super) fn new(rows: Vec<Arcs>, scale: Scale) -> Self {
+        Self {
+            rows,
+            finish: scale.finish(),
+        }
+    }
+}
+
+impl From<Arc> for Move<u16> {
+    #[inline]
+    fn from(arc: Arc) -> Self {
+        Self {
+            child: arc.child.into(),
+            gain: arc.gain.into(),
+            delay: arc.delay,
+            start: arc.start,
+            // The last action of a craft adds progress.
+            end: if arc.gain > 0 {
+                End::Allowed
+            } else {
+                End::Forbidden
+            },
+            weight: arc.quality,
+        }
+    }
+}
+
+impl Rules for QualityMoves {
+    type Value = Code;
+
+    const LEAST: Code = Code::CANNOT_FINISH;
+    const MOST: Code = Code::TARGET;
+
+    fn end(&self, _: usize) -> Option<Code> {
+        Some(self.finish)
+    }
+
+    #[inline]
+    fn moves(&self, NodeId(row): NodeId) -> impl Iterator<Item = MoveOf<Self>> {
+        self.rows[row].arcs().single.iter().map(|&arc| arc.into())
+    }
+
+    #[inline]
+    fn pairs(&self, NodeId(row): NodeId) -> impl Iterator<Item = [MoveOf<Self>; 2]> {
+        let either = self.rows[row].arcs().either.iter();
+        either.map(|pair| pair.map(Move::from))
+    }
+}
+
+/// A filled table and what lookups need to find its cells.
 pub(super) struct Table {
     schedule: Schedule,
-    blocks: Blocks,
-    values: Vec<Code>,
+    values: Values<Code>,
 }
 
 impl Table {
@@ -27,23 +79,27 @@ impl Table {
         plan: FittingPlan,
         stop: &AtomicFlag,
     ) -> Result<Self, (TableError, Box<Plan>)> {
-        let plan = plan.into_plan();
-        match fill(&plan, stop) {
-            Ok(values) => Ok(Self {
+        let mut plan = plan.into_plan();
+        let last = plan.table.values().layout().layers() - 1;
+        match plan.table.extend(last, stop) {
+            Ok(()) => Ok(Self {
                 schedule: plan.schedule,
-                blocks: plan.blocks,
-                values,
+                values: plan.table.into_values(),
             }),
-            Err(error) => Err((error, Box::new(plan))),
+            Err(error) => {
+                plan.table.clear();
+                Err((error.into(), Box::new(plan)))
+            }
         }
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.values.capacity() * size_of::<Code>()
+        self.values.bytes()
     }
 
     pub(super) fn count(&self, stats: &mut Statistics) {
-        stats.bound_values = stats.bound_values.saturating_add(self.values.len());
+        let cells = self.values.layout().cells();
+        stats.bound_values = stats.bound_values.saturating_add(cells);
     }
 
     #[inline]
@@ -51,200 +107,16 @@ impl Table {
         &self.schedule
     }
 
+    /// The quality that a state has earned and can still add with the budget of layer `t`. `demand`
+    /// is the progress that it needs. Return `None` if it cannot finish.
     #[inline]
-    pub(super) fn read(&self, t: usize, cell: Lookup) -> Option<u32> {
-        let Self {
-            schedule, blocks, ..
-        } = self;
-        if cell.row.limit() < t {
-            return Some(u32::from(schedule.scale.target));
+    pub(super) fn upper(&self, t: usize, row: Row, demand: usize, earned: u32) -> Option<u32> {
+        let scale = self.schedule.scale;
+        match self.values.cells(t, row).map(|cells| cells.at(demand)) {
+            Some(Cell::Value(code)) => Some(earned + scale.quality(code)?),
+            Some(Cell::Unneeded) | None => Some(u32::from(scale.target)),
         }
-        let b = blocks.index(t);
-        // Outside its own strip a layer has a known answer. Another layer
-        // of the block may hold a value there that does not cover this one.
-        let strip = if schedule.strips[t].contains(cell.demand) {
-            blocks.strips[b]
-        } else {
-            schedule.strips[t]
-        };
-        read_cell(&self.values, blocks.origins[b], strip, cell, schedule.scale)
     }
-}
-
-pub(super) struct Lookup {
-    pub(super) row: ActiveRow,
-    pub(super) demand: usize,
-    pub(super) earned: u32,
-}
-
-// Return `None` if the cell cannot finish.
-#[inline]
-fn read_cell(
-    values: &[Code],
-    origin: usize,
-    strip: Strip,
-    cell: Lookup,
-    scale: Scale,
-) -> Option<u32> {
-    let (lo, width) = (strip.lo(), strip.width());
-    let Lookup {
-        row,
-        demand,
-        earned,
-    } = cell;
-    if demand < lo {
-        return Some(u32::from(scale.target));
-    }
-    if demand - lo >= width {
-        return None;
-    }
-    let code = values[origin + row.index() * width + (demand - lo)];
-    Some(earned + scale.quality(code)?)
-}
-
-fn fill(plan: &Plan, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
-    if stop.is_set() {
-        return Err(TableError::Interrupted);
-    }
-    let len = plan.blocks.stored_cells();
-    let mut values = Vec::new();
-    values.try_reserve_exact(len)?;
-    // Use all threads, because this is the first write to the memory, which can be more than 1 GiB.
-    values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
-    fill_layers(plan, stop, &mut values)?;
-    Ok(values)
-}
-
-// Fill each layer in a buffer from the layers before it, and store it in its block.
-fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<(), TableError> {
-    let strips = &plan.schedule.strips;
-    let rows = plan.rows.filled.len();
-    let mut recent = Vec::with_capacity(plan.buffers.len());
-    for &cells in &plan.buffers {
-        let mut buffer = Vec::new();
-        buffer.try_reserve_exact(cells)?;
-        recent.push(buffer);
-    }
-    for (t, strip) in strips.iter().enumerate() {
-        if stop.is_set() {
-            return Err(TableError::Interrupted);
-        }
-        recent.rotate_right(1);
-        let (layer, past) = recent.split_at_mut(1);
-        let layer = &mut layer[0];
-        layer.resize(rows * strip.width(), Code::CANNOT_FINISH);
-        fill_layer(plan, past, layer, t);
-        store(plan, values, layer, t);
-    }
-    Ok(())
-}
-
-// Fill layer t from the layers before it, starting with layer t - 1.
-fn fill_layer(plan: &Plan, past: &[Vec<Code>], layer: &mut [Code], t: usize) {
-    let strips = &plan.schedule.strips;
-    let moves = QualityMoves {
-        rows: &plan.rows.filled,
-    };
-    let earlier = RecentLayers {
-        layers: past,
-        strips: &strips[..t],
-        to: strips[t],
-        unstored: Unstored {
-            end: plan.schedule.scale.finish(),
-            before: Code::TARGET,
-        },
-    };
-    layer
-        .par_chunks_mut(strips[t].width())
-        .zip(&plan.rows.filled)
-        .enumerate()
-        .with_min_len(policy::ROW_GRAIN)
-        // Above its limit, a row keeps the cells of an older layer. No arc reads them, because
-        // `pack` refuses an arc whose child has too low a limit.
-        .filter(|(_, (_, row))| t <= row.limit as usize)
-        .for_each(|(id, (cells, _))| {
-            fill_row(&moves, t, FillRow::new(id as u32), cells, &earlier);
-        });
-}
-
-/// The layers that arcs of layer `t` can read.
-struct RecentLayers<'a> {
-    /// Layer `t - 1` first. Each has a row for every `FillRow`.
-    layers: &'a [Vec<Code>],
-    /// The strips of the layers before `t`.
-    strips: &'a [Strip],
-    /// The strip of layer `t`.
-    to: Strip,
-    unstored: Unstored<Code>,
-}
-
-impl Layers<QualityMoves<'_>> for RecentLayers<'_> {
-    #[inline(always)]
-    fn read(&self, read: Read<FillRow, u16>) -> Source<'_, Code> {
-        let child = usize::from(read.node);
-        let strip = self.strips[read.layer];
-        let layer = &self.layers[self.strips.len() - 1 - read.layer];
-        let earlier = PartialRow {
-            first: strip.lo(),
-            cells: &layer[child * strip.width()..][..strip.width()],
-        };
-        earlier.source(self.to, read.gain, read.weight, self.unstored)
-    }
-}
-
-/// The arcs of each `FillRow`. The weight of a move is the quality that it adds.
-struct QualityMoves<'a> {
-    rows: &'a [Row],
-}
-
-impl Arc {
-    /// The cells that the arc reads in layer `t`, or `None` if it starts at a later layer.
-    #[inline]
-    fn read(&self, t: usize) -> Option<Read<FillRow, u16>> {
-        (usize::from(self.start) <= t).then(|| Read {
-            layer: t - usize::from(self.delay.get()),
-            node: self.child,
-            gain: self.gain.into(),
-            weight: self.quality,
-        })
-    }
-}
-
-impl Recurrence for QualityMoves<'_> {
-    type Node = FillRow;
-    type Value = Code;
-
-    const EMPTY: Code = Code::CANNOT_FINISH;
-
-    #[inline]
-    fn moves(&self, t: usize, row: FillRow) -> impl Iterator<Item = ReadOf<Self>> {
-        let arcs = self.rows[usize::from(row)].arcs().single.iter();
-        arcs.map_while(move |arc| arc.read(t))
-    }
-
-    #[inline]
-    fn pairs(&self, t: usize, row: FillRow) -> impl Iterator<Item = [ReadOf<Self>; 2]> {
-        let arcs = self.rows[usize::from(row)].arcs().either.iter();
-        arcs.map_while(move |[a, b]| Some([a.read(t)?, b.read(t)?]))
-    }
-}
-
-fn store(plan: &Plan, values: &mut [Code], layer: &[Code], t: usize) {
-    let Blocks {
-        strips, origins, ..
-    } = &plan.blocks;
-    let b = plan.blocks.index(t);
-    let strip = plan.schedule.strips[t];
-    let skip = strip.lo() - strips[b].lo();
-    let block = &mut values[origins[b]..origins[b + 1]];
-    block
-        .par_chunks_mut(strips[b].width())
-        .zip(plan.rows.by_id[..plan.live[t]].par_iter())
-        .with_min_len(policy::ROW_GRAIN)
-        .for_each(|(dst, &row)| {
-            let src = &layer[usize::from(row) * strip.width()..][..strip.width()];
-            Code::raise(&mut dst[skip..][..src.len()], src, 0);
-        });
 }
 
 #[cfg(test)]

@@ -7,43 +7,31 @@ use crate::AtomicFlag;
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{self, LossLevel, Moves, Node, NodeId, Outcomes};
-use dp_tables::strip::Strip;
+use dp_tables::table;
 use raphael_sim::{Effects, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
-use std::cmp::Reverse;
-use std::num::{NonZeroU16, NonZeroUsize};
+use rustc_hash::FxHashMap;
+use std::num::NonZeroU16;
 use tropical_algebra::{
     Monomial,
     skyline::{self, Skyline},
 };
 
-/// Only reachable nodes get a row, in descending order of remaining budget.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(transparent)]
-struct RowId(u32);
-
-/// A row in the order in which a layer is filled. The table stores the rows in the order of
-/// `RowId`. The fill is faster in this order, and lookups in the search are faster in that one.
+/// A node of the table, which fills its rows in this order. Only reachable nodes get a row.
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
 #[repr(transparent)]
-pub(super) struct FillRow(u32);
+pub(super) struct Row(u32);
 
-impl FillRow {
+impl Row {
+    #[cfg(test)]
     pub(super) fn new(row: u32) -> Self {
         Self(row)
     }
 }
 
-impl From<FillRow> for usize {
-    fn from(row: FillRow) -> Self {
-        row.0 as Self
-    }
-}
-
-impl From<RowId> for usize {
-    fn from(row: RowId) -> Self {
-        row.0 as Self
+impl From<Row> for NodeId {
+    fn from(row: Row) -> Self {
+        Self(row.0 as usize)
     }
 }
 
@@ -274,56 +262,52 @@ impl Graph {
 
     fn reindex(&self, grid: Grid) -> Option<RowIndex<'_>> {
         let (budget_schedule, hi) = self.budget_schedule(grid)?;
-        let active = BudgetSchedule::active(&hi);
-        let places = budget_schedule.places(&active)?;
-        // All delays are positive, so the root is the unique maximal row.
-        debug_assert_eq!(places[0].map(|place| place.row.id), Some(RowId(0)));
+        // The limit of a node without a row is negative.
+        let mut filled: Vec<_> = (0..hi.len()).filter(|&i| hi[i] >= 0).map(NodeId).collect();
         // Consecutive rows with similar effects read children that are close in memory. Rows that
         // differ only in Inner Quiet are consecutive, because it is in the lowest bits of
         // `Effects`.
-        let mut filled: Vec<_> = active.into_iter().map(|(node, _)| node).collect();
         filled.sort_unstable_by_key(|&NodeId(i)| {
             let node = self.nodes.by_id()[i];
             (node.loss, node.effects)
         });
-        let mut by_id = vec![FillRow(0); filled.len()];
-        for (row, &NodeId(i)) in (0..).zip(&filled) {
-            by_id[usize::from(places[i]?.row.id)] = FillRow(row);
-        }
+        let places = budget_schedule.places(&filled)?;
         Some(RowIndex {
             graph: self,
             budget_schedule,
             filled,
-            by_id,
             places,
+            limits: hi,
         })
     }
 
-    pub(super) fn pack_rows(&self, grid: Grid) -> Option<(Budget, Vec<Option<Place>>, Rows)> {
+    pub(super) fn pack_rows(&self, grid: Grid) -> Option<PackedRows> {
         let index = self.reindex(grid)?;
-        let filled = index.rows()?;
+        let rows = index.rows()?;
         let RowIndex {
             budget_schedule: BudgetSchedule { budget, .. },
-            filled: nodes,
+            filled,
             places,
-            by_id,
             ..
         } = index;
-        let mut counted = FxHashSet::default();
-        let counted_limits = (by_id.iter().map(|&row| usize::from(row)))
-            .filter(|&row| {
-                let NodeId(i) = nodes[row];
-                let Node { effects, loss } = self.nodes.by_id()[i];
-                loss == LossLevel::NONE || counted.insert(effects)
-            })
-            .map(|row| filled[row].limit)
-            .collect();
-        let rows = Rows {
-            filled,
-            by_id,
+        let mut counted_limits = Vec::new();
+        let mut with_loss = FxHashMap::default();
+        for (&NodeId(i), row) in filled.iter().zip(&rows) {
+            let Node { effects, loss } = self.nodes.by_id()[i];
+            if loss == LossLevel::NONE {
+                counted_limits.push(row.limit);
+            } else {
+                let limit = with_loss.entry(effects).or_insert(0);
+                *limit = row.limit.max(*limit);
+            }
+        }
+        counted_limits.extend(with_loss.into_values());
+        Some(PackedRows {
+            budget,
+            places,
+            rows,
             counted_limits,
-        };
-        Some((budget, places, rows))
+        })
     }
 
     #[cfg(test)]
@@ -338,14 +322,14 @@ pub(super) struct Arc {
     pub(super) start: u16,
     /// Formal verification needs a positive delay, so that a layer reads only earlier layers.
     pub(super) delay: NonZeroU16,
-    pub(super) child: FillRow,
+    pub(super) child: Row,
     /// In progress columns.
     pub(super) gain: u16,
     pub(super) quality: u16,
 }
 
 // Every budget layer scans these arcs. Keep all fields packed.
-const _: () = assert!(size_of::<Arc>() == size_of::<FillRow>() + 4 * size_of::<u16>());
+const _: () = assert!(size_of::<Arc>() == size_of::<Row>() + 4 * size_of::<u16>());
 
 impl Skyline<3> for Arc {
     type Context = ();
@@ -396,13 +380,14 @@ impl Group {
     }
 }
 
-pub(super) struct Row {
+pub(super) struct Arcs {
+    /// The highest layer that has the row.
     pub(super) limit: u32,
     pub(super) group: Group,
     arcs: Moves<Arc>,
 }
 
-impl Row {
+impl Arcs {
     pub(super) fn new(limit: u32, group: Group, mut arcs: Moves<Arc>) -> Self {
         arcs.single.sort_unstable_by_key(|arc| arc.start);
         // Both arcs of a pair have the same start.
@@ -417,67 +402,32 @@ impl Row {
     }
 }
 
-pub(super) struct Rows {
-    /// Indexed by `FillRow`.
-    pub(super) filled: Vec<Row>,
-    /// Indexed by `RowId`. The first one is the root. The limits of these rows never increase.
-    pub(super) by_id: Vec<FillRow>,
-    /// The limits of the rows that count for the choice of the grid, in the order of `by_id`. The
-    /// rows with a possible loss count as one row for the same effects. Otherwise more loss levels
-    /// would lead to a coarser grid. In measurements that cost more labels than the levels saved.
+/// The rows of a table and what the search needs to find them.
+pub(super) struct PackedRows {
+    pub(super) budget: Budget,
+    /// Indexed by the `NodeId` of the graph.
+    pub(super) places: Vec<Option<Place<Row>>>,
+    /// Indexed by `Row`.
+    pub(super) rows: Vec<Arcs>,
+    /// The limits of the rows that count for the choice of the grid. The rows with a possible loss
+    /// count as one row for the same effects. Otherwise more loss levels would lead to a coarser
+    /// grid. In measurements that cost more labels than the levels saved.
     pub(super) counted_limits: Vec<u32>,
-}
-
-impl Rows {
-    pub(super) fn longest_delay(&self) -> NonZeroUsize {
-        let delays = (self.filled.iter())
-            .flat_map(|row| row.arcs.iter())
-            .map(|arc| arc.delay);
-        NonZeroUsize::from(delays.max().unwrap_or(NonZeroU16::MIN))
-    }
-}
-
-/// A row and its limit. Keeping them together makes formal verification easier, because the limit
-/// always belongs to this row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ActiveRow {
-    id: RowId,
-    /// The highest layer that has this row.
-    limit: u32,
-}
-
-impl ActiveRow {
-    #[cfg(test)]
-    pub(super) fn new(id: u32, limit: u32) -> Self {
-        let id = RowId(id);
-        Self { id, limit }
-    }
-
-    #[inline]
-    pub(super) fn index(self) -> usize {
-        self.id.into()
-    }
-
-    #[inline]
-    pub(super) fn limit(self) -> usize {
-        self.limit as usize
-    }
 }
 
 // Only active effects have a row. Keep its address and the corresponding
 // budget transformation in a single lookup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Place {
+pub(super) struct Place<R = table::Row> {
     pub(super) potential: Potential,
-    pub(super) row: ActiveRow,
+    pub(super) row: R,
 }
 
 pub(super) struct Schedule {
     pub(super) scale: Scale,
     pub(super) budget: Budget,
-    /// Indexed by `NodeId`.
+    /// Indexed by the `NodeId` of the graph.
     pub(super) places: Vec<Option<Place>>,
-    pub(super) strips: Vec<Strip>,
 }
 
 struct BudgetSchedule {
@@ -494,31 +444,16 @@ fn delay(parent_offset: i32, cost: i32, child_offset: i32) -> i32 {
 }
 
 impl BudgetSchedule {
-    fn active(hi: &[i32]) -> Vec<(NodeId, u32)> {
-        let mut active = Vec::new();
-        for (i, &ceiling) in hi.iter().enumerate() {
-            // The limit of a node without a row is negative.
-            if let Ok(limit) = u32::try_from(ceiling) {
-                active.push((NodeId(i), limit));
-            }
-        }
-        // Break ties by discovery ID so equal budgets have a unique layout.
-        active.sort_unstable_by_key(|&(node, limit)| (Reverse(limit), node));
-        active
-    }
-
-    fn places(&self, active: &[(NodeId, u32)]) -> Option<Vec<Option<Place>>> {
+    /// The place of each node. `filled` has the node of each `Row`.
+    fn places(&self, filled: &[NodeId]) -> Option<Vec<Option<Place<Row>>>> {
         let mut places = vec![None; self.phase.len()];
-        for (j, &(NodeId(i), limit)) in active.iter().enumerate() {
+        for (row, &NodeId(i)) in filled.iter().enumerate() {
             places[i] = Some(Place {
                 potential: Potential {
                     phase: self.phase[i],
                     offset: self.offset[i],
                 },
-                row: ActiveRow {
-                    id: RowId(u32::try_from(j).ok()?),
-                    limit,
-                },
+                row: Row(u32::try_from(row).ok()?),
             });
         }
         Some(places)
@@ -559,11 +494,11 @@ impl BudgetSchedule {
 struct RowIndex<'a> {
     graph: &'a Graph,
     budget_schedule: BudgetSchedule,
-    /// The node of each `FillRow`.
+    /// The node of each `Row`.
     filled: Vec<NodeId>,
-    /// Indexed by `RowId`.
-    by_id: Vec<FillRow>,
-    places: Vec<Option<Place>>,
+    places: Vec<Option<Place<Row>>>,
+    /// The highest layer of each node.
+    limits: Vec<i32>,
 }
 
 enum Packed {
@@ -572,20 +507,21 @@ enum Packed {
 }
 
 impl RowIndex<'_> {
-    fn pack(&self, parent: Place, e: &Edge) -> Option<Packed> {
+    fn pack(&self, NodeId(parent): NodeId, e: &Edge) -> Option<Packed> {
         let NodeId(child) = e.child;
         let budget_schedule = &self.budget_schedule;
-        let Potential { phase, offset } = parent.potential;
+        let Potential { phase, offset } = self.places[parent]?.potential;
         let budget = budget_schedule.budget;
         let cost = budget.cost(e.cp, e.dur, phase - budget_schedule.phase[child]);
         let start = offset + cost.max(budget.min_live_cost(phase));
-        let limit = parent.row.limit as i32;
+        let limit = self.limits[parent];
         if start > limit {
             return Some(Packed::Inactive);
         }
+        let child_limit = self.limits[child];
         let child = self.places[child]?;
         let delay = delay(offset, cost, child.potential.offset);
-        if limit - delay > child.row.limit as i32 {
+        if limit - delay > child_limit {
             return None;
         }
         // Every budget layer rereads these fields. A grid that cannot
@@ -593,13 +529,13 @@ impl RowIndex<'_> {
         Some(Packed::Active(Arc {
             start: u16::try_from(start).ok()?,
             delay: NonZeroU16::new(u16::try_from(delay).ok()?)?,
-            child: self.by_id[usize::from(child.row.id)],
+            child: child.row,
             gain: u16::try_from(budget.demand(e.progress)).ok()?,
             quality: u16::try_from(e.quality).ok()?,
         }))
     }
 
-    fn singles(&self, parent: Place, edges: &[Edge]) -> Option<Vec<Arc>> {
+    fn singles(&self, parent: NodeId, edges: &[Edge]) -> Option<Vec<Arc>> {
         let mut arcs = Vec::new();
         for e in edges {
             if let Packed::Active(arc) = self.pack(parent, e)? {
@@ -613,7 +549,7 @@ impl RowIndex<'_> {
         Some(arcs)
     }
 
-    fn pairs(&self, parent: Place, edges: &[[Edge; 2]]) -> Option<Vec<[Arc; 2]>> {
+    fn pairs(&self, parent: NodeId, edges: &[[Edge; 2]]) -> Option<Vec<[Arc; 2]>> {
         let mut either: Vec<[Arc; 2]> = Vec::new();
         for [lower, higher] in edges {
             if let (Packed::Active(lower), Packed::Active(higher)) =
@@ -627,14 +563,17 @@ impl RowIndex<'_> {
         Some(either)
     }
 
-    fn row(&self, NodeId(i): NodeId) -> Option<Row> {
-        let parent = self.places[i]?;
+    fn row(&self, node: NodeId) -> Option<Arcs> {
+        let NodeId(i) = node;
         let edges = &self.graph.edges[i];
-        let arcs = self.singles(parent, &edges.single)?;
-        let either = self.pairs(parent, &edges.either)?;
-        Some(Row::new(
-            parent.row.limit,
-            Group::new(self.graph.nodes.by_id()[i].effects, parent.potential),
+        let arcs = self.singles(node, &edges.single)?;
+        let either = self.pairs(node, &edges.either)?;
+        Some(Arcs::new(
+            u32::try_from(self.limits[i]).ok()?,
+            Group::new(
+                self.graph.nodes.by_id()[i].effects,
+                self.places[i]?.potential,
+            ),
             Moves {
                 single: arcs,
                 either,
@@ -642,7 +581,7 @@ impl RowIndex<'_> {
         ))
     }
 
-    fn rows(&self) -> Option<Vec<Row>> {
+    fn rows(&self) -> Option<Vec<Arcs>> {
         self.filled.par_iter().map(|&node| self.row(node)).collect()
     }
 }

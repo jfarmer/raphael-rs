@@ -32,7 +32,7 @@ use dp_tables::{
 };
 use raphael_sim::*;
 use std::{
-    num::{NonZeroU8, NonZeroU16, NonZeroUsize},
+    num::{NonZeroU8, NonZeroU16},
     ops::RangeInclusive,
     sync::Arc,
 };
@@ -853,7 +853,7 @@ impl PriceTable {
         };
         let Shape { nodes, width } = g.shape();
         let needed = Needed::everything(nodes, width, usize::from(MAX_HORIZON) + 1);
-        let layout = Layout::new(needed, owner, NonZeroUsize::MIN);
+        let layout = Layout::new(needed, owner);
         let mut perfection = [MaxPlus(0); 4];
         for (available, active) in [(false, false), (true, false), (false, true), (true, true)] {
             let effects = Effects::new()

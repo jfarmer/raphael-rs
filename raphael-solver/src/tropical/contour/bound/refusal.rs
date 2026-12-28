@@ -1,13 +1,12 @@
 use crate::SolverException;
 use crate::tropical::graph::GraphError;
-use dp_tables::reach::ReachError;
-use std::collections::TryReserveError;
+use dp_tables::{reach::ReachError, recurrence::FillError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refusal {
     /// More effect states than the limit.
     GraphTooLarge,
-    /// More than `TABLE_CELLS` cells, without the rows that `Rows::counted_limits` leaves out, or
+    /// More than `TABLE_CELLS` cells, without the rows that `PackedRows::counted_limits` leaves out, or
     /// more than `MEMORY.table()` bytes with its buffers.
     TableTooLarge,
     OutOfMemory,
@@ -39,9 +38,12 @@ impl From<Refusal> for TableError {
     }
 }
 
-impl From<TryReserveError> for TableError {
-    fn from(_: TryReserveError) -> Self {
-        Self::Refused(Refusal::OutOfMemory)
+impl From<FillError> for TableError {
+    fn from(error: FillError) -> Self {
+        match error {
+            FillError::Interrupted => Self::Interrupted,
+            FillError::OutOfMemory => Self::Refused(Refusal::OutOfMemory),
+        }
     }
 }
 

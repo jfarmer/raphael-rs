@@ -2,32 +2,30 @@ use super::{
     model::{ColumnWidth, Grid, Specialists, widths},
     reach,
     refusal::{Refusal, Refusals, TableError},
-    row::{Code, Scale},
-    schedule::{Graph, Nodes, Rows, Schedule},
+    row::Scale,
+    schedule::{Graph, Nodes, PackedRows, Place, Schedule},
+    table::QualityMoves,
 };
 use crate::tropical::contour::policy;
 use crate::tropical::{CraftSettings, MEMORY};
 use crate::{AtomicFlag, SolverException};
-use dp_tables::strip::Strip;
-use std::{iter, num::NonZeroUsize};
+use dp_tables::{
+    strip::Strip,
+    table::{Layout, Needed, Table},
+};
+use std::{cmp::Reverse, num::NonZeroUsize};
 
-/// Everything that filling a table needs. The table keeps only the parts that lookups read. This
-/// makes formal verification easier, because a table without its rows cannot be filled again.
+/// Everything that filling a table needs.
 pub(super) struct Plan {
     pub(super) schedule: Schedule,
-    pub(super) rows: Rows,
-    /// The number of cells of each buffer of `fill_layers`. The last buffer is for layer 0.
-    pub(super) buffers: Vec<usize>,
-    /// Number of live rows in each layer.
-    pub(super) live: Vec<usize>,
-    /// The sizes if the table had only the rows of `Rows::counted_limits`.
-    counted_sizes: LayerSizes,
-    pub(super) blocks: Blocks,
+    /// No layer is filled.
+    pub(super) table: Table<QualityMoves>,
+    counted: CountedSize,
 }
 
-/// A plan whose table has at most `TABLE_CELLS` cells, without the rows that `Rows::counted_limits`
-/// leaves out. The table and the buffers of `fill_layers` have at most `MEMORY.table()` bytes. Only
-/// `Plan::fitting` creates one.
+/// A plan whose table has at most `TABLE_CELLS` cells, without the rows that
+/// `PackedRows::counted_limits` leaves out. Filling the table takes at most `MEMORY.table()` bytes.
+/// Only `Plan::fitting` creates one.
 pub(super) struct FittingPlan(Plan);
 
 impl Plan {
@@ -39,77 +37,92 @@ impl Plan {
         stop: &AtomicFlag,
     ) -> Result<Self, TableError> {
         let sim = &graph.nodes.settings.simulator_settings;
-        let (budget, places, rows) = graph.pack_rows(grid).ok_or(Refusal::Unrepresentable)?;
-        let target = budget.demand(i32::from(sim.max_progress)) as usize;
-        let strips = reach::strips(&rows, target, stop)?;
-        let schedule = Schedule {
-            scale: Scale {
-                target: sim.max_quality,
-            },
+        let packed = graph.pack_rows(grid).ok_or(Refusal::Unrepresentable)?;
+        let target = packed.budget.demand(i32::from(sim.max_progress)) as usize;
+        let strips = reach::strips(&packed.rows, target, stop)?;
+        let scale = Scale {
+            target: sim.max_quality,
+        };
+        Ok(Self::new(packed, strips, scale))
+    }
+
+    pub(super) fn new(packed: PackedRows, strips: Vec<Strip>, scale: Scale) -> Self {
+        let PackedRows {
             budget,
             places,
-            strips,
-        };
-        Self::new(schedule, rows).ok_or(TableError::Refused(Refusal::TableTooLarge))
-    }
-
-    fn new(schedule: Schedule, rows: Rows) -> Option<Self> {
-        let limits: Vec<_> = (rows.by_id.iter())
-            .map(|&row| rows.filled[usize::from(row)].limit)
-            .collect();
-        let longest_delay = rows.longest_delay();
-        let live = live_rows(&limits, schedule.strips.len());
-        let counted_sizes = LayerSizes::new(&rows.counted_limits, &schedule.strips, longest_delay)?;
-        let buffers = buffer_cells(rows.filled.len(), &schedule.strips, longest_delay)?;
-        let blocks = Blocks::new(&schedule.strips, &live, NonZeroUsize::MIN)?;
-        Some(Self {
-            schedule,
             rows,
-            buffers,
-            live,
-            counted_sizes,
-            blocks,
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_strip(mut self, strip: Strip) -> Option<Self> {
-        self.schedule.strips.fill(strip);
-        Self::new(self.schedule, self.rows)
-    }
-
-    pub(super) fn with_blocks(mut self, layers: NonZeroUsize) -> Option<Self> {
-        self.blocks = Blocks::new(&self.schedule.strips, &self.live, layers)?;
-        Some(self)
-    }
-
-    // `fitting` compares this with `TABLE_CELLS`, which decides the grid. It does not count all
-    // buffers of `fill_layers`. `bytes` does, and decides whether the table fits in memory.
-    fn cells(&self) -> usize {
-        let sizes = &self.counted_sizes;
-        // This cannot overflow, because `Blocks::new` checked the size with at least as many rows.
-        let stored = (self.blocks.rows(&sizes.live))
-            .map(|(strip, rows)| rows * strip.width())
-            .sum();
-        if self.blocks.store_each_layer() {
-            stored
-        } else {
-            stored.saturating_add(sizes.max_recent_live_cells)
+            counted_limits,
+        } = packed;
+        let last = rows.iter().map(|row| row.limit as usize).collect();
+        let layout = |strips, last| Layout::new(Needed { strips, last }, |node| node);
+        let counted = layout(
+            strips.clone(),
+            counted_limits.iter().map(|&limit| limit as usize).collect(),
+        );
+        let table = Table::new(QualityMoves::new(rows, scale), layout(strips, last));
+        let layout = table.values().layout();
+        let places = places.into_iter().map(|place| {
+            let Place { potential, row } = place?;
+            let row = layout.row(row.into());
+            Some(Place { potential, row })
+        });
+        Self {
+            schedule: Schedule {
+                scale,
+                budget,
+                places: places.collect(),
+            },
+            counted: CountedSize::new(counted, counted_limits, table.longest_delay()),
+            table,
         }
     }
 
-    /// The memory of the table and of the buffers of `fill_layers`.
-    pub(super) fn bytes(&self) -> usize {
-        let cells = self.buffers.iter().copied();
-        let cells = cells.fold(self.blocks.stored_cells(), usize::saturating_add);
-        cells.saturating_mul(size_of::<Code>())
+    pub(super) fn share(&mut self, layers: NonZeroUsize) {
+        self.table.share(layers);
+        self.counted.stored.share(layers);
     }
 
     pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
-        if self.cells() <= policy::TABLE_CELLS && self.bytes() <= MEMORY.table() {
+        if self.counted.cells() <= policy::TABLE_CELLS && self.table.bytes() <= MEMORY.table() {
             Ok(FittingPlan(self))
         } else {
             Err(Box::new(self))
+        }
+    }
+}
+
+/// The size that decides the grid. It has only the rows of `PackedRows::counted_limits`, and it does
+/// not count all buffers that filling the table takes. `Table::bytes` does, and decides whether the
+/// table fits in memory.
+struct CountedSize {
+    stored: Layout,
+    max_recent_live_cells: usize,
+}
+
+impl CountedSize {
+    fn new(stored: Layout, mut limits: Vec<u32>, longest_delay: NonZeroUsize) -> Self {
+        limits.sort_unstable_by_key(|&limit| Reverse(limit));
+        let mut widest_by_remainder = vec![0usize; longest_delay.get()];
+        for t in 0..stored.layers() {
+            let live = limits.partition_point(|&limit| limit as usize >= t);
+            let widest = &mut widest_by_remainder[t % longest_delay];
+            *widest = (*widest).max(live.saturating_mul(stored.needed(t).width()));
+        }
+        let widest = widest_by_remainder.iter().copied().max().unwrap_or(0);
+        Self {
+            stored,
+            max_recent_live_cells: widest_by_remainder
+                .into_iter()
+                .fold(widest, usize::saturating_add),
+        }
+    }
+
+    fn cells(&self) -> usize {
+        let cells = self.stored.cells();
+        if self.stored.shared() == NonZeroUsize::MIN {
+            cells
+        } else {
+            cells.saturating_add(self.max_recent_live_cells)
         }
     }
 }
@@ -120,27 +133,15 @@ impl FittingPlan {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.0.bytes()
+        self.0.table.bytes()
     }
 
     pub(super) fn column_width(&self) -> ColumnWidth {
         self.0.schedule.budget.grid.column_width()
     }
 
-    /// The cells of each row times its arcs, added up over all layers. Filling the table updates a
-    /// cell at most once for each arc. This does not count the copies that `store` makes.
     fn work(&self) -> u64 {
-        let Self(plan) = self;
-        // The cells of a row in all layers up to each limit.
-        let mut cells = Vec::with_capacity(plan.schedule.strips.len());
-        let mut sum = 0;
-        for strip in &plan.schedule.strips {
-            sum += strip.width() as u64;
-            cells.push(sum);
-        }
-        (plan.rows.filled.iter())
-            .map(|row| row.arcs().iter().count() as u64 * cells[row.limit as usize])
-            .sum()
+        self.0.table.work()
     }
 }
 
@@ -169,108 +170,6 @@ impl EstimatedPlan {
     }
 }
 
-struct LayerSizes {
-    // Number of live rows in each layer.
-    live: Vec<usize>,
-    max_recent_live_cells: usize,
-}
-
-impl LayerSizes {
-    /// `limits` are in descending order.
-    fn new(limits: &[u32], strips: &[Strip], longest_delay: NonZeroUsize) -> Option<Self> {
-        let live = live_rows(limits, strips.len());
-        let mut widest_by_remainder = vec![0usize; longest_delay.get()];
-        for (t, (strip, count)) in strips.iter().zip(&live).enumerate() {
-            let widest = &mut widest_by_remainder[t % longest_delay];
-            *widest = (*widest).max(count.checked_mul(strip.width())?);
-        }
-        let widest = widest_by_remainder.iter().copied().max().unwrap_or(0);
-        Some(Self {
-            live,
-            max_recent_live_cells: widest_by_remainder
-                .into_iter()
-                .fold(widest, usize::saturating_add),
-        })
-    }
-}
-
-/// The cells of one buffer for each layer that an arc can read, and one for the layer being filled.
-/// `fill_layers` uses the buffers in turn, so each must hold the widest of its layers. Return `None`
-/// if a size overflows.
-fn buffer_cells(rows: usize, strips: &[Strip], longest_delay: NonZeroUsize) -> Option<Vec<usize>> {
-    let count = longest_delay.get() + 1;
-    (0..count)
-        .rev()
-        .map(|first| {
-            let widths = strips.iter().skip(first).step_by(count);
-            rows.checked_mul(widths.map(|strip| strip.width()).max().unwrap_or(0))
-        })
-        .collect()
-}
-
-/// The number of rows that each layer has. `limits` are in descending order.
-fn live_rows(limits: &[u32], layers: usize) -> Vec<usize> {
-    (0..layers)
-        .map(|t| limits.partition_point(|&limit| limit as usize >= t))
-        .collect()
-}
-
-// Block b stores layers (b - 1) * layers + 1 through b * layers. Each
-// stored cell is the maximum over those layers, so it is an upper bound
-// for all of them.
-pub(super) struct Blocks {
-    layers: NonZeroUsize,
-    pub(super) strips: Vec<Strip>,
-    pub(super) origins: Vec<usize>,
-}
-
-impl Blocks {
-    fn new(strips: &[Strip], live: &[usize], layers: NonZeroUsize) -> Option<Self> {
-        debug_assert_eq!(strips.len(), live.len());
-        let mut blocks = Self {
-            layers,
-            strips: Vec::new(),
-            origins: Vec::new(),
-        };
-        for (t, &strip) in strips.iter().enumerate() {
-            if blocks.index(t) == blocks.strips.len() {
-                blocks.strips.push(strip);
-            } else {
-                let block = blocks.strips.last_mut()?;
-                *block = block.union(strip);
-            }
-        }
-        let mut origin = 0usize;
-        let mut origins = vec![origin];
-        for (strip, rows) in blocks.rows(live) {
-            origin = origin.checked_add(rows.checked_mul(strip.width())?)?;
-            origins.push(origin);
-        }
-        blocks.origins = origins;
-        Some(blocks)
-    }
-
-    /// The strip and the number of rows of each block, if layer t has `live[t]` rows.
-    fn rows(&self, live: &[usize]) -> impl Iterator<Item = (&Strip, usize)> {
-        // The first layer of a block has the most live rows.
-        let first_layers = iter::once(0).chain((1..).step_by(self.layers.get()));
-        (self.strips.iter().zip(first_layers)).map(|(strip, t)| (strip, live[t]))
-    }
-
-    pub(super) fn stored_cells(&self) -> usize {
-        self.origins[self.strips.len()]
-    }
-
-    pub(super) fn index(&self, t: usize) -> usize {
-        t.div_ceil(self.layers.get())
-    }
-
-    // Whether the table stores the exact layers.
-    pub(super) fn store_each_layer(&self) -> bool {
-        self.layers == NonZeroUsize::MIN
-    }
-}
-
 pub(super) struct Selection<T> {
     pub(super) accepted: Option<(Nodes, T)>,
     pub(super) refusals: Refusals,
@@ -289,7 +188,7 @@ fn exact_node_limit(
         cp_step,
         progress_scale,
     };
-    let plan = match Plan::for_graph(priced, grid, stop) {
+    let mut plan = match Plan::for_graph(priced, grid, stop) {
         Ok(plan) => plan,
         Err(error) => {
             return Ok(match error.refusal()? {
@@ -299,11 +198,9 @@ fn exact_node_limit(
         }
     };
     let layers = NonZeroUsize::new((policy::BLOCK_CP / cp_step) as usize);
-    let Some(plan) = layers.and_then(|layers| plan.with_blocks(layers)) else {
-        return Ok(0);
-    };
-    let nodes =
-        policy::TABLE_CELLS as u64 * priced.nodes.by_id().len() as u64 / plan.cells().max(1) as u64;
+    plan.share(layers.expect("the largest block has a layer"));
+    let nodes = policy::TABLE_CELLS as u64 * priced.nodes.by_id().len() as u64
+        / plan.counted.cells().max(1) as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
 
@@ -346,11 +243,8 @@ fn choose<T>(
     for mut plan in plans {
         let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
         for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
-            let Some(planned) = plan.with_blocks(layers) else {
-                refusals.0.push(Refusal::TableTooLarge);
-                break;
-            };
-            match accept(planned) {
+            plan.share(layers);
+            match accept(plan) {
                 Ok(accepted) => return Ok(Some(accepted)),
                 Err((error, refused)) => {
                     refusals.0.push(error.refusal()?);
