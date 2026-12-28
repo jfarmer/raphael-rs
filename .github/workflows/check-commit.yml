@@ -9,7 +9,7 @@ permissions:
 
 env:
   BASE: 3886135b44d3fce33a7f38c58ce50d0c7d41c31e
-  FOLLOWUP: 48ed8486462133b4239cdbb323c719d4cec1f6dd
+  FOLLOWUP: 1f8915c119488b453272e0510c87bb546e32a938
   WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
   WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
   BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
