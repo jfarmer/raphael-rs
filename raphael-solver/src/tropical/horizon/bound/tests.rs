@@ -186,9 +186,9 @@ fn freed_lengths_do_not_change_the_bound() {
                     else {
                         continue;
                     };
-                    let left = child.least_slow_left(state);
-                    assert_eq!(left, expected.least_slow_left(state));
-                    live += usize::from(left.is_some());
+                    let allowed = child.allows(state);
+                    assert_eq!(allowed, expected.allows(state));
+                    live += usize::from(allowed);
                     total += 1;
                 }
             }
@@ -260,7 +260,6 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
             dur: 0,
             tick: 50,
             heart: 70,
-            slow: 30,
         };
         for price in [Prices::default(), priced] {
             let shared = PriceTable::build(&g, 6, price, &stop).unwrap();
@@ -312,7 +311,7 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
                 return NEG;
             }
             let x = table.price;
-            v + UNIT * e.reward - x.cp * e.cp - x.dur * e.dur - x.slow * e.slow
+            v + UNIT * e.reward - x.cp * e.cp - x.dur * e.dur
         };
         for e in &g.edges[id].single {
             best = best.max(value(e));
@@ -328,12 +327,12 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
 #[test]
 fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
     // Basic Touch, a credited tick and Groundwork.
-    let path = Term::new(100, [-36, -6, 1, 0, 0]);
+    let path = Term::new(100, [-36, -6, 1, 0]);
     let alternatives = path * optional_perfection();
     assert!(
         alternatives
             .into_iter()
-            .eq([path, Term::new(100, [-36, -2, 0, 0, -1])])
+            .eq([path, Term::new(100, [-36, -2, 0, 0])])
     );
     let settings = settings(&[Action::BasicSynthesis, Action::TrainedPerfection]);
     let g = graph(settings, Axis::Progress, Heart::Priced);
@@ -419,9 +418,9 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
             g.edges.iter().any(|row| !row.either.is_empty()),
             adversarial
         );
-        let x = PriceDomain::new(&s.simulator_settings, Heart::Priced, SlowPrice::Any)
+        let x = PriceDomain::new(&s.simulator_settings, Heart::Priced)
             .unwrap()
-            .prices(solution([cp, 4000, 0, 0, 700], UNIT))
+            .prices(solution([cp, 4000, 0, 0], UNIT))
             .unwrap();
         let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
         scalar_check(&table, &g);
@@ -450,7 +449,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
     }
 }
 
-fn solution(prices: [i64; 5], denominator: i32) -> Solution<5> {
+fn solution(prices: [i64; 4], denominator: i32) -> Solution<4> {
     Solution {
         level: 0,
         prices,
@@ -462,16 +461,12 @@ fn solution(prices: [i64; 5], denominator: i32) -> Solution<5> {
 fn prices_keep_the_largest_credit() {
     let mut s = settings(&[]);
     s.simulator_settings.max_cp = 15_000;
-    let domain = PriceDomain::new(&s.simulator_settings, Heart::Priced, SlowPrice::Zero).unwrap();
+    let domain = PriceDomain::new(&s.simulator_settings, Heart::Priced).unwrap();
     let largest = i64::from(LARGEST_CREDIT) / 15_000;
+    assert!(domain.prices(solution([largest, 0, 0, 0], UNIT)).is_some());
     assert!(
         domain
-            .prices(solution([largest, 0, 0, 0, 0], UNIT))
-            .is_some()
-    );
-    assert!(
-        domain
-            .prices(solution([largest + 1, 0, 0, 0, 0], UNIT))
+            .prices(solution([largest + 1, 0, 0, 0], UNIT))
             .is_none()
     );
 }
@@ -479,12 +474,9 @@ fn prices_keep_the_largest_credit() {
 #[test]
 fn kink_between_opposite_marginal_costs() {
     let s = settings(&[]);
-    let domain = PriceDomain::new(&s.simulator_settings, Heart::Priced, SlowPrice::Zero).unwrap();
+    let domain = PriceDomain::new(&s.simulator_settings, Heart::Priced).unwrap();
     let lower = domain
-        .lower(&[
-            Term::new(100, [-2, 0, 0, 0, 0]),
-            Term::new(80, [1, 0, 0, 0, 0]),
-        ])
+        .lower(&[Term::new(100, [-2, 0, 0, 0]), Term::new(80, [1, 0, 0, 0])])
         .unwrap();
     assert_eq!(3 * lower.level, 260 * lower.denominator);
     assert_eq!(domain.prices(lower).unwrap().cp, (20 * UNIT + 1) / 3);
@@ -493,13 +485,10 @@ fn kink_between_opposite_marginal_costs() {
 #[test]
 fn kink_between_reuse_and_the_unused_credit() {
     let s = settings(&[]);
-    let domain = PriceDomain::new(&s.simulator_settings, Heart::Priced, SlowPrice::Zero).unwrap();
+    let domain = PriceDomain::new(&s.simulator_settings, Heart::Priced).unwrap();
     // One walk uses Heart and Soul three times, and one never does.
     let lower = domain
-        .lower(&[
-            Term::new(100, [0, 0, 0, -2, 0]),
-            Term::new(40, [0, 0, 0, 1, 0]),
-        ])
+        .lower(&[Term::new(100, [0, 0, 0, -2]), Term::new(40, [0, 0, 0, 1])])
         .unwrap();
     assert_eq!(lower.level, 60 * lower.denominator);
     assert_eq!(domain.prices(lower).unwrap().heart, 20 * UNIT);
@@ -607,8 +596,8 @@ fn exact_states_allow_one_heart_and_soul() {
     assert_eq!(reward(unused, 5), reward(unused, 3));
 }
 
-// For each reachable prefix, exact suffix length and number of slow steps, maximize raw
-// quality by enumeration. Every tested price must cover this value by itself.
+// For each reachable prefix and exact suffix length, maximize raw quality by
+// enumeration. Every tested price must cover this value by itself.
 struct Check<'a> {
     settings: SolverSettings,
     g: &'a Graph,
@@ -616,33 +605,24 @@ struct Check<'a> {
     verified: usize,
 }
 impl Check<'_> {
-    fn best(&mut self, state: SimulationState, k: usize) -> [Option<u16>; 6] {
-        let mut best = [None; 6];
+    fn best(&mut self, state: SimulationState, k: usize) -> Option<u16> {
         if state.is_final(&self.settings.simulator_settings) {
-            best[0] =
-                (k == 0 && state.progress >= self.settings.max_progress()).then_some(state.quality);
-            return best;
+            return (k == 0 && state.progress >= self.settings.max_progress())
+                .then_some(state.quality);
         }
+        let mut best = None;
         for a in FULL_SEARCH_ACTIONS {
             let steps = usize::from(a.steps());
             if steps <= k
                 && let Ok(child) = use_action_combo(&self.settings, state, a)
             {
-                let slow = usize::from(a.slow_steps());
-                let rest = self.best(child, k - steps);
-                for (best, rest) in best[slow..].iter_mut().zip(rest) {
-                    *best = (*best).max(rest);
-                }
+                best = best.max(self.best(child, k - steps));
             }
         }
-        let (normal, poor) = WorstCase::split(state);
-        if self.g.nodes.find(normal.node(state.effects)).is_none() {
-            return best;
-        }
-        for (slow, quality) in (0..).zip(best) {
-            let Some(quality) = quality else {
-                continue;
-            };
+        if let Some(quality) = best
+            && let (normal, poor) = WorstCase::split(state)
+            && self.g.nodes.find(normal.node(state.effects)).is_some()
+        {
             let demand = (self.settings.max_progress() - state.progress)
                 .saturating_sub(self.g.nodes.muscle_memory(state.effects));
             // In the transposed table this exact suffix certifies that
@@ -662,10 +642,8 @@ impl Check<'_> {
                     .project(i32::from(demand), missing.into());
                 for table in self.tables {
                     assert!(
-                        table.upper(state, k, NodeId(id), columns as usize)
-                            + table.price.slow * slow
-                            >= reward * UNIT,
-                        "{k} {slow} {state:?} {quality} {case:?} {:?}",
+                        table.upper(state, k, NodeId(id), columns as usize) >= reward * UNIT,
+                        "{k} {state:?} {quality} {case:?} {:?}",
                         table.price
                     );
                 }
@@ -799,17 +777,14 @@ fn no_price_excludes_a_real_suffix() {
         {
             s.simulator_settings.adversarial = adversarial;
             let g = graph(s, axis, heart);
-            let domain = PriceDomain::new(&s.simulator_settings, heart, SlowPrice::Zero).unwrap();
+            let domain = PriceDomain::new(&s.simulator_settings, heart).unwrap();
             let prices = [
-                [0, 0, 0, 0, 0],
-                [0, 70, 0, 0, 0],
-                [9, 110, 5, 0, 0],
-                [30, 160, 0, 300, 0],
-                [1, 5, 500, 5000, 0],
-                [0, 0, 0, 5000, 0],
-                [0, 0, 0, 0, 90],
-                [1, 160, 0, 0, 70],
-                [9, 110, 5, 5000, 400],
+                [0, 0, 0, 0],
+                [0, 70, 0, 0],
+                [9, 110, 5, 0],
+                [30, 160, 0, 300],
+                [1, 5, 500, 5000],
+                [0, 0, 0, 5000],
             ];
             let tables = prices.map(|x| {
                 PriceTable::build(
@@ -853,32 +828,6 @@ fn projection_matches_integer_division() {
     }
 }
 
-#[test]
-fn least_slow_steps_is_the_first_count_that_covers_the_missing_value() {
-    for slow in [1, 7, 64, 100_000] {
-        let price = Prices {
-            slow,
-            ..Prices::default()
-        };
-        for steps in 1..=i32::from(MAX_HORIZON) {
-            for count in 0..=steps + 1 {
-                let missing = [-slow - 1, -1, 0, 1, slow - 1, slow, slow + 1, 2 * slow]
-                    .map(|x| count * slow + x);
-                let expected = missing.map(|missing| {
-                    (0..steps)
-                        .find(|count| count * slow >= missing)
-                        .unwrap_or(steps)
-                });
-                let one = missing.map(|missing| price.least_slow_steps(missing, steps).unwrap());
-                let eight = price.least_slow_steps(i32x8::new(missing), steps).unwrap();
-                assert_eq!(one, expected);
-                assert_eq!(eight.to_array(), expected);
-            }
-        }
-    }
-    assert_eq!(Prices::default().least_slow_steps(1, 1), None);
-}
-
 // `Bound::build` only gives Heart and Soul a price for large crafts.
 #[test]
 fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
@@ -897,16 +846,14 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         let sim = s.simulator_settings;
         let checked = CheckedSettings::new(s).unwrap();
         let g = graph(s, axis, Heart::Priced);
-        let table = |slow_price, coordinates| {
-            let domain = PriceDomain::new(&sim, Heart::Priced, slow_price).unwrap();
-            let price = domain.prices(solution(coordinates, 1)).unwrap();
+        let domain = PriceDomain::new(&sim, Heart::Priced).unwrap();
+        let tables = [[0, 60, 20, 90], [5, 0, 10, 0], [1, 5, 10, 50]].map(|x| {
+            let price = domain.prices(solution(x, 1)).unwrap();
             PriceTable::build(&g, 8, price, &AtomicFlag::new()).unwrap()
-        };
-        let slow = [[1, 5, 10, 50, 20], [0, 0, 0, 0, 1]].map(|x| table(SlowPrice::Any, x));
-        let newest = table(SlowPrice::Zero, [1, 5, 10, 50, 0]);
+        });
         let mut bound = Bound {
             prices: PriceTables {
-                tables: slow.into_iter().chain([newest]).collect(),
+                tables: tables.into(),
                 plan: PricePlan::new(203).unwrap(),
                 g,
             },
@@ -917,7 +864,7 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         let mut layers = bound
             .prepare(12.try_into().unwrap(), &stop, &mut stats)
             .unwrap();
-        let (mut live, mut slower, mut total) = (0, 0, 0);
+        let (mut live, mut total) = (0, 0);
         // The last three layers have no room for every action.
         for _ in 0..12 - 3 {
             let layer = layers.next_layer(0).unwrap();
@@ -945,7 +892,6 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
                         ..state
                     },
                     slow_steps: 0,
-                    least_slow: 0,
                     parent: 0,
                     action: None,
                 });
@@ -967,15 +913,14 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
                         if let Ok(child) = use_action_combo(&s, label.state, shared.action())
                             && !child.is_final(&sim)
                         {
-                            let slow = after.least_slow_left(child);
+                            let allowed = after.allows(child);
                             assert_eq!(
-                                Frozen::least_slow_left(upper),
-                                slow,
+                                upper >= 0,
+                                allowed,
                                 "{axis:?} {adversarial} {:?}",
                                 shared.action()
                             );
-                            live += usize::from(slow.is_some());
-                            slower += usize::from(slow > Some(1));
+                            live += usize::from(allowed);
                             total += 1;
                         }
                     }
@@ -983,55 +928,40 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
             }
         }
         assert!(
-            slower > 100 && live < total * 19 / 20,
-            "{slower} {live} of {total}"
+            live > total / 20 && live < total * 19 / 20,
+            "{live} of {total}"
         );
     }
 }
 
 #[test]
-fn least_slow_steps_never_exclude_a_real_macro() {
+fn the_bound_allows_every_prefix_of_a_real_macro() {
     let stop = AtomicFlag::new();
     let mut rng = StdRng::seed_from_u64(0);
-    let (mut priced, mut tight) = (0, 0);
     for axis in [Axis::Progress, Axis::Quality].repeat(3) {
         let (s, actions) = crate::tropical::horizon::tests::random_craft(&mut rng, 8);
         let sim = &s.simulator_settings;
         let steps = actions.iter().map(|a| a.steps()).sum::<u8>();
         let steps = NonZeroU8::new(steps).unwrap();
-        let slow: u8 = actions.iter().map(|a| a.slow_steps()).sum();
         let settings = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
         let mut bound = Bound::build(settings, axis, &stop, &mut stats)
             .unwrap()
             .unwrap();
-        let limit = bound
-            .limit_slow_steps(steps, &stop, &mut stats)
-            .ok()
-            .unwrap();
-        assert!(matches!(limit, SlowLimit::AtMost(_)), "{actions:?}");
-        priced += usize::from(bound.prices_slow_steps());
+        assert!(bound.candidate_lengths.contains(&steps.get()));
         let mut layers = bound.prepare(steps, &stop, &mut stats).ok().unwrap();
         let mut layer = layers.next_layer(0).unwrap();
         let mut state = SimulationState::new(sim);
-        let mut used = 0;
         for action in &actions[..actions.len() - 1] {
             state = use_action_combo(&s, state, *action).unwrap();
-            used += action.slow_steps();
             let Some(Child::Unfinished(child)) = layer.after(action.steps().try_into().unwrap())
             else {
                 unreachable!()
             };
-            let left = child.least_slow_left(state);
-            assert!(
-                left.is_some_and(|left| used + left <= slow),
-                "{actions:?} {left:?}"
-            );
-            tight += usize::from(left > Some(1));
+            assert!(child.allows(state), "{actions:?} {action:?}");
             for _ in 0..action.steps() {
                 layer = layers.next_layer(0).unwrap();
             }
         }
     }
-    assert!(priced > 2 && tight > 5, "{priced} {tight}");
 }

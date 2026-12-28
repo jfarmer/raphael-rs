@@ -1,6 +1,6 @@
 //! The labels of one depth that wait for expansion. Both searches sort a layer to remove
 //! the dominated labels. `Layer` splits it into groups, so that sorting copies only a part.
-use std::collections::{BTreeMap, TryReserveError};
+use std::collections::TryReserveError;
 
 use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
@@ -74,8 +74,8 @@ impl EffectsKey {
     }
 }
 
-/// The labels of one depth. Other modules add labels only through `Pending::push` and join layers
-/// only through `SetAside`, so that a layer does not mix depths.
+/// The labels of one depth. Other modules add labels only through `Pending::push`, so that a layer
+/// does not mix depths.
 ///
 /// Labels with the same effects are in the same group. If each group is sorted by
 /// `EffectsKey`, the groups joined in order are sorted too.
@@ -123,18 +123,6 @@ impl<L: PendingLabel + Send> Layer<L> {
     #[expect(clippy::redundant_closure_for_method_calls)]
     pub fn count(&self) -> usize {
         self.groups.iter().map(|group| group.count()).sum()
-    }
-
-    fn append(&mut self, other: Self) -> Result<(), TryReserveError> {
-        for (to, mut from) in self.groups.iter_mut().zip(other.groups) {
-            to.chunks.try_reserve(from.chunks.len())?;
-            to.chunks.append(&mut from.chunks);
-        }
-        Ok(())
-    }
-
-    fn iter(&self) -> impl Iterator<Item = &L> {
-        self.groups.iter().flat_map(|group| &group.chunks).flatten()
     }
 
     pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
@@ -187,70 +175,11 @@ impl<L> PrunedLayer<L> {
         self.groups
     }
 
-    /// Remove the labels for which `remove` is true, and return them. The others are still sorted.
-    fn split_off(&mut self, remove: impl Fn(&L) -> bool + Sync) -> Result<Layer<L>, TryReserveError>
-    where
-        L: Copy + Send + Sync,
-    {
-        let mut removed = Layer::default();
-        self.groups
-            .par_iter_mut()
-            .zip(&mut removed.groups)
-            .try_for_each(|(group, removed)| -> Result<(), TryReserveError> {
-                group
-                    .iter()
-                    .filter(|x| remove(x))
-                    .try_for_each(|&x| removed.push(x))?;
-                group.retain(|x| !remove(x));
-                Ok(())
-            })?;
-        Ok(removed)
-    }
-
     /// Allow new labels again.
     fn reopen(self) -> Layer<L> {
         Layer {
             groups: self.groups.map(LabelList::from),
         }
-    }
-}
-
-pub(super) struct SetAside<L> {
-    layers: BTreeMap<u16, Layer<L>>,
-}
-
-impl<L> Default for SetAside<L> {
-    fn default() -> Self {
-        Self {
-            layers: BTreeMap::new(),
-        }
-    }
-}
-
-impl<L: PendingLabel + Send + Sync> SetAside<L> {
-    /// Join `queued` with the labels that were set aside at its depth, and prune the result. Then
-    /// set aside the labels for which `waits` is true, and return the others.
-    pub fn prune_and_split(
-        &mut self,
-        queued: QueuedLayer<L>,
-        rule: L::Rule,
-        waits: impl Fn(&L) -> bool + Sync,
-    ) -> Result<PrunedLayer<L>, TryReserveError> {
-        let QueuedLayer { depth, mut layer } = queued;
-        if let Some(earlier) = self.layers.remove(&depth) {
-            layer.append(earlier)?;
-        }
-        // Prune before the split. A label that is set aside can be dominated by one that is not.
-        let mut layer = layer.prune(rule)?;
-        let later = layer.split_off(waits)?;
-        if later.count() > 0 {
-            self.layers.insert(depth, later);
-        }
-        Ok(layer)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &L> {
-        self.layers.values().flat_map(Layer::iter)
     }
 }
 
