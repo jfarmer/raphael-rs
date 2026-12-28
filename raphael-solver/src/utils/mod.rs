@@ -38,10 +38,12 @@ impl Drop for ScopedTimer {
 /// which means that all states with InnerQuiet must have some amount of Quality.
 /// This function finds a lower-bound on the minimum amount of Quality a state with `n` InnerQuiet can have.
 pub fn compute_iq_quality_lut(settings: &SolverSettings) -> [u16; 11] {
-    if settings.simulator_settings.adversarial {
-        // TODO: implement this for adversarial mode
-        return [0; 11];
-    }
+    // Without AdversarialGuard, only the Quality from the Poor condition is guaranteed.
+    let special_quality_state = if settings.simulator_settings.adversarial {
+        SpecialQualityState::Normal
+    } else {
+        SpecialQualityState::AdversarialGuard
+    };
     // Replenish Heart and Soul at every Inner Quiet count. Allowing extra Precise
     // Touches can only lower the minimum quality needed to reach a given count.
     let heart = LimitedUse::HeartAndSoul;
@@ -56,7 +58,7 @@ pub fn compute_iq_quality_lut(settings: &SolverSettings) -> [u16; 11] {
             quality: 0,
             unreliable_quality: 0,
             effects: Effects::new()
-                .with_special_quality_state(SpecialQualityState::AdversarialGuard)
+                .with_special_quality_state(special_quality_state)
                 // Reflect needs `SynthesisBegin`, and Hasty Touch needs Stellar Steady Hand.
                 // They can be the only actions that increase Inner Quiet when Basic Touch is not allowed.
                 .with_combo(Combo::SynthesisBegin)
@@ -186,6 +188,7 @@ mod tests {
 
     #[test_case::test_case(ActionMask::regular(), false, 200; "preparatory touch")]
     #[test_case::test_case(ActionMask::regular().add(Action::HeartAndSoul), false, 150; "precise touch")]
+    #[test_case::test_case(ActionMask::regular().add(Action::HeartAndSoul), true, 75; "precise touch with the poor condition")]
     #[test_case::test_case(ActionMask::none().add(Action::Reflect), false, 300; "reflect")]
     #[test_case::test_case(ActionMask::none().add(Action::HastyTouch), false, 210; "two hasty touches")]
     fn iq_quality_lut_two_inner_quiet(
