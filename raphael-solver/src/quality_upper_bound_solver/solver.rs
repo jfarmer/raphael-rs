@@ -194,10 +194,22 @@ impl<'alloc> QualityUbSolver<'alloc> {
             .sum::<u8>()
         };
         let max_remaining_uses = all_templates.iter().map(remaining_uses).max().unwrap_or(0);
-        for uses in 0..=max_remaining_uses {
+        let mut groups: Vec<_> = all_templates.iter().map(|template| (remaining_uses(template), (
+                    template.data.effects.heart_and_soul_available(),
+                    template.data.effects.quick_innovation_available(),
+                    template.data.effects.stellar_steady_hand_charges(),
+                ))).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        let _ = max_remaining_uses;
+        for group in groups {
             let mut templates: Vec<_> = all_templates
                 .iter()
-                .filter(|template| remaining_uses(template) == uses)
+                .filter(|template| (remaining_uses(template), (
+                    template.data.effects.heart_and_soul_available(),
+                    template.data.effects.quick_innovation_available(),
+                    template.data.effects.stellar_steady_hand_charges(),
+                )) == group)
                 .copied()
                 .collect();
             // 2 * durability_cost is the minimum CP a state must have to not be considered "final".
