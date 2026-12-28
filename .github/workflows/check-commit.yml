@@ -1,4 +1,4 @@
-name: Uses as CP
+name: Share transitions
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
 env:
   BASE: 3552ba0e
   FOLLOWUP: f72646dd8ef9bf2b57a18093b7db84f8241eb416
-  NEW: 786230d0e8ca6fc96ead08b789c06d2a2ab1a4b6
+  NEW: 04b8804388fa42ad3bf276c1c4f74d523fd830a0
 
 jobs:
   check:
