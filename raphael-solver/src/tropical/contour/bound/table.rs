@@ -374,31 +374,22 @@ mod tests {
 
     #[test]
     fn read_cell_distinguishes_missing_lanes_from_zero() {
-        let strip = Strip::unaligned(3, 0);
+        let strip = Strip::covering(W, W);
+        let scale = Scale { target: 13 };
         let cell = |demand| Lookup {
             row: ActiveRow::new(0, 0),
             demand,
             earned: 0,
         };
-        assert_eq!(
-            read_cell(&[], 0, strip, cell(2), Scale { target: 13 }),
-            Some(13)
-        );
-        assert_eq!(
-            read_cell(&[], 0, strip, cell(3), Scale { target: 13 }),
-            None
-        );
-        let one = Strip::unaligned(3, 1);
-        let scale = Scale { target: 13 };
-        assert_eq!(
-            read_cell(&[scale.finish()], 0, one, cell(3), scale),
-            Some(0)
-        );
+        let values = [scale.finish()];
+        assert_eq!(read_cell(&values, 0, strip, cell(W - 1), scale), Some(13));
+        assert_eq!(read_cell(&values, 0, strip, cell(2 * W), scale), None);
+        assert_eq!(read_cell(&values, 0, strip, cell(W), scale), Some(0));
     }
 
     #[test]
     fn read_cell_reports_a_craft_that_cannot_finish_and_keeps_raw_quality() {
-        let strip = Strip::unaligned(0, 1);
+        let strip = Strip::covering(0, 0);
         let cell = |earned| Lookup {
             row: ActiveRow::new(0, 0),
             demand: 0,
@@ -415,11 +406,11 @@ mod tests {
     #[test]
     fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
         let scale = Scale { target: 5 };
-        let skipped = Code::CANNOT_FINISH;
-        let below = scale.finish().before(4);
-        let values = [skipped, skipped, skipped, below, Code::TARGET];
-        let lo = usize::MAX - 1;
-        let strip = Strip::unaligned(lo, 2);
+        let mut values = [Code::CANNOT_FINISH; 1 + 2 * W];
+        values[1 + W] = scale.finish().before(4);
+        values[2 * W] = Code::TARGET;
+        let lo = usize::MAX - (W - 1);
+        let strip = Strip::covering(lo, lo);
         let cell = |demand| Lookup {
             row: ActiveRow::new(1, 0),
             demand,

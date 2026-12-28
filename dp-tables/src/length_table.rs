@@ -1,10 +1,14 @@
-use crate::tropical::graph::NodeId;
 use rayon::prelude::*;
 use std::collections::TryReserveError;
 
+/// The index of a node in its graph.
+#[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct NodeId(pub usize);
+
 /// The dimensions of one length of a `LengthTable` in which no nodes share a row.
 #[derive(Clone, Copy)]
-pub(super) struct Shape {
+pub struct Shape {
     pub nodes: usize,
     /// The number of values in the row of a node.
     pub width: usize,
@@ -20,7 +24,7 @@ impl Shape {
 /// Rows of values for each path length. Each node reads one row, and nodes can share a row. Every
 /// length has its own allocation, so that freeing the longest lengths never allocates or moves the
 /// others.
-pub(super) struct LengthTable<T> {
+pub struct LengthTable<T> {
     width: usize,
     size: usize,
     /// The node for which each row is filled.

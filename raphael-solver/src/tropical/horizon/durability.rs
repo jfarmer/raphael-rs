@@ -2,10 +2,8 @@
 //! Dropping quality removes constraints. For any nonnegative price p a
 //! legal suffix earns at most p*CP + max(sum(progress - p*CP_spent)).
 //! A clipped refund only decreases the CP available on a real path.
-use super::{
-    length_table::{LengthTable, Shape},
-    *,
-};
+use super::*;
+use crate::tropical::length_table::{LengthTable, Shape};
 use raphael_sim::{Effects, SpecialQualityState, TricksOfTheTrade};
 use rustc_hash::FxHashMap;
 use wide::i32x4;

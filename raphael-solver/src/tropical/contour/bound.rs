@@ -11,7 +11,6 @@ mod table;
 
 use crate::tropical::bound_table::{Finished, FrozenBound};
 use crate::tropical::graph::{LossLevel, Node, NodeId, WorstCase};
-use crate::tropical::number::Number;
 use crate::tropical::state_block::States;
 use crate::tropical::{CraftSettings, Statistics};
 use crate::utils::ScopedTimer;
@@ -23,6 +22,7 @@ use raphael_sim::*;
 pub(super) use refusal::Refusals;
 use schedule::{Nodes, Place, Schedule};
 use table::{Lookup, Table};
+use tropical_algebra::number::Number;
 use wide::{CmpGt, i32x8};
 
 /// The first table that fits, before it is filled.

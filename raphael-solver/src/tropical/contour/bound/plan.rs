@@ -634,7 +634,7 @@ mod tests {
             counted_limits: vec![1],
         };
         let cells = |width| {
-            let strips = [Strip::unaligned(0, width); 2];
+            let strips = [Strip::covering(0, width - 1); 2];
             let sizes = LayerSizes::new(&[1], &strips, rows.longest_delay()).unwrap();
             sizes.max_recent_live_cells
         };

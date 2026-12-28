@@ -1,17 +1,21 @@
-//! Max-plus weights for Horizon's bounds. A product concatenates walks,
-//! adding their rewards and signed balances. A sum takes the better reward.
+//! Max-plus weights. A product concatenates walks, adding their rewards and
+//! signed balances. A sum takes the better reward.
 //! The graph fixes transition order. Only the weights commute.
 //!
-//! At prices `[x, y, ..] / m`, Horizon's `q C^c D^d ..` has integer numerator
+//! At prices `[x, y, ..] / m`, `q C^c D^d ..` has integer numerator
 //! `m*q + c*x + d*y + ..`. Evaluating before the recurrence keeps one score
 //! per cell. Reconstruct a maximizing term only when a price cut needs it.
+pub mod number;
+pub mod simplex;
+pub mod skyline;
+
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign};
 
 /// Finite scores at one fixed price. The caller owns the unreachable-value
 /// encoding and checks the range before using the packed operations.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct MaxPlus<T>(pub T);
+pub struct MaxPlus<T>(pub T);
 
 impl<T: Add<Output = T>> Mul for MaxPlus<T> {
     type Output = Self;
@@ -29,6 +33,7 @@ macro_rules! max_impl {
         impl Add for MaxPlus<$ty> {
             type Output = Self;
 
+            #[inline]
             fn add(self, rhs: Self) -> Self {
                 Self(self.0.max(rhs.0))
             }
@@ -40,16 +45,19 @@ max_impl!(i32);
 max_impl!(wide::i32x4);
 
 impl MaxPlus<i32> {
+    #[inline]
     pub fn splat(self) -> MaxPlus<wide::i32x4> {
         MaxPlus(wide::i32x4::splat(self.0))
     }
 }
 
 impl MaxPlus<wide::i32x4> {
+    #[inline]
     pub fn pack(scores: [MaxPlus<i32>; 4]) -> Self {
         Self(wide::i32x4::new(scores.map(|v| v.0)))
     }
 
+    #[inline]
     pub fn unpack(self) -> [MaxPlus<i32>; 4] {
         self.0.to_array().map(MaxPlus)
     }
@@ -67,7 +75,7 @@ where
 /// An affine expression evaluated at fixed prices. The powers record signed
 /// resource balances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Monomial<const N: usize, T = i32> {
+pub struct Monomial<const N: usize, T = i32> {
     pub coefficient: T,
     pub powers: [T; N],
 }
@@ -120,6 +128,7 @@ impl<const N: usize> Monomial<N> {
         (self.coefficient >= other.coefficient) & powers.fold(true, |all, (a, b)| all & (a >= b))
     }
 
+    #[must_use]
     pub fn powi(self, exponent: i32) -> Self {
         Self::new(
             self.coefficient * exponent,
@@ -169,7 +178,7 @@ impl<const N: usize> Div for Monomial<N> {
 
 /// Preserve both alternatives in witness order, even when their values tie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Binomial<const N: usize>([Monomial<N>; 2]);
+pub struct Binomial<const N: usize>([Monomial<N>; 2]);
 
 impl<const N: usize> IntoIterator for Binomial<N> {
     type Item = Monomial<N>;
@@ -207,7 +216,7 @@ impl<const N: usize> Binomial<N> {
 /// For evaluated scores this is max(best, child + edge). For monomials
 /// the result holds both alternatives, with the incumbent first.
 #[inline]
-pub(super) fn relax<W>(best: W, child: W, edge: W) -> <W as Add>::Output
+pub fn relax<W>(best: W, child: W, edge: W) -> <W as Add>::Output
 where
     W: Add + Mul<Output = W>,
 {

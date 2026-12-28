@@ -7,33 +7,35 @@
 //! Only an evaluated price can rule out a suffix. The model and tolerance
 //! below determine whether another table is worth constructing.
 mod classes;
-mod simplex;
 
 use super::{
     CapExcluded, CheckedSettings, DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON,
     MAXIMUM_TABLE_BYTES, Statistics,
-    length_table::{LengthTable, Shape},
 };
 use crate::tropical::{
-    algebra::{self, Binomial, MaxPlus, Monomial},
     bound_table::{BoundTable, Finished, FrozenBound},
     graph::{
         self, BoundError, GraphError, LossLevel, LossSamples, Moves, Node, NodeId, Nodes, Outcome,
         Relaxation, Step, WorstCase,
     },
+    length_table::{LengthTable, Shape},
     memory::SearchMemory,
-    number::{Number, durability_units},
-    repair::{MANIPULATION_UNITS, Repair},
+    repair::{MANIPULATION_UNITS, Repair, durability_units},
     state_block::States,
 };
 use crate::{AtomicFlag, SolverException};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use raphael_sim::*;
-use simplex::{Simplex, Solution, Unsolved};
 use std::{
     num::NonZeroU8,
     ops::{Range, RangeInclusive},
+};
+use tropical_algebra::{
+    Binomial, MaxPlus, Monomial,
+    number::Number,
+    relax,
+    simplex::{Simplex, Solution, Unsolved},
 };
 use wide::{CmpGt, CmpLt, i32x8};
 
@@ -718,11 +720,11 @@ fn relax_row(dst: &mut [MaxPlus<i32>], src: &[MaxPlus<i32>], gain: usize, weight
     let (input, _) = src.as_chunks::<W>();
     let gain = weight.splat();
     for (v, u) in blocks.iter_mut().zip(input) {
-        let best = algebra::relax(MaxPlus::pack(*v), MaxPlus::pack(*u), gain);
+        let best = relax(MaxPlus::pack(*v), MaxPlus::pack(*u), gain);
         *v = best.unpack();
     }
     for (v, u) in tail.iter_mut().zip(&src[blocks.len() * W..]) {
-        *v = algebra::relax(*v, *u, weight);
+        *v = relax(*v, *u, weight);
     }
 }
 
