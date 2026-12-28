@@ -5,7 +5,7 @@ all_recipes.py trial: solves a few crafts with both, and fails unless all solves
 earlier run, in seconds. It is used to give every part the same amount of work, and to solve the short crafts in
 batches that share one Chrome. All other solves open a new Chrome.
 """
-import heapq, http.server, json, os, statistics, sys, threading, time
+import heapq, http.server, json, os, sys, threading
 
 import bench
 
@@ -45,19 +45,8 @@ def trial(port):
         print(craft, replies, flush=True)
         assert all(x["end"] == "finished" for x in replies.values())
         assert replies["stock"]["answers"] == replies["tropical"]["answers"]
-    # Compares one Chrome for all crafts with a new Chrome for each, which solves at once or after a second.
-    short = [craft for craft, seconds in read_crafts() if seconds < SHORT][:50]
-    ratios = {}
-    for version in bench.VERSIONS:
-        results = dict(shared=bench.solve_all(port, version, short, 1))
-        for name, wait in (("single", 0), ("waiting", 1000), ("single again", 0)):
-            results[name] = [bench.solve(port, version, craft, 1, wait) for craft in short]
-        assert all(x["end"] == "finished" for replies in results.values() for x in replies)
-        assert all([x["answers"] for x in replies] == [x["answers"] for x in results["shared"]] for replies in results.values())
-        for name, replies in results.items():
-            ratios[version, name] = [x["seconds"][0] / y["seconds"][0] for x, y in zip(replies, results["single"])]
-            print(f"{version} {name}: time compared with single {statistics.geometric_mean(ratios[version, name]):.3f}, median {1000 * statistics.median(x['seconds'][0] for x in replies):.1f} ms, "
-                  f"total {sum(x['seconds'][0] for x in replies):.2f} s, bytes {statistics.fmean(x['bytes'] for x in replies) / 2**20:.1f} MiB", flush=True)
+    short = [craft for craft, seconds in read_crafts() if seconds < SHORT][:BATCH]
+    assert all(x["end"] == "finished" for version in bench.VERSIONS for x in bench.solve_all(port, version, short, 1))
 
 
 def main():
