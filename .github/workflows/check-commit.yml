@@ -9,7 +9,7 @@ permissions:
 
 env:
   BASE: 3886135b44d3fce33a7f38c58ce50d0c7d41c31e
-  FOLLOWUP: 1bd6a951e4f44340949b306d993a2f88571845f4
+  FOLLOWUP: c57e909c27a591bb5ac7924aa58a9e30a773eb5b
   WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
   WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
   BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
@@ -32,9 +32,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - env:
-          UPDATE_EXPECT: 1
-        run: git checkout "$FOLLOWUP" && rustup toolchain install && ${{ matrix.task }}
+      - run: git checkout "$FOLLOWUP" && rustup toolchain install && ${{ matrix.task }}
       # The recorded work may change, but not the answers.
       - run: git diff > counts.diff; if grep -E '^[-+] ' counts.diff | grep -vE 'states:|values:|_nodes:'; then exit 1; fi
       - uses: actions/upload-artifact@v7
