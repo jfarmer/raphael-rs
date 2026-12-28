@@ -594,23 +594,9 @@ pub(super) mod tests {
     use raphael_sim::{Action, Combo, Condition};
 
     #[test]
-    fn active_rows_reorder_nodes_and_keep_discovery_order_at_ties() {
-        let active = BudgetSchedule::active(&[10, -1, 5, 9, 5]);
-        assert_eq!(
-            active,
-            [
-                (NodeId(0), 10),
-                (NodeId(3), 9),
-                (NodeId(2), 5),
-                (NodeId(4), 5)
-            ]
-        );
-    }
-
-    #[test]
     fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
         let last = usize::from(u16::MAX);
-        let nodes: Vec<_> = (0..=last + 1).map(|i| (NodeId(i), 0)).collect();
+        let nodes: Vec<_> = (0..=last + 1).map(NodeId).collect();
         let sim = settings(&[]).simulator_settings;
         let grid = Grid {
             cp_step: 1,
@@ -622,13 +608,13 @@ pub(super) mod tests {
             offset: vec![0; nodes.len()],
             root_budget: 0,
         };
-        let id = |places: &[Option<Place>], i: usize| places[i].map(|place| place.row.id);
+        let row = |places: &[Option<Place<Row>>], i: usize| places[i].map(|place| place.row);
         let places = schedule.places(&nodes[..=last]).unwrap();
-        assert_eq!(id(&places, last), Some(RowId(u32::from(u16::MAX))));
-        assert_eq!(id(&places, last + 1), None);
+        assert_eq!(row(&places, last), Some(Row(u32::from(u16::MAX))));
+        assert_eq!(row(&places, last + 1), None);
         let places = schedule.places(&nodes).unwrap();
-        assert_eq!(id(&places, 0), Some(RowId(0)));
-        assert_eq!(id(&places, last + 1).map(usize::from), Some(last + 1));
+        assert_eq!(row(&places, 0), Some(Row(0)));
+        assert_eq!(row(&places, last + 1), Some(Row(u32::from(u16::MAX) + 1)));
     }
 
     pub(in super::super) fn adversarial(actions: &[Action]) -> CheckedSettings {
@@ -727,19 +713,19 @@ pub(super) mod tests {
             cp_step: 1,
             progress_scale: policy::WIDTHS[0],
         };
-        let (_, places, rows) = graph.pack_rows(grid).unwrap();
+        let packed = graph.pack_rows(grid).unwrap();
         let mut counted = std::collections::BTreeMap::new();
-        for (node, place) in graph.nodes.by_id().iter().zip(places) {
+        for (node, place) in graph.nodes.by_id().iter().zip(packed.places) {
             if let Some(place) = place {
                 let key = (node.effects.into_bits(), node.loss == LossLevel::NONE);
                 let limit = counted.entry(key).or_insert(0);
-                *limit = place.row.limit.max(*limit);
+                *limit = packed.rows[NodeId::from(place.row).0].limit.max(*limit);
             }
         }
-        let mut limits: Vec<_> = counted.into_values().collect();
-        limits.sort_unstable_by_key(|&limit| Reverse(limit));
-        assert_eq!(rows.counted_limits, limits);
-        assert!(limits.len() < rows.by_id.len());
+        let mut limits = [counted.into_values().collect(), packed.counted_limits];
+        limits.iter_mut().for_each(|limits| limits.sort_unstable());
+        assert_eq!(limits[0], limits[1]);
+        assert!(limits[0].len() < packed.rows.len());
     }
 
     #[test]
@@ -796,15 +782,16 @@ pub(super) mod tests {
                                 root_budget: root as usize,
                             };
                             let hi = budget_schedule.limits(&costs);
-                            let active = BudgetSchedule::active(&hi);
+                            let filled: Vec<_> =
+                                (0..2).filter(|&i| hi[i] >= 0).map(NodeId).collect();
                             let index = RowIndex {
                                 graph: &graph,
-                                places: budget_schedule.places(&active).unwrap(),
-                                by_id: (0..active.len() as u32).map(FillRow).collect(),
+                                places: budget_schedule.places(&filled).unwrap(),
+                                limits: hi.clone(),
                                 budget_schedule,
-                                filled: active.iter().map(|&(node, _)| node).collect(),
+                                filled,
                             };
-                            match index.pack(index.places[0].unwrap(), &edge).unwrap() {
+                            match index.pack(NodeId(0), &edge).unwrap() {
                                 Packed::Inactive => {
                                     assert!(root < start);
                                     assert_eq!(hi, [root, -1]);

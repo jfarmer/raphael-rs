@@ -10,18 +10,18 @@ use crate::tropical::{
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
-pub(super) fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Arc<Graph> {
+pub(super) fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Graph {
     let s = CheckedSettings::new(s).unwrap();
     let mut g = Graph::compile(s, axis, &AtomicFlag::new()).unwrap();
     if heart == Heart::Exact && g.split_shape().is_some() {
         g.split_heart();
     }
-    Arc::new(g)
+    g
 }
 
 fn row(table: &PriceTable, k: usize, node: NodeId) -> Vec<MaxPlus<i32>> {
     let row = table.row(k, node);
-    let columns = 0..table.table.rules().g.shape().width;
+    let columns = 0..table.table.rules().rows.width;
     columns.map(|column| value(row, column)).collect()
 }
 
@@ -126,7 +126,7 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
         cp,
         ..Prices::default()
     };
-    let mut prices = PriceTables::new(g, PricePlan::new(203).unwrap()).unwrap();
+    let mut prices = PriceTables::new(&g, PricePlan::new(203).unwrap()).unwrap();
     for cp in 0..6 {
         prices.add(price(cp)).unwrap();
     }
@@ -173,7 +173,7 @@ fn freed_lengths_do_not_change_the_bound() {
             let prices = &layers.bound.prices;
             for (table, expected) in prices.tables.iter().zip(&expected.bound.prices.tables) {
                 for (k, id) in
-                    (0..left).flat_map(|k| (0..prices.g.edges.len()).map(move |id| (k, id)))
+                    (0..left).flat_map(|k| (0..prices.rows.exact.of.len()).map(move |id| (k, id)))
                 {
                     let node = NodeId(id);
                     assert_eq!(row(table, k, node), row(expected, k, node));
@@ -226,7 +226,7 @@ fn unread_lengths_are_freed_before_a_table() {
             cp,
             ..Prices::default()
         };
-        PriceTable::build(&g, 8, price, &stop).unwrap()
+        PriceTable::build(&TableRows::new(&g), 8, price, &stop).unwrap()
     });
     bound.prices.tables = tables.into();
     let mut layers = bound
@@ -275,7 +275,7 @@ fn a_table_is_refused_if_it_cannot_reach_the_longest_length() {
             tick,
             ..Prices::default()
         };
-        PriceTable::new(&g, price)
+        PriceTable::new(&TableRows::new(&g), price)
     };
     let largest = (-NEG / 3 - 1) / i32::from(MAX_HORIZON);
     assert!(table(largest + 1).is_none());
@@ -314,13 +314,11 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
             heart: 70,
         };
         for price in [Prices::default(), priced] {
-            let shared = PriceTable::build(&g, 6, price, &stop).unwrap();
-            let mut full = PriceTable::build(&g, 0, price, &stop).unwrap();
-            let rules = PricedMoves::new(&g, price);
-            let Shape { nodes, width } = g.shape();
-            let needed = Needed::everything(nodes, width, 7);
-            let layout = Layout::new(needed, |node| node);
-            full.table = Table::new(rules, layout);
+            let shared = PriceTable::build(&TableRows::new(&g), 6, price, &stop).unwrap();
+            let mut full = PriceTable::build(&TableRows::new(&g), 0, price, &stop).unwrap();
+            let rows = TableRows::new(&g).exact;
+            let needed = Needed::everything(rows.moves.len(), rows.width, 7);
+            full.table = Table::new(PricedMoves::new(&rows, price), Layout::new(needed));
             full.extend(6, &stop, &mut Statistics::default()).unwrap();
             assert!(size(&shared) < size(&full));
             let mut equal = true;
@@ -406,7 +404,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
         assert_eq!(best.0, UNIT * 100 - 36 - 18 + tick.max(12));
         assert_eq!(best, price.value(path) * price.perfection(state.effects));
 
-        let table = PriceTable::new(&g, price).unwrap();
+        let table = PriceTable::new(&TableRows::new(&g), price).unwrap();
         // Two remaining steps allow only one more Manipulation tick.
         let expected = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
         for (available, active, bonus) in [
@@ -432,7 +430,7 @@ fn credit_counts_only_effects_that_the_state_has() {
         heart: 7,
         ..Prices::default()
     };
-    let table = PriceTable::new(&g, price).unwrap();
+    let table = PriceTable::new(&TableRows::new(&g), price).unwrap();
     let mut state = SimulationState::new(&settings.simulator_settings);
     state.durability = 0;
     // A state may overdraw its durability by one unit.
@@ -479,10 +477,10 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
             .unwrap()
             .prices(solution([cp, 4000, 0, 0], UNIT))
             .unwrap();
-        let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
+        let table = PriceTable::build(&TableRows::new(&g), 6, x, &AtomicFlag::new()).unwrap();
         scalar_check(&table, &g);
         let mut stats = Statistics::default();
-        let mut delayed = PriceTable::new(&g, x).unwrap();
+        let mut delayed = PriceTable::new(&TableRows::new(&g), x).unwrap();
         for k in [1, 1, 4, 2, 6] {
             let used = delayed.table.values().count().max(k + 1);
             delayed.extend(k, &AtomicFlag::new(), &mut stats).unwrap();
@@ -631,7 +629,13 @@ fn exact_states_allow_one_heart_and_soul() {
     use Action::*;
     let s = settings(&[BasicSynthesis, HeartAndSoul, PreciseTouch]);
     let g = graph(s, Axis::Progress, Heart::Exact);
-    let table = PriceTable::build(&g, 5, Prices::default(), &AtomicFlag::new()).unwrap();
+    let table = PriceTable::build(
+        &TableRows::new(&g),
+        5,
+        Prices::default(),
+        &AtomicFlag::new(),
+    )
+    .unwrap();
     let start = SimulationState::new(&s.simulator_settings);
     let after = [HeartAndSoul, PreciseTouch]
         .into_iter()
@@ -847,7 +851,7 @@ fn no_price_excludes_a_real_suffix() {
             ];
             let tables = prices.map(|x| {
                 PriceTable::build(
-                    &g,
+                    &TableRows::new(&g),
                     5,
                     domain.prices(solution(x, 1)).unwrap(),
                     &AtomicFlag::new(),
@@ -908,11 +912,12 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         let domain = PriceDomain::new(&sim, Heart::Priced).unwrap();
         let tables = [[0, 60, 20, 90], [5, 0, 10, 0], [1, 5, 10, 50]].map(|x| {
             let price = domain.prices(solution(x, 1)).unwrap();
-            PriceTable::build(&g, 8, price, &AtomicFlag::new()).unwrap()
+            PriceTable::build(&TableRows::new(&g), 8, price, &AtomicFlag::new()).unwrap()
         });
-        let mut prices = PriceTables::new(g, PricePlan::new(203).unwrap()).unwrap();
+        let mut prices = PriceTables::new(&g, PricePlan::new(203).unwrap()).unwrap();
         prices.tables = tables.into();
         let mut bound = Bound {
+            nodes: g.nodes,
             prices,
             chosen_work: 0,
             candidate_lengths: 1..=9,
@@ -1071,7 +1076,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         // `build` excluded this length. Keep only a table that does not exclude it.
         let shorter = NonZeroU8::new(bound.candidate_lengths.start() - 1).unwrap();
         let price = Prices::default();
-        let table = PriceTable::build(&bound.prices.g, shorter.get().into(), price, &stop);
+        let table = PriceTable::build(&bound.prices.rows, shorter.get().into(), price, &stop);
         bound.prices.tables = vec![table.unwrap()];
         if !bound.prices.excludes(shorter.get().into()) {
             let check = bound.choose_prices(shorter, u64::MAX, &stop, &mut stats);

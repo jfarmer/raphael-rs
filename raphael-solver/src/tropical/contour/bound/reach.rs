@@ -42,8 +42,8 @@ mod tests {
     use super::super::{
         model::{Grid, Potential},
         plan::Plan,
-        row::Code,
-        schedule::{Arc, FillRow, Group, Row, tests::compile},
+        row::{Code, Scale},
+        schedule::{Arc, Arcs, Group, Row, tests::compile},
         table::Table,
     };
     use super::*;
@@ -56,29 +56,18 @@ mod tests {
         Group::new(Effects::new(), Potential { phase: 0, offset })
     }
 
-    fn row(limit: u32, single: Vec<Arc>) -> Row {
+    fn row(limit: u32, single: Vec<Arc>) -> Arcs {
         let either = Vec::new();
-        Row::new(limit, group(0), Moves { single, either })
+        Arcs::new(limit, group(0), Moves { single, either })
     }
 
     fn arc(child: u32, gain: u16, delay: u16, start: u16) -> Arc {
         Arc {
-            child: FillRow::new(child),
+            child: Row::new(child),
             delay: delay.try_into().unwrap(),
             start,
             gain,
             quality: 0,
-        }
-    }
-
-    /// Rows for which `FillRow` and `RowId` are the same order.
-    fn rows(filled: Vec<Row>) -> Rows {
-        let by_id = (0..filled.len() as u32).map(FillRow::new).collect();
-        let counted_limits = filled.iter().map(|row| row.limit).collect();
-        Rows {
-            filled,
-            by_id,
-            counted_limits,
         }
     }
 
@@ -102,33 +91,35 @@ mod tests {
             sim.max_durability = 5 * rng.random_range(2..=8);
             sim.max_progress = rng.random_range(100..=1500);
             sim.adversarial = rng.random();
+            let sim_quality = sim.max_quality;
             let settings = CheckedSettings::new(settings).unwrap();
             let graph = compile(settings);
             let grid = Grid {
                 cp_step: rng.random_range(1..=2),
                 progress_scale: policy::WIDTHS[0],
             };
-            let plan = match Plan::for_graph(&graph, grid, &stop) {
+            let packed = graph.pack_rows(grid).unwrap();
+            let target = packed.budget.demand(i32::from(settings.max_progress()));
+            match strips(&packed.rows, target as usize, &stop) {
                 Err(TableError::NoSolution) => continue,
-                plan => plan.unwrap(),
-            };
+                strips => assert!(strips.is_ok()),
+            }
             tables += 1;
-            let reach = reach(&plan.rows, &stop).unwrap();
+            let reach = reach(&packed.rows, &stop).unwrap();
 
-            let target = plan
-                .schedule
-                .budget
-                .demand(i32::from(settings.max_progress()));
             let every_column = Strip::covering(0, target as usize);
-            let plan = plan.with_strip(every_column).unwrap();
-            let plan = plan.fitting().ok().unwrap();
-            let table = Table::build(plan, &stop).ok().unwrap();
-            for (t, layer) in table.blocks().enumerate() {
+            let layers = packed.rows.iter().map(|row| row.limit).max().unwrap() + 1;
+            let scale = Scale {
+                target: sim_quality,
+            };
+            let plan = Plan::new(packed, vec![every_column; layers as usize], scale);
+            let table = Table::build(plan.fitting().ok().unwrap(), &stop)
+                .ok()
+                .unwrap();
+            for (t, _, row) in table.rows() {
                 let limit = reach.last_column(t, every_column.width());
-                for row in layer.chunks(every_column.width()) {
-                    let last = row.iter().rposition(|&code| code != Code::CANNOT_FINISH);
-                    assert!(last.is_none_or(|column| column <= limit));
-                }
+                let last = row.iter().rposition(|&code| code != Code::CANNOT_FINISH);
+                assert!(last.is_none_or(|column| column <= limit));
             }
         }
         assert!(tables > 0);
@@ -137,7 +128,7 @@ mod tests {
     #[test]
     fn a_craft_without_enough_budget_has_no_solution() {
         // Five actions fit in the budget.
-        let rows = rows(vec![row(10, vec![arc(0, 50, 2, 2)])]);
+        let rows = [row(10, vec![arc(0, 50, 2, 2)])];
         let stop = AtomicFlag::new();
         assert!(strips(&rows, 250, &stop).is_ok());
         let result = strips(&rows, 251, &stop);
@@ -150,8 +141,8 @@ mod tests {
         let single = arc(0, 50, 2, 10);
         let either = [arc(0, 40, 2, 10); 2];
         for (single, either, most) in [(vec![single], vec![], 50), (vec![], vec![either], 40)] {
-            let row = Row::new(10, group(0), Moves { single, either });
-            let rows = rows(vec![row]);
+            let row = Arcs::new(10, group(0), Moves { single, either });
+            let rows = [row];
             let stop = AtomicFlag::new();
             assert!(strips(&rows, most, &stop).is_ok());
             let result = strips(&rows, most + 1, &stop);
@@ -163,7 +154,7 @@ mod tests {
     fn cancellation_abandons_strip_construction() {
         let stop = AtomicFlag::new();
         stop.set();
-        let result = strips(&rows(vec![row(419, Vec::new())]), 112, &stop);
+        let result = strips(&[row(419, Vec::new())], 112, &stop);
         assert!(matches!(result, Err(TableError::Interrupted)));
     }
 }

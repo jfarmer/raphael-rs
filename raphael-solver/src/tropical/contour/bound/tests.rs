@@ -330,6 +330,7 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
             progress_scale: policy::WIDTHS[0],
         };
         let graph = compile(CheckedSettings::new(settings).unwrap());
+        let packed = graph.pack_rows(grid).unwrap();
         let table = Table::try_grid(&graph, grid, 1, &stop).unwrap();
         let bound = Bound::new(graph.nodes, table, &mut Statistics::default());
         let schedule = bound.table.schedule();
@@ -360,10 +361,11 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
                 unreliable_quality: unreliable_quality[i],
                 ..SimulationState::new(&sim)
             };
-            let without_loss = bound.locate(Node {
+            let without_loss_node = Node {
                 effects,
                 loss: LossLevel::NONE,
-            });
+            };
+            let without_loss = bound.locate(without_loss_node);
             let Some(frozen) = bound.freeze(effects) else {
                 assert!(without_loss.is_none());
                 assert_eq!(bound.upper(state(sim.max_cp, 0)), Some(target.into()));
@@ -395,7 +397,9 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
                     continue;
                 };
                 let layer = schedule.budget.state(state(cp, 0), place.potential) as usize;
-                if layer > place.row.limit() {
+                let NodeId(node) = bound.nodes.find(without_loss_node).unwrap();
+                let NodeId(row) = packed.places[node].unwrap().row.into();
+                if layer > packed.rows[row].limit as usize {
                     let normal = expected.iter().zip(unreliable_quality);
                     assert!(
                         normal

@@ -54,7 +54,7 @@ impl Plan {
             counted_limits,
         } = packed;
         let last = rows.iter().map(|row| row.limit as usize).collect();
-        let layout = |strips, last| Layout::new(Needed { strips, last }, |node| node);
+        let layout = |strips, last| Layout::new(Needed { strips, last });
         let counted = layout(
             strips.clone(),
             counted_limits.iter().map(|&limit| limit as usize).collect(),
@@ -308,17 +308,13 @@ pub(super) fn select<T>(
 mod tests {
     use super::super::{
         PlannedBound,
-        model::Potential,
-        schedule::{
-            Arc, FillRow, Group, Row,
-            tests::{TOUCHES, adversarial, compile},
-        },
+        schedule::tests::{TOUCHES, adversarial, compile},
         tests::small_plan,
     };
     use super::*;
-    use crate::tropical::{Statistics, graph::Moves, tests::settings};
+    use crate::tropical::{CheckedSettings, Statistics, tests::settings};
     use dp_tables::strip::W;
-    use raphael_sim::{Action, ActionMask, Effects};
+    use raphael_sim::{Action, ActionMask};
     use std::cell::RefCell;
 
     #[test]
@@ -340,7 +336,7 @@ mod tests {
             let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
             let bound = bound.table().unwrap();
             assert_eq!(bound.nodes.relaxation, expected);
-            assert!(bound.table.blocks().count() < bound.table.schedule().strips.len());
+            assert!(bound.table.values().layout().shared() > NonZeroUsize::MIN);
 
             let compile =
                 |specialists, node_limit| Graph::compile(*settings, &stop, specialists, node_limit);
@@ -359,61 +355,76 @@ mod tests {
             cp_step: 1,
             progress_scale: policy::WIDTHS[0],
         };
-        let plan = Plan::for_graph(&compile(settings), grid, &AtomicFlag::new()).unwrap();
-        let strips = plan.schedule.strips.clone();
-        let limits = plan.rows.counted_limits.clone();
+        let graph = compile(settings);
+        let mut plan = Plan::for_graph(&graph, grid, &AtomicFlag::new()).unwrap();
+        let limits = graph.pack_rows(grid).unwrap().counted_limits;
+        let layout = plan.table.values().layout();
+        let strips: Vec<_> = (0..layout.layers()).map(|t| layout.needed(t)).collect();
         let rows = |t| limits.iter().filter(|&&limit| limit as usize >= t).count();
         let cells: usize = (strips.iter().enumerate())
             .map(|(t, strip)| rows(t) * strip.width())
             .sum();
-        assert_eq!(plan.cells(), cells);
-        assert!(cells < plan.blocks.stored_cells());
+        assert_eq!(plan.counted.cells(), cells);
+        assert!(cells < layout.cells());
 
-        let plan = plan.with_blocks(NonZeroUsize::new(3).unwrap()).unwrap();
+        plan.share(3.try_into().unwrap());
         let mut cells = rows(0) * strips[0].width();
-        for (block, strips) in strips[1..].chunks(3).enumerate() {
+        for (group, strips) in strips[1..].chunks(3).enumerate() {
             let strip = strips.iter().copied().reduce(Strip::union).unwrap();
-            cells += rows(3 * block + 1) * strip.width();
+            cells += rows(3 * group + 1) * strip.width();
         }
         assert_eq!(
-            plan.cells(),
-            cells + plan.counted_sizes.max_recent_live_cells
+            plan.counted.cells(),
+            cells + plan.counted.max_recent_live_cells
         );
     }
 
     #[test]
-    fn only_blocks_of_several_layers_count_recent_layers() {
+    fn only_shared_layers_count_recent_layers() {
         let mut single = small_plan();
-        assert_eq!(single.cells(), single.blocks.stored_cells());
-        single.counted_sizes.max_recent_live_cells = usize::MAX;
+        assert_eq!(single.counted.cells(), single.counted.stored.cells());
+        single.counted.max_recent_live_cells = usize::MAX;
         assert!(single.fitting().is_ok());
 
-        let pairs = || small_plan().with_blocks(2.try_into().unwrap()).unwrap();
-        let free = policy::TABLE_CELLS - pairs().blocks.stored_cells();
+        let pairs = || {
+            let mut plan = small_plan();
+            plan.share(2.try_into().unwrap());
+            plan
+        };
+        let free = policy::TABLE_CELLS - pairs().counted.stored.cells();
         for (max_recent_live_cells, fits) in [(free, true), (free + 1, false), (usize::MAX, false)]
         {
             let mut plan = pairs();
-            plan.counted_sizes.max_recent_live_cells = max_recent_live_cells;
+            plan.counted.max_recent_live_cells = max_recent_live_cells;
             assert_eq!(plan.fitting().is_ok(), fits, "{max_recent_live_cells}");
         }
     }
 
+    /// A plan with `width` columns in every layer, in which no row counts for the choice of the
+    /// grid.
+    fn plan_with_width(settings: CheckedSettings, width: usize) -> Plan {
+        let grid = Grid {
+            cp_step: 1,
+            progress_scale: policy::WIDTHS[0],
+        };
+        let mut packed = compile(settings).pack_rows(grid).unwrap();
+        packed.counted_limits.clear();
+        let layers = packed.rows.iter().map(|row| row.limit).max().unwrap() + 1;
+        let strips = vec![Strip::covering(0, width - 1); layers as usize];
+        let scale = Scale {
+            target: settings.simulator_settings.max_quality,
+        };
+        Plan::new(packed, strips, scale)
+    }
+
     #[test]
-    fn the_buffers_count_toward_the_memory_of_a_table() {
-        let mut plan = small_plan();
-        let stored = plan.blocks.stored_cells();
-        for (cells, fits) in [(0, true), (1, false), (usize::MAX - stored, false)] {
-            plan.buffers = vec![MEMORY.table() / size_of::<Code>() - stored, cells];
-            plan = match plan.fitting() {
-                Ok(plan) => {
-                    assert!(fits, "{cells}");
-                    plan.into_plan()
-                }
-                Err(plan) => {
-                    assert!(!fits, "{cells}");
-                    *plan
-                }
-            };
+    fn a_plan_fits_only_if_there_is_memory_for_it() {
+        let settings = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
+        let settings = CheckedSettings::new(settings).unwrap();
+        for (width, fits) in [(W, true), (1 << 30, false), (1 << (usize::BITS - 1), false)] {
+            let plan = plan_with_width(settings, width);
+            assert_eq!(plan.table.bytes() <= MEMORY.table(), fits);
+            assert_eq!(plan.fitting().is_ok(), fits, "{width}");
         }
     }
 
@@ -443,7 +454,7 @@ mod tests {
                 |plan| {
                     let plan = plan.into_plan();
                     let budget = plan.schedule.budget;
-                    let layers = plan.blocks.layers.get();
+                    let layers = plan.table.values().layout().shared().get();
                     let Grid {
                         cp_step,
                         progress_scale,
@@ -488,49 +499,24 @@ mod tests {
             let (bound, refusals) = planned.build(&stop, &mut stats).unwrap();
             assert_eq!(refusals.0, []);
             let bound = bound.table().unwrap();
-            let blocks = bound.table.blocks();
-            (blocks.collect::<Vec<_>>().concat(), stats.bound_values)
+            let cells = bound.table.rows().flat_map(|(_, _, cells)| cells);
+            (cells.collect::<Vec<_>>(), stats.bound_values)
         };
         let mut too_large = planned();
         let (_, estimated) = too_large.first.accepted.as_mut().unwrap();
         let FittingPlan(plan) = &mut estimated.plan;
-        *plan.blocks.origins.last_mut().unwrap() = usize::MAX;
+        plan.table = plan_with_width(*settings, 1 << (usize::BITS - 1)).table;
         assert!(build(too_large) == build(planned()));
     }
 
     #[test]
     fn the_cells_of_recent_layers_do_not_wrap() {
-        let arc = Arc {
-            start: 2,
-            delay: 2.try_into().unwrap(),
-            child: FillRow::new(0),
-            gain: 0,
-            quality: 0,
-        };
-        let rows = Rows {
-            filled: vec![Row::new(
-                1,
-                Group::new(
-                    Effects::new(),
-                    Potential {
-                        phase: 0,
-                        offset: 0,
-                    },
-                ),
-                Moves {
-                    single: vec![arc],
-                    either: Vec::new(),
-                },
-            )],
-            by_id: vec![FillRow::new(0)],
-            counted_limits: vec![1],
-        };
         let cells = |width| {
-            let strips = [Strip::covering(0, width - 1); 2];
-            let sizes = LayerSizes::new(&[1], &strips, rows.longest_delay()).unwrap();
-            sizes.max_recent_live_cells
+            let strips = vec![Strip::covering(0, width - 1); 2];
+            let last = vec![1];
+            let layout = Layout::new(Needed { strips, last });
+            CountedSize::new(layout, vec![1], 2.try_into().unwrap()).max_recent_live_cells
         };
-        assert_eq!(rows.longest_delay().get(), 2);
         assert_eq!(cells(W), 3 * W);
         assert_eq!(cells(1 << (usize::BITS - 1)), usize::MAX);
     }

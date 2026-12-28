@@ -126,14 +126,10 @@ struct Group {
 #[derive(Clone, Debug)]
 pub struct Layout {
     layers: Vec<Layer>,
-    /// The nodes whose moves fill a row. A layer is filled in this order.
-    owners: Vec<NodeId>,
-    /// The position in `owners` of the node whose row each node reads.
-    filled: Vec<usize>,
-    /// The stored row that each node reads.
+    /// The stored row of each node.
     rows: Vec<Row>,
-    /// The position in `owners` of each stored row, from the highest last layer to the lowest.
-    stored: Vec<usize>,
+    /// The node of each stored row, from the highest last layer to the lowest.
+    stored: Vec<NodeId>,
     /// The number of layers that share cells. Each cell has the best of their values. Layer 0 shares
     /// with no other layer.
     shared: NonZeroUsize,
@@ -141,34 +137,17 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// Every node reads the row that is filled for `owner(node)`. Its values must be upper bounds
-    /// for the node. `owner` must return itself for the nodes that it returns.
-    pub fn new(needed: Needed, owner: impl Fn(NodeId) -> NodeId) -> Self {
-        let Needed { strips, mut last } = needed;
-        let mut owners = Vec::new();
-        let mut position = vec![usize::MAX; last.len()];
-        for node in 0..last.len() {
-            let NodeId(owned) = owner(NodeId(node));
-            last[owned] = last[owned].max(last[node]);
-            if owned == node {
-                position[node] = owners.len();
-                owners.push(NodeId(node));
-            }
-        }
-        let filled: Vec<_> = (0..last.len())
-            .map(|node| position[owner(NodeId(node)).0])
+    pub fn new(needed: Needed) -> Self {
+        let Needed { strips, last } = needed;
+        let mut stored: Vec<_> = (0..last.len()).map(NodeId).collect();
+        stored.sort_by_key(|node| Reverse(last[node.0]));
+        let mut rows: Vec<_> = last
+            .into_iter()
+            .map(|last| Row { index: 0, last })
             .collect();
-        let last_of = |position: usize| last[owners[position].0];
-        let mut stored: Vec<_> = (0..owners.len()).collect();
-        stored.sort_by_key(|&position| Reverse(last_of(position)));
-        let mut index = vec![0; owners.len()];
-        for (row, &position) in stored.iter().enumerate() {
-            index[position] = row;
+        for (index, node) in stored.iter().enumerate() {
+            rows[node.0].index = index;
         }
-        let rows = filled.iter().map(|&position| Row {
-            index: index[position],
-            last: last_of(position),
-        });
         // Every layer is a group until `share` changes that.
         let layers = strips.into_iter().enumerate().map(|(group, needed)| Layer {
             needed,
@@ -176,10 +155,8 @@ impl Layout {
             stored: needed,
         });
         let mut layout = Self {
-            rows: rows.collect(),
+            rows,
             layers: layers.collect(),
-            owners,
-            filled,
             stored,
             shared: NonZeroUsize::MIN,
             groups: Vec::new(),
@@ -219,8 +196,8 @@ impl Layout {
 
     /// The number of rows that layer `t` needs. They are the first ones of `stored`.
     fn live(&self, t: usize) -> usize {
-        let last = |&position: &usize| self.rows[self.owners[position].0].last;
-        self.stored.partition_point(|position| last(position) >= t)
+        self.stored
+            .partition_point(|node| self.rows[node.0].last >= t)
     }
 
     /// The number of layers.
@@ -240,7 +217,7 @@ impl Layout {
 
     /// The number of cells that are filled in layer `t`.
     pub fn filled_cells(&self, t: usize) -> usize {
-        self.owners.len() * self.layers[t].needed.width()
+        self.rows.len() * self.layers[t].needed.width()
     }
 
     /// The number of stored cells of all layers, or `usize::MAX` if it is larger.
@@ -254,7 +231,7 @@ impl Layout {
     fn buffer_cells(&self, t: usize, count: usize) -> usize {
         let layers = self.layers.iter().skip(t).step_by(count);
         let widest = layers.map(|layer| layer.needed.width()).max();
-        self.owners.len().saturating_mul(widest.unwrap_or(0))
+        self.rows.len().saturating_mul(widest.unwrap_or(0))
     }
 
     /// Whether the stored cells are those of each layer, in the order in which they are filled.
@@ -357,11 +334,24 @@ impl<V: Value> Values<V> {
         })
     }
 
-    /// The cell of `node` in layer `t`. See `cells`.
+    /// The cell of `row` in layer `t` for `column`. See `cells`.
     #[inline]
-    pub fn read(&self, t: usize, node: NodeId, column: usize) -> Cell<V> {
-        let cells = self.cells(t, self.layout.row(node));
-        cells.map_or(Cell::Unneeded, |cells| cells.at(column))
+    pub fn read(&self, t: usize, row: Row, column: usize) -> Cell<V> {
+        if t > row.last {
+            return Cell::Unneeded;
+        }
+        let Layer {
+            needed,
+            group,
+            stored,
+        } = self.layout.layers[t];
+        if column < needed.lo() {
+            return Cell::Unneeded;
+        }
+        if column - needed.lo() >= needed.width() {
+            return Cell::Value(self.least);
+        }
+        Cell::Value(self.groups[group][row.index * stored.width() + column - stored.lo()])
     }
 }
 
@@ -369,9 +359,9 @@ impl<V: Value> Values<V> {
 pub struct Table<R: Rules> {
     rules: R,
     values: Values<R::Value>,
-    /// Whether `values` does not have the cells of each layer in the order of `Layout::owners`.
+    /// Whether `values` does not have the cells of each layer in the order of the nodes.
     keeps_recent: bool,
-    /// The last layers in the order of `Layout::owners`, the newest one first. Empty if
+    /// The last layers in the order of the nodes, the newest one first. Empty if
     /// `keeps_recent` is false or the table is complete.
     recent: VecDeque<Vec<R::Value>>,
     /// The memory of a layer that `recent` no longer needs. The next layer uses it.
@@ -383,8 +373,6 @@ pub struct Table<R: Rules> {
 /// The layers before layer `t`.
 struct Earlier<'a, V> {
     t: usize,
-    /// `Layout::filled`.
-    filled: &'a [usize],
     /// The newest one first.
     layers: Vec<Rows<'a, V>>,
 }
@@ -397,13 +385,13 @@ impl<V: Value> Earlier<'_, V> {
             return None;
         }
         let rows = &self.layers[usize::from(m.delay.get()) - 1];
-        Some(rows.source(self.filled[m.child.0], m.gain, m.weight, m.end))
+        Some(rows.source(m.child.0, m.gain, m.weight, m.end))
     }
 }
 
 impl<R: Rules> Table<R> {
     pub fn new(rules: R, layout: Layout) -> Self {
-        let delays = layout.owners.iter().flat_map(|&node| {
+        let delays = (0..layout.rows.len()).map(NodeId).flat_map(|node| {
             let pairs = rules.pairs(node).flatten();
             rules.moves(node).chain(pairs).map(|m| m.delay)
         });
@@ -470,9 +458,10 @@ impl<R: Rules> Table<R> {
         });
         // The cells of a row in all layers up to each one.
         let cells: Vec<_> = widths.collect();
-        let rows = layout.owners.iter().map(|&node| {
+        let rows = layout.rows.iter().enumerate().map(|(node, row)| {
+            let node = NodeId(node);
             let moves = self.rules.moves(node).count() + 2 * self.rules.pairs(node).count();
-            moves as u64 * cells[layout.rows[node.0].last]
+            moves as u64 * cells[row.last]
         });
         rows.sum()
     }
@@ -521,7 +510,7 @@ impl<R: Rules> Table<R> {
         if layer.capacity() == 0 {
             layer.try_reserve_exact(layout.buffer_cells(t, self.longest_delay.get() + 1))?;
         }
-        layer.resize(layout.owners.len() * width, R::LEAST);
+        layer.resize(layout.rows.len() * width, R::LEAST);
         Ok(layer)
     }
 
@@ -541,28 +530,31 @@ impl<R: Rules> Table<R> {
         });
         let earlier = Earlier {
             t,
-            filled: &layout.filled,
             layers: layers.collect(),
         };
-        (layer.par_chunks_mut(to.width()).zip(&layout.owners))
-            .with_min_len(LEAST_ROWS)
-            // No move from a needed cell leads to the rows that are left out.
-            .filter(|(_, node)| t <= layout.rows[node.0].last)
-            .for_each(|(cells, &node)| {
-                cells.fill(R::LEAST);
-                // With a `for` loop, the compiler does not inline `moves`.
-                let moves = self.rules.moves(node);
-                moves.for_each(|m| {
-                    if let Some(source) = earlier.read(m) {
-                        source.relax(cells);
-                    }
-                });
-                for [a, b] in self.rules.pairs(node) {
-                    if let (Some(a), Some(b)) = (earlier.read(a), earlier.read(b)) {
-                        a.relax_worse(b, cells);
-                    }
+        (layer
+            .par_chunks_mut(to.width())
+            .zip(&layout.rows)
+            .enumerate())
+        .with_min_len(LEAST_ROWS)
+        // No move from a needed cell leads to the rows that are left out.
+        .filter(|(_, (_, row))| t <= row.last)
+        .for_each(|(node, (cells, _))| {
+            let node = NodeId(node);
+            cells.fill(R::LEAST);
+            // With a `for` loop, the compiler does not inline `moves`.
+            let moves = self.rules.moves(node);
+            moves.for_each(|m| {
+                if let Some(source) = earlier.read(m) {
+                    source.relax(cells);
                 }
             });
+            for [a, b] in self.rules.pairs(node) {
+                if let (Some(a), Some(b)) = (earlier.read(a), earlier.read(b)) {
+                    a.relax_worse(b, cells);
+                }
+            }
+        });
         layer
     }
 
@@ -599,9 +591,9 @@ impl<R: Rules> Table<R> {
         (groups[group].par_chunks_exact_mut(strip.width()))
             .zip(&layout.stored[..layout.live(t)])
             .with_min_len(LEAST_ROWS)
-            .for_each(|(cells, &position)| {
+            .for_each(|(cells, &NodeId(node))| {
                 let cells = &mut cells[from.lo() - strip.lo()..][..from.width()];
-                let values = &layer[position * from.width()..][..from.width()];
+                let values = &layer[node * from.width()..][..from.width()];
                 for (cell, &value) in cells.iter_mut().zip(values) {
                     *cell += value;
                 }
@@ -654,10 +646,11 @@ impl<R: Rules> Table<R> {
             return None;
         }
         let layer = t - usize::from(m.delay.get());
-        let next = match self
-            .values
-            .read(layer, m.child, column.saturating_sub(m.gain))
-        {
+        let next = match self.values.read(
+            layer,
+            self.values.layout.row(m.child),
+            column.saturating_sub(m.gain),
+        ) {
             Cell::Value(value) => Some(value),
             Cell::Unneeded => None,
         };
@@ -676,8 +669,7 @@ impl<R: Rules> Table<R> {
         Some((best * m.weight, end == Some(best)))
     }
 
-    /// A walk from `node` with the value of its cell. If a row is shared, the walk is one of the node
-    /// that owns it. At a tie, prefer the first move, and moves over pairs.
+    /// A walk from `node` with the value of its cell. At a tie, prefer the first move, and moves over pairs.
     ///
     /// # Panics
     ///
@@ -687,8 +679,8 @@ impl<R: Rules> Table<R> {
         assert!(layout.shared == NonZeroUsize::MIN);
         let mut walk = Vec::new();
         loop {
-            node = layout.owners[layout.filled[node.0]];
-            let Cell::Value(best) = self.values.read(t, node, column) else {
+            let Cell::Value(best) = self.values.read(t, self.values.layout.row(node), column)
+            else {
                 panic!("the table does not have layer {t} column {column}");
             };
             let moves = (self.rules.moves(node).enumerate())
@@ -910,9 +902,9 @@ mod tests {
             let reached = reached(&bag, H, TARGET);
             let mut memo = vec![None; (H + 1) * 6 * 64];
             let everything = Needed::everything(6, TARGET + 1, H + 1);
-            let mut layouts = vec![(Layout::new(everything, |node| node), 1)];
+            let mut layouts = vec![(Layout::new(everything), 1)];
             if let Some(needed) = bag.needed(H, TARGET) {
-                layouts.extend((1..=4).map(|n| (Layout::new(needed.clone(), |node| node), n)));
+                layouts.extend((1..=4).map(|n| (Layout::new(needed.clone()), n)));
             }
             for (layout, shared) in layouts {
                 let exact = shared == 1;
@@ -934,7 +926,10 @@ mod tests {
                     for c in 0..=TARGET {
                         let best = bag.best(&mut memo, t, node, c).max(NONE);
                         let is_reached = reached.contains(&(t, node, c));
-                        match table.values().read(t, NodeId(node), c) {
+                        match table
+                            .values()
+                            .read(t, table.values().layout().row(NodeId(node)), c)
+                        {
                             Cell::Value(MaxPlus(value)) => {
                                 let value = value.max(NONE);
                                 assert!(value >= best);
@@ -956,34 +951,5 @@ mod tests {
             }
         }
         assert!(left_out > 0 && above > 0 && walks > 0);
-    }
-
-    #[test]
-    fn nodes_with_the_same_moves_can_share_a_row() {
-        const H: usize = 20;
-        let never = AtomicFlag::new();
-        let mut rng = StdRng::seed_from_u64(1);
-        let mut bag = Bag::random(&mut rng, 6);
-        bag.items[4] = bag.items[2].clone();
-        bag.pairs[4] = bag.pairs[2].clone();
-        let owner = |NodeId(node)| NodeId(if node == 4 { 2 } else { node });
-        let everything = Needed::everything(6, 20, H + 1);
-        let table = |owner: &dyn Fn(NodeId) -> NodeId| {
-            let layout = Layout::new(everything.clone(), owner);
-            let mut table = Table::new(bag.clone(), layout);
-            table.extend(H, &never).unwrap();
-            table
-        };
-        let (full, shared) = (table(&|node| node), table(&owner));
-        assert_eq!(shared.values().bytes() * 6, full.values().bytes() * 5);
-        assert!(shared.recent.is_empty());
-        for (t, node) in (0..=H).flat_map(|t| (0..6).map(move |node| (t, NodeId(node)))) {
-            for c in 0..20 {
-                assert_eq!(
-                    shared.values().read(t, node, c),
-                    full.values().read(t, node, c)
-                );
-            }
-        }
     }
 }

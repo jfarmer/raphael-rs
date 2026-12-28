@@ -265,6 +265,17 @@ impl<'a, V: Value> Rows<'a, V> {
         if self.only_shifts {
             return Source::shifted(row, gain, weight);
         }
+        // Most moves cover no columns.
+        if gain == 0 && end == End::Forbidden {
+            let start = self.offset.min(row.len());
+            let size = self.width.min(row.len() - start);
+            return Source {
+                covered: 0,
+                covered_value: row[0],
+                cells: &row[start..start + size],
+                weight,
+            };
+        }
         let end = match end {
             End::Allowed => self.end,
             End::Forbidden => None,

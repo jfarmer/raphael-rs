@@ -210,7 +210,7 @@ impl Table {
         let price = i32x4::new([0, base / 32, base / 16, base / 8]);
         let longest = usize::from(DEFAULT_HORIZON);
         let needed = Needed::everything(rows.len(), 1, longest + 1);
-        let layout = Layout::new(needed, |node| node);
+        let layout = Layout::new(needed);
         let mut table = table::Table::new(StepMoves { rows, price }, layout);
         table.extend(longest, stop)?;
         let values = table.into_values();
@@ -235,7 +235,8 @@ impl Table {
         }
         let &node = self.index.get(&key(s))?;
         let cp = i32x4::splat(i32::from(s.cp));
-        let Cell::Value(MaxPlus(value)) = self.values.read(k, node, 0) else {
+        let Cell::Value(MaxPlus(value)) = self.values.read(k, self.values.layout().row(node), 0)
+        else {
             return None;
         };
         Some((value + self.price * cp).to_array())
