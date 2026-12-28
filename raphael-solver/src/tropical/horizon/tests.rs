@@ -485,23 +485,30 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     let mut bound = Bound::build(horizon, Axis::Quality, &stop, &mut stats)
         .unwrap()
         .unwrap();
-    let mut layers = bound
-        .prepare(5.try_into().unwrap(), &stop, &mut stats)
-        .unwrap();
-    let layer = layers.next_layer(0).unwrap();
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let work = query.quality_bound_work().unwrap().unwrap();
     let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
     assert!(enough > 1);
-    let is_due = |expanded_labels| {
+    let mut is_due = |bound: &mut Bound, expanded_labels| {
+        let mut layers = bound
+            .prepare(5.try_into().unwrap(), &stop, &mut stats)
+            .unwrap();
+        let layer = layers.next_layer(0).unwrap();
         let stats = Statistics {
             expanded_labels,
             ..Statistics::default()
         };
         quality_bound_is_due(&query, layer, &stats).unwrap()
     };
-    assert!(!is_due(enough - 1));
-    assert!(is_due(enough));
+    assert!(!is_due(&mut bound, enough - 1));
+    assert!(is_due(&mut bound, enough));
+    // The tables that `choose_prices` adds count too. The best prices for a longer length are not
+    // those that `build` chose.
+    let length = (bound.candidate_lengths.start() + 4).try_into().unwrap();
+    bound
+        .choose_prices(length, u64::MAX, &stop, &mut Statistics::default())
+        .unwrap();
+    assert!(is_due(&mut bound, enough - 1));
 }
 
 #[test]
