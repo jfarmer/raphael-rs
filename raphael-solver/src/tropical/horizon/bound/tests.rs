@@ -110,13 +110,10 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
         cp,
         ..Prices::default()
     };
-    let mut prices = PriceTables {
-        plan: PricePlan::new(203).unwrap(),
-        tables: (0..6)
-            .map(|cp| PriceTable::new(&g, 30, price(cp), &mut stats).unwrap())
-            .collect(),
-        g,
-    };
+    let mut prices = PriceTables::new(g, PricePlan::new(203).unwrap()).unwrap();
+    for cp in 0..6 {
+        prices.add(price(cp), &mut stats).unwrap();
+    }
     // Six tables of 33 layers fit in 203 layers. Six of 34 do not.
     for (end, oldest) in [(30, 0), (32, 0), (33, 1), (39, 1), (40, 2)] {
         prices.extend_to(end, &stop, &mut stats, |_| true).unwrap();
@@ -212,25 +209,27 @@ fn tables_of_every_length_fit_in_the_plan() {
 }
 
 #[test]
-fn extending_a_price_rechecks_the_unreachable_sentinel() {
+fn a_table_is_refused_if_it_cannot_reach_the_longest_length() {
     let g = graph(
         settings(&[Action::BasicSynthesis]),
         Axis::Progress,
         Heart::Priced,
     );
-    let mut stats = Statistics::default();
-    let price = Prices {
-        tick: 9_000_000,
-        ..Prices::default()
-    };
-    let mut table = PriceTable::new(&g, 30, price, &mut stats).unwrap();
     let stop = AtomicFlag::new();
-    table.extend(&g, 37, &stop, &mut stats).unwrap();
-    assert_eq!(
-        table.extend(&g, 38, &stop, &mut stats),
-        Err(BoundError::Unavailable)
-    );
-    assert_eq!(table.values.count(), 38);
+    let mut stats = Statistics::default();
+    let mut table = |tick| {
+        let price = Prices {
+            tick,
+            ..Prices::default()
+        };
+        PriceTable::new(&g, price, &mut stats)
+    };
+    let largest = (-NEG / 3 - 1) / i32::from(MAX_HORIZON);
+    assert!(table(largest + 1).is_none());
+    let mut table = table(largest).unwrap();
+    let end = usize::from(MAX_HORIZON);
+    table.extend(&g, end, &stop, &mut stats).unwrap();
+    assert_eq!(table.values.count(), end + 1);
 }
 
 #[test]
@@ -349,7 +348,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
         assert_eq!(best.0, UNIT * 100 - 36 - 18 + tick.max(12));
         assert_eq!(best, price.value(path) * price.perfection(state.effects));
 
-        let table = PriceTable::new(&g, 2, price, &mut Statistics::default()).unwrap();
+        let table = PriceTable::new(&g, price, &mut Statistics::default()).unwrap();
         // Two remaining steps allow only one more Manipulation tick.
         let expected = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
         for (available, active, bonus) in [
@@ -375,7 +374,7 @@ fn credit_counts_only_effects_that_the_state_has() {
         heart: 7,
         ..Prices::default()
     };
-    let table = PriceTable::new(&g, 2, price, &mut Statistics::default()).unwrap();
+    let table = PriceTable::new(&g, price, &mut Statistics::default()).unwrap();
     let mut state = SimulationState::new(&settings.simulator_settings);
     state.durability = 0;
     // A state may overdraw its durability by one unit.
@@ -425,7 +424,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
         let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
         scalar_check(&table, &g);
         let mut stats = Statistics::default();
-        let mut delayed = PriceTable::new(&g, 6, x, &mut stats).unwrap();
+        let mut delayed = PriceTable::new(&g, x, &mut stats).unwrap();
         for k in [1, 1, 4, 2, 6] {
             let used = delayed.values.count().max(k + 1);
             delayed
@@ -851,12 +850,11 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
             let price = domain.prices(solution(x, 1)).unwrap();
             PriceTable::build(&g, 8, price, &AtomicFlag::new()).unwrap()
         });
+        let mut prices = PriceTables::new(g, PricePlan::new(203).unwrap()).unwrap();
+        prices.tables = tables.into();
         let mut bound = Bound {
-            prices: PriceTables {
-                tables: tables.into(),
-                plan: PricePlan::new(203).unwrap(),
-                g,
-            },
+            prices,
+            chosen_work: 0,
             candidate_lengths: 1..=9,
         };
         let stop = AtomicFlag::new();
@@ -949,6 +947,9 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
             .unwrap()
             .unwrap();
         assert!(bound.candidate_lengths.contains(&steps.get()));
+        // Also check the tables that this adds.
+        let check = bound.choose_prices(steps, u64::MAX, &stop, &mut stats);
+        assert!(check == Ok(LengthCheck::Unknown));
         let mut layers = bound.prepare(steps, &stop, &mut stats).ok().unwrap();
         let mut layer = layers.next_layer(0).unwrap();
         let mut state = SimulationState::new(sim);
@@ -964,4 +965,62 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
             }
         }
     }
+}
+
+#[test]
+fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(0);
+    let (mut lowered, mut excluded) = (0, 0);
+    for axis in [Axis::Progress, Axis::Quality].repeat(3) {
+        let (s, actions) = crate::tropical::horizon::tests::random_craft(&mut rng, 12);
+        let total = actions.iter().map(|a| a.steps()).sum::<u8>();
+        let settings = HorizonSettings::new(CraftSettings::new(s).unwrap());
+        let mut stats = Statistics::default();
+        let mut bound = Bound::build(settings, axis, &stop, &mut stats)
+            .unwrap()
+            .unwrap();
+        for steps in *bound.candidate_lengths.start()..=total {
+            let k = usize::from(steps);
+            bound.prices.extend_all_to(k, &stop, &mut stats).unwrap();
+            let upper = |bound: &Bound| {
+                let prices = &bound.prices;
+                let tables = prices.tables.iter();
+                tables.map(|table| prices.root.upper(table, k)).min()
+            };
+            let (before, count) = (upper(&bound), bound.prices.tables.len());
+            let work = bound.prices.table_work(k);
+            let length = NonZeroU8::new(steps).unwrap();
+            for tables in [0, 20] {
+                let limit = bound.chosen_work + tables * work + work - 1;
+                let check = bound
+                    .choose_prices(length, limit, &stop, &mut stats)
+                    .unwrap();
+                assert!(bound.chosen_work <= limit);
+                assert!(bound.prices.tables.len() <= count.max(LARGE_SEARCH_PRICES));
+                assert!(
+                    steps < total || check == LengthCheck::Unknown,
+                    "{actions:?}"
+                );
+                if tables == 0 {
+                    assert_eq!((upper(&bound), bound.prices.tables.len()), (before, count));
+                } else {
+                    assert_eq!(check == LengthCheck::Excluded, bound.prices.excludes(k));
+                }
+            }
+            assert!(upper(&bound) <= before);
+            lowered += usize::from(upper(&bound) < before);
+        }
+        // `build` excluded this length. Keep only a table that does not exclude it.
+        let shorter = NonZeroU8::new(bound.candidate_lengths.start() - 1).unwrap();
+        let price = Prices::default();
+        let table = PriceTable::build(&bound.prices.g, shorter.get().into(), price, &stop);
+        bound.prices.tables = vec![table.unwrap()];
+        if !bound.prices.excludes(shorter.get().into()) {
+            let check = bound.choose_prices(shorter, u64::MAX, &stop, &mut stats);
+            assert!(check == Ok(LengthCheck::Excluded));
+            excluded += 1;
+        }
+    }
+    assert!(lowered > 5 && excluded > 2, "{lowered} {excluded}");
 }
