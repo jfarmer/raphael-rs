@@ -677,7 +677,8 @@ impl<R: Rules> Table<R> {
         Some((best * m.weight, end == Some(best)))
     }
 
-    /// A walk from `node` with the value of its cell. At a tie, prefer the first move, and moves over pairs.
+    /// A walk from `node` with the value of its cell. At a tie, prefer the first move, and moves over
+    /// pairs.
     ///
     /// # Panics
     ///

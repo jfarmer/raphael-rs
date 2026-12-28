@@ -19,10 +19,10 @@ pub(super) const QUANTA: [i32; 2] = [1, 2];
 // The limit of 6 was chosen by measuring 35 setups that need blocks.
 pub(super) const BLOCK_CP: i32 = 6;
 // The graph, its schedules and most of the buffers that filling the table takes are allocated in
-// addition to these cells. So are the rows that `PackedRows::counted_limits` leaves out. In measurements
-// of adversarial crafts they added up to 31% more cells. `Plan::fitting` compares the buffers and
-// all rows with `Budget::table`. It does not check the memory of the graph and its schedules, which
-// only `GRAPH_LIMIT` limits.
+// addition to these cells. So are the rows that `PackedRows::counted_limits` leaves out. In
+// measurements of adversarial crafts they added up to 31% more cells. `Plan::fitting` compares the
+// buffers and all rows with `Budget::table`. It does not check the memory of the graph and its
+// schedules, which only `GRAPH_LIMIT` limits.
 pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.

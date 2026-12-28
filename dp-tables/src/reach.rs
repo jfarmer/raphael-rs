@@ -2,7 +2,10 @@
 //!
 //! Each table chooses which rows to merge. A merged row has the moves of all its rows, so the result
 //! can be too high but never too low.
-use super::strip::{Strip, W};
+use super::{
+    strip::{Strip, W},
+    table,
+};
 use crate::{AtomicFlag, NodeId};
 use bytemuck::allocation::try_zeroed_vec;
 use rayon::prelude::*;
@@ -30,6 +33,17 @@ pub struct Move {
     pub delay: u16,
     /// The least budget with this move.
     pub start: u16,
+}
+
+impl<T> From<table::Move<T>> for Move {
+    fn from(m: table::Move<T>) -> Self {
+        Self {
+            child: m.child,
+            gain: m.gain,
+            delay: m.delay.get(),
+            start: m.start,
+        }
+    }
 }
 
 impl Skyline<2> for Move {

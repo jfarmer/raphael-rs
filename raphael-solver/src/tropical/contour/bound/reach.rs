@@ -4,8 +4,9 @@ use crate::AtomicFlag;
 use crate::tropical::contour::policy;
 use dp_tables::{
     NodeId,
-    reach::{Merged, Move, Reach, ReachError},
+    reach::{Merged, Reach, ReachError},
     strip::Strip,
+    table::Move,
 };
 use std::cmp::Reverse;
 
@@ -15,12 +16,7 @@ fn reach(rows: &[Arcs], stop: &AtomicFlag) -> Result<Reach, ReachError> {
     nodes.sort_by_key(|node| Reverse(rows[node.0].limit));
     let merged = Merged::new(nodes.iter().map(|&node| {
         let row = &rows[node.0];
-        let moves = row.arcs().iter().map(|arc| Move {
-            child: arc.child.into(),
-            gain: arc.gain,
-            delay: arc.delay.get(),
-            start: arc.start,
-        });
+        let moves = row.arcs().iter().map(|&arc| Move::from(arc).into());
         (node, row.group, moves)
     }));
     let h = rows[nodes[0].0].limit as usize;
