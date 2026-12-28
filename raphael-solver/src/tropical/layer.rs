@@ -123,6 +123,10 @@ impl<L: PendingLabel + Send> Layer<L> {
         self.groups.iter().map(|group| group.count()).sum()
     }
 
+    fn bytes(&self) -> usize {
+        self.groups.iter().map(LabelList::bytes).sum()
+    }
+
     pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
         let small = self.count() <= SMALL_LAYER;
         let retain = |group: &mut LabelList<L>| {
@@ -213,6 +217,10 @@ impl<L: PendingLabel + Send> Pending<L> {
     #[expect(clippy::redundant_closure_for_method_calls)]
     fn count(&self) -> usize {
         self.layers.iter().map(|layer| layer.count()).sum()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.layers.iter().map(Layer::bytes).sum()
     }
 
     pub fn waiting(&self) -> bool {

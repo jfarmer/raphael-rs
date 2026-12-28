@@ -21,6 +21,7 @@ use crate::tropical::{
         self, BoundError, GraphError, LossLevel, LossSamples, Moves, Node, NodeId, Nodes, Outcome,
         Relaxation, Step, WorstCase,
     },
+    memory::SearchMemory,
     number::{Number, durability_units},
     repair::{MANIPULATION_UNITS, Repair},
     state_block::States,
@@ -1018,6 +1019,20 @@ pub(super) struct Bound {
     pub(super) candidate_lengths: RangeInclusive<u8>,
 }
 
+impl SearchMemory for Bound {
+    fn bytes(&self) -> usize {
+        self.prices.bytes()
+    }
+
+    /// Drop the oldest table, as `extend_all_to` does if there is no memory. Keep the last one.
+    fn free_least_useful(&mut self) -> Option<()> {
+        let tables = &mut self.prices.tables;
+        (tables.len() > 1).then(|| {
+            tables.remove(0);
+        })
+    }
+}
+
 impl Bound {
     /// The number of values for one length in a table where no nodes share a row.
     pub(super) fn layer_size(&self) -> usize {
@@ -1178,21 +1193,29 @@ pub(super) struct RemainingLayers<'a> {
 }
 
 impl RemainingLayers<'_> {
+    pub(super) fn tables(&mut self) -> &mut Bound {
+        self.bound
+    }
+
     /// `written_bytes` is the size of the labels of the earlier layers. If the tables take
     /// fewer bytes, free the part that this layer and the later ones do not read. If this search
     /// fails, the search for the next length fills that part again, which writes fewer than
     /// `written_bytes`.
     pub(super) fn next_layer(&mut self, written_bytes: usize) -> Option<LayerBound<'_>> {
-        let remaining = NonZeroU8::new(self.remaining)?;
-        self.remaining -= 1;
+        self.remaining = self.remaining.checked_sub(1)?;
         if written_bytes > self.bound.prices.bytes() {
             // A child of these labels has fewer than `remaining` steps left.
             self.bound.prices.shorten_to(self.remaining.into());
         }
-        Some(LayerBound {
+        Some(self.current())
+    }
+
+    /// The bound that `next_layer` returned last, with the tables that are left.
+    pub(super) fn current(&self) -> LayerBound<'_> {
+        LayerBound {
             bound: self.bound,
-            remaining,
-        })
+            remaining: NonZeroU8::MIN.saturating_add(self.remaining),
+        }
     }
 }
 

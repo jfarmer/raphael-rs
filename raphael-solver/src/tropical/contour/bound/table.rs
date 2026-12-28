@@ -34,6 +34,10 @@ impl Table {
         }
     }
 
+    pub(super) fn bytes(&self) -> usize {
+        self.values.capacity() * size_of::<Code>()
+    }
+
     pub(super) fn count(&self, stats: &mut Statistics) {
         stats.bound_values = stats.bound_values.saturating_add(self.values.len());
     }
@@ -113,16 +117,10 @@ fn fill(plan: &Plan, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
 fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<(), TableError> {
     let strips = &plan.schedule.strips;
     let rows = plan.rows.filled.len();
-    // One buffer for each layer that an arc can read, and one for the layer being filled.
-    // `rotate_right` below takes them from the end, so the last buffer is for layer 0.
-    let count = plan.longest_delay.get() + 1;
-    let mut recent = Vec::with_capacity(count);
-    for first in (0..count).rev() {
-        let widths = strips.iter().skip(first).step_by(count);
-        let widest = widths.map(|strip| strip.width()).max().unwrap_or(0);
+    let mut recent = Vec::with_capacity(plan.buffers.len());
+    for &cells in &plan.buffers {
         let mut buffer = Vec::new();
-        let cells = rows.checked_mul(widest);
-        if cells.is_none_or(|cells| buffer.try_reserve_exact(cells).is_err()) {
+        if buffer.try_reserve_exact(cells).is_err() {
             return Err(Refusal::OutOfMemory.into());
         }
         recent.push(buffer);

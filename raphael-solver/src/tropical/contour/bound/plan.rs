@@ -2,12 +2,12 @@ use super::{
     model::{ColumnWidth, Grid, Specialists, widths},
     reach,
     refusal::{Refusal, Refusals, TableError},
-    row::Scale,
+    row::{Code, Scale},
     schedule::{Graph, Nodes, Rows, Schedule},
 };
-use crate::tropical::CraftSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::strip::Strip;
+use crate::tropical::{CraftSettings, MEMORY};
 use crate::{AtomicFlag, SolverException};
 use std::{iter, num::NonZeroUsize};
 
@@ -16,7 +16,8 @@ use std::{iter, num::NonZeroUsize};
 pub(super) struct Plan {
     pub(super) schedule: Schedule,
     pub(super) rows: Rows,
-    pub(super) longest_delay: NonZeroUsize,
+    /// The number of cells of each buffer of `fill_layers`. The last buffer is for layer 0.
+    pub(super) buffers: Vec<usize>,
     /// Number of live rows in each layer.
     pub(super) live: Vec<usize>,
     /// The sizes if the table had only the rows of `Rows::counted_limits`.
@@ -25,7 +26,8 @@ pub(super) struct Plan {
 }
 
 /// A plan whose table has at most `TABLE_CELLS` cells, without the rows that `Rows::counted_limits`
-/// leaves out. Only `Plan::fitting` creates one.
+/// leaves out. The table and the buffers of `fill_layers` have at most `MEMORY.table()` bytes. Only
+/// `Plan::fitting` creates one.
 pub(super) struct FittingPlan(Plan);
 
 impl Plan {
@@ -58,11 +60,12 @@ impl Plan {
         let longest_delay = rows.longest_delay();
         let live = live_rows(&limits, schedule.strips.len());
         let counted_sizes = LayerSizes::new(&rows.counted_limits, &schedule.strips, longest_delay)?;
+        let buffers = buffer_cells(rows.filled.len(), &schedule.strips, longest_delay)?;
         let blocks = Blocks::new(&schedule.strips, &live, NonZeroUsize::MIN)?;
         Some(Self {
             schedule,
             rows,
-            longest_delay,
+            buffers,
             live,
             counted_sizes,
             blocks,
@@ -95,8 +98,15 @@ impl Plan {
         }
     }
 
+    /// The memory of the table and of the buffers of `fill_layers`.
+    pub(super) fn bytes(&self) -> usize {
+        let cells = self.buffers.iter().copied();
+        let cells = cells.fold(self.blocks.stored_cells(), usize::saturating_add);
+        cells.saturating_mul(size_of::<Code>())
+    }
+
     pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
-        if self.cells() <= policy::TABLE_CELLS {
+        if self.cells() <= policy::TABLE_CELLS && self.bytes() <= MEMORY.table() {
             Ok(FittingPlan(self))
         } else {
             Err(Box::new(self))
@@ -107,6 +117,10 @@ impl Plan {
 impl FittingPlan {
     pub(super) fn into_plan(self) -> Plan {
         self.0
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.0.bytes()
     }
 
     pub(super) fn column_width(&self) -> ColumnWidth {
@@ -178,6 +192,20 @@ impl LayerSizes {
                 .fold(widest, usize::saturating_add),
         })
     }
+}
+
+/// The cells of one buffer for each layer that an arc can read, and one for the layer being filled.
+/// `fill_layers` uses the buffers in turn, so each must hold the widest of its layers. Return `None`
+/// if a size overflows.
+fn buffer_cells(rows: usize, strips: &[Strip], longest_delay: NonZeroUsize) -> Option<Vec<usize>> {
+    let count = longest_delay.get() + 1;
+    (0..count)
+        .rev()
+        .map(|first| {
+            let widths = strips.iter().skip(first).step_by(count);
+            rows.checked_mul(widths.map(|strip| strip.width()).max().unwrap_or(0))
+        })
+        .collect()
 }
 
 /// The number of rows that each layer has. `limits` are in descending order.
@@ -473,6 +501,25 @@ mod tests {
             let mut plan = pairs();
             plan.counted_sizes.max_recent_live_cells = max_recent_live_cells;
             assert_eq!(plan.fitting().is_ok(), fits, "{max_recent_live_cells}");
+        }
+    }
+
+    #[test]
+    fn the_buffers_count_toward_the_memory_of_a_table() {
+        let mut plan = small_plan();
+        let stored = plan.blocks.stored_cells();
+        for (cells, fits) in [(0, true), (1, false), (usize::MAX - stored, false)] {
+            plan.buffers = vec![MEMORY.table() / size_of::<Code>() - stored, cells];
+            plan = match plan.fitting() {
+                Ok(plan) => {
+                    assert!(fits, "{cells}");
+                    plan.into_plan()
+                }
+                Err(plan) => {
+                    assert!(!fits, "{cells}");
+                    *plan
+                }
+            };
         }
     }
 
