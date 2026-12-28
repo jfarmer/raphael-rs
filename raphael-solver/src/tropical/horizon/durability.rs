@@ -4,13 +4,12 @@
 //! A clipped refund only decreases the CP available on a real path.
 use super::*;
 use dp_tables::{
-    length_table::{LengthTable, Shape},
     reach::{self, Merged},
-    recurrence::{Read, ReadOf, Recurrence},
+    table::{self, Cell, End, Layout, Move, MoveOf, Needed, Rules, Values},
 };
 use raphael_sim::{Effects, SpecialQualityState, TricksOfTheTrade};
 use rustc_hash::FxHashMap;
-use std::num::{NonZeroU8, TryFromIntError};
+use std::num::{NonZeroU16, NonZeroUsize, TryFromIntError};
 use tropical_algebra::MaxPlus;
 use wide::i32x4;
 
@@ -29,7 +28,7 @@ fn key(s: SimulationState) -> Key {
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
 struct Edge {
-    steps: NonZeroU8,
+    steps: NonZeroU16,
     /// The node of `END` if the action ends the craft.
     child: NodeId,
     gain: u16,
@@ -39,7 +38,7 @@ struct Edge {
 pub(super) struct Table {
     target: u16,
     index: FxHashMap<Key, NodeId>,
-    values: LengthTable<MaxPlus<i32x4>>,
+    values: Values<MaxPlus<i32x4>>,
     price: i32x4,
 }
 
@@ -101,7 +100,7 @@ impl Graph {
                     NodeId(todo.len() - 1)
                 });
                 edges.push(Edge {
-                    steps: NonZeroU8::new(via.steps()).expect("an action is a step"),
+                    steps: NonZeroU16::new(via.steps().into()).expect("an action is a step"),
                     child,
                     gain: after.progress,
                     cp: i32::from(CP) - i32::from(after.cp),
@@ -164,28 +163,35 @@ pub(super) fn check_progress(
 }
 
 /// The moves of the graph at four prices of CP.
-struct StepMoves<'a> {
-    rows: &'a [Vec<Edge>],
+struct StepMoves {
+    rows: Vec<Vec<Edge>>,
     price: i32x4,
 }
 
-impl Recurrence for StepMoves<'_> {
-    type Node = NodeId;
+impl Rules for StepMoves {
     type Value = MaxPlus<i32x4>;
 
     // Permit stopping early. Real paths can finish on a
     // durability-breaking synthesis but cannot continue.
-    const EMPTY: Self::Value = MaxPlus(i32x4::ZERO);
+    const LEAST: Self::Value = MaxPlus(i32x4::ZERO);
+    const MOST: Self::Value = MaxPlus(i32x4::new([i32::MAX / 2; 4]));
 
-    fn moves(&self, length: usize, NodeId(id): NodeId) -> impl Iterator<Item = ReadOf<Self>> {
-        self.rows[id].iter().filter_map(move |e| {
+    // Every cell already allows a walk to stop.
+    fn end(&self, _: usize) -> Option<Self::Value> {
+        None
+    }
+
+    fn moves(&self, NodeId(id): NodeId) -> impl Iterator<Item = MoveOf<Self>> {
+        self.rows[id].iter().map(|e| {
             let value = i32x4::splat(i32::from(e.gain)) - self.price * i32x4::splat(e.cp);
-            Some(Read {
-                layer: length.checked_sub(e.steps.get().into())?,
-                node: e.child,
+            Move {
+                child: e.child,
                 gain: 0,
+                delay: e.steps,
+                start: e.steps.get(),
+                end: End::Forbidden,
                 weight: MaxPlus(value),
-            })
+            }
         })
     }
 }
@@ -202,15 +208,13 @@ impl Table {
         // progress per eight CP. Any nonnegative vector is safe.
         let base = i32::from(sim.base_progress);
         let price = i32x4::new([0, base / 32, base / 16, base / 8]);
-        let shape = Shape {
-            nodes: rows.len(),
-            width: 1,
-        };
-        let fill_first = |row: &mut [_]| row.fill(StepMoves::EMPTY);
-        let mut values = LengthTable::new(shape, |node| node, fill_first)?;
-        let moves = StepMoves { rows: &rows, price };
-        values.extend(&moves, usize::from(DEFAULT_HORIZON), stop)?;
-        stats.bound_values += 4 * values.count() * values.size();
+        let longest = usize::from(DEFAULT_HORIZON);
+        let needed = Needed::everything(rows.len(), 1, longest + 1);
+        let layout = Layout::new(needed, |node| node, NonZeroUsize::MIN);
+        let mut table = table::Table::new(StepMoves { rows, price }, layout);
+        table.extend(longest, stop)?;
+        let values = table.into_values();
+        stats.bound_values += 4 * values.layout().cells();
         Ok(Self {
             target: sim.max_progress,
             index,
@@ -231,7 +235,9 @@ impl Table {
         }
         let &node = self.index.get(&key(s))?;
         let cp = i32x4::splat(i32::from(s.cp));
-        let MaxPlus(value) = self.values.row(k, node)[0];
+        let Cell::Value(MaxPlus(value)) = self.values.read(k, node, 0) else {
+            return None;
+        };
         Some((value + self.price * cp).to_array())
     }
 

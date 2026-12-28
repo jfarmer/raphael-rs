@@ -170,48 +170,6 @@ impl<'a, V: Value> PartialRow<'a, V> {
     /// this row. Otherwise the values can be too low. The move covers `gain` columns, so column `c`
     /// reads column `c - gain` of this row.
     ///
-    /// If a walk can end with the move, `end` is its value then. Columns before those of this row
-    /// have the value `before`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `cells` is empty.
-    #[inline]
-    pub fn moved(
-        self,
-        to: Strip,
-        gain: usize,
-        weight: V::Weight,
-        end: Option<V>,
-        before: V,
-    ) -> Source<'a, V> {
-        let (first, width) = (to.lo(), to.width());
-        let shift = self.first + gain;
-        let mut value = before;
-        let mut cut = shift;
-        if self.first == 0 {
-            value = self.cells[0];
-            if let Some(end) = end {
-                value += end;
-                // Column `gain` also reads column 0, so it gets the same value.
-                cut += 1;
-            }
-        }
-        let covered = cut.saturating_sub(first).min(width);
-        let start = (first.max(cut) - shift).min(self.cells.len());
-        let size = (width - covered).min(self.cells.len() - start);
-        Source {
-            covered,
-            covered_value: value * weight,
-            cells: &self.cells[start..start + size],
-            weight,
-        }
-    }
-
-    /// The values that a move gives to a row with the columns of `to`, which must not begin before
-    /// this row. Otherwise the values can be too low. The move covers `gain` columns, so column `c`
-    /// reads column `c - gain` of this row.
-    ///
     /// # Panics
     ///
     /// Panics if `cells` is empty.
@@ -250,6 +208,94 @@ impl<'a, V: Value> PartialRow<'a, V> {
             covered,
             covered_value,
             cells: &self.cells[start..start + size],
+            weight,
+        }
+    }
+}
+
+/// Whether a walk can end with a move. It ends only if the move covers all columns that are left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum End {
+    Allowed,
+    Forbidden,
+}
+
+/// The rows of an earlier layer, as the moves to a row of `width` columns read them.
+#[derive(Clone, Copy, Debug)]
+pub struct Rows<'a, V> {
+    cells: &'a [V],
+    /// The number of columns of each row in `cells`.
+    len: usize,
+    /// The value of the columns before the first one of these rows, or `None` if that is column 0.
+    before: Option<V>,
+    /// The value of a walk that ends in this layer, or `None` if no walk can or these rows do not
+    /// have column 0.
+    end: Option<V>,
+    /// The number of columns of these rows before the first one of the new row.
+    offset: usize,
+    width: usize,
+    /// Whether every move only shifts a row. This needs rows with the same columns, which begin with
+    /// column 0, and a layer in which no walk ends.
+    only_shifts: bool,
+}
+
+impl<'a, V: Value> Rows<'a, V> {
+    /// `cells` has rows with the columns of `from`. `to` must not begin before `from`. Otherwise the
+    /// values of a move can be too low. `before` is the value of the columns before `from`.
+    pub fn new(cells: &'a [V], from: Strip, to: Strip, end: Option<V>, before: V) -> Self {
+        let has_first = from.lo() == 0;
+        Self {
+            cells,
+            len: from.width(),
+            before: (!has_first).then_some(before),
+            end: end.filter(|_| has_first),
+            offset: to.lo() - from.lo(),
+            width: to.width(),
+            only_shifts: has_first && from == to && end.is_none(),
+        }
+    }
+
+    /// The values that a move to `row` gives. The move covers `gain` columns, so column `c` reads
+    /// column `c - gain` of `row`. If `end` allows it, a walk that has covered all columns can end
+    /// with the move.
+    // This is called at three places, so the compiler does not inline it by itself.
+    #[inline(always)]
+    pub fn source(&self, row: usize, gain: usize, weight: V::Weight, end: End) -> Source<'a, V> {
+        let row = &self.cells[row * self.len..][..self.len];
+        if self.only_shifts {
+            return Source::shifted(row, gain, weight);
+        }
+        let end = match end {
+            End::Allowed => self.end,
+            End::Forbidden => None,
+        };
+        // If a walk can end here, column `gain` gets the same value as the columns before it.
+        let covered = gain + usize::from(end.is_some());
+        if covered <= self.offset {
+            let start = (self.offset - gain).min(row.len());
+            let size = self.width.min(row.len() - start);
+            return Source {
+                covered: 0,
+                covered_value: row[0],
+                cells: &row[start..start + size],
+                weight,
+            };
+        }
+        let value = match end {
+            Some(end) => {
+                let mut value = row[0];
+                value += end;
+                value
+            }
+            None => self.before.unwrap_or(row[0]),
+        };
+        let start = covered - gain;
+        let covered = (covered - self.offset).min(self.width);
+        let size = (self.width - covered).min(row.len() - start);
+        Source {
+            covered,
+            covered_value: value * weight,
+            cells: &row[start..start + size],
             weight,
         }
     }
