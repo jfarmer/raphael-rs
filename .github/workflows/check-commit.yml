@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 env:
-  BASE: cde9192bb2600cfff79519c7ad4ce584ed557072
-  FOLLOWUP: 95d6d2fad9c28664b82fdd0d7161f3245abbfef5
+  BASE: 123d92c9ca4021a52e8148f86f62b0ad3b445db8
+  FOLLOWUP: 70b816f4b487a56df47b8219517e2974f257171f
   NEW: 2eb013fbbe331008f6d3322f944e1888c69bc111
 
 jobs:
