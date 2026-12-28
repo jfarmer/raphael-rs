@@ -3,7 +3,7 @@ use std::collections::TryReserveError;
 /// A list that grows without moving its labels. A growing `Vec` holds its old and its new
 /// buffer while it copies, and then up to half of the new one is unused.
 pub struct LabelList<L> {
-    pub chunks: Vec<Vec<L>>,
+    chunks: Vec<Vec<L>>,
 }
 
 impl<L> Default for LabelList<L> {
@@ -48,6 +48,12 @@ impl<L> LabelList<L> {
             }
         }
         Ok(())
+    }
+
+    pub fn retain(&mut self, keep: impl Fn(&L) -> bool) {
+        for chunk in &mut self.chunks {
+            chunk.retain(&keep);
+        }
     }
 
     pub fn into_vec(mut self) -> Result<Vec<L>, TryReserveError> {

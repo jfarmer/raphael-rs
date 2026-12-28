@@ -1,13 +1,13 @@
 use super::{
     model::{Budget, Edge, Grid, Potential, Specialists},
     refusal::TableError,
-    row::{Added, Scale},
+    row::Scale,
 };
 use crate::AtomicFlag;
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{self, LossLevel, Moves, Node, NodeId, Outcomes};
-use crate::tropical::strip::Strip;
+use dp_tables::strip::Strip;
 use raphael_sim::{Effects, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
@@ -29,7 +29,6 @@ struct RowId(u32);
 #[repr(transparent)]
 pub(super) struct FillRow(u32);
 
-#[cfg(test)]
 impl FillRow {
     pub(super) fn new(row: u32) -> Self {
         Self(row)
@@ -340,7 +339,9 @@ pub(super) struct Arc {
     /// Formal verification needs a positive delay, so that a layer reads only earlier layers.
     pub(super) delay: NonZeroU16,
     pub(super) child: FillRow,
-    pub(super) added: Added,
+    /// In progress columns.
+    pub(super) gain: u16,
+    pub(super) quality: u16,
 }
 
 // Every budget layer scans these arcs. Keep all fields packed.
@@ -358,8 +359,8 @@ impl Skyline<3> for Arc {
     // increase the best suffix value. A larger positive gain also preserves
     // the terminal option. The real search must still try the original edges.
     fn term(self, (): ()) -> Monomial<3> {
-        let [delay, start, gain] = [self.delay.get(), self.start, self.added.gain].map(i32::from);
-        Monomial::new(self.added.quality.into(), [-delay, -start, gain])
+        let [delay, start, gain] = [self.delay.get(), self.start, self.gain].map(i32::from);
+        Monomial::new(self.quality.into(), [-delay, -start, gain])
     }
 }
 
@@ -375,7 +376,8 @@ fn insert_pair(either: &mut Vec<[Arc; 2]>, new: [Arc; 2]) {
     }
 }
 
-/// `reach` merges rows with the same group. Rows with another offset or phase convert CP and
+/// `reach` merges the rows of a group, because there are far fewer groups than rows. The rows of a
+/// group differ only in effects on quality. Rows with another offset or phase convert CP and
 /// durability to budget differently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Group {
@@ -397,7 +399,22 @@ impl Group {
 pub(super) struct Row {
     pub(super) limit: u32,
     pub(super) group: Group,
-    pub(super) arcs: Moves<Arc>,
+    arcs: Moves<Arc>,
+}
+
+impl Row {
+    pub(super) fn new(limit: u32, group: Group, mut arcs: Moves<Arc>) -> Self {
+        arcs.single.sort_unstable_by_key(|arc| arc.start);
+        // Both arcs of a pair have the same start.
+        arcs.either.sort_unstable_by_key(|[arc, _]| arc.start);
+        Self { limit, group, arcs }
+    }
+
+    /// The arcs in the order of their starts.
+    #[inline]
+    pub(super) fn arcs(&self) -> &Moves<Arc> {
+        &self.arcs
+    }
 }
 
 pub(super) struct Rows {
@@ -577,10 +594,8 @@ impl RowIndex<'_> {
             start: u16::try_from(start).ok()?,
             delay: NonZeroU16::new(u16::try_from(delay).ok()?)?,
             child: self.by_id[usize::from(child.row.id)],
-            added: Added {
-                gain: u16::try_from(budget.demand(e.progress)).ok()?,
-                quality: u16::try_from(e.quality).ok()?,
-            },
+            gain: u16::try_from(budget.demand(e.progress)).ok()?,
+            quality: u16::try_from(e.quality).ok()?,
         }))
     }
 
@@ -595,7 +610,6 @@ impl RowIndex<'_> {
         arcs.sort_unstable_by_key(|e| e.child);
         let kept = skyline::remove_covered(&mut arcs, ());
         arcs.truncate(kept);
-        arcs.sort_unstable_by_key(|e| e.start);
         Some(arcs)
     }
 
@@ -610,7 +624,6 @@ impl RowIndex<'_> {
                 insert_pair(&mut either, [lower, higher]);
             }
         }
-        either.sort_unstable_by_key(|[lower, _]| lower.start);
         Some(either)
     }
 
@@ -619,14 +632,14 @@ impl RowIndex<'_> {
         let edges = &self.graph.edges[i];
         let arcs = self.singles(parent, &edges.single)?;
         let either = self.pairs(parent, &edges.either)?;
-        Some(Row {
-            limit: parent.row.limit,
-            group: Group::new(self.graph.nodes.by_id()[i].effects, parent.potential),
-            arcs: Moves {
+        Some(Row::new(
+            parent.row.limit,
+            Group::new(self.graph.nodes.by_id()[i].effects, parent.potential),
+            Moves {
                 single: arcs,
                 either,
             },
-        })
+        ))
     }
 
     fn rows(&self) -> Option<Vec<Row>> {

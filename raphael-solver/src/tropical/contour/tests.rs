@@ -80,7 +80,7 @@ fn a_craft_that_cannot_finish_is_not_searched() {
         // before the table is filled.
         let mut short = synthesis_only();
         short.simulator_settings.max_progress = 300;
-        // The craft needs two actions. The last value of `from_root` allows both, but `of_macro`
+        // The craft needs two actions. The last value of `from_root` allows both, but `of_whole_walk`
         // shows that too little is left for the second one.
         let mut second = crate::tropical::tests::settings(&[Action::PrudentSynthesis]);
         let sim = &mut second.simulator_settings;

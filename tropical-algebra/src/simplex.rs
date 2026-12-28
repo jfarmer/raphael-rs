@@ -7,7 +7,7 @@ use std::num::TryFromIntError;
 /// The variables are `level`, the prices and the slack of each constraint. All are nonnegative.
 /// The free variables are zero at the current solution, and the others are affine functions of
 /// them. All numbers are integers over one common denominator.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Simplex<const N: usize> {
     denominator: i64,
     free: Vec<usize>,
@@ -16,7 +16,7 @@ pub struct Simplex<const N: usize> {
 }
 
 /// The least level and the prices that attain it. All are over `denominator`, which is positive.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Solution<const N: usize> {
     pub level: i64,
     pub prices: [i64; N],
@@ -71,12 +71,14 @@ impl<const N: usize> Simplex<N> {
         }
     }
 
-    /// Require that the value of `term` is at most the level.
+    /// Require that the value of `term` is at most the level. After an error, the simplex must not
+    /// be used again.
     pub fn bound(&mut self, term: Monomial<N>) -> Result<(), Unsolved> {
         self.require(1, term)
     }
 
-    /// Require that the value of `term` is not positive.
+    /// Require that the value of `term` is not positive. After an error, the simplex must not be
+    /// used again.
     pub fn forbid(&mut self, term: Monomial<N>) -> Result<(), Unsolved> {
         self.require(0, term)
     }

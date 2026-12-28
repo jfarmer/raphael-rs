@@ -140,7 +140,7 @@ impl<'a> Partition<'a> {
                 let powers = [
                     -e.cp,
                     -e.dur,
-                    e.gain as i32,
+                    e.to.gain as i32,
                     -uses(LimitedUse::StellarSteadyHand),
                     -uses(LimitedUse::HeartAndSoul),
                     -uses(LimitedUse::QuickInnovation),
@@ -148,7 +148,7 @@ impl<'a> Partition<'a> {
                     0,
                     0,
                 ];
-                to(e.child, Holdings::new(e.reward, powers))
+                to(e.to.child, Holdings::new(e.reward, powers))
             });
             std::iter::once(to(tick, Holdings::ONE)).chain(moves)
         })

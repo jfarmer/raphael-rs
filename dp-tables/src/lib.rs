@@ -5,6 +5,8 @@ pub mod label_list;
 pub mod length_table;
 pub mod memory;
 pub mod reach;
+pub mod recurrence;
+pub mod row;
 pub mod strip;
 
 pub use atomic_flag::AtomicFlag;

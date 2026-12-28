@@ -12,7 +12,6 @@ use super::{
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
     graph::{BoundError, NodeId},
-    label_list::append,
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth},
     reversed,
     shared_action::SharedAction,
@@ -25,7 +24,8 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound, Child, ChildBound, Frozen, LayerBound, LengthCheck};
+use bound::{Axis, Bound, Child, ChildBound, Frozen, LayerBound, Verdict};
+use dp_tables::label_list::append;
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use settings::{CapExcluded, HorizonSettings};
@@ -399,9 +399,8 @@ impl<'a> HorizonSolver<'a> {
             .is_none_or(|bound| *bound.candidate_lengths.start() > DEFAULT_HORIZON);
         if long && axis == Axis::Quality {
             let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
-            let upper =
-                BoundError::optional(durability::progress_upper_bound(settings, stop, stats))?;
-            if upper.is_some_and(|p| p < sim.max_progress) {
+            let verdict = BoundError::optional(durability::check_progress(settings, stop, stats))?;
+            if verdict == Some(Verdict::Excluded) {
                 return Err(SolverException::NoSolution);
             }
         }
@@ -496,8 +495,9 @@ impl<'a> HorizonSolver<'a> {
                 timing = BoundTiming::AfterEqualWork;
             }
             if untested && (stalled || expensive && timing == BoundTiming::BeforeLength) {
-                query.make_room_for_quality_bound(0, &mut self.bound)?;
-                let quality_bound = query.quality_bound(stats)?;
+                let durability = self.durability.get().and_then(Option::as_ref);
+                let other = durability.map_or(0, durability::Table::bytes);
+                let quality_bound = query.build_quality_bound(other, &mut self.bound, stats)?;
                 // A bound without a table removes no labels, so the search would stay stalled.
                 let useless = stalled && !quality_bound.has_table();
                 if useless || !quality_bound.root_may_reach_cap() {
@@ -505,7 +505,7 @@ impl<'a> HorizonSolver<'a> {
                 }
             }
             let check = (self.bound).choose_prices(horizon, search_work(stats), stop, stats)?;
-            if check == LengthCheck::Excluded {
+            if check == Verdict::Excluded {
                 continue;
             }
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
@@ -531,14 +531,19 @@ impl<'a> HorizonSolver<'a> {
                     written_bytes.saturating_add(count.saturating_mul(size_of::<Label>()));
                 let durability =
                     Self::durability_bound(settings, stop, bound, &self.durability, count, stats)?;
+                let other_bytes = |labels: usize, pending: &Pending<Label>, trace: &Trace| {
+                    durability.map_or(0, durability::Table::bytes)
+                        + labels * size_of::<Label>()
+                        + pending.bytes()
+                        + trace.bytes()
+                };
+                let mut left = count;
                 // Bound transient storage even when one layer fans out widely.
                 for input in current {
                     if stop.is_set() {
                         return Err(SolverException::Interrupted);
                     }
-                    let labels = count * size_of::<Label>() + pending.bytes() + trace.bytes();
-                    let other = durability.map_or(0, durability::Table::bytes) + labels;
-                    query.make_room(other, layers.tables())?;
+                    query.make_room(other_bytes(left, &pending, &trace), &mut layers)?;
                     let bound = layers.current();
                     let checks = Checks {
                         settings,
@@ -575,8 +580,8 @@ impl<'a> HorizonSolver<'a> {
                             || timing == BoundTiming::AfterEqualWork
                                 && quality_bound_is_due(query, bound, stats)?)
                     {
-                        query.make_room_for_quality_bound(other, layers.tables())?;
-                        let quality_bound = query.quality_bound(stats)?;
+                        let other = other_bytes(left, &pending, &trace);
+                        let quality_bound = query.build_quality_bound(other, &mut layers, stats)?;
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(HorizonResult::Handoff);
                         }
@@ -590,6 +595,7 @@ impl<'a> HorizonSolver<'a> {
                         // A later batch cannot revive a dominated label.
                         pending.prune(())?;
                     }
+                    left -= input.labels().len();
                 }
                 query.report(stats.expanded_labels);
             }

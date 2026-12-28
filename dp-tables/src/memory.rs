@@ -1,20 +1,28 @@
-//! A limit on the memory of a search. The search frees memory to stay within it. This module does
-//! not depend on what is searched.
+//! A limit on the memory of a search. The search frees memory to stay within it.
+use std::collections::TryReserveError;
 
 /// The tables and labels of a search. Each search decides which part it can do without.
 pub trait SearchMemory {
     fn bytes(&self) -> usize;
 
-    /// Free the part that helps the search least. The search then can take longer, but its result
-    /// is the same. Return `None` if the search needs everything that is left.
+    /// Free the part that helps the search least. The search then can take longer, and it can find
+    /// another result that is equally good. Return `None` if the search needs everything that is
+    /// left.
     fn free_least_useful(&mut self) -> Option<()>;
 }
 
-/// The search needs more memory than its budget.
+/// There is no memory, or the search needs more than its budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutOfMemory;
 
-#[derive(Clone, Copy)]
+impl From<TryReserveError> for OutOfMemory {
+    fn from(_: TryReserveError) -> Self {
+        Self
+    }
+}
+
+/// The most memory that a search can use.
+#[derive(Clone, Copy, Debug)]
 pub struct Budget {
     search: usize,
 }
@@ -23,8 +31,10 @@ impl Budget {
     /// `bytes` is the most memory for the whole application. The search gets nine tenths of it. The
     /// rest is for what the search does not count, such as temporary copies.
     pub const fn for_application(bytes: u64) -> Self {
+        let search = bytes / 10 * 9;
+        assert!(search <= usize::MAX as u64);
         Self {
-            search: (bytes / 10 * 9) as usize,
+            search: search as usize,
         }
     }
 
