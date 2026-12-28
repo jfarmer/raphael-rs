@@ -41,7 +41,9 @@ impl ReducedState {
 
         state.cp += refunded_durability * durability_cost;
         state.durability = MAX_DURABILITY;
-        Self::from_state_inner(&state, settings, durability_cost).unwrap()
+        let mut result = Self::from_state_inner(&state, settings, durability_cost).unwrap();
+        result.cp = result.cp.next_multiple_of(2);
+        result
     }
 
     fn from_state_inner(
@@ -50,10 +52,7 @@ impl ReducedState {
         durability_cost: u16,
     ) -> Option<Self> {
         let used_durability_cost = (MAX_DURABILITY - state.durability) / 5 * durability_cost;
-        let cp = state
-            .cp
-            .checked_sub(used_durability_cost)?
-            .next_multiple_of(2);
+        let cp = state.cp.checked_sub(used_durability_cost)?;
         let compressed_unreliable_quality = state
             .unreliable_quality
             .div_ceil(2 * settings.base_quality())
@@ -83,13 +82,13 @@ impl ReducedState {
         }
     }
 
-    pub fn is_final(&self, durability_cost: u16) -> bool {
+    pub fn is_final(cp: u16, durability_cost: u16) -> bool {
         // CP = 0 means this state has at most -5 durability.
         // CP = durability_cost means this state has at most 0 durability.
         // CP = 2 * durability_cost means this state has at most 5 durability.
         // Because the smallest unit of durability is 5 (when excluding expert conditions),
         // we consider a state as "final" if its CP is less than that required for 5 durability.
-        self.cp < 2 * durability_cost
+        cp < 2 * durability_cost
     }
 
     /// Virtual action that does nothing but tick effects.
