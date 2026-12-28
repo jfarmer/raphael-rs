@@ -3,17 +3,14 @@
 //! macro is optimal when no label waits.
 use std::{collections::TryReserveError, num::NonZeroUsize};
 
-use crate::{
-    SolverException,
-    actions::ActionCombo,
-    tropical::{memory::SearchMemory, trace::Recorded},
-};
+use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
 
 use super::{
     Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
     expand::{Cut, Expansion},
     layers::Layers,
 };
+use dp_tables::memory::SearchMemory;
 
 /// The duration of a macro with more steps might not fit in a `u16`. No action takes more
 /// than 3 seconds.
@@ -132,6 +129,11 @@ impl Beam {
         if self.pending.next_depth() > MAX_STEPS - 3 {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
+        // `Layers::advance` copies the labels of this depth. Ignore an error, because the copies can
+        // still fit in the part of the memory that is left for them.
+        let copies =
+            self.pending.next_bytes() + self.layers.waiting_bytes(self.pending.next_depth());
+        let _ = solver.query.make_room(copies, self);
         let queued = self.pending.advance();
         let expansion = Expansion::new(solver, queued.depth(), cut);
         let sources = (self.layers).advance(queued, width, cut, solver.quality_bound.ceiling())?;

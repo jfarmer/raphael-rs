@@ -201,6 +201,43 @@ fn freed_lengths_do_not_change_the_bound() {
 }
 
 #[test]
+fn unread_lengths_are_freed_before_a_table() {
+    let mut s = settings(&[]);
+    s.simulator_settings.allowed_actions = ActionMask::all();
+    let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
+    let g = graph(s, Axis::Quality, Heart::Priced);
+    let (stop, mut stats) = (AtomicFlag::new(), Statistics::default());
+    let mut bound = Bound::build(checked, Axis::Quality, &stop, &mut stats)
+        .unwrap()
+        .unwrap();
+    let tables = [0, 100].map(|cp| {
+        let price = Prices {
+            cp,
+            ..Prices::default()
+        };
+        PriceTable::build(&g, 8, price, &stop).unwrap()
+    });
+    bound.prices.tables = tables.into();
+    let mut layers = bound
+        .prepare(9.try_into().unwrap(), &stop, &mut stats)
+        .unwrap();
+    for _ in 0..3 {
+        layers.next_layer(0).unwrap();
+    }
+    // Six steps are left after this layer, so it reads the lengths up to 6.
+    for sizes in [&[7, 7][..], &[7]] {
+        assert_eq!(layers.free_least_useful(), Some(()));
+        let tables = layers.bound.prices.tables.iter();
+        assert!(
+            tables
+                .map(|table| table.values.count())
+                .eq(sizes.iter().copied())
+        );
+    }
+    assert_eq!(layers.free_least_useful(), None);
+}
+
+#[test]
 fn tables_of_every_length_fit_in_the_plan() {
     for layers in 31..=800 {
         let plan = PricePlan::new(layers).unwrap();
@@ -268,10 +305,8 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
         for price in [Prices::default(), priced] {
             let shared = PriceTable::build(&g, 6, price, &stop).unwrap();
             let mut full = PriceTable::build(&g, 0, price, &stop).unwrap();
-            full.values = LengthTable::new(g.shape(), |node| node).unwrap();
-            full.values
-                .add(MaxPlus(NEG), |_, _, row| row[0] = MaxPlus(0))
-                .unwrap();
+            full.values =
+                LengthTable::new(g.shape(), |node| node, PricedMoves::fill_first).unwrap();
             full.extend(&g, 6, &stop, &mut Statistics::default())
                 .unwrap();
             assert!(shared.values.size() < full.values.size());
@@ -307,10 +342,10 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
             }
         }
         let value = |e: &Edge| {
-            if k < e.steps || (k == e.steps && !e.synthesis) {
+            let Some(rest) = e.to.rest(k) else {
                 return NEG;
-            }
-            let MaxPlus(v) = table.values.row(k - e.steps, e.child)[p.saturating_sub(e.gain)];
+            };
+            let MaxPlus(v) = table.values.row(rest, e.to.child)[p.saturating_sub(e.to.gain)];
             if v < NEG / 2 {
                 return NEG;
             }
@@ -545,7 +580,10 @@ fn split_heart_matches_a_graph_that_records_the_use() {
                 })
                 .collect();
             let same = |e: &Edge| Edge {
-                child: ids[e.child.0],
+                to: Move {
+                    child: ids[e.to.child.0],
+                    ..e.to
+                },
                 ..*e
             };
             for (id, row) in expected.edges.iter().enumerate() {
@@ -958,7 +996,7 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
         assert!(bound.candidate_lengths.contains(&steps.get()));
         // Also check the tables that this adds.
         let check = bound.choose_prices(steps, u64::MAX, &stop, &mut stats);
-        assert!(check == Ok(LengthCheck::Unknown));
+        assert!(check == Ok(Verdict::Unknown));
         let mut layers = bound.prepare(steps, &stop, &mut stats).ok().unwrap();
         let mut layer = layers.next_layer(0).unwrap();
         let mut state = SimulationState::new(sim);
@@ -1007,14 +1045,11 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
                     .unwrap();
                 assert!(bound.chosen_work <= limit);
                 assert!(bound.prices.tables.len() <= count.max(LARGE_SEARCH_PRICES));
-                assert!(
-                    steps < total || check == LengthCheck::Unknown,
-                    "{actions:?}"
-                );
+                assert!(steps < total || check == Verdict::Unknown, "{actions:?}");
                 if tables == 0 {
                     assert_eq!((upper(&bound), bound.prices.tables.len()), (before, count));
                 } else {
-                    assert_eq!(check == LengthCheck::Excluded, bound.prices.excludes(k));
+                    assert_eq!(check == Verdict::Excluded, bound.prices.excludes(k));
                 }
             }
             assert!(upper(&bound) <= before);
@@ -1027,7 +1062,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         bound.prices.tables = vec![table.unwrap()];
         if !bound.prices.excludes(shorter.get().into()) {
             let check = bound.choose_prices(shorter, u64::MAX, &stop, &mut stats);
-            assert!(check == Ok(LengthCheck::Excluded));
+            assert!(check == Ok(Verdict::Excluded));
             excluded += 1;
         }
     }

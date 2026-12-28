@@ -35,7 +35,7 @@ impl Repair {
 }
 
 /// `durability.div_ceil(5)`. This can be 1 too high from 43688, which only loosens a bound.
-#[inline(always)]
+#[inline]
 pub(super) fn durability_units<N: Number>(durability: N) -> N {
     ((durability + 4) * 26215) >> 17
 }

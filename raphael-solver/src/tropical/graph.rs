@@ -1,9 +1,10 @@
 //! The graph of effects behind both bounds. Only adversarial mode uses the second
 //! outcome of a touch and the second case of a state.
 use super::CheckedSettings;
-pub(super) use super::length_table::NodeId;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
+pub(super) use dp_tables::length_table::NodeId;
+use dp_tables::{memory::OutOfMemory, reach::ReachError, recurrence::FillError};
 use raphael_sim::{
     Action, Combo, Effects, LimitedUse, Settings, SimulationState, TricksOfTheTrade,
 };
@@ -330,8 +331,10 @@ pub(super) enum BoundError {
 
 impl BoundError {
     /// Replace an unavailable bound with `None`.
-    pub(super) fn optional<T>(result: Result<T, Self>) -> Result<Option<T>, SolverException> {
-        match result {
+    pub(super) fn optional<T>(
+        result: Result<T, impl Into<Self>>,
+    ) -> Result<Option<T>, SolverException> {
+        match result.map_err(Into::into) {
             Ok(bound) => Ok(Some(bound)),
             Err(Self::Unavailable) => Ok(None),
             Err(Self::Interrupted) => Err(SolverException::Interrupted),
@@ -344,6 +347,30 @@ impl From<GraphError> for BoundError {
         match error {
             GraphError::Interrupted => Self::Interrupted,
             GraphError::TooLarge => Self::Unavailable,
+        }
+    }
+}
+
+impl From<ReachError> for BoundError {
+    fn from(error: ReachError) -> Self {
+        match error {
+            ReachError::Interrupted => Self::Interrupted,
+            ReachError::TooLarge | ReachError::OutOfMemory => Self::Unavailable,
+        }
+    }
+}
+
+impl From<OutOfMemory> for BoundError {
+    fn from(OutOfMemory: OutOfMemory) -> Self {
+        Self::Unavailable
+    }
+}
+
+impl From<FillError> for BoundError {
+    fn from(error: FillError) -> Self {
+        match error {
+            FillError::Interrupted => Self::Interrupted,
+            FillError::OutOfMemory => Self::Unavailable,
         }
     }
 }

@@ -1,8 +1,9 @@
 //! The columns that each layer of the table needs.
-use super::{refusal::TableError, schedule::Rows};
+use super::{refusal::TableError, row::Code, schedule::Rows};
 use crate::AtomicFlag;
 use crate::tropical::contour::policy;
-use crate::tropical::{
+use dp_tables::{
+    length_table::NodeId,
     reach::{Merged, Move, Reach, ReachError},
     strip::Strip,
 };
@@ -10,16 +11,16 @@ use crate::tropical::{
 fn reach(rows: &Rows, stop: &AtomicFlag) -> Result<Reach, ReachError> {
     let merged = Merged::new(rows.by_id.iter().map(|&id| {
         let row = &rows.filled[usize::from(id)];
-        let moves = row.arcs.iter().map(|arc| Move {
-            child: arc.child.into(),
-            gain: arc.added.gain,
-            delay: arc.delay,
+        let moves = row.arcs().iter().map(|arc| Move {
+            child: NodeId(arc.child.into()),
+            gain: arc.gain,
+            delay: arc.delay.get(),
             start: arc.start,
         });
-        (id.into(), row.group, moves)
+        (NodeId(id.into()), row.group, moves)
     }));
     let h = rows.filled[usize::from(rows.by_id[0])].limit as usize;
-    Reach::new(&merged, h, policy::TABLE_CELLS, stop)
+    Reach::new(&merged, h, policy::TABLE_CELLS * size_of::<Code>(), stop)
 }
 
 /// The columns of each layer, or `NoSolution` if `Reach::strips` has none.
@@ -37,7 +38,7 @@ mod tests {
     use super::super::{
         model::{Grid, Potential},
         plan::Plan,
-        row::{Added, Code},
+        row::Code,
         schedule::{Arc, FillRow, Group, Row, tests::compile},
         table::Table,
     };
@@ -52,14 +53,8 @@ mod tests {
     }
 
     fn row(limit: u32, single: Vec<Arc>) -> Row {
-        Row {
-            limit,
-            group: group(0),
-            arcs: Moves {
-                single,
-                either: Vec::new(),
-            },
-        }
+        let either = Vec::new();
+        Row::new(limit, group(0), Moves { single, either })
     }
 
     fn arc(child: u32, gain: u16, delay: u16, start: u16) -> Arc {
@@ -67,7 +62,8 @@ mod tests {
             child: FillRow::new(child),
             delay: delay.try_into().unwrap(),
             start,
-            added: Added { gain, quality: 0 },
+            gain,
+            quality: 0,
         }
     }
 
@@ -150,8 +146,7 @@ mod tests {
         let single = arc(0, 50, 2, 10);
         let either = [arc(0, 40, 2, 10); 2];
         for (single, either, most) in [(vec![single], vec![], 50), (vec![], vec![either], 40)] {
-            let mut row = row(10, single);
-            row.arcs.either = either;
+            let row = Row::new(10, group(0), Moves { single, either });
             let rows = rows(vec![row]);
             let stop = AtomicFlag::new();
             assert!(strips(&rows, most, &stop).is_ok());

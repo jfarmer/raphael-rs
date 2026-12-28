@@ -86,8 +86,10 @@ The stock solver never runs when Tropical is selected. If Tropical cannot solve
 a craft, it returns an error. The GUI only reuses saved rotations from the
 selected solver.
 
-Tropical has no memory limit. It can use tens of gigabytes when specialist
-actions are combined with Stellar Steady Hand charges.
+Tropical uses at most about 3.6 GiB for its tables and search states, on every
+platform, because a web page cannot have more than 4 GiB. If a craft needs more
+(e.g., with specialist actions and Stellar Steady Hand charges), it returns an
+error.
 
 [Horizon](raphael-solver/src/tropical/horizon/mod.rs) tries successively
 longer macros that reach the target quality. It can also rule out a finish
@@ -99,13 +101,13 @@ If the first search requested a quality bound, the second reuses the
 [table built for this query](raphael-solver/src/tropical/query.rs). Failed
 lengths and search frontiers are discarded.
 
-Both searches use the same [max-plus update](raphael-solver/src/tropical/algebra.rs)
-in their bounds. In `best + child * edge`, multiplication adds the edge's
-value to the child's score and addition keeps the better alternative.
-[Horizon](raphael-solver/src/tropical/horizon/bound.rs) prices CP, durability
+Both searches fill their tables with the same
+[update](dp-tables/src/recurrence.rs). In `best + child * edge`, multiplication
+adds the edge's value to the child's score and addition keeps the better
+alternative. [Horizon](raphael-solver/src/tropical/horizon/bound.rs) prices CP, durability
 and turns available for repairs. [Contour](raphael-solver/src/tropical/contour/bound.rs)
 prices elapsed ticks for progress and uses saturating addition for packed
-quality scores. Each search keeps its own vectorized loop.
+quality scores.
 
 The CLI example above reaches 96 of 120 quality in four lines. Set
 `RUST_LOG=info` to see the `Tropical / Horizon` and `Tropical / Contour` timers.

@@ -9,12 +9,13 @@ pub mod number;
 pub mod simplex;
 pub mod skyline;
 
+use bytemuck::Zeroable;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign};
 
 /// Finite scores at one fixed price. The caller owns the unreachable-value
 /// encoding and checks the range before using the packed operations.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Zeroable)]
 pub struct MaxPlus<T>(pub T);
 
 impl<T: Add<Output = T>> Mul for MaxPlus<T> {
@@ -43,25 +44,6 @@ macro_rules! max_impl {
 
 max_impl!(i32);
 max_impl!(wide::i32x4);
-
-impl MaxPlus<i32> {
-    #[inline]
-    pub fn splat(self) -> MaxPlus<wide::i32x4> {
-        MaxPlus(wide::i32x4::splat(self.0))
-    }
-}
-
-impl MaxPlus<wide::i32x4> {
-    #[inline]
-    pub fn pack(scores: [MaxPlus<i32>; 4]) -> Self {
-        Self(wide::i32x4::new(scores.map(|v| v.0)))
-    }
-
-    #[inline]
-    pub fn unpack(self) -> [MaxPlus<i32>; 4] {
-        self.0.to_array().map(MaxPlus)
-    }
-}
 
 impl<T> AddAssign for MaxPlus<T>
 where
@@ -212,23 +194,12 @@ impl<const N: usize> Binomial<N> {
     }
 }
 
-/// Compare the best known suffix with one more edge followed by a child.
-/// For evaluated scores this is max(best, child + edge). For monomials
-/// the result holds both alternatives, with the incumbent first.
-#[inline]
-pub fn relax<W>(best: W, child: W, edge: W) -> <W as Add>::Output
-where
-    W: Add + Mul<Output = W>,
-{
-    best + child * edge
-}
-
 #[test]
 fn evaluating_a_choice_commutes_with_relaxation() {
     type Term = Monomial<3>;
     let path = Term::new(2388, [63, -1, 0]);
     let trade = Term::variable(1).powi(4) / Term::variable(2);
-    let polynomial = relax(path, path, trade);
+    let polynomial = path + path * trade;
     assert_eq!(polynomial, path * (Term::ONE + trade));
 
     for (prices, expected) in [
@@ -237,7 +208,7 @@ fn evaluating_a_choice_commutes_with_relaxation() {
         ([6, 42, 180], 2724),
     ] {
         let best = path.eval(prices, 1);
-        let value = relax(best, best, trade.eval(prices, 1));
+        let value = best + best * trade.eval(prices, 1);
         assert_eq!(value, polynomial.eval(prices, 1));
         assert_eq!(value, MaxPlus(expected));
     }

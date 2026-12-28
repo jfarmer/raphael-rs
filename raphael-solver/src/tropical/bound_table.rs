@@ -103,7 +103,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
 
 /// Clear the bit of the action in `kept` for each state that cannot pay for the action or that
 /// the table excludes.
-#[inline(always)]
+#[inline]
 fn check<F: FrozenBound>(
     settings: &CheckedSettings,
     blocks: &mut [StateBlock],
