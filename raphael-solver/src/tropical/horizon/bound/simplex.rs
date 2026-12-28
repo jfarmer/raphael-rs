@@ -1,5 +1,5 @@
 //! Exact prices for a growing set of cuts, by the dual simplex method.
-use crate::tropical::algebra::Monomial;
+use crate::tropical::algebra::{MaxPlus, Monomial};
 use std::num::TryFromIntError;
 
 /// The least `level` such that some nonnegative prices satisfy all constraints added so far.
@@ -21,6 +21,14 @@ pub(super) struct Solution<const N: usize> {
     pub level: i64,
     pub prices: [i64; N],
     pub denominator: i64,
+}
+
+impl<const N: usize> Solution<N> {
+    /// Whether the value of `term` is below the level at these prices.
+    pub(super) fn is_slack(&self, term: Monomial<N>) -> bool {
+        let prices = self.prices.map(i128::from);
+        term.widen::<i128>().eval(prices, self.denominator.into()).0 < self.level.into()
+    }
 }
 
 /// The variable `level`. The prices follow it.
@@ -75,11 +83,8 @@ impl<const N: usize> Simplex<N> {
             } else {
                 0
             };
-            let prices = self.rows[LEVEL + 1..].iter().zip(term.powers);
-            let value = prices.fold(
-                i128::from(term.coefficient) * i128::from(constant),
-                |sum, (row, power)| sum + i128::from(power) * i128::from(row[j]),
-            );
+            let prices = std::array::from_fn(|i| i128::from(self.rows[LEVEL + 1 + i][j]));
+            let MaxPlus(value) = term.widen::<i128>().eval(prices, constant.into());
             i64::try_from(coefficient * i128::from(self.rows[LEVEL][j]) - value)
         };
         let slack = (0..N + 2).map(slack).collect::<Result<_, _>>()?;
