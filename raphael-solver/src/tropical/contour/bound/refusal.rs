@@ -5,7 +5,7 @@ use crate::tropical::{graph::GraphError, reach::ReachError};
 pub(super) enum Refusal {
     /// More effect states than the limit.
     GraphTooLarge,
-    /// More than `TABLE_CELLS` cells.
+    /// More than `TABLE_CELLS` cells, without the rows that `Rows::counted_limits` leaves out.
     TableTooLarge,
     OutOfMemory,
     /// A value does not fit its packed type, or no offsets were found that

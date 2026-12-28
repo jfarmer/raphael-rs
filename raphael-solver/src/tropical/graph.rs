@@ -1,27 +1,80 @@
 //! The graph of effects behind both bounds. Only adversarial mode uses the second
 //! outcome of a touch and the second case of a state.
-use super::{CheckedSettings, best_quality, state_block::States};
+use super::CheckedSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use raphael_sim::{
     Action, Combo, Effects, LimitedUse, Settings, SimulationState, TricksOfTheTrade,
 };
 use rustc_hash::FxHashMap;
-use wide::{CmpGt, CmpLt, i32x8};
 
 const CP: u16 = 2000;
 const DUR: u16 = 100;
 
-/// The `unreliable_quality` of a node after Poor. It covers any loss from Poor, and is
-/// kept until a touch uses it or it expires.
+/// The `unreliable_quality` of a node that covers any loss from Poor. It is kept until a touch uses
+/// it or it expires.
 const ANY_LOSS: u16 = u16::MAX;
 
-/// Effects of a node in the graph of a bound. `after_poor` means that the last touch that
-/// Poor could hit was Poor, so that the next one cannot be.
+/// How much lower the quality is if the last touch that Poor could hit was Poor instead of Normal.
+/// This is `SimulationState::unreliable_quality`, as an index into `LossSamples`.
+#[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
+pub(super) struct LossLevel(u8);
+
+impl LossLevel {
+    pub(super) const NONE: Self = Self(0);
+    pub(super) const COUNT: usize = 5;
+
+    pub(super) fn index(self) -> usize {
+        self.0.into()
+    }
+}
+
+/// The possible losses for which a bound has values, in ascending order.
+///
+/// Let F(u) be the most quality that a state can still gain if its possible loss is u.
+/// 1. F(u) never falls as u grows, because a larger possible loss never makes a state worse at the
+///    same quality.
+/// 2. F(u) never grows faster than u. With u - p more quality and the possible loss p instead of u,
+///    the state has the same quality after Normal and more after Poor.
+///
+/// Every sample p therefore gives the upper bound F(p) + max(0, u - p) for F(u). For exact values
+/// of F the samples next to u give the smallest bounds. More samples give a tighter bound with more
+/// nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LossSamples([u16; LossLevel::COUNT]);
+
+impl LossSamples {
+    /// The only samples are no loss and any loss. The two cases of a state are then that the last
+    /// touch was Normal and that it was Poor.
+    pub(super) const NONE_AND_ANY: Self = Self([0, ANY_LOSS, ANY_LOSS, ANY_LOSS, ANY_LOSS]);
+
+    /// Multiples of `step`, and any loss.
+    pub(super) fn multiples_of(step: u16) -> Self {
+        let [a, b, c] = [1, 2, 3].map(|i| step.saturating_mul(i));
+        Self([0, a, b, c, ANY_LOSS])
+    }
+
+    fn loss(self, level: LossLevel) -> u32 {
+        self.0[level.index()].into()
+    }
+
+    /// The lowest level with at least the loss `u`.
+    #[inline]
+    fn level(self, u: u32) -> LossLevel {
+        LossLevel(self.0.map(|p| u8::from(u32::from(p) < u)).into_iter().sum())
+    }
+
+    /// The lowest level that covers any loss.
+    pub(super) fn any_loss(self) -> LossLevel {
+        self.level(ANY_LOSS.into())
+    }
+}
+
+/// Effects of a node in the graph of a bound, and the possible loss from Poor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Node {
     pub(super) effects: Effects,
-    pub(super) after_poor: bool,
+    pub(super) loss: LossLevel,
 }
 
 /// What an action leads to from a node.
@@ -34,8 +87,8 @@ pub(super) struct Outcome<N> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outcomes<T> {
     Single(T),
-    /// The Normal and the Poor outcome of a touch that Poor can hit. The value of the
-    /// touch is the smaller of the two.
+    /// The two cases of a touch that Poor can hit, see `LossSamples`. The value of the touch is at
+    /// most the smaller of the two.
     Either([T; 2]),
 }
 
@@ -46,51 +99,63 @@ impl<T> Outcomes<T> {
             Self::Either(pair) => Outcomes::Either(pair.map(f)),
         }
     }
+
+    /// The smaller value of the outcomes.
+    #[inline]
+    pub(super) fn least<V: Ord>(self, mut value: impl FnMut(T) -> V) -> V {
+        match self {
+            Self::Single(outcome) => value(outcome),
+            Self::Either([a, b]) => value(a).min(value(b)),
+        }
+    }
+
+    pub(super) fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Single(outcome) => std::slice::from_ref(outcome),
+            Self::Either(pair) => pair,
+        }
+    }
 }
 
 impl Node {
     pub(super) fn initial(sim: &Settings) -> Self {
         Self {
             effects: Effects::initial(sim),
-            after_poor: false,
+            loss: LossLevel::NONE,
         }
     }
 
-    pub(super) fn state(self, cp: u16, durability: u16) -> SimulationState {
+    pub(super) fn state(self, cp: u16, durability: u16, samples: LossSamples) -> SimulationState {
         SimulationState {
             effects: self.effects,
             cp,
             durability,
             progress: 0,
             quality: 0,
-            unreliable_quality: if self.after_poor { ANY_LOSS } else { 0 },
+            unreliable_quality: samples.0[self.loss.index()],
         }
     }
 
     pub(super) fn tick_down(self) -> Self {
         Self {
             effects: self.effects.tick_down().with_combo(Combo::None),
-            after_poor: self.after_poor && self.effects.adversarial_guard_active(),
+            loss: if self.effects.adversarial_guard_active() {
+                self.loss
+            } else {
+                LossLevel::NONE
+            },
         }
     }
 
     /// The outcomes of an action that led from `Node::state` to `after`.
-    pub(super) fn outcomes(after: SimulationState) -> Outcomes<Outcome<Self>> {
-        let outcome = |after_poor, quality| Outcome {
-            child: Self {
-                effects: after.effects,
-                after_poor,
-            },
-            quality,
-        };
-        match after.unreliable_quality {
-            0 => Outcomes::Single(outcome(false, after.quality)),
-            ANY_LOSS => Outcomes::Single(outcome(true, after.quality)),
-            loss => Outcomes::Either([
-                outcome(false, after.quality + loss),
-                outcome(true, after.quality),
-            ]),
-        }
+    pub(super) fn outcomes(
+        after: SimulationState,
+        samples: LossSamples,
+    ) -> Outcomes<Outcome<Self>> {
+        WorstCase::split(after.unreliable_quality, samples).map(|case| Outcome {
+            child: case.node(after.effects),
+            quality: u16::try_from(case.earned(after.quality)).unwrap_or(u16::MAX),
+        })
     }
 }
 
@@ -134,81 +199,47 @@ impl<E> Moves<E> {
     }
 }
 
-/// The quality of a state if the last touch that Poor could hit was Normal, or if it was
-/// Poor. The value of a state is the smaller of its cases.
+/// One of the two cases of a state, see `LossSamples`. The value of a state is at most the smaller
+/// value of its cases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct WorstCase {
-    after_poor: bool,
-    earned: u32,
+    loss: LossLevel,
+    /// The quality of the case above that of the state.
+    extra: u32,
 }
 
 impl WorstCase {
-    /// The Normal case, and the Poor case if Poor would cost quality.
+    /// The cases of a state with the possible loss `u` at the samples next to `u`, or the only one if
+    /// `u` is a sample.
     #[inline]
-    pub(super) fn split(state: SimulationState) -> (Self, Option<Self>) {
-        let normal = Self {
-            after_poor: false,
-            earned: best_quality(state),
-        };
-        let poor = (state.unreliable_quality != 0).then_some(Self {
-            after_poor: true,
-            earned: u32::from(state.quality),
-        });
-        (normal, poor)
+    pub(super) fn split(u: impl Into<u32>, samples: LossSamples) -> Outcomes<Self> {
+        let u = u.into().min(ANY_LOSS.into());
+        let loss = samples.level(u);
+        let higher = Self { loss, extra: 0 };
+        if samples.loss(loss) == u {
+            return Outcomes::Single(higher);
+        }
+        let loss = LossLevel(loss.0 - 1);
+        let extra = u - samples.loss(loss);
+        Outcomes::Either([Self { loss, extra }, higher])
     }
 
     #[inline]
     pub(super) fn node(self, effects: Effects) -> Node {
         Node {
             effects,
-            after_poor: self.after_poor,
+            loss: self.loss,
         }
     }
 
     #[inline]
-    pub(super) fn earned(self) -> u32 {
-        self.earned
-    }
-}
-
-/// What a bound stores for the two cases of the states with the same effects.
-pub(super) struct Cases<T> {
-    normal: T,
-    /// `None` if the bound has nothing for the Poor case. Without adversarial mode that is always
-    /// so, because the graph has no such node.
-    poor: Option<T>,
-}
-
-impl<T> Cases<T> {
-    /// Return `None` if `find` returns `None` for the Normal case.
-    pub(super) fn find(effects: Effects, find: impl Fn(Node) -> Option<T>) -> Option<Self> {
-        let find = |after_poor| {
-            find(Node {
-                effects,
-                after_poor,
-            })
-        };
-        Some(Self {
-            normal: find(false)?,
-            poor: find(true),
-        })
+    pub(super) fn loss(self) -> LossLevel {
+        self.loss
     }
 
-    /// The smaller value of the cases of each state. `value` gets the quality that the case has
-    /// earned, and is negative if the case excludes the state. The cases are those of
-    /// `WorstCase::split`.
     #[inline]
-    pub(super) fn least(&self, states: &States, value: impl Fn(&T, i32x8) -> i32x8) -> i32x8 {
-        let normal = value(&self.normal, states.quality + states.unreliable_quality);
-        let Some(poor) = &self.poor else {
-            return normal;
-        };
-        let has_poor = states.unreliable_quality.simd_gt(i32x8::ZERO);
-        let excluded = normal.simd_lt(i32x8::ZERO);
-        if !(has_poor & !excluded).any() {
-            return normal;
-        }
-        has_poor.blend(normal.min(value(poor, states.quality)), normal)
+    pub(super) fn earned(self, quality: impl Into<u32>) -> u32 {
+        quality.into() + self.extra
     }
 }
 
@@ -218,8 +249,8 @@ impl<T> Cases<T> {
 pub(super) struct NodeId(pub(super) usize);
 
 struct NodeIndex {
-    /// One map for each value of `after_poor`.
-    by_effects: [FxHashMap<Effects, NodeId>; 2],
+    /// One map for each `LossLevel`.
+    by_effects: [FxHashMap<Effects, NodeId>; LossLevel::COUNT],
     by_id: Vec<Node>,
 }
 
@@ -233,13 +264,13 @@ impl NodeIndex {
 
     #[inline]
     fn get(&self, node: Node) -> Option<NodeId> {
-        self.by_effects[usize::from(node.after_poor)]
+        self.by_effects[node.loss.index()]
             .get(&node.effects)
             .copied()
     }
 
     fn get_or_insert(&mut self, node: Node) -> NodeId {
-        let by_effects = &mut self.by_effects[usize::from(node.after_poor)];
+        let by_effects = &mut self.by_effects[node.loss.index()];
         *by_effects.entry(node.effects).or_insert_with(|| {
             let id = NodeId(self.by_id.len());
             self.by_id.push(node);
@@ -281,6 +312,8 @@ pub(super) trait Relaxation: Copy {
     fn key(self, effects: Effects) -> Effects;
 
     fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Self::Edge;
+
+    fn loss_samples(self, sim: &Settings) -> LossSamples;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,6 +355,7 @@ impl From<GraphError> for BoundError {
 pub(super) struct Nodes<R> {
     pub(super) relaxation: R,
     pub(super) settings: CheckedSettings,
+    pub(super) loss_samples: LossSamples,
     index: NodeIndex,
     /// The most progress that Muscle Memory can add.
     mm: u16,
@@ -352,6 +386,7 @@ impl<R: Relaxation> Graph<R> {
             nodes: Nodes {
                 relaxation,
                 settings,
+                loss_samples: relaxation.loss_samples(&settings.simulator_settings),
                 index: NodeIndex::new(),
                 mm,
             },
@@ -377,10 +412,11 @@ impl<R: Relaxation> Graph<R> {
         let tick = self.nodes.insert(node.tick_down());
         self.tick.push(tick);
         let mut row = Moves::new();
+        let samples = self.nodes.loss_samples;
         for action in FULL_SEARCH_ACTIONS {
             // Trained Eye reads accumulated quality. Its opener guard can
             // survive only Heart and Soul and Quick Innovation, both worth zero.
-            let Ok(after) = use_action_combo(sim, node.state(CP, DUR), action) else {
+            let Ok(after) = use_action_combo(sim, node.state(CP, DUR, samples), action) else {
                 continue;
             };
             let step = Step {
@@ -391,7 +427,7 @@ impl<R: Relaxation> Graph<R> {
                     + i32::from(self.nodes.muscle_memory(after.effects)),
                 synthesis: after.progress > 0,
             };
-            let outcomes = Node::outcomes(after).map(|outcome| Outcome {
+            let outcomes = Node::outcomes(after, samples).map(|outcome| Outcome {
                 child: self.nodes.insert(outcome.child),
                 quality: outcome.quality,
             });
@@ -434,20 +470,27 @@ impl<R: Relaxation> Graph<R> {
 
 impl<R: Relaxation> Nodes<R> {
     fn insert(&mut self, node: Node) -> NodeId {
-        self.index.get_or_insert(self.key(node))
+        let effects = self.key(node.effects);
+        self.index.get_or_insert(Node { effects, ..node })
     }
 
     #[inline]
     pub(super) fn find(&self, node: Node) -> Option<NodeId> {
-        self.index.get(self.key(node))
+        let effects = self.key(node.effects);
+        self.index.get(Node { effects, ..node })
+    }
+
+    /// The node of each `LossLevel` with `effects`.
+    pub(super) fn find_levels(&self, effects: Effects) -> [Option<NodeId>; LossLevel::COUNT] {
+        let effects = self.key(effects);
+        (self.index.by_effects.each_ref()).map(|nodes| nodes.get(&effects).copied())
     }
 
     /// Clear or merge the effects that neither bound distinguishes. Both bounds pay for repairs
     /// and Trained Perfection separately, `Nodes::muscle_memory` counts Muscle Memory, and more
     /// turns of Great Strides are never worse.
     #[inline]
-    fn key(&self, node: Node) -> Node {
-        let mut effects = node.effects;
+    fn key(&self, mut effects: Effects) -> Effects {
         effects.set_manipulation(0);
         effects.set_trained_perfection_active(false);
         effects.set_trained_perfection_available(false);
@@ -455,10 +498,7 @@ impl<R: Relaxation> Nodes<R> {
         if effects.great_strides() > 0 {
             effects.set_great_strides(3);
         }
-        Node {
-            effects: self.relaxation.key(effects),
-            ..node
-        }
+        self.relaxation.key(effects)
     }
 
     /// Add a copy of each node with `change` applied to its effects. The copies have the order of
@@ -466,15 +506,25 @@ impl<R: Relaxation> Nodes<R> {
     pub(super) fn add_copies(&mut self, change: impl Fn(Effects) -> Effects) {
         let count = self.index.by_id.len();
         for id in 0..count {
-            let Node {
-                effects,
-                after_poor,
-            } = self.index.by_id[id];
+            let Node { effects, loss } = self.index.by_id[id];
             let copy = self.index.get_or_insert(Node {
                 effects: change(effects),
-                after_poor,
+                loss,
             });
             debug_assert_eq!(copy, NodeId(count + id));
+        }
+    }
+
+    /// Let `find` return `replacement[i]` instead of node i. The replaced nodes keep their place in
+    /// `by_id`.
+    pub(super) fn replace(&mut self, replacement: &[NodeId]) {
+        for id in self
+            .index
+            .by_effects
+            .iter_mut()
+            .flat_map(|map| map.values_mut())
+        {
+            *id = replacement[id.0];
         }
     }
 
