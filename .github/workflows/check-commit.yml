@@ -1,4 +1,4 @@
-name: Share transitions
+name: Follow-up
 
 on:
   push:
@@ -9,8 +9,8 @@ permissions:
 
 env:
   BASE: 3552ba0e
-  FOLLOWUP: f72646dd8ef9bf2b57a18093b7db84f8241eb416
-  NEW: ee26ac98d537864d93cec799bda9b7b12495b837
+  FOLLOWUP: 646628e6104596cf497ffa7f23f793b400b39c7d
+  NEW: 620d04ed1dfb54fccb8481daec4be8e7d36f2434
 
 jobs:
   check:
