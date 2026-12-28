@@ -1,10 +1,13 @@
 use super::{
     model::{Grid, Specialists},
     plan::Plan,
-    schedule::Graph,
+    schedule::{Graph, tests::compile},
     *,
 };
-use crate::tropical::{CheckedSettings, Query, contour::policy, tests::settings};
+use crate::tropical::{
+    CheckedSettings, Query, contour::policy, state_block::StateBlock, tests::settings,
+};
+use rustc_hash::FxHashSet;
 
 impl PlannedBound {
     /// A plan for the first table with wide columns.
@@ -245,13 +248,7 @@ pub(super) fn small_plan() -> Plan {
     let mut settings = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
     settings.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
-    let graph = Graph::compile(
-        CheckedSettings::new(settings).unwrap(),
-        &stop,
-        Specialists::Exact,
-        policy::GRAPH_LIMIT,
-    )
-    .unwrap();
+    let graph = compile(CheckedSettings::new(settings).unwrap());
     let grid = Grid {
         cp_step: 1,
         progress_scale: policy::WIDTHS[0],
@@ -302,7 +299,16 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
 #[test]
 fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
     use Action::*;
-    let mut settings = settings(&[BasicSynthesis, BasicTouch, Innovation, WasteNot, MasterMend]);
+    let mut settings = settings(&[
+        BasicSynthesis,
+        BasicTouch,
+        PreparatoryTouch,
+        ByregotsBlessing,
+        Innovation,
+        GreatStrides,
+        WasteNot,
+        MasterMend,
+    ]);
     // No macro reaches this quality, so a lookup returns it only if it reads no cell.
     let target = 10_000;
     settings.simulator_settings.max_quality = target;
@@ -310,24 +316,20 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
     let stop = AtomicFlag::new();
     let progress: [u16; StateBlock::LEN] = std::array::from_fn(|i| 45 * i as u16);
     let quality: [u16; StateBlock::LEN] = std::array::from_fn(|i| 7 * i as u16);
-    let modes = policy::QUANTA.map(|cp_step| [(cp_step, false), (cp_step, true)]);
+    // Adversarial mode without and with possible losses. The losses are at all levels and between
+    // them.
+    let modes = [(false, 0), (true, 0), (true, sim.base_quality)];
+    let modes = policy::QUANTA.map(|cp_step| modes.map(|mode| (cp_step, mode)));
     let mut lowered_by_poor = 0;
-    for (cp_step, adversarial) in modes.into_iter().flatten() {
+    for (cp_step, (adversarial, loss_step)) in modes.into_iter().flatten() {
         settings.simulator_settings.adversarial = adversarial;
-        // Every other state has a Poor case.
         let unreliable_quality: [u16; StateBlock::LEN] =
-            std::array::from_fn(|i| if adversarial { (i as u16 % 2) * 40 } else { 0 });
+            std::array::from_fn(|i| loss_step * i as u16);
         let grid = Grid {
             cp_step,
             progress_scale: policy::WIDTHS[0],
         };
-        let graph = Graph::compile(
-            CheckedSettings::new(settings).unwrap(),
-            &stop,
-            Specialists::Exact,
-            policy::GRAPH_LIMIT,
-        )
-        .unwrap();
+        let graph = compile(CheckedSettings::new(settings).unwrap());
         let table = Table::try_grid(&graph, grid, 1, &stop).unwrap();
         let bound = Bound::new(graph.nodes, table, &mut Statistics::default());
         let schedule = bound.table.schedule();
@@ -338,23 +340,36 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
             cp_step == 2
         );
         let (mut without_row, mut within, mut above) = (0, 0, 0);
-        // `freeze` finds the Poor case itself.
-        for &node in bound.nodes.by_id().iter().filter(|node| !node.after_poor) {
+        let mut has_row = [false; LossLevel::COUNT];
+        for &node in bound.nodes.by_id() {
+            has_row[node.loss.index()] |= bound.locate(node).is_some();
+        }
+        assert_eq!(
+            has_row,
+            [true, adversarial, adversarial, adversarial, adversarial]
+        );
+        let all_effects: FxHashSet<_> = (bound.nodes.by_id().iter())
+            .map(|node| node.effects)
+            .collect();
+        for effects in all_effects {
             let state = |cp, i: usize| SimulationState {
-                effects: node.effects,
+                effects,
                 cp,
                 progress: progress[i],
                 quality: quality[i],
                 unreliable_quality: unreliable_quality[i],
                 ..SimulationState::new(&sim)
             };
-            let Some(place) = bound.locate(node) else {
-                assert!(bound.freeze(node.effects).is_none());
+            let without_loss = bound.locate(Node {
+                effects,
+                loss: LossLevel::NONE,
+            });
+            let Some(frozen) = bound.freeze(effects) else {
+                assert!(without_loss.is_none());
                 assert_eq!(bound.upper(state(sim.max_cp, 0)), Some(target.into()));
                 without_row += 1;
                 continue;
             };
-            let frozen = bound.freeze(node.effects).unwrap();
             for cp in 0..=sim.max_cp {
                 let upper = frozen.upper(States {
                     cp: i32x8::splat(cp.into()),
@@ -365,21 +380,20 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
                 });
                 let expected: [i32; StateBlock::LEN] =
                     std::array::from_fn(|i| bound.upper(state(cp, i)).map_or(-1, |v| v as i32));
-                // Two bounds above the target can differ, because only `Bound::upper` uses the
-                // target for a case without a row.
-                let up_to_target =
-                    |uppers: [i32; StateBlock::LEN]| uppers.map(|upper| upper.min(target.into()));
-                assert_eq!(
-                    up_to_target(upper.to_array()),
-                    up_to_target(expected),
-                    "{node:?} {cp}"
-                );
+                assert_eq!(upper.to_array(), expected, "{effects:?} {cp}");
                 for (i, &upper) in expected.iter().enumerate() {
                     let state = state(cp, i);
-                    let normal = bound.upper_in(state, WorstCase::split(state).0);
+                    let normal = bound.upper_in(
+                        state,
+                        WorstCase::split(state.unreliable_quality, bound.nodes.loss_samples)
+                            .as_slice()[0],
+                    );
                     lowered_by_poor +=
                         usize::from(normal.is_some_and(|normal| upper < normal as i32));
                 }
+                let Some(place) = without_loss else {
+                    continue;
+                };
                 let layer = schedule.budget.state(state(cp, 0), place.potential) as usize;
                 if layer > place.row.limit() {
                     let normal = expected.iter().zip(unreliable_quality);
@@ -391,7 +405,7 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
                     above += 1;
                 } else {
                     // The other states may need less progress than the first column of the layer.
-                    assert!(expected[0] < i32::from(target), "{node:?} {cp}");
+                    assert!(expected[0] < i32::from(target), "{effects:?} {cp}");
                     within += 1;
                 }
             }

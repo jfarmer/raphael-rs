@@ -103,7 +103,7 @@ fn fill(plan: &Plan, stop: &AtomicFlag) -> Result<Vec<Code>, TableError> {
     if values.try_reserve_exact(len).is_err() {
         return Err(Refusal::OutOfMemory.into());
     }
-    // Use all threads, because this is the first write to up to 1 GiB of memory.
+    // Use all threads, because this is the first write to the memory, which can be more than 1 GiB.
     values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
     fill_layers(plan, stop, &mut values)?;
     Ok(values)
@@ -115,7 +115,7 @@ fn fill_layers(plan: &Plan, stop: &AtomicFlag, values: &mut [Code]) -> Result<()
     let rows = plan.rows.filled.len();
     // One buffer for each layer that an arc can read, and one for the layer being filled.
     // `rotate_right` below takes them from the end, so the last buffer is for layer 0.
-    let count = plan.sizes.longest_delay.get() + 1;
+    let count = plan.longest_delay.get() + 1;
     let mut recent = Vec::with_capacity(count);
     for first in (0..count).rev() {
         let widths = strips.iter().skip(first).step_by(count);
@@ -163,7 +163,7 @@ fn store(plan: &Plan, values: &mut [Code], layer: &[Code], t: usize) {
     let block = &mut values[origins[b]..origins[b + 1]];
     block
         .par_chunks_mut(strips[b].width())
-        .zip(plan.rows.by_id[..plan.sizes.live[t]].par_iter())
+        .zip(plan.rows.by_id[..plan.live[t]].par_iter())
         .with_min_len(policy::ROW_GRAIN)
         .for_each(|(dst, &row)| {
             let src = &layer[usize::from(row) * strip.width()..][..strip.width()];
@@ -227,10 +227,10 @@ impl<'a> FillLayer<'a> {
             if usize::from(touch[0].start) > t {
                 return;
             }
-            let [normal, poor] = touch
+            let [lower, higher] = touch
                 .each_ref()
                 .map(|arc| OutcomeRow::new(to, self.source(arc), arc.added, finish));
-            raise_to_smaller(blocks, &normal, &poor);
+            raise_to_smaller(blocks, &lower, &higher);
         }
     }
 }
@@ -270,8 +270,8 @@ fn parallel_chunks<T: Sync>(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        model::{Edge, Grid, Potential, Specialists},
-        schedule::{Graph, Nodes},
+        model::{Edge, Grid, Potential},
+        schedule::{Graph, Nodes, tests::compile},
         tests::small_plan,
     };
     use super::*;
@@ -447,13 +447,7 @@ mod tests {
         sim.job_level = 100;
         sim.allowed_actions = allowed_actions;
         sim.adversarial = adversarial;
-        let graph = Graph::compile(
-            CheckedSettings::new(settings).unwrap(),
-            &stop,
-            Specialists::Exact,
-            policy::GRAPH_LIMIT,
-        )
-        .unwrap();
+        let graph = compile(CheckedSettings::new(settings).unwrap());
         let grid = Grid {
             cp_step: 1,
             progress_scale: policy::WIDTHS[0],
