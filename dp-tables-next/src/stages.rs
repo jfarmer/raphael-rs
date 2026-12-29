@@ -13,7 +13,7 @@ use dp_tables::{AtomicFlag, memory::vec_bytes};
 use std::{cmp::Reverse, collections::BinaryHeap, hash::Hash, iter::repeat_n, sync::Arc};
 
 /// What a move takes from the budget.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cost {
     pub(crate) spends: i32,
     pub(crate) needs: i32,
@@ -46,7 +46,7 @@ pub enum End {
 }
 
 /// How much of the demand a move covers.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cover {
     pub(crate) demand: i32,
     pub(crate) end: End,

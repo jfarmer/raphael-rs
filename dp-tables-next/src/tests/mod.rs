@@ -2,8 +2,8 @@ mod brute_force;
 
 use crate::{
     Bound, Bounds, BuildError, Capped, Complete, Cost, Costed, Cover, Encoding, End, FourPoints,
-    Graph, MayHaveWalk, MoveStorage, NoWalk, Outcomes, Plan, Points, Position, Refusal, Scope,
-    Scratch, Shape, Table, buffers::Buffers, stages::Move,
+    Graph, MayHaveWalk, Move, MoveStorage, NoWalk, Outcomes, Plan, Points, Position, Refusal,
+    Scope, Scratch, Shape, Table, buffers::Buffers, stages,
 };
 use brute_force::{Edge, Problem, Question};
 use dp_tables::AtomicFlag;
@@ -783,7 +783,7 @@ fn buffers_change_no_value() {
             let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
             let window = plan.window();
             if window.old_rows < plan.rows.nodes.len() {
-                let is_old = |m: &&Move<i32>| {
+                let is_old = |m: &&stages::Move<i32>| {
                     let mut outcomes = m.as_slice().iter();
                     outcomes.any(|(packed, _)| usize::from(packed.cost) > window.full)
                 };
@@ -1392,4 +1392,69 @@ fn growing_keeps_finished_layers() {
     assert_panics("budget 6 is above the scope", || {
         growing.extend_to(6, &AtomicFlag::new())
     });
+}
+
+#[test]
+fn short_path_matches_the_stages() {
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(9);
+    let as_move = |edge: Edge| {
+        let m = Move::costs(edge.spends).needs(edge.needs);
+        let m = m.covers(edge.covers).earns(edge.scores[0]);
+        if edge.ends { m } else { m.cannot_end() }
+    };
+    let mut read = 0;
+    for _ in 0..500 {
+        let problem = Problem::random(&mut rng, 1);
+        let graph = problem.graph();
+        let moves = Graph::explore(0, problem.0.len(), &stop, |node, out| {
+            for &outcomes in &problem.0[node] {
+                match outcomes {
+                    Outcomes::Single(edge) => out.to(edge.to, as_move(edge)),
+                    Outcomes::Worst(pair) => out.worst_of(pair.map(|e| (e.to, as_move(e)))),
+                }
+            }
+        });
+        let moves = moves.unwrap();
+        for complete in COMPLETES {
+            let scope = Scope::Everything(BUDGET);
+            let costed = graph.costs(scope, complete, |_, edge, _| edge.cost());
+            let shape = costed.unwrap().covers(TARGET, &scratch(&stop), Edge::cover);
+            let plan = shape.unwrap().earns(Points, |edge| edge.scores[0]);
+            let short = moves.plan(BUDGET, complete, TARGET);
+            let [table, short] =
+                [plan, short].map(|plan| plan.unwrap().reserve().unwrap().fill(&stop).unwrap());
+            for (&node, _) in graph.nodes() {
+                for budget in -1..=i32::from(BUDGET) + 1 {
+                    for demand in 0..=i32::from(TARGET) + 1 {
+                        let position = at(node, budget, demand);
+                        let bound = table.bound(position);
+                        assert_eq!(short.bound(position), bound, "{position:?}");
+                        read += usize::from(matches!(bound, Bound::AtMost(_)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(read > 10_000, "{read}");
+}
+
+#[test]
+fn short_path_finds_walks() {
+    let work = Move::costs(1).covers(3);
+    let polish = Move::costs(1).earns(10).cannot_end();
+    let stop = AtomicFlag::new();
+    let graph = Graph::explore((), 1, &stop, |(), out| {
+        out.to((), work);
+        out.to((), polish);
+    });
+    let graph = graph.unwrap();
+    let plan = graph.plan(5, Complete::WithLeftovers, 8).unwrap();
+    let mut growing = plan.into_growing();
+    growing.extend_to(5, &stop).unwrap();
+    let walk = growing.best_walk(at((), 5, 8)).unwrap();
+    let edges: Vec<_> = walk.edges(&graph).copied().collect();
+    let count = |m| edges.iter().filter(|&&edge| edge == m).count();
+    assert_eq!([count(work), count(polish)], [3, 2]);
+    assert_eq!(edges.last(), Some(&work));
 }

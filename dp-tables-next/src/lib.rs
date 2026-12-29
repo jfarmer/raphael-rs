@@ -5,6 +5,8 @@
 //! stays within the budget, and it is complete when it covers the demand. A table has a bound for each
 //! position: no complete walk from there earns more.
 //!
+//! `Graph::plan` goes from a graph of `Move`s to a `Plan` in one call. The stages can do more:
+//!
 //! `Graph` -> `Costed` -> `Shape` -> `Plan` -> `Reserved` -> `Table`
 
 mod buffers;
@@ -16,6 +18,7 @@ mod most_cover;
 #[cfg(test)]
 mod plain;
 mod reach;
+mod short;
 mod stages;
 mod table;
 #[cfg(test)]
@@ -24,6 +27,7 @@ mod tests;
 pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
 pub use graph::{Graph, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk};
 pub use reach::MayHaveWalk;
+pub use short::Move;
 pub use stages::{Complete, Cost, Costed, Cover, End, MoveStorage, Scope, Scratch, Shape};
 pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};
 
