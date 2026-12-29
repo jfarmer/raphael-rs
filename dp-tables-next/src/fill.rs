@@ -227,6 +227,8 @@ struct Earlier<'a, C: Encoding> {
     end: Option<C::Cell>,
     /// The number of columns of these rows before the first one of the new row.
     offset: usize,
+    /// The columns of a row in `cells` that a move without cover reads.
+    uncovered: Range<usize>,
     width: usize,
 }
 
@@ -236,12 +238,15 @@ impl<'a, C: Encoding> Earlier<'a, C> {
         // With other strips, the values of a move could be too low.
         assert!(from.lo() <= to.lo(), "the new row begins too early");
         let has_first = from.lo() == 0;
+        let offset = to.lo() - from.lo();
+        let start = offset.min(from.width());
         Self {
             cells,
             len: from.width(),
             before: (!has_first).then(|| encoding.most()),
             end: (can_end && has_first).then(|| encoding.complete()),
-            offset: to.lo() - from.lo(),
+            offset,
+            uncovered: start..from.width().min(start + to.width()),
             width: to.width(),
         }
     }
@@ -250,41 +255,35 @@ impl<'a, C: Encoding> Earlier<'a, C> {
     /// with the move, it can end with every column that the move covers.
     #[inline]
     fn source(&self, encoding: C, m: Packed<C::Weight>) -> Source<'a, C> {
-        let row = &self.cells[m.child.row() as usize * self.len..][..self.len];
-        let weight = m.weight;
-        let uncovered = |start: usize| {
-            let start = start.min(row.len());
-            let size = self.width.min(row.len() - start);
-            Source {
-                covered: 0,
-                covered_value: row[0],
-                cells: &row[start..][..size],
-                weight,
-            }
-        };
+        let first = m.child.row() as usize * self.len;
         let cover = usize::from(m.cover);
         // Most moves cover nothing.
         if cover == 0 && !m.child.ends() {
-            return uncovered(self.offset);
+            let Range { start, end } = self.uncovered;
+            return Source {
+                covered: 0,
+                covered_value: encoding.most(),
+                cells: &self.cells[first + start..first + end],
+                weight: m.weight,
+            };
         }
+        let row = &self.cells[first..][..self.len];
         let end = self.end.filter(|_| m.child.ends());
         // If a walk can end here, column `cover` gets the same value as the columns before it.
         let start = usize::from(end.is_some());
-        let covered = cover + start;
-        if covered <= self.offset {
-            return uncovered(self.offset - cover);
-        }
+        let covered = (cover + start).saturating_sub(self.offset).min(self.width);
+        // The first column of the child that the new row reads.
+        let start = start.max(self.offset.saturating_sub(cover)).min(row.len());
         let value = match end {
             Some(end) => encoding.better(row[0], end),
             None => self.before.unwrap_or(row[0]),
         };
-        let covered = (covered - self.offset).min(self.width);
         let size = (self.width - covered).min(row.len() - start);
         Source {
             covered,
-            covered_value: encoding.earn(value, weight),
+            covered_value: encoding.earn(value, m.weight),
             cells: &row[start..][..size],
-            weight,
+            weight: m.weight,
         }
     }
 }
