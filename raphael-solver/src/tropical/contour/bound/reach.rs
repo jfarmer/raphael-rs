@@ -1,7 +1,7 @@
 //! The columns that each layer of the table needs.
 use super::{refusal::TableError, schedule::PackedRow};
 use crate::AtomicFlag;
-use crate::tropical::contour::policy;
+use crate::tropical::TABLE_BYTES;
 use dp_tables::{
     NodeId,
     reach::{Merged, Reach, ReachError},
@@ -21,7 +21,7 @@ fn reach(rows: &[PackedRow], stop: &AtomicFlag) -> Result<Reach, ReachError> {
         (node, row.group, moves)
     }));
     let h = rows[nodes[0].0].limit as usize;
-    Reach::new(&merged, h, policy::TABLE_BYTES, stop)
+    Reach::new(&merged, h, TABLE_BYTES, stop)
 }
 
 /// The columns of each layer, or `NoSolution` if `Reach::strips` has none.
@@ -45,7 +45,7 @@ mod tests {
     };
     use super::*;
     use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS};
-    use crate::tropical::{CheckedSettings, graph::Moves, tests::settings};
+    use crate::tropical::{CheckedSettings, contour::policy, graph::Moves, tests::settings};
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
     use raphael_sim::{Action, Effects};
 

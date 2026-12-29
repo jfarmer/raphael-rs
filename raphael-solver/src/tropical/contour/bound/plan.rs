@@ -6,8 +6,8 @@ use super::{
     schedule::{Graph, Nodes, PackedRows, Place, Schedule},
     table::QualityMoves,
 };
-use crate::tropical::CraftSettings;
 use crate::tropical::contour::policy;
+use crate::tropical::{CraftSettings, TABLE_BYTES};
 use crate::{AtomicFlag, SolverException};
 use dp_tables::{
     strip::Strip,
@@ -79,7 +79,7 @@ impl Plan {
     }
 
     pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
-        if self.bytes() <= policy::TABLE_BYTES {
+        if self.bytes() <= TABLE_BYTES {
             Ok(FittingPlan(self))
         } else {
             Err(Box::new(self))
@@ -155,8 +155,7 @@ fn exact_node_limit(
     };
     let layers = NonZeroUsize::new((policy::BLOCK_CP / cp_step) as usize);
     plan.share(layers.expect("the largest block has a layer"));
-    let nodes =
-        policy::TABLE_BYTES as u64 * priced.nodes.by_id().len() as u64 / plan.bytes() as u64;
+    let nodes = TABLE_BYTES as u64 * priced.nodes.by_id().len() as u64 / plan.bytes() as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
 

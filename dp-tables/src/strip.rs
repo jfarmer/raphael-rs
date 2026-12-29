@@ -9,7 +9,7 @@ pub struct Strip {
 }
 
 impl Strip {
-    /// The columns `0..width`. Rows are filled fastest if `width` is a multiple of `W`.
+    /// The columns `0..width`.
     ///
     /// # Panics
     ///

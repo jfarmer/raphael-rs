@@ -3,6 +3,7 @@
 //! legal suffix earns at most p*CP + max(sum(progress - p*CP_spent)).
 //! A clipped refund only decreases the CP available on a real path.
 use super::*;
+use crate::tropical::TABLE_BYTES;
 use dp_tables::{
     memory::{map_bytes, vec_bytes},
     reach::{self, Merged},
@@ -153,7 +154,7 @@ pub(super) fn check_progress(
     let rows = moves.iter().enumerate();
     let merged = Merged::new(rows.map(|(id, row)| (NodeId(id), id, row.iter().copied())));
     let target = sim.max_progress.into();
-    let reaches = merged.reaches(target, limit as usize, MAXIMUM_TABLE_BYTES, stop)?;
+    let reaches = merged.reaches(target, limit as usize, TABLE_BYTES, stop)?;
     // `reaches` can stop before it has filled all of these.
     let cells = moves.len() * (limit as usize + 1);
     stats.bound_values = stats.bound_values.saturating_add(cells);

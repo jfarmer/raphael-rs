@@ -22,6 +22,9 @@ use raphael_sim::{Action, SimulationState};
 /// the search does not count, such as temporary copies. The budget is the same on all platforms, so
 /// that a craft has the same tables everywhere.
 const MEMORY: Budget = Budget(((1u64 << 32) / 10 * 9) as usize);
+/// The most memory for the tables of one search. The rest of the budget is for the states that the
+/// search keeps, because their number is not known in advance.
+const TABLE_BYTES: usize = MEMORY.0 / 3;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Statistics {

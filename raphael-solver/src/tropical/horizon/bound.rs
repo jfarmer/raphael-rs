@@ -9,10 +9,10 @@
 mod classes;
 
 use super::{
-    CapExcluded, CheckedSettings, DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON,
-    MAXIMUM_TABLE_BYTES, Statistics,
+    CapExcluded, CheckedSettings, DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, Statistics,
 };
 use crate::tropical::{
+    TABLE_BYTES,
     bound_table::{BoundTable, Finished, FrozenBound},
     graph::{
         self, BoundError, LossLevel, LossSamples, Moves, Node, NodeId, Nodes, Outcome, Relaxation,
@@ -51,7 +51,7 @@ const OVERDRAWN_UNITS: i32 = 1;
 /// The most units that Trained Perfection saves.
 const PERFECTION_UNITS: i32 = 4;
 const MAXIMUM_PRICES: usize = 12;
-/// A large search can keep this many tables, even if they take more than `MAXIMUM_TABLE_BYTES`. One
+/// A large search can keep this many tables, even if they take more than `TABLE_BYTES`. One
 /// table is not enough, because the first one has only zero prices and excludes few states.
 const LARGE_SEARCH_PRICES: usize = 3;
 const TOLERANCE: i64 = 2;
@@ -119,7 +119,7 @@ impl Grid {
                 || sim.is_action_allowed::<QuickInnovation>(),
         };
         let (demand, _) = grid.root(sim);
-        grid.columns = Strip::covering(0, demand as usize);
+        grid.columns = Strip::first(demand as usize + 1);
         grid
     }
 
@@ -461,7 +461,7 @@ impl PricePlan {
     /// The plan for tables in which no nodes share a row.
     fn for_nodes(nodes: usize, columns: Strip) -> Option<Self> {
         let length = Layout::everything(nodes, columns, 1);
-        Self::new(MAXIMUM_TABLE_BYTES / length.cell_bytes::<MaxPlus<i32>>())
+        Self::new(TABLE_BYTES / length.cell_bytes::<MaxPlus<i32>>())
     }
 
     // The best three prices are where up to four cuts meet, and each table
