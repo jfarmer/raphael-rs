@@ -395,33 +395,49 @@ impl PriceDomain {
         Ok(simplex.solution())
     }
 }
-#[derive(Clone, Copy)]
+
 struct PricePlan {
-    layers: usize,
+    /// The memory for all tables.
+    memory: usize,
+    /// The memory of a table that reaches each length up to `MAX_HORIZON`.
+    table_bytes: Vec<usize>,
 }
 
 impl PricePlan {
-    fn new(layers: usize) -> Option<Self> {
-        // Every price includes the zero-length layer.
-        (layers > usize::from(DEFAULT_HORIZON)).then_some(Self { layers })
+    /// Return `None` if one table does not fit.
+    fn new(memory: usize, table_bytes: Vec<usize>) -> Option<Self> {
+        (table_bytes[usize::from(DEFAULT_HORIZON)] <= memory).then_some(Self {
+            memory,
+            table_bytes,
+        })
     }
 
     /// The plan for tables in which no nodes share a row.
-    fn for_nodes(nodes: usize, columns: Strip) -> Option<Self> {
-        let length = Layout::everything(nodes, columns, 1);
-        Self::new(TABLE_BYTES.0 / length.cell_bytes::<<PricedMoves as Rules>::Value>())
+    fn for_rows(rows: &TableRows) -> Option<Self> {
+        let Rows {
+            layout,
+            weight_bytes,
+            ..
+        } = &*rows.exact;
+        let table_bytes = (1..=layout.layers()).map(|count| {
+            let values = layout.bytes_with_cells::<<PricedMoves as Rules>::Value>(count);
+            values.saturating_add(*weight_bytes)
+        });
+        let memory = TABLE_BYTES.0.checked_sub(rows.bytes())?;
+        Self::new(memory, table_bytes.collect())
     }
 
     // The number of prices whose tables all fit when they reach length `end`.
-    fn price_limit(self, end: usize) -> usize {
-        MAXIMUM_PRICES.min(self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1))
+    fn price_limit(&self, end: usize) -> usize {
+        MAXIMUM_PRICES.min(self.memory / self.table_bytes[end.max(DEFAULT_HORIZON.into())])
     }
 
     // Keep every original price through the default horizon. Beyond it,
     // trade at most one price for additional length layers.
-    fn extended_horizon(self, prices: usize) -> u8 {
+    fn extended_horizon(&self, prices: usize) -> u8 {
         let keep = prices.saturating_sub(1).max(1);
-        (self.layers / keep - 1).min(usize::from(MAX_HORIZON)) as u8
+        let fits = |&bytes: &usize| bytes <= self.memory / keep;
+        (self.table_bytes.partition_point(fits) - 1) as u8
     }
 }
 
@@ -462,7 +478,7 @@ struct Proposal {
     lower: Solution<4>,
 }
 
-// The tables share the layers in `plan`. Tables are added, extended and
+// The tables share the memory in `plan`. Tables are added, extended and
 // dropped only here, so that they fit in the plan if there are more than `least_tables`.
 struct PriceTables {
     rows: TableRows,
@@ -475,7 +491,7 @@ struct PriceTables {
 }
 
 impl PriceTables {
-    fn new(g: &Graph, plan: PricePlan) -> Result<Self, BoundError> {
+    fn new(g: &Graph, rows: TableRows, plan: PricePlan) -> Result<Self, BoundError> {
         let sim = &g.nodes.settings.simulator_settings;
         let relaxation = g.nodes.relaxation;
         let (demand, reward) = relaxation.root(sim);
@@ -486,10 +502,10 @@ impl PriceTables {
                 target: reward * UNIT,
             },
             domain: PriceDomain::new(sim).map_err(|Unsolved| BoundError::Unavailable)?,
+            tables: Vec::with_capacity(plan.price_limit(usize::from(DEFAULT_HORIZON))),
             plan,
             least_tables: 0,
-            tables: Vec::with_capacity(plan.price_limit(usize::from(DEFAULT_HORIZON))),
-            rows: TableRows::new(g),
+            rows,
         })
     }
 
@@ -591,7 +607,7 @@ impl PriceTables {
 
     fn bytes(&self) -> usize {
         let tables = self.tables.iter().map(|table| table.table.bytes());
-        self.rows.exact.bytes + self.rows.free_durability.bytes + tables.sum::<usize>()
+        self.rows.bytes() + tables.sum::<usize>()
     }
 
     /// Free the lengths above `end`. `extend_to` fills them again.
@@ -646,10 +662,6 @@ impl PriceTables {
     }
 }
 
-fn moves_bytes<E>(moves: &Vec<Moves<E>>) -> usize {
-    vec_bytes(moves) + moves.iter().map(Moves::bytes).sum::<usize>()
-}
-
 /// The rows of a price table and the moves that fill them.
 struct Rows {
     layout: Layout,
@@ -658,7 +670,9 @@ struct Rows {
     /// The moves of each node of the table. The weight of a move is what it spends and earns.
     moves: Vec<Moves<Move<Term>>>,
     /// The memory of these fields. The search asks for it after every batch of labels.
-    bytes: usize,
+    own_bytes: usize,
+    /// The memory of `PricedMoves::weights`.
+    weight_bytes: usize,
 }
 
 impl Rows {
@@ -702,8 +716,15 @@ impl Rows {
         let layout = Layout::everything(owners.len(), g.nodes.relaxation.columns, lengths);
         let of = (0..owner_of.len()).map(|id| layout.row(number(NodeId(id))));
         let of = of.collect();
+        let move_bytes = moves.iter().map(Moves::bytes).sum::<usize>();
+        let weights = moves
+            .iter()
+            .map(|moves| moves.iter().count())
+            .sum::<usize>();
         Self {
-            bytes: layout.bytes() + vec_bytes(&of) + moves_bytes(&moves),
+            own_bytes: layout.bytes() + vec_bytes(&of) + vec_bytes(&moves) + move_bytes,
+            weight_bytes: moves.len() * size_of::<Moves<MaxPlus<i32>>>()
+                + weights * size_of::<MaxPlus<i32>>(),
             of,
             moves,
             layout,
@@ -729,6 +750,10 @@ impl TableRows {
         }
     }
 
+    fn bytes(&self) -> usize {
+        self.exact.own_bytes + self.free_durability.own_bytes
+    }
+
     fn for_prices(&self, price: Prices) -> &Arc<Rows> {
         if price.dur == 0 {
             &self.free_durability
@@ -743,8 +768,6 @@ struct PricedMoves {
     rows: Arc<Rows>,
     /// The weight of each move of `rows`.
     weights: Vec<Moves<MaxPlus<i32>>>,
-    /// The memory of `weights`.
-    bytes: usize,
 }
 
 impl PricedMoves {
@@ -753,10 +776,8 @@ impl PricedMoves {
             .moves
             .iter()
             .map(|moves| moves.map(|m| price.value(m.weight)));
-        let weights = weights.collect();
         Self {
-            bytes: moves_bytes(&weights),
-            weights,
+            weights: weights.collect(),
             rows: Arc::clone(rows),
         }
     }
@@ -797,7 +818,7 @@ impl Rules for PricedMoves {
 
     /// All tables share `rows`, so `PriceTables::bytes` counts it.
     fn bytes(&self) -> usize {
-        self.bytes
+        self.rows.weight_bytes
     }
 }
 
@@ -967,10 +988,10 @@ impl Bound {
         stats: &mut Statistics,
     ) -> Result<Result<Self, CapExcluded>, BoundError> {
         let g = Graph::compile(*settings, axis, stop)?;
-        let columns = g.nodes.relaxation.columns;
-        let plan = PricePlan::for_nodes(g.edges.len(), columns).ok_or(BoundError::Unavailable)?;
+        let rows = TableRows::new(&g);
+        let plan = PricePlan::for_rows(&rows).ok_or(BoundError::Unavailable)?;
         let mut horizon = usize::from(DEFAULT_HORIZON);
-        let mut prices = PriceTables::new(&g, plan)?;
+        let mut prices = PriceTables::new(&g, rows, plan)?;
         let root = prices.root;
         let mut price = Prices::default();
         let mut current = 1;
@@ -999,8 +1020,8 @@ impl Bound {
                     if horizon != usize::from(DEFAULT_HORIZON) {
                         return Err(BoundError::Unavailable);
                     }
-                    let limit = plan.price_limit(horizon);
-                    horizon = usize::from(plan.extended_horizon(limit));
+                    let limit = prices.plan.price_limit(horizon);
+                    horizon = usize::from(prices.plan.extended_horizon(limit));
                     if current > horizon {
                         return Err(BoundError::Unavailable);
                     }
@@ -1030,7 +1051,7 @@ impl Bound {
         }
         // Give up at most one of these prices for longer tables.
         let last_candidate_length = if horizon == usize::from(DEFAULT_HORIZON) {
-            plan.extended_horizon(prices.tables.len())
+            prices.plan.extended_horizon(prices.tables.len())
         } else {
             horizon as u8
         };

@@ -61,9 +61,14 @@ fn find_ignores_effects_that_neither_bound_distinguishes() {
     }
 }
 
+/// The plan if the tables can have `layers` layers.
+fn plan(layers: usize) -> Option<PricePlan> {
+    PricePlan::new(layers, (1..=usize::from(MAX_HORIZON) + 1).collect())
+}
+
 #[test]
 fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
-    assert!(PricePlan::new(30).is_none());
+    assert!(plan(30).is_none());
     for (layers, prices, last) in [
         (31, 1, 30),
         (50, 1, 49),
@@ -71,7 +76,7 @@ fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
         (93, 3, 45),
         (203, 6, 39),
     ] {
-        let plan = PricePlan::new(layers).unwrap();
+        let plan = plan(layers).unwrap();
         assert_eq!(plan.price_limit(30), prices);
         assert_eq!(plan.extended_horizon(prices), last);
         assert!(plan.price_limit(usize::from(last)) >= (prices - 1).max(1));
@@ -114,7 +119,7 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
         cp,
         ..Prices::default()
     };
-    let mut prices = PriceTables::new(&g, PricePlan::new(203).unwrap()).unwrap();
+    let mut prices = PriceTables::new(&g, TableRows::new(&g), plan(203).unwrap()).unwrap();
     for cp in 0..6 {
         prices.add(price(cp)).unwrap();
     }
@@ -239,7 +244,7 @@ fn unread_lengths_are_freed_before_a_table() {
 #[test]
 fn tables_of_every_length_fit_in_the_plan() {
     for layers in 31..=800 {
-        let plan = PricePlan::new(layers).unwrap();
+        let plan = plan(layers).unwrap();
         for end in 0..=usize::from(plan.extended_horizon(plan.price_limit(30))) {
             assert!(
                 plan.price_limit(end) * (end + 1) <= layers,
@@ -267,6 +272,22 @@ fn a_table_is_refused_if_it_cannot_reach_the_longest_length() {
     let end = usize::from(MAX_HORIZON);
     table.extend(end, &stop, &mut stats).unwrap();
     assert_eq!(table.table.values().count(), end + 1);
+}
+
+#[test]
+fn the_plan_knows_the_memory_of_a_table() {
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
+    let rows = TableRows::new(&g);
+    let plan = PricePlan::for_rows(&rows).unwrap();
+    // Without free durability, no nodes share a row.
+    let price = Prices {
+        dur: 1,
+        ..Prices::default()
+    };
+    for (end, &bytes) in plan.table_bytes.iter().enumerate() {
+        let table = PriceTable::build(&rows, end, price, &AtomicFlag::new()).unwrap();
+        assert_eq!(table.table.bytes(), bytes, "{end}");
+    }
 }
 
 #[test]
@@ -793,7 +814,7 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
             let price = domain.prices(solution(x, 1)).unwrap();
             PriceTable::build(&TableRows::new(&g), 8, price, &AtomicFlag::new()).unwrap()
         });
-        let mut prices = PriceTables::new(&g, PricePlan::new(203).unwrap()).unwrap();
+        let mut prices = PriceTables::new(&g, TableRows::new(&g), plan(203).unwrap()).unwrap();
         prices.tables = tables.into();
         let mut bound = Bound {
             nodes: g.nodes,

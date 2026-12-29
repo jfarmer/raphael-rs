@@ -240,11 +240,6 @@ impl Layout {
         cells.fold(0, usize::saturating_add)
     }
 
-    /// The memory of the stored cells, or `usize::MAX` if it is larger.
-    pub fn cell_bytes<V>(&self) -> usize {
-        self.cells().saturating_mul(size_of::<V>())
-    }
-
     /// The memory of the layout itself, without the cells.
     pub fn bytes(&self) -> usize {
         let Self {
@@ -255,6 +250,17 @@ impl Layout {
             groups,
         } = self;
         vec_bytes(layers) + vec_bytes(rows) + vec_bytes(stored) + vec_bytes(groups)
+    }
+
+    /// The memory of the layout and of the stored cells of the first `count` layers, or `usize::MAX`
+    /// if it is larger.
+    pub fn bytes_with_cells<V>(&self, count: usize) -> usize {
+        let last = self.layers[..count].last();
+        let groups = &self.groups[..last.map_or(0, |layer| layer.group + 1)];
+        let cells = groups.iter().map(|group| group.cells());
+        let cells = cells.fold(0, usize::saturating_add);
+        let bytes = cells.saturating_mul(size_of::<V>());
+        bytes.saturating_add(self.bytes() + groups.len() * size_of::<Vec<V>>())
     }
 
     /// The cells of each row in the first `count` layers times its moves, added up over all rows.
@@ -682,10 +688,11 @@ impl<R: Rules> Table<R> {
     /// larger.
     pub fn bytes_to_fill(&self) -> usize {
         let layout = &self.values.layout;
-        let groups = layout.groups.len() * size_of::<Vec<R::Value>>();
-        let cells = layout.cells().saturating_add(self.buffer_cells());
-        let cells = cells.saturating_mul(size_of::<R::Value>());
-        cells.saturating_add(self.rules.bytes() + layout.bytes() + groups)
+        let buffers = self.buffer_cells().saturating_mul(size_of::<R::Value>());
+        layout
+            .bytes_with_cells::<R::Value>(layout.layers())
+            .saturating_add(buffers)
+            .saturating_add(self.rules.bytes())
     }
 
     /// `Layout::work` for all layers.
