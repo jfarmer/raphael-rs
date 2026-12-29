@@ -19,7 +19,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use wide::u16x8;
 
-const PRICES: [i32; 3] = [policy::REPAIR_PRICES[0], 8, policy::REPAIR_PRICES[1]];
+const PRICES: [i32; 2] = policy::REPAIR_PRICES;
 const P: usize = PRICES.len();
 const NEVER: u16 = u16::MAX;
 /// Moves are applied to this many cells at a time.
