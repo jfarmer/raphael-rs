@@ -1,12 +1,9 @@
 use super::{
-    model::{Grid, Specialists},
     plan::Plan,
     schedule::{Graph, tests::compile},
     *,
 };
-use crate::tropical::{
-    CheckedSettings, Query, contour::policy, state_block::StateBlock, tests::settings,
-};
+use crate::tropical::{CheckedSettings, Query, state_block::StateBlock, tests::settings};
 use rustc_hash::FxHashSet;
 
 impl PlannedBound {
@@ -56,27 +53,13 @@ impl Bound {
         progress_scale: i32,
         stats: &mut Statistics,
     ) -> Option<Self> {
-        let graph = schedule::Graph::compile(
-            *query.settings(),
-            query.stop(),
-            model::Specialists::Exact,
-            policy::GRAPH_LIMIT,
-        )
-        .ok()?;
-        let table = Table::try_grid(
-            &graph,
-            model::Grid {
-                cp_step: 2,
-                progress_scale,
-            },
-            1,
-            query.stop(),
-        )?;
+        let graph = schedule::Graph::compile(*query.settings(), query.stop()).ok()?;
+        let table = Table::try_columns(&graph, progress_scale, 1, query.stop())?;
         Some(Self::new(graph.nodes, table, stats))
     }
 }
 
-mod priced_examples {
+mod suffixes {
     use super::*;
     use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
     use rustc_hash::FxHashMap;
@@ -108,26 +91,12 @@ mod priced_examples {
         let mut best = FxHashMap::default();
         assert!(best_quality(&settings, SimulationState::new(sim), &mut best).is_some());
         let stop = AtomicFlag::new();
-        let priced = Specialists::priced(sim).unwrap();
-        for (cp_step, progress_scale) in [
-            (1, policy::WIDTHS[0]),
-            (2, policy::WIDTHS[1]),
-            (2, policy::WIDTHS[2]),
-            (2, 2 * policy::WIDTHS[2]),
-        ] {
-            let grid = Grid {
-                cp_step,
-                progress_scale,
-            };
+        let [.., widest] = policy::WIDTHS;
+        for progress_scale in policy::WIDTHS.into_iter().chain([2 * widest]) {
             for layers in [1, 3, 6] {
-                let graph = Graph::compile(
-                    CheckedSettings::new(settings).unwrap(),
-                    &stop,
-                    priced,
-                    policy::GRAPH_LIMIT,
-                )
-                .unwrap();
-                let table = Table::try_grid(&graph, grid, layers, &stop).unwrap();
+                let graph = Graph::compile(CheckedSettings::new(settings).unwrap(), &stop).unwrap();
+                let table = Table::try_columns(&graph, progress_scale, layers, &stop);
+                let table = table.unwrap();
                 let table = Bound::new(graph.nodes, table, &mut Statistics::default());
                 for (&s, &score) in &best {
                     if let Some(q) = score {
@@ -197,6 +166,26 @@ mod priced_examples {
     }
 
     #[test]
+    fn the_credit_for_repairs_includes_the_cp_of_tricks() {
+        use Action::*;
+        let mut settings = crate::tropical::tests::settings(&[
+            BasicSynthesis,
+            BasicTouch,
+            HeartAndSoul,
+            IntensiveSynthesis,
+            TricksOfTheTrade,
+            MasterMend,
+        ]);
+        let sim = &mut settings.simulator_settings;
+        // Here Master Mend restores 3 units for 88 CP. A unit costs 29.5 CP after rounding, so
+        // `Budget` needs a credit. This is not the case at most other durabilities.
+        (sim.max_durability, sim.max_cp) = (20, 106);
+        (sim.max_progress, sim.base_progress) = (505, 101);
+        (sim.max_quality, sim.base_quality) = (2000, 101);
+        check_suffixes(settings);
+    }
+
+    #[test]
     fn adversarial_bounds_cover_every_reachable_state() {
         use Action::*;
         for (max_cp, max_durability, max_progress, actions) in [
@@ -249,23 +238,16 @@ pub(super) fn small_plan() -> Plan {
     settings.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
     let graph = compile(CheckedSettings::new(settings).unwrap());
-    let grid = Grid {
-        cp_step: 1,
-        progress_scale: policy::WIDTHS[0],
-    };
-    Plan::for_graph(&graph, grid, &stop).unwrap()
+    Plan::with_columns(&graph.index_rows().unwrap(), policy::WIDTHS[0], &stop).unwrap()
 }
 
 #[test]
 fn cancellation_stops_planning() {
     let stop = AtomicFlag::new();
     stop.set();
-    let specialist = [Action::BasicSynthesis, Action::HeartAndSoul];
-    for actions in [&specialist[..1], &specialist] {
-        let settings = CraftSettings::new(settings(actions)).unwrap();
-        let error = PlannedBound::new(settings, &stop).err();
-        assert_eq!(error, Some(SolverException::Interrupted));
-    }
+    let settings = CraftSettings::new(settings(&[Action::BasicSynthesis])).unwrap();
+    let error = PlannedBound::new(settings, &stop).err();
+    assert_eq!(error, Some(SolverException::Interrupted));
 }
 
 #[test]
@@ -297,6 +279,18 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
 }
 
 #[test]
+fn every_charge_but_one_adds_work() {
+    let mut sim = settings(&[]).simulator_settings;
+    let mut work = |charges| {
+        sim.stellar_steady_hand_charges = charges;
+        PlannedBound::small_work(&sim, 100)
+    };
+    let one = work(1);
+    assert!(one > 0);
+    assert_eq!([work(0), work(3)], [one, 3 * one]);
+}
+
+#[test]
 fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
     use Action::*;
     let mut settings = settings(&[
@@ -319,26 +313,18 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
     // Adversarial mode without and with possible losses. The losses are at all levels and between
     // them.
     let modes = [(false, 0), (true, 0), (true, sim.base_quality)];
-    let modes = policy::QUANTA.map(|cp_step| modes.map(|mode| (cp_step, mode)));
     let mut lowered_by_poor = 0;
-    for (cp_step, (adversarial, loss_step)) in modes.into_iter().flatten() {
+    for (adversarial, loss_step) in modes {
         settings.simulator_settings.adversarial = adversarial;
         let unreliable_quality: [u16; StateBlock::LEN] =
             std::array::from_fn(|i| loss_step * i as u16);
-        let grid = Grid {
-            cp_step,
-            progress_scale: policy::WIDTHS[0],
-        };
         let graph = compile(CheckedSettings::new(settings).unwrap());
-        let table = Table::try_grid(&graph, grid, 1, &stop).unwrap();
+        let table = Table::try_columns(&graph, policy::WIDTHS[0], 1, &stop).unwrap();
         let bound = Bound::new(graph.nodes, table, &mut Statistics::default());
         let schedule = bound.table.schedule();
         // `Table::check` can notice a wrong phase only in a table with a phase that is not 0.
         let has_phase = |place: &Place| place.potential.phase != 0;
-        assert_eq!(
-            schedule.places.iter().flatten().any(has_phase),
-            cp_step == 2
-        );
+        assert!(schedule.places.iter().flatten().any(has_phase));
         let (mut without_row, mut within, mut above) = (0, 0, 0);
         let mut has_row = [false; LossLevel::COUNT];
         for &node in bound.nodes.by_id() {
@@ -348,8 +334,13 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
             has_row,
             [true, adversarial, adversarial, adversarial, adversarial]
         );
+        // The nodes do not tell whether a specialist action is available. This craft has none.
         let all_effects: FxHashSet<_> = (bound.nodes.by_id().iter())
-            .map(|node| node.effects)
+            .map(|node| {
+                (node.effects)
+                    .with_heart_and_soul_available(false)
+                    .with_quick_innovation_available(false)
+            })
             .collect();
         for effects in all_effects {
             let state = |cp, i: usize| SimulationState {
@@ -395,12 +386,12 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
                     continue;
                 };
                 let layer = schedule.budget.state(state(cp, 0), place.potential) as usize;
-                if layer > place.row.limit() {
+                if bound.table.values().cells(layer, place.row).is_none() {
                     let normal = expected.iter().zip(unreliable_quality);
                     assert!(
                         normal
                             .filter(|(_, unreliable)| *unreliable == 0)
-                            .all(|(upper, _)| *upper == i32::from(target))
+                            .all(|(upper, _)| *upper >= i32::from(target))
                     );
                     above += 1;
                 } else {

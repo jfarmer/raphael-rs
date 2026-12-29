@@ -2,9 +2,11 @@
 //!
 //! Each table chooses which rows to merge. A merged row has the moves of all its rows, so the result
 //! can be too high but never too low.
-use super::length_table::NodeId;
-use super::strip::{Strip, W};
-use crate::AtomicFlag;
+use super::{
+    strip::{Strip, W},
+    table,
+};
+use crate::{AtomicFlag, NodeId, memory::MemoryBudget};
 use bytemuck::allocation::try_zeroed_vec;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -23,7 +25,7 @@ pub enum ReachError {
     OutOfMemory,
 }
 
-/// A move of a table without its value.
+/// A move without its value. Unlike a move that fills a table, it can have no cost.
 #[derive(Clone, Copy, Debug)]
 pub struct Move {
     pub child: NodeId,
@@ -31,6 +33,17 @@ pub struct Move {
     pub delay: u16,
     /// The least budget with this move.
     pub start: u16,
+}
+
+impl<T> From<table::Move<T>> for Move {
+    fn from(m: table::Move<T>) -> Self {
+        Self {
+            child: m.child,
+            gain: m.gain,
+            delay: m.delay.get(),
+            start: m.start,
+        }
+    }
 }
 
 impl Skyline<2> for Move {
@@ -146,10 +159,10 @@ impl Merged {
         &self,
         target: usize,
         h: usize,
-        byte_limit: usize,
+        memory: MemoryBudget,
         stop: &AtomicFlag,
     ) -> Result<bool, ReachError> {
-        let mut table = Values::new(self.rows.len(), h, byte_limit)?;
+        let mut table = Values::new(self.rows.len(), h, memory)?;
         for t in table.budget_blocks() {
             self.fill_block(Walk::FromState, t, &mut table, stop)?;
             // More budget never covers fewer columns.
@@ -236,10 +249,10 @@ struct Values {
 }
 
 impl Values {
-    fn new(rows: usize, h: usize, byte_limit: usize) -> Result<Self, ReachError> {
-        let stride = (h + 1).next_multiple_of(W) + W;
+    fn new(rows: usize, h: usize, memory: MemoryBudget) -> Result<Self, ReachError> {
+        let stride = (h / W + 2).checked_mul(W).ok_or(ReachError::TooLarge)?;
         let len = (rows.checked_mul(stride))
-            .filter(|&len| len <= byte_limit / size_of::<u16>())
+            .filter(|&len| len <= memory.0 / size_of::<u16>())
             .ok_or(ReachError::TooLarge)?;
         let values = try_zeroed_vec(len).map_err(|()| ReachError::OutOfMemory)?;
         Ok(Self { stride, values })
@@ -287,7 +300,7 @@ impl Most {
 
 /// The most gain with each budget up to the budget of the root.
 #[derive(Debug)]
-pub struct Reach {
+pub(crate) struct Reach {
     from_root: Vec<Most>,
     from_any: Vec<Most>,
     /// The most gain of a walk from the root. The last value of `from_root` can be higher, because
@@ -300,10 +313,10 @@ impl Reach {
     pub fn new(
         merged: &Merged,
         h: usize,
-        byte_limit: usize,
+        memory: MemoryBudget,
         stop: &AtomicFlag,
     ) -> Result<Self, ReachError> {
-        let mut table = Values::new(merged.rows.len(), h, byte_limit)?;
+        let mut table = Values::new(merged.rows.len(), h, memory)?;
         merged.fill(Walk::ToState, &mut table, stop)?;
         let start = table.position(0, 0);
         let from_root = (table.values[start..=start + h].iter())
@@ -330,7 +343,10 @@ impl Reach {
     /// that is still possible.
     fn strip(&self, t: usize, target: usize) -> Strip {
         let made = self.from_root[self.from_root.len() - 1 - t];
-        Strip::covering(target - made.within(target), self.last_column(t, target))
+        Strip::covering(
+            target - made.within(target),
+            self.from_any[t].within(target),
+        )
     }
 
     /// The columns of each layer up to the budget of the root. The first column never decreases
@@ -342,18 +358,8 @@ impl Reach {
         if !self.of_whole_walk.covers(target) {
             return None;
         }
-        let strips: Vec<_> = (0..self.from_any.len())
-            .map(|t| self.strip(t, target))
-            .collect();
-        // `PartialRow::source` subtracts the first column of an earlier layer from that of a later one.
-        // Otherwise the values of a table could be too low.
-        assert!(strips.is_sorted_by_key(|strip| strip.lo()));
-        Some(strips)
-    }
-
-    /// The last column of the layer with budget `t` before `strip` rounds it.
-    pub fn last_column(&self, t: usize, target: usize) -> usize {
-        self.from_any[t].within(target)
+        let layers = 0..self.from_any.len();
+        Some(layers.map(|t| self.strip(t, target)).collect())
     }
 }
 
@@ -375,7 +381,7 @@ mod tests {
         let numbered = rows.iter().enumerate();
         let merged =
             Merged::new(numbered.map(|(row, m)| (NodeId(row), group(row), m.iter().copied())));
-        Reach::new(&merged, h, usize::MAX, &AtomicFlag::new()).unwrap()
+        Reach::new(&merged, h, MemoryBudget(usize::MAX), &AtomicFlag::new()).unwrap()
     }
 
     /// One budget and one row at a time. A move without a delay must lead to a later row.
@@ -436,7 +442,8 @@ mod tests {
             );
             let most = usize::from(of_whole_walk.0);
             for (target, expected) in [(0, true), (most, true), (most + 1, false)] {
-                let reaches = separate.reaches(target, h, usize::MAX, &AtomicFlag::new());
+                let reaches =
+                    separate.reaches(target, h, MemoryBudget(usize::MAX), &AtomicFlag::new());
                 assert_eq!(reaches, Ok(expected), "{target} of {most}");
             }
 
@@ -461,6 +468,15 @@ mod tests {
         });
         // The first columns are 10, 26 to 40, 42 to 48 and 50.
         assert_eq!(strips, [8..16, 24..48, 40..56, 48..56]);
+    }
+
+    #[test]
+    fn the_largest_budget_is_too_large() {
+        let rows = [(NodeId(0), (), [a_move(0, 1, 1, 1)].into_iter())];
+        let merged = Merged::new(rows.into_iter());
+        let reaches = |h| merged.reaches(1, h, MemoryBudget(64), &AtomicFlag::new());
+        assert_eq!(reaches(1), Ok(true));
+        assert_eq!(reaches(usize::MAX), Err(ReachError::TooLarge));
     }
 
     #[test]

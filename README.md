@@ -102,7 +102,7 @@ If the first search requested a quality bound, the second reuses the
 lengths and search frontiers are discarded.
 
 Both searches fill their tables with the same
-[update](dp-tables/src/recurrence.rs). In `best + child * edge`, multiplication
+[update](dp-tables/src/row.rs). In `best + child * edge`, multiplication
 adds the edge's value to the child's score and addition keeps the better
 alternative. [Horizon](raphael-solver/src/tropical/horizon/bound.rs) prices CP, durability
 and turns available for repairs. [Contour](raphael-solver/src/tropical/contour/bound.rs)
