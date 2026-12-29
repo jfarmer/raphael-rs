@@ -1,15 +1,15 @@
-name: First tables in Chrome
+name: Contour fill in Chrome
 
 on:
   push:
-    branches: ["bench/first-tables"]
+    branches: ["bench/fill-setup"]
 
 permissions:
   contents: read
 
 env:
-  OLD: e94b73928f196bb971690a43ee28e002596d1584
-  NEW: 8cd84ead66eae7bd10e1737cdd877e6bd8100e6e
+  OLD: 1259f017190041fafd2dab9231b01acf28f4a9ec
+  NEW: 98b1056f24cc64377ddf57a2322264606aef6774
   WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
   WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
   BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
