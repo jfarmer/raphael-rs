@@ -80,15 +80,6 @@ impl Axis {
     }
 }
 
-/// How the graph limits the uses of Heart and Soul.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Heart {
-    /// States record that it was used.
-    Exact,
-    /// A price charges each use.
-    Priced,
-}
-
 #[derive(Clone, Copy)]
 struct Grid {
     axis: Axis,
@@ -96,7 +87,6 @@ struct Grid {
     /// The columns that cover the demand.
     columns: Strip,
     specialist: bool,
-    heart: Heart,
     stellar: bool,
 }
 
@@ -109,11 +99,6 @@ impl Grid {
         let mut grid = Self {
             axis,
             base: 3 * i32::from(base),
-            heart: if sim.is_action_allowed::<HeartAndSoul>() {
-                Heart::Priced
-            } else {
-                Heart::Exact
-            },
             columns: Strip::first(1),
             stellar: sim.stellar_steady_hand_charges != 0,
             specialist: sim.is_action_allowed::<HeartAndSoul>()
@@ -147,9 +132,7 @@ impl Relaxation for Grid {
 
     fn key(self, mut e: Effects) -> Effects {
         if self.specialist {
-            if self.heart == Heart::Priced {
-                e.set_heart_and_soul_available(true);
-            }
+            e.set_heart_and_soul_available(true);
             e.set_quick_innovation_available(true);
         }
         // The remaining count gates only activation. Renewing a charge
@@ -299,42 +282,6 @@ impl Graph {
         Ok(graph)
     }
 
-    /// The number of nodes after `split_heart`, or `None` if the nodes already record the use.
-    fn split_nodes(&self) -> Option<usize> {
-        (self.nodes.relaxation.heart == Heart::Priced).then_some(2 * self.edges.len())
-    }
-
-    /// Record in the nodes whether Heart and Soul was used. It is still available in the first copy
-    /// of each node. The second copy has no steps that use it. In the first copy, these steps lead
-    /// to a second copy.
-    fn split_heart(&mut self) {
-        let count = self.edges.len();
-        let uses_heart = |e: &Edge| e.limited == Some(LimitedUse::HeartAndSoul);
-        let spent = |NodeId(id)| NodeId(count + id);
-        self.nodes.relaxation.heart = Heart::Exact;
-        self.nodes
-            .add_copies(|e| e.with_heart_and_soul_available(false));
-        for id in 0..count {
-            self.tick.push(spent(self.tick[id]));
-            let row = &mut self.edges[id];
-            let mut copy = row.map(|e| Edge {
-                to: Move {
-                    child: spent(e.to.child),
-                    ..e.to
-                },
-                ..*e
-            });
-            copy.single.retain(|e| !uses_heart(e));
-            copy.either.retain(|[e, _]| !uses_heart(e));
-            for e in row.single.iter_mut().chain(row.either.iter_mut().flatten()) {
-                if uses_heart(e) {
-                    e.to.child = spent(e.to.child);
-                }
-            }
-            self.edges.push(copy);
-        }
-    }
-
     /// The same node without Waste Not, or `node` itself if the graph does not contain that one.
     fn without_waste_not(&self, node: NodeId) -> NodeId {
         let mut other = self.nodes.by_id()[node.0];
@@ -380,7 +327,7 @@ struct PriceDomain {
     largest_budget: [i64; 2],
 }
 impl PriceDomain {
-    fn new(sim: &Settings, heart: Heart) -> Result<Self, Unsolved> {
+    fn new(sim: &Settings) -> Result<Self, Unsolved> {
         let repairs = Repair::options(sim);
         let mut constraints = Simplex::new();
         // A repair that restores at most m units for c CP requires
@@ -388,7 +335,7 @@ impl PriceDomain {
         for r in repairs.into_iter().flatten() {
             constraints.forbid(D.powi(r.units) / (C.powi(r.cp) * T))?;
         }
-        if heart == Heart::Exact {
+        if !sim.is_action_allowed::<HeartAndSoul>() {
             constraints.forbid(H)?;
         }
         let full = Resources {
@@ -465,17 +412,6 @@ impl PricePlan {
         Self::new(TABLE_BYTES / length.cell_bytes::<MaxPlus<i32>>())
     }
 
-    // The best three prices are where up to four cuts meet, and each table
-    // supplies one cut. Without room for four, keep the states that differ
-    // only in Heart and Soul merged and charge a price for its use instead.
-    fn for_split(nodes: usize, columns: Strip) -> Option<Self> {
-        if nodes > super::NODE_LIMIT {
-            return None;
-        }
-        Self::for_nodes(nodes, columns)
-            .filter(|plan| plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4)
-    }
-
     // The number of prices whose tables all fit when they reach length `end`.
     fn price_limit(self, end: usize) -> usize {
         MAXIMUM_PRICES.min(self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1))
@@ -539,8 +475,6 @@ struct PriceTables {
 }
 
 impl PriceTables {
-    /// Call `Graph::split_heart` before this, because the constraints on the prices depend on
-    /// whether Heart and Soul has a price.
     fn new(g: &Graph, plan: PricePlan) -> Result<Self, BoundError> {
         let sim = &g.nodes.settings.simulator_settings;
         let relaxation = g.nodes.relaxation;
@@ -551,8 +485,7 @@ impl PriceTables {
                 column: demand as usize,
                 target: reward * UNIT,
             },
-            domain: PriceDomain::new(sim, relaxation.heart)
-                .map_err(|Unsolved| BoundError::Unavailable)?,
+            domain: PriceDomain::new(sim).map_err(|Unsolved| BoundError::Unavailable)?,
             plan,
             least_tables: 0,
             tables: Vec::with_capacity(plan.price_limit(usize::from(DEFAULT_HORIZON))),
@@ -1065,15 +998,9 @@ impl Bound {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Result<Self, CapExcluded>, BoundError> {
-        let mut g = Graph::compile(*settings, axis, stop)?;
+        let g = Graph::compile(*settings, axis, stop)?;
         let columns = g.nodes.relaxation.columns;
-        let split = |nodes| PricePlan::for_split(nodes, columns);
-        let plan = if let Some(plan) = g.split_nodes().and_then(split) {
-            g.split_heart();
-            plan
-        } else {
-            PricePlan::for_nodes(g.edges.len(), columns).ok_or(BoundError::Unavailable)?
-        };
+        let plan = PricePlan::for_nodes(g.edges.len(), columns).ok_or(BoundError::Unavailable)?;
         let mut horizon = usize::from(DEFAULT_HORIZON);
         let mut prices = PriceTables::new(&g, plan)?;
         let root = prices.root;
