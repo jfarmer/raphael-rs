@@ -62,6 +62,11 @@ impl<W> MoveList<W> {
             }
             all.ends.push([all.singles.len(), all.pairs.len()]);
         }
+        all.singles.shrink_to_fit();
+        all.single_edges.shrink_to_fit();
+        all.pairs.shrink_to_fit();
+        all.pair_edges.shrink_to_fit();
+        all.ends.shrink_to_fit();
         all
     }
 

@@ -78,6 +78,8 @@ impl<N: Node, E> Graph<N, E> {
         let rows = (order.iter())
             .map(|&node| (dp_tables::NodeId(node), node, moves[node].iter().copied()));
         let merged = Merged::new(rows);
+        // The tables of `reaches` are the peak of this function.
+        drop((edges, spent, moves));
         let demand = from.demand.max(0) as usize;
         let highest = usize::try_from(highest).map_err(|_| Refusal::TooLarge)?;
         Ok(if merged.reaches(demand, highest, scratch)? {

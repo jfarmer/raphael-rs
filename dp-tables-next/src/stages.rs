@@ -101,7 +101,7 @@ pub(crate) fn read_edges<N: Node, E, T>(
     graph: &Graph<N, E>,
     read: impl Fn(&N, &E, &N) -> T,
 ) -> Vec<T> {
-    let mut all = Vec::new();
+    let mut all = Vec::with_capacity(graph.edges.len());
     for (from, moves) in graph.nodes() {
         for outcomes in moves {
             outcomes.map(|(to, edge)| all.push(read(from, edge, to)));

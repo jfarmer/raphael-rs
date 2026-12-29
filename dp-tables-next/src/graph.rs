@@ -175,6 +175,9 @@ impl<N: Node, E> Graph<N, E> {
             let found = found.0.drain(..);
             moves.push(found.map(|outcomes| outcomes.map(&mut add)).collect());
         }
+        nodes.shrink_to_fit();
+        edges.shrink_to_fit();
+        moves.shrink_to_fit();
         let graph = unique_number();
         Ok(Self {
             nodes,
