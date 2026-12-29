@@ -7,7 +7,7 @@ use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
 use super::{
     MEMORY, Statistics,
-    contour::{ColumnWidth, PlannedBound, PlannedRepairs, PooledQualityBound},
+    contour::{ColumnWidth, PlannedBound, PlannedRepairs, PooledQualityBound, SwappedPlan},
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use dp_tables::memory::SearchMemory;
@@ -235,6 +235,21 @@ impl<'a> Query<'a> {
             return Err(SolverException::Interrupted);
         }
         Ok(quality_bound)
+    }
+
+    /// Add the swapped table, with wider columns if there is no room for it.
+    pub(super) fn add_swapped(&mut self, plan: SwappedPlan, memory: &mut impl SearchMemory) {
+        let mut plan = Some(plan);
+        for _ in 0..3 {
+            let Some(now) = plan else { return };
+            if self.make_room(now.bytes(), memory).is_ok() {
+                if let Some(bound) = self.quality_bound.get_mut() {
+                    bound.add_swapped(now);
+                }
+                return;
+            }
+            plan = self.quality_bound.get().and_then(|bound| bound.wider(&now));
+        }
     }
 
     /// Add two tables that count whole repairs to the bound, if there is room for them.

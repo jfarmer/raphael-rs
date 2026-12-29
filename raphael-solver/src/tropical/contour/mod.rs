@@ -38,7 +38,7 @@ use crate::{
     utils::ScopedTimer,
 };
 use beam::Beam;
-pub(super) use bound::{ColumnWidth, PlannedBound, PlannedRepairs};
+pub(super) use bound::{ColumnWidth, PlannedBound, PlannedRepairs, SwappedPlan};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -198,6 +198,21 @@ fn percent() -> u64 {
     bound::setting("PERCENT", option_env!("PERCENT"), 100) as u64
 }
 
+/// The tables that are added in the middle of the search.
+enum Added {
+    Pair(PlannedRepairs),
+    Swapped(SwappedPlan),
+}
+
+impl Added {
+    fn work(&self) -> Option<u64> {
+        match self {
+            Self::Pair(planned) => planned.work(),
+            Self::Swapped(plan) => Some(plan.work()),
+        }
+    }
+}
+
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
 /// Start from the original state, even if Horizon has already built the bound.
@@ -232,7 +247,10 @@ impl<'a> ContourSolver<'a> {
         };
         if let Some(planned) = due {
             let labels = stats.expanded_labels;
-            query.count_whole_repairs(planned, &mut beam, stats)?;
+            match planned {
+                Added::Pair(planned) => query.count_whole_repairs(planned, &mut beam, stats)?,
+                Added::Swapped(plan) => query.add_swapped(plan, &mut beam),
+            }
             let solver = ContourSolver::new(query, stats)?;
             let left = beam.lower_bounds(&solver);
             #[cfg(test)]
@@ -287,9 +305,9 @@ impl<'a> ContourSolver<'a> {
         width: &mut NonZeroUsize,
         mut replace: bool,
         stats: &mut Statistics,
-    ) -> Result<Option<PlannedRepairs>, SolverException> {
+    ) -> Result<Option<Added>, SolverException> {
         let before = stats.expanded_labels;
-        let mut planned: Option<PlannedRepairs> = None;
+        let mut planned: Option<Added> = None;
         let mut due = |stats: &Statistics| {
             let Some(first) = self.quality_bound.table_work().filter(|_| replace) else {
                 return Ok(false);
@@ -303,10 +321,14 @@ impl<'a> ContourSolver<'a> {
                 return Ok(false);
             }
             if planned.is_none() {
-                planned = PlannedRepairs::new(self.query.settings(), self.query.stop())?;
+                planned = if bound::setting("SWAPPED", option_env!("SWAPPED"), 0) > 0 {
+                    self.quality_bound.plan_swapped().map(Added::Swapped)
+                } else {
+                    PlannedRepairs::new(self.query.settings(), self.query.stop())?.map(Added::Pair)
+                };
                 replace = planned.is_some();
             }
-            let work_needed = planned.as_ref().and_then(PlannedRepairs::work);
+            let work_needed = planned.as_ref().and_then(Added::work);
             Ok(work_needed.is_some_and(|needed| work >= needed / 100 * percent))
         };
         while !beam.is_finished() {

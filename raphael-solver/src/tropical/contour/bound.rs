@@ -26,6 +26,7 @@ pub(super) use repairs::RepairBound;
 pub(in crate::tropical) use repairs::{FrozenRepairs, PlannedRepairs, READS, lazy, setting};
 use schedule::{Nodes, Place, Schedule};
 pub(super) use swapped::Swapped;
+pub(in crate::tropical) use swapped::SwappedPlan;
 use table::{Lookup, Table};
 use tropical_algebra::number::Number;
 use wide::{CmpGt, i32x8};

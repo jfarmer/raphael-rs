@@ -107,9 +107,92 @@ pub(in crate::tropical::contour) struct Swapped {
     bare: Vec<u16>,
 }
 
+/// The size of a table.
+#[derive(Clone)]
+pub(in crate::tropical) struct SwappedPlan {
+    shape: Shape,
+    /// The quality of one column.
+    unit: u32,
+    starts: Vec<usize>,
+    cells: u64,
+}
+
+impl SwappedPlan {
+    /// The most bytes of one allocation in WebAssembly are just under 2 GiB.
+    const ALLOCATION: u64 = 1900 << 20;
+
+    fn new(first: &Bound, unit: u32) -> Option<Self> {
+        let schedule = first.table.schedule();
+        let sim = first.nodes.settings.simulator_settings;
+        let most = first
+            .upper(SimulationState::new(&sim))?
+            .min(sim.max_quality.into())
+            + 1;
+        let shape = Shape {
+            rows: schedule.places.iter().flatten().count(),
+            // Muscle Memory is paid by each state, so no state needs more.
+            progress: schedule.budget.demand(i32::from(sim.max_progress)) as usize,
+            quality: most.div_ceil(unit) as usize,
+        };
+        // No strip has a sum of 0 or 1.
+        let mut starts = vec![0; 2];
+        let mut cells = 0;
+        for sum in 2..=shape.progress + shape.quality {
+            starts.push(cells as usize);
+            cells += (shape.rows * P * shape.stride(sum)) as u64;
+        }
+        Some(Self {
+            shape,
+            unit,
+            starts,
+            cells,
+        })
+    }
+
+    /// The narrowest columns that fit into one allocation.
+    pub(in crate::tropical::contour) fn fitting(first: &Bound) -> Option<Self> {
+        // The columns are a share of the base quality, because most gains are multiples of a small
+        // share of it.
+        let share = setting("SHARE", option_env!("SHARE"), 50) as u32;
+        let base = u32::from(first.nodes.settings.simulator_settings.base_quality);
+        let mut plan = Self::new(first, (base * share).div_ceil(100))?;
+        while plan.cells * 2 > Self::ALLOCATION {
+            plan = plan.wider(first)?;
+        }
+        Some(plan)
+    }
+
+    pub(in crate::tropical::contour) fn wider(&self, first: &Bound) -> Option<Self> {
+        Self::new(first, self.unit * 2)
+    }
+
+    /// The table, the used lanes and the cells by the needed progress.
+    pub(in crate::tropical) fn bytes(&self) -> usize {
+        let Shape {
+            rows,
+            progress,
+            quality,
+        } = self.shape;
+        let sides =
+            (progress + quality + 1) * rows * P * 4 + 4 * rows * P * self.shape.columns() * 2;
+        self.cells as usize * 2 + sides
+    }
+
+    /// The cost of the fill in updates of the first table. On a Mac, a cell of this table took as long
+    /// as about 60 updates there.
+    pub(in crate::tropical) fn work(&self) -> u64 {
+        self.cells * 60
+    }
+}
+
 impl Swapped {
-    /// Return `None` if the table would be too large.
-    pub(in crate::tropical::contour) fn build(first: &Bound) -> Option<Self> {
+    pub(in crate::tropical::contour) fn build(first: &Bound, plan: SwappedPlan) -> Option<Self> {
+        let SwappedPlan {
+            shape,
+            unit,
+            starts,
+            cells,
+        } = plan;
         let schedule = first.table.schedule();
         let (sim, budget) = (first.nodes.settings.simulator_settings, schedule.budget);
         let relaxation = first.nodes.relaxation;
@@ -124,29 +207,8 @@ impl Swapped {
         let budgets =
             PRICES.map(|e| Budget::new(&sim, budget.grid, relaxation, Price::WholeRepairs(e)));
         let start = SimulationState::new(&sim);
-        let most = first.upper(start)?.min(sim.max_quality.into()) + 1;
-        // The columns are a share of the base quality, because most gains are multiples of a small
-        // share of it.
-        let share = setting("SHARE", option_env!("SHARE"), 50) as u32;
-        let unit = (u32::from(sim.base_quality) * share).div_ceil(100);
         let (order, groups) = grouped(&graph, &live, order(&graph, &live, budget), budget);
-        let shape = Shape {
-            rows: order.len(),
-            // Muscle Memory is paid by each state, so no state needs more.
-            progress: budget.demand(i32::from(sim.max_progress)) as usize,
-            quality: most.div_ceil(unit) as usize,
-        };
-        // No strip has a sum of 0 or 1.
-        let mut starts = vec![0; 2];
-        let mut cells = 0;
-        for sum in 2..=shape.progress + shape.quality {
-            starts.push(cells);
-            cells += shape.rows * P * shape.stride(sum);
-        }
-        if cells > 5 << 29 {
-            log::info!("beam swapped table: too large, {} MiB", cells >> 19);
-            return None;
-        }
+        assert_eq!(order.len(), shape.rows);
         let mut bound_rows = vec![None; live.len()];
         for (row, &i) in order.iter().enumerate() {
             bound_rows[i] = Some(row as u32);
@@ -181,7 +243,7 @@ impl Swapped {
             unit,
             groups,
             starts,
-            values: vec![0; cells],
+            values: vec![0; cells as usize],
             bare: Vec::new(),
         };
         this.fill(root, own);
@@ -193,7 +255,6 @@ impl Swapped {
     }
 
     fn fill(&mut self, root: usize, own: [u16; P]) {
-        let clock = std::time::Instant::now();
         let (rows, shape, starts) = (&*self.rows, self.shape, &*self.starts);
         let n = rows.len();
         let mut parents = vec![Vec::new(); n];
@@ -216,7 +277,6 @@ impl Swapped {
         let most = by_row(std::array::from_fn(|w| &*edges[w].0), shape, 0);
         let bare = by_row(std::array::from_fn(|w| &*edges[w].1), shape, NEVER);
         drop(edges);
-        let prepared = clock.elapsed().as_secs_f64();
         let gains = rows.iter().flat_map(Row::arcs).map(Arc::gain);
         let together = gains.filter(|&gain| gain > 0).min().unwrap_or(1);
         let last = shape.progress + shape.quality;
@@ -264,7 +324,7 @@ impl Swapped {
             .map(|&[a, b]| usize::from(b - a))
             .sum();
         log::info!(
-            "beam swapped table: {n} rows, {} progress, {} quality, {} MiB, {together} together, {} groups up to {}, {:.0} M updates, of these {:.0} M without a gain, {:.2} passes, {:.2} visits, {:.3} of the cells used, {prepared:.2} s to prepare, {:.2} s",
+            "beam swapped table: {n} rows, {} progress, {} quality, {} MiB, {together} together, {} groups up to {}, {:.0} M updates, of these {:.0} M without a gain, {:.2} passes, {:.2} visits, {:.3} of the cells used",
             shape.progress,
             shape.quality,
             self.values.len() >> 19,
@@ -275,7 +335,6 @@ impl Swapped {
             (updates.into_inner() + still_updates.into_inner()) as f64 / pass as f64,
             visits.into_inner() as f64 / (n * (last - 1)) as f64,
             used as f64 / (n * P * shape.progress * shape.quality) as f64,
-            clock.elapsed().as_secs_f64(),
         );
         self.bare = bare;
     }

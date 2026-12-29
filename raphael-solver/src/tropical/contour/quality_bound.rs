@@ -3,7 +3,7 @@ use super::{
     Effects, SimulationState, Statistics,
     bound::{
         BuiltBound, Frozen, FrozenRepairs, PlannedBound, PlannedRepairs, Refusals, RepairBound,
-        Swapped,
+        Swapped, SwappedPlan,
     },
 };
 use crate::tropical::{
@@ -105,7 +105,7 @@ impl PooledQualityBound {
     /// The work of filling the table, or `None` if there is no table or the other tables were added.
     pub(super) fn table_work(&self) -> Option<u64> {
         self.work
-            .filter(|_| self.has_table() && self.repairs.is_none())
+            .filter(|_| self.has_table() && self.repairs.is_none() && self.swapped.is_none())
     }
 
     /// Build the tables that count whole repairs. The ceiling stays the same, because the labels so
@@ -117,15 +117,29 @@ impl PooledQualityBound {
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Whole Repairs");
-        self.work = None;
-        if super::bound::setting("SWAPPED", option_env!("SWAPPED"), 0) > 0 {
-            if let BuiltBound::Table(first) = &self.bound {
-                self.swapped = Swapped::build(first);
-            }
-            return Ok(());
-        }
         self.repairs = planned.build(stop, stats)?;
         Ok(())
+    }
+
+    /// The first table, if the swapped one should be added to it.
+    fn first(&self) -> Option<&super::bound::Bound> {
+        match &self.bound {
+            BuiltBound::Table(first) => Some(first),
+            BuiltBound::SearchWithoutTable => None,
+        }
+    }
+
+    pub(super) fn plan_swapped(&self) -> Option<SwappedPlan> {
+        SwappedPlan::fitting(self.first()?)
+    }
+
+    pub(in crate::tropical) fn wider(&self, plan: &SwappedPlan) -> Option<SwappedPlan> {
+        plan.wider(self.first()?)
+    }
+
+    pub(in crate::tropical) fn add_swapped(&mut self, plan: SwappedPlan) {
+        let _timer = ScopedTimer::new("Tropical / Pooled Bound / Whole Repairs");
+        self.swapped = self.first().and_then(|first| Swapped::build(first, plan));
     }
 
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
