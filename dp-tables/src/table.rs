@@ -711,6 +711,10 @@ impl<R: Rules> Table<R> {
         if count <= self.values.count {
             return Ok(());
         }
+        if size_of::<R::Value>() == 2 {
+            println!("chosen {}", self.probe());
+            std::process::exit(0);
+        }
         let mut groups = self.reserve(count)?.into_iter();
         let mut next_group = || groups.next().expect("each new group has memory");
         for t in self.values.count..count {
@@ -1223,5 +1227,115 @@ mod tests {
         // Layer 1 has the same cells.
         let values = table.values();
         values.read(3, values.layout().row(NodeId(0)), 0);
+    }
+}
+
+/// A cache with 16 ways and lines of 64 bytes.
+struct Cache {
+    sets: Vec<[u64; 16]>,
+}
+
+impl Cache {
+    fn new(bytes: usize) -> Self {
+        Self {
+            sets: vec![[u64::MAX; 16]; bytes / 1024],
+        }
+    }
+
+    /// Whether `line` was missing.
+    fn read(&mut self, line: u64) -> bool {
+        let count = self.sets.len() as u64;
+        let set = &mut self.sets[(line.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20) as usize % count as usize];
+        let at = set.iter().position(|&l| l == line);
+        set[..=at.unwrap_or(15)].rotate_right(1);
+        set[0] = line;
+        at.is_none()
+    }
+}
+
+impl<R: Rules> Table<R> {
+    /// How the rows of the middle layer read the earlier ones, for some orders of the rows.
+    pub fn probe(&self) -> String {
+        let layout = &self.values.layout;
+        let rows = layout.rows.len();
+        let t = layout.layers.len() / 2;
+        let bytes = layout.layers[t].needed.width() * size_of::<R::Value>();
+        let reads: Vec<Vec<(usize, usize)>> = (0..rows)
+            .map(|row| {
+                if t > layout.rows[row].last {
+                    return Vec::new();
+                }
+                let pairs = self.rules.pairs(NodeId(row)).flatten();
+                (self.rules.moves(NodeId(row)).chain(pairs))
+                    .filter(|m| usize::from(m.start) <= t)
+                    .map(|m| (usize::from(m.delay.get()), m.child.0))
+                    .collect()
+            })
+            .collect();
+        let arcs: usize = reads.iter().map(Vec::len).sum();
+        let mut sources: Vec<_> = reads.iter().flatten().collect();
+        sources.sort_unstable();
+        sources.dedup();
+        let count = |order: &[usize]| {
+            let mut place = vec![0; rows];
+            for (i, &row) in order.iter().enumerate() {
+                place[row] = i;
+            }
+            // Four threads fill the rows, so each one has a quarter of them and its own cache.
+            let [mut small, mut large] = [0u64; 2];
+            let (mut next, mut lines) = (0usize, 0u64);
+            for part in order.chunks(rows.div_ceil(4)) {
+                let mut caches = [Cache::new(32 << 10), Cache::new(512 << 10)];
+                let mut before: Vec<usize> = vec![usize::MAX; 1 << 16];
+                for &row in part {
+                    for &(delay, child) in &reads[row] {
+                        let at = place[child];
+                        let near = at.wrapping_sub(before[delay]);
+                        next += usize::from(near <= 1);
+                        before[delay] = at;
+                        let from = at * bytes / 64;
+                        for line in from..=(at * bytes + bytes - 1) / 64 {
+                            let line = (delay as u64) << 40 | line as u64;
+                            lines += 1;
+                            let [l1, l2] = &mut caches;
+                            if l1.read(line) {
+                                small += 1;
+                                large += u64::from(l2.read(line));
+                            }
+                        }
+                    }
+                }
+            }
+            format!("next {:.3} lines {lines} l1 {small} l2 {large}", next as f64 / arcs as f64)
+        };
+        let given: Vec<usize> = (0..rows).collect();
+        let mut text = format!(
+            "rows {rows} bytes {bytes} arcs {arcs} sources {} | given {}",
+            sources.len(),
+            count(&given)
+        );
+        // Sort the rows by the mean place of the rows that they read, a few times.
+        let mut place: Vec<f64> = given.iter().map(|&i| i as f64).collect();
+        let mut order = given;
+        for round in 1..=8 {
+            let mean: Vec<f64> = (0..rows)
+                .map(|row| {
+                    let sum: f64 = reads[row].iter().map(|&(_, child)| place[child]).sum();
+                    (sum + place[row]) / (reads[row].len() + 1) as f64
+                })
+                .collect();
+            order.sort_by(|&a, &b| mean[a].total_cmp(&mean[b]).then(a.cmp(&b)));
+            for (i, &row) in order.iter().enumerate() {
+                place[row] = i as f64;
+            }
+            if [1, 8].contains(&round) {
+                text += &format!(" | mean{round} {}", count(&order));
+            }
+        }
+        // Sort the rows by their reads: the same children with the same delays come together.
+        let mut order: Vec<usize> = (0..rows).collect();
+        order.sort_by(|&a, &b| reads[a].cmp(&reads[b]).then(a.cmp(&b)));
+        text += &format!(" | reads {}", count(&order));
+        text
     }
 }
