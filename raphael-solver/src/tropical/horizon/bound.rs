@@ -409,7 +409,7 @@ impl PricePlan {
     /// The plan for tables in which no nodes share a row.
     fn for_nodes(nodes: usize, columns: Strip) -> Option<Self> {
         let length = Layout::everything(nodes, columns, 1);
-        Self::new(TABLE_BYTES / length.cell_bytes::<MaxPlus<i32>>())
+        Self::new(2 * (TABLE_BYTES / length.cell_bytes::<MaxPlus<i32>>()))
     }
 
     // The number of prices whose tables all fit when they reach length `end`.
