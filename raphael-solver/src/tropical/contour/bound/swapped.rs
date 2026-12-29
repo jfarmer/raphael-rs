@@ -17,10 +17,13 @@ use raphael_sim::*;
 use rayon::prelude::*;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
+use wide::u16x8;
 
 const PRICES: [i32; 3] = [policy::REPAIR_PRICES[0], 8, policy::REPAIR_PRICES[1]];
 const P: usize = PRICES.len();
 const NEVER: u16 = u16::MAX;
+/// Moves are applied to this many cells at a time.
+const LANES: usize = 8;
 
 #[derive(Clone, Copy)]
 struct Arc {
@@ -70,6 +73,20 @@ impl Shape {
     fn lanes(self, sum: usize) -> Range<usize> {
         sum.saturating_sub(self.quality).max(1)..self.progress.min(sum - 1) + 1
     }
+
+    /// The cells from one strip to the next. At least `LANES - 1` cells after a strip are `NEVER`.
+    fn stride(self, sum: usize) -> usize {
+        padded(self.lanes(sum).len())
+    }
+
+    /// `stride` for the arrays by the needed progress.
+    fn columns(self) -> usize {
+        padded(self.progress + 1)
+    }
+}
+
+fn padded(cells: usize) -> usize {
+    (cells + LANES - 1).next_multiple_of(LANES)
 }
 
 pub(in crate::tropical::contour) struct Swapped {
@@ -81,10 +98,12 @@ pub(in crate::tropical::contour) struct Swapped {
     shape: Shape,
     /// The quality of one column.
     unit: u32,
-    /// Where the strips of each sum start. The order is sum, price, row, needed progress.
+    /// The rows that moves without a gain connect.
+    groups: Vec<Range<usize>>,
+    /// Where the strips of each sum start. The order is sum, row, price, needed progress.
     starts: Vec<usize>,
     values: Vec<u16>,
-    /// The cells that need no quality, in the order price, row, needed progress.
+    /// The cells that need no quality, in the order row, price, needed progress.
     bare: Vec<u16>,
 }
 
@@ -110,14 +129,20 @@ impl Swapped {
         // share of it.
         let share = setting("SHARE", option_env!("SHARE"), 50) as u32;
         let unit = (u32::from(sim.base_quality) * share).div_ceil(100);
-        let order = order(&graph, &live, budget);
+        let (order, groups) = grouped(&graph, &live, order(&graph, &live, budget), budget);
         let shape = Shape {
             rows: order.len(),
             // Muscle Memory is paid by each state, so no state needs more.
             progress: budget.demand(i32::from(sim.max_progress)) as usize,
             quality: most.div_ceil(unit) as usize,
         };
-        let cells = shape.rows * P * shape.progress * shape.quality;
+        // No strip has a sum of 0 or 1.
+        let mut starts = vec![0; 2];
+        let mut cells = 0;
+        for sum in 2..=shape.progress + shape.quality {
+            starts.push(cells);
+            cells += shape.rows * P * shape.stride(sum);
+        }
         if cells > 5 << 29 {
             log::info!("beam swapped table: too large, {} MiB", cells >> 19);
             return None;
@@ -147,11 +172,6 @@ impl Swapped {
             let gain = gains.iter().map(|gain| gain[w]).max().unwrap();
             (own + rows[root].credit + gain).clamp(0, i32::from(NEVER) - 1) as u16
         });
-        // No strip has a sum of 0 or 1.
-        let mut starts = vec![0; 3];
-        for sum in 2..shape.progress + shape.quality {
-            starts.push(starts[sum] + strip_cells(shape, sum));
-        }
         let mut this = Self {
             bound_rows,
             rows,
@@ -159,6 +179,7 @@ impl Swapped {
             sets,
             shape,
             unit,
+            groups,
             starts,
             values: vec![0; cells],
             bare: Vec::new(),
@@ -189,45 +210,47 @@ impl Swapped {
             .map(|w| {
                 let most = most_budget(rows, shape, root, own[w], w);
                 let bare = bare_cells(rows, shape, &most, w);
-                (by_row(&most, shape), by_row(&bare, shape))
+                (most, bare)
             })
             .collect();
+        let most = by_row(std::array::from_fn(|w| &*edges[w].0), shape, 0);
+        let bare = by_row(std::array::from_fn(|w| &*edges[w].1), shape, NEVER);
+        drop(edges);
         let prepared = clock.elapsed().as_secs_f64();
         let gains = rows.iter().flat_map(Row::arcs).map(Arc::gain);
         let together = gains.filter(|&gain| gain > 0).min().unwrap_or(1);
         let last = shape.progress + shape.quality;
         // The lanes of each strip that are not `NEVER`.
-        let mut used = vec![[0_u16; 2]; (last + 1) * P * n];
+        let mut used = vec![[[0_u16; 2]; P]; (last + 1) * n];
         let [updates, still_updates, visits] = [const { AtomicU64::new(0) }; 3];
         let mut sum = 2;
         while sum <= last {
             let batch = sum..(sum + together).min(last + 1);
             let (done, mut cells) = self.values.split_at_mut(starts[sum]);
-            let (used_done, used_now) = used.split_at_mut(sum * P * n);
+            let (used_done, used_now) = used.split_at_mut(sum * n);
             let mut tasks = Vec::new();
-            for (sum, used) in batch.clone().zip(used_now.chunks_mut(P * n)) {
-                let (now, rest) = cells.split_at_mut(strip_cells(shape, sum));
-                cells = rest;
-                let size = now.len() / P;
-                for (w, (now, used)) in now.chunks_mut(size).zip(used.chunks_mut(n)).enumerate() {
-                    tasks.push((sum, w, now, used));
+            for (sum, mut used) in batch.clone().zip(used_now.chunks_mut(n)) {
+                for group in &self.groups {
+                    let (now, rest) = cells.split_at_mut(group.len() * P * shape.stride(sum));
+                    let (used_now, used_rest) = used.split_at_mut(group.len());
+                    (cells, used) = (rest, used_rest);
+                    tasks.push((sum, group.clone(), now, used_now));
                 }
             }
-            tasks.into_par_iter().for_each(|(sum, w, now, used)| {
+            tasks.into_par_iter().for_each(|(sum, group, now, used)| {
                 let strips = Strips {
                     rows,
                     shape,
                     starts,
                     done,
                     used: used_done,
-                    most: &edges[w].0,
-                    bare: &edges[w].1,
-                    w,
+                    most: &most,
+                    bare: &bare,
+                    group,
                     sum,
                 };
-                let first = strips.gains(now, used);
-                let (still, visited) = strips.still(&parents, now, used);
-                updates.fetch_add(first, Ordering::Relaxed);
+                let [gains, still, visited] = strips.fill(&parents, now, used);
+                updates.fetch_add(gains, Ordering::Relaxed);
                 still_updates.fetch_add(still, Ordering::Relaxed);
                 visits.fetch_add(visited, Ordering::Relaxed);
             });
@@ -235,32 +258,37 @@ impl Swapped {
         }
         let arcs = rows.iter().flat_map(Row::arcs).count();
         let pass = arcs * P * shape.progress * shape.quality;
-        let used: usize = used.iter().map(|&[a, b]| usize::from(b - a)).sum();
+        let used: usize = used
+            .iter()
+            .flatten()
+            .map(|&[a, b]| usize::from(b - a))
+            .sum();
         log::info!(
-            "beam swapped table: {n} rows, {} progress, {} quality, {} MiB, {together} together, {:.0} M updates, of these {:.0} M without a gain, {:.2} passes, {:.2} visits, {:.3} of the cells used, {prepared:.2} s to prepare, {:.2} s",
+            "beam swapped table: {n} rows, {} progress, {} quality, {} MiB, {together} together, {} groups up to {}, {:.0} M updates, of these {:.0} M without a gain, {:.2} passes, {:.2} visits, {:.3} of the cells used, {prepared:.2} s to prepare, {:.2} s",
             shape.progress,
             shape.quality,
             self.values.len() >> 19,
+            self.groups.len(),
+            self.groups.iter().map(Range::len).max().unwrap(),
             (updates.load(Ordering::Relaxed) + still_updates.load(Ordering::Relaxed)) as f64 / 1e6,
             still_updates.load(Ordering::Relaxed) as f64 / 1e6,
             (updates.into_inner() + still_updates.into_inner()) as f64 / pass as f64,
-            visits.into_inner() as f64 / (n * P * (last - 1)) as f64,
-            used as f64 / self.values.len() as f64,
+            visits.into_inner() as f64 / (n * (last - 1)) as f64,
+            used as f64 / (n * P * shape.progress * shape.quality) as f64,
             clock.elapsed().as_secs_f64(),
         );
-        self.bare = edges.into_iter().flat_map(|(_, bare)| bare).collect();
+        self.bare = bare;
     }
 
     #[inline]
     fn least(&self, row: usize, p: usize, q: usize) -> [u16; P] {
-        let n = self.shape.rows;
         if q == 0 {
-            let columns = self.shape.progress + 1;
-            return std::array::from_fn(|w| self.bare[(w * n + row) * columns + p]);
+            let columns = self.shape.columns();
+            return std::array::from_fn(|w| self.bare[(row * P + w) * columns + p]);
         }
-        let lanes = self.shape.lanes(p + q);
-        let first = self.starts[p + q] + row * lanes.len() + p - lanes.start;
-        std::array::from_fn(|w| self.values[first + w * n * lanes.len()])
+        let stride = self.shape.stride(p + q);
+        let first = self.starts[p + q] + row * P * stride + p - self.shape.lanes(p + q).start;
+        std::array::from_fn(|w| self.values[first + w * stride])
     }
 
     /// Drop the labels, which are sorted by their effects, that cannot gain enough for a total
@@ -283,10 +311,6 @@ impl Swapped {
         let mut kept = kept.into_iter();
         labels.retain(|_| kept.next().unwrap());
     }
-}
-
-fn strip_cells(shape: Shape, sum: usize) -> usize {
-    shape.rows * P * shape.lanes(sum).len()
 }
 
 /// The CP that Tricks of the Trade can still add.
@@ -453,14 +477,64 @@ fn order(graph: &Graph, live: &[bool], budget: Budget) -> Vec<usize> {
     order
 }
 
-/// Change the order from (progress, row) to (row, progress).
-fn by_row(cells: &[u16], shape: Shape) -> Vec<u16> {
-    let mut result = vec![0; cells.len()];
-    (result.par_chunks_mut(64 * (shape.progress + 1)).enumerate()).for_each(|(block, out)| {
-        for (p, column) in cells.chunks(shape.rows).enumerate() {
-            let rows = out.chunks_mut(shape.progress + 1);
-            for (row, &cell) in rows.zip(&column[block * 64..]) {
-                row[p] = cell;
+/// Put the rows that moves without a gain connect next to each other. Return the order and the rows
+/// of each group.
+fn grouped(
+    graph: &Graph,
+    live: &[bool],
+    mut order: Vec<usize>,
+    budget: Budget,
+) -> (Vec<usize>, Vec<Range<usize>>) {
+    let mut links = vec![Vec::new(); live.len()];
+    for &i in &order {
+        for e in graph.edges[i].iter() {
+            let NodeId(child) = e.child;
+            if live[child] && budget.demand(e.progress) == 0 && e.quality == 0 {
+                links[i].push(child);
+                links[child].push(i);
+            }
+        }
+    }
+    let mut group_of = vec![usize::MAX; live.len()];
+    let mut sizes = Vec::new();
+    for &start in &order {
+        if group_of[start] != usize::MAX {
+            continue;
+        }
+        group_of[start] = sizes.len();
+        let mut found = vec![start];
+        let mut next = 0;
+        while let Some(&i) = found.get(next) {
+            next += 1;
+            for &j in &links[i] {
+                if group_of[j] == usize::MAX {
+                    group_of[j] = sizes.len();
+                    found.push(j);
+                }
+            }
+        }
+        sizes.push(found.len());
+    }
+    order.sort_by_key(|&i| group_of[i]);
+    let mut end = 0;
+    let groups = sizes.into_iter().map(|size| {
+        end += size;
+        end - size..end
+    });
+    (order, groups.collect())
+}
+
+/// Change the order from (price, progress, row) to (row, price, progress).
+fn by_row(cells: [&[u16]; P], shape: Shape, pad: u16) -> Vec<u16> {
+    const BLOCK: usize = 64;
+    let columns = shape.columns();
+    let mut result = vec![pad; shape.rows * P * columns];
+    (result.par_chunks_mut(BLOCK * P * columns).enumerate()).for_each(|(block, out)| {
+        for (w, cells) in cells.iter().enumerate() {
+            for (p, column) in cells.chunks(shape.rows).enumerate() {
+                for (row, &cell) in out.chunks_mut(P * columns).zip(&column[block * BLOCK..]) {
+                    row[w * columns + p] = cell;
+                }
             }
         }
     });
@@ -547,26 +621,39 @@ fn bare_cells(rows: &[Row], shape: Shape, most: &[u16], w: usize) -> Vec<u16> {
     bare
 }
 
-/// What the strips of a sum at a price are filled from.
+/// What the strips of a sum and a group are filled from.
 struct Strips<'a> {
     rows: &'a [Row],
     shape: Shape,
     starts: &'a [usize],
     done: &'a [u16],
-    used: &'a [[u16; 2]],
+    used: &'a [[[u16; 2]; P]],
     most: &'a [u16],
     bare: &'a [u16],
-    w: usize,
+    group: Range<usize>,
     sum: usize,
 }
 
-/// Lower `best` to the budgets of a move. Return the number of cells.
+/// Lower `cells` cells of `best`, rounded up to `LANES`, to the budgets of a move.
 #[inline]
-fn relax(best: &mut [u16], child: &[u16], cost: u16) -> u64 {
+fn relax(best: &mut [u16], child: &[u16], cells: usize, cost: u16) -> u64 {
+    let cost = u16x8::splat(cost);
+    let size = cells.next_multiple_of(LANES);
+    let (best, _) = best[..size].as_chunks_mut::<LANES>();
+    let (child, _) = child[..size].as_chunks::<LANES>();
     for (b, c) in best.iter_mut().zip(child) {
-        *b = (*b).min(c.saturating_add(cost));
+        *b = (u16x8::new(*b).min(u16x8::new(*c).saturating_add(cost))).to_array();
     }
-    best.len() as u64
+    cells as u64
+}
+
+/// Lower `best` to the larger one of `one` and `two`, and make these `NEVER` again.
+#[inline]
+fn merge(best: &mut [u16], one: &mut [u16], two: &mut [u16]) {
+    for ((best, a), b) in best.iter_mut().zip(&mut *one).zip(&mut *two) {
+        *best = (*best).min((*a).max(*b));
+        (*a, *b) = (NEVER, NEVER);
+    }
 }
 
 /// The part of a strip that is not `NEVER`.
@@ -579,116 +666,125 @@ fn used_lanes(strip: &[u16], first: usize) -> [u16; 2] {
 }
 
 impl Strips<'_> {
-    fn most_of(&self, r: usize) -> &[u16] {
-        let lanes = self.shape.lanes(self.sum);
-        &self.most[r * (self.shape.progress + 1)..][lanes]
-    }
-
-    /// Lower `best` to the budgets of a move that gains something.
+    /// Lower `best`, the strips of a row, to the budgets of a move that gains something.
     #[inline]
     fn relax_gain(&self, best: &mut [u16], a: &Arc) -> u64 {
-        let Self { sum, w, shape, .. } = *self;
-        let lanes = shape.lanes(sum);
+        let Self { sum, shape, .. } = *self;
+        let (lanes, stride) = (shape.lanes(sum), shape.stride(sum));
         let (progress, quality) = (usize::from(a.progress), usize::from(a.quality));
         let child = a.row as usize;
-        let cost = a.cost[w];
         // From this lane on, the move gives all the quality.
         let enough = sum.saturating_sub(quality).clamp(lanes.start, lanes.end);
         // Up to this lane, the move finishes the progress.
         let finished = (progress + 1).clamp(lanes.start, lanes.end);
         let mut cells = 0;
         if enough < finished {
-            for b in &mut best[enough - lanes.start..finished - lanes.start] {
-                *b = (*b).min(cost);
+            for (best, &cost) in best.chunks_exact_mut(stride).zip(&a.cost) {
+                for b in &mut best[enough - lanes.start..finished - lanes.start] {
+                    *b = (*b).min(cost);
+                }
+                cells += (finished - enough) as u64;
             }
-            cells += (finished - enough) as u64;
         }
         let from = enough.max(finished);
         if from < lanes.end {
-            let columns = shape.progress + 1;
-            let bare = &self.bare[(child) * columns + from - progress..];
-            cells += relax(&mut best[from - lanes.start..], bare, cost);
+            let columns = shape.columns();
+            let bare = self.bare[child * P * columns..].chunks_exact(columns);
+            for ((best, &cost), bare) in best.chunks_exact_mut(stride).zip(&a.cost).zip(bare) {
+                let best = &mut best[from - lanes.start..];
+                cells += relax(best, &bare[from - progress..], lanes.end - from, cost);
+            }
         }
         if finished < enough {
             let below = sum - progress - quality;
-            let [first, last] = self.used[(below * P + w) * shape.rows + child].map(usize::from);
-            let (first, last) = (finished.max(first + progress), enough.min(last + progress));
-            if first < last {
-                let from = shape.lanes(below);
-                let strip = self.starts[below] + (w * shape.rows + child) * from.len();
-                let at = strip + first - progress - from.start;
-                let child = &self.done[at..at + last - first];
-                cells += relax(
-                    &mut best[first - lanes.start..last - lanes.start],
-                    child,
-                    cost,
-                );
+            let (from, below_stride) = (shape.lanes(below), shape.stride(below));
+            let strips = &self.done[self.starts[below] + child * P * below_stride..];
+            let used = &self.used[below * shape.rows + child];
+            let strips = strips.chunks_exact(below_stride).zip(used);
+            for ((best, &cost), (strip, used)) in
+                best.chunks_exact_mut(stride).zip(&a.cost).zip(strips)
+            {
+                let [first, last] = used.map(usize::from);
+                let (first, last) = (finished.max(first + progress), enough.min(last + progress));
+                if first < last {
+                    let strip = &strip[first - progress - from.start..];
+                    cells += relax(&mut best[first - lanes.start..], strip, last - first, cost);
+                }
             }
         }
         cells
     }
 
-    /// Fill the strips from the moves whose outcomes all gain something.
-    fn gains(&self, now: &mut [u16], used: &mut [[u16; 2]]) -> u64 {
-        let lanes = self.shape.lanes(self.sum);
-        let width = lanes.len();
-        (now.par_chunks_mut(width))
-            .zip(used)
-            .zip(self.rows)
-            .enumerate()
-            .with_min_len(512)
-            .map_init(
-                || [vec![NEVER; width], vec![NEVER; width]],
-                |[one, two], (r, ((best, used), row))| {
-                    best.fill(NEVER);
-                    let most = self.most_of(r);
-                    // The most budget rises with the progress that is needed.
-                    if most[width - 1] < row.live[self.w] {
-                        return 0;
-                    }
-                    let mut cells = 0;
-                    for a in &row.single {
-                        cells += self.relax_gain(best, a);
-                    }
-                    for [a, b] in &row.either {
-                        one.fill(NEVER);
-                        two.fill(NEVER);
-                        cells += self.relax_gain(one, a) + self.relax_gain(two, b);
-                        for ((best, a), b) in best.iter_mut().zip(&*one).zip(&*two) {
-                            *best = (*best).min(*a.max(b));
-                        }
-                    }
-                    for (b, &most) in best.iter_mut().zip(most) {
-                        let least = (*b).max(row.live[self.w]);
-                        *b = if least > most { NEVER } else { least };
-                    }
-                    *used = used_lanes(best, lanes.start);
-                    cells
-                },
-            )
-            .sum()
+    /// Whether no state can arrive at the strips of a row and act.
+    fn is_dead(&self, r: usize) -> bool {
+        // The most budget rises with the progress that is needed.
+        let last = self.shape.lanes(self.sum).end - 1;
+        let most = &self.most[r * P * self.shape.columns()..];
+        (0..P).any(|w| most[w * self.shape.columns() + last] < self.rows[r].live[w])
     }
 
-    /// Apply the moves with an outcome that gains nothing until no cell changes. Return the updated
-    /// cells and the visits of rows.
-    fn still(&self, parents: &[Vec<u32>], now: &mut [u16], used: &mut [[u16; 2]]) -> (u64, u64) {
+    /// Lower the strips of a row to `next`, without the budgets that no state has. Return whether a
+    /// cell changed.
+    #[inline]
+    fn close(&self, r: usize, now: &mut [u16], next: &[u16], used: &mut [[u16; 2]; P]) -> bool {
+        let (shape, live) = (self.shape, &self.rows[r].live);
+        let (lanes, stride, columns) = (
+            shape.lanes(self.sum),
+            shape.stride(self.sum),
+            shape.columns(),
+        );
+        let most = self.most[r * P * columns..].chunks_exact(columns);
+        let strips = now.chunks_exact_mut(stride).zip(next.chunks_exact(stride));
+        let mut changed = false;
+        for (((now, next), most), (&live, used)) in strips.zip(most).zip(live.iter().zip(used)) {
+            let now = &mut now[..lanes.len()];
+            let mut lower = 0;
+            for ((b, &next), &most) in now.iter_mut().zip(next).zip(&most[lanes.clone()]) {
+                let least = next.max(live);
+                let least = if least > most { NEVER } else { least };
+                lower |= u16::from(least < *b);
+                *b = (*b).min(least);
+            }
+            if lower > 0 {
+                *used = used_lanes(now, lanes.start);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Fill the strips. Return the updated cells of the moves whose outcomes all gain something, those
+    /// of the other moves, and the visits of rows for the other moves.
+    fn fill(&self, parents: &[Vec<u32>], now: &mut [u16], used: &mut [[[u16; 2]; P]]) -> [u64; 3] {
         let lanes = self.shape.lanes(self.sum);
-        let (width, w) = (lanes.len(), self.w);
-        let (mut cells, mut visits) = (0, 0);
-        let mut next = vec![NEVER; width];
-        let (mut one, mut two) = (vec![NEVER; width], vec![NEVER; width]);
-        let mut changed: Vec<_> = (self.rows.iter())
-            .map(|row| !row.still.is_empty() || !row.still_either.is_empty())
-            .collect();
+        let size = P * self.shape.stride(self.sum);
+        let [mut cells, mut still_cells, mut visits] = [0; 3];
+        let mut next = vec![NEVER; size];
+        let (mut one, mut two) = (next.clone(), next.clone());
+        now.fill(NEVER);
+        let rows = &self.rows[self.group.clone()];
+        let mut changed = vec![false; rows.len()];
+        for (i, row) in rows.iter().enumerate() {
+            let r = self.group.start + i;
+            if self.is_dead(r) {
+                continue;
+            }
+            changed[i] = !row.still.is_empty() || !row.still_either.is_empty();
+            next.fill(NEVER);
+            for a in &row.single {
+                cells += self.relax_gain(&mut next, a);
+            }
+            for [a, b] in &row.either {
+                cells += self.relax_gain(&mut one, a) + self.relax_gain(&mut two, b);
+                merge(&mut next, &mut one, &mut two);
+            }
+            self.close(r, &mut now[i * size..][..size], &next, &mut used[i]);
+        }
         let mut settled = false;
         while !settled {
             settled = true;
-            for (r, row) in self.rows.iter().enumerate() {
-                if !std::mem::take(&mut changed[r]) {
-                    continue;
-                }
-                let most = self.most_of(r);
-                if most[width - 1] < row.live[w] {
+            for (i, row) in rows.iter().enumerate() {
+                if !std::mem::take(&mut changed[i]) {
                     continue;
                 }
                 visits += 1;
@@ -697,43 +793,40 @@ impl Strips<'_> {
                     if a.gain() > 0 {
                         return self.relax_gain(best, a);
                     }
-                    let child = a.row as usize;
-                    let [first, last] = used[child].map(usize::from);
-                    if first == last {
-                        return 0;
+                    let child = a.row as usize - self.group.start;
+                    let strips = now[child * size..].chunks_exact(size / P).zip(&used[child]);
+                    let mut cells = 0;
+                    for ((best, &cost), (strip, used)) in
+                        best.chunks_exact_mut(size / P).zip(&a.cost).zip(strips)
+                    {
+                        let [first, last] = used.map(usize::from);
+                        if first < last {
+                            let first = first - lanes.start;
+                            let count = last - lanes.start - first;
+                            cells += relax(&mut best[first..], &strip[first..], count, cost);
+                        }
                     }
-                    let part = first - lanes.start..last - lanes.start;
-                    let child = &now[child * width..][part.clone()];
-                    relax(&mut best[part], child, a.cost[w])
+                    cells
                 };
                 for a in &row.still {
-                    cells += apply(&mut next, a);
+                    still_cells += apply(&mut next, a);
                 }
                 for [a, b] in &row.still_either {
-                    one.fill(NEVER);
-                    two.fill(NEVER);
-                    cells += apply(&mut one, a) + apply(&mut two, b);
-                    for ((next, a), b) in next.iter_mut().zip(&one).zip(&two) {
-                        *next = (*next).min(*a.max(b));
-                    }
+                    still_cells += apply(&mut one, a) + apply(&mut two, b);
+                    merge(&mut next, &mut one, &mut two);
                 }
-                let best = &mut now[r * width..][..width];
-                let mut lower = 0;
-                for ((b, &next), &most) in best.iter_mut().zip(&next).zip(most) {
-                    let least = next.max(row.live[w]);
-                    let least = if least > most { NEVER } else { least };
-                    lower |= u16::from(least < *b);
-                    *b = (*b).min(least);
-                }
-                if lower > 0 {
-                    used[r] = used_lanes(best, lanes.start);
+                let r = self.group.start + i;
+                if self.close(r, &mut now[i * size..][..size], &next, &mut used[i]) {
                     for &parent in &parents[r] {
-                        changed[parent as usize] = true;
-                        settled &= parent as usize > r;
+                        let parent = parent as usize - self.group.start;
+                        if !self.is_dead(self.group.start + parent) {
+                            changed[parent] = true;
+                            settled &= parent > i;
+                        }
                     }
                 }
             }
         }
-        (cells, visits)
+        [cells, still_cells, visits]
     }
 }
