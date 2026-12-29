@@ -588,13 +588,16 @@ impl PriceTables {
             .sum()
     }
 
-    /// Filling Contour's table seldom takes fewer cell updates than this. It has a similar graph and
-    /// at least `strip::W` columns in every layer.
+    /// Filling Contour's table seldom takes fewer cell updates than this. It has at least `strip::W`
+    /// columns in every layer. Its graph is similar, but has nodes for each number of unused charges,
+    /// which `Grid::key` merges. It has only some of the nodes before a charge is used, so those do
+    /// not count.
     fn small_work(&self) -> u64 {
         let rows = self.rows.exact.moves.iter();
         let moves = rows.map(|moves| moves.iter().count()).sum::<usize>();
         let layers = i32::from(self.root.state.cp) / CP_STEP;
-        moves as u64 * strip::W as u64 * layers as u64
+        let charges = self.root.state.effects.stellar_steady_hand_charges();
+        moves as u64 * u64::from(charges.max(1)) * strip::W as u64 * layers as u64
     }
 
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
@@ -1003,6 +1006,7 @@ impl Bound {
         let mut price = Prices::default();
         let mut current = 1;
         let mut stopped_early = false;
+        let small_work = prices.small_work();
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
             if prices.add(price).is_none() {
@@ -1037,7 +1041,7 @@ impl Bound {
             }
             let work = prices.filled_work();
             // `enough` can plan Contour's bound, which takes time too.
-            if work > prices.small_work() && enough(work) {
+            if work > small_work && enough(work) {
                 stopped_early = true;
                 break;
             }
