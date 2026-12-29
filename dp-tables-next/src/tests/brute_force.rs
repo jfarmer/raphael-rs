@@ -3,7 +3,7 @@
 use crate::{Complete, Cost, Cover, End, Graph, Outcomes};
 use dp_tables::AtomicFlag;
 use rand::{Rng, rngs::StdRng};
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Edge {
@@ -191,9 +191,38 @@ impl Problem {
         found
     }
 
-    /// Whether some cycle that `node` reaches gives budget back. `path` has the nodes so far and
-    /// what was spent before each one.
-    pub fn has_refund_cycle(&self, node: usize, spent: i32, path: &mut Vec<(usize, i32)>) -> bool {
+    /// Every position that a walk from this one reads. A demand below 0 counts as 0.
+    pub fn read_positions(
+        &self,
+        node: usize,
+        budget: i32,
+        demand: i32,
+        read: &mut HashSet<(usize, i32, i32)>,
+    ) {
+        if !read.insert((node, budget, demand)) {
+            return;
+        }
+        let is_possible = |edge: &&Edge| budget >= edge.needs && budget >= edge.spends;
+        for outcomes in &self.0[node] {
+            let edges = outcomes.as_slice();
+            if edges.iter().all(|edge| is_possible(&edge)) {
+                for edge in edges {
+                    let missing = (demand - edge.covers).max(0);
+                    self.read_positions(edge.to, budget - edge.spends, missing, read);
+                }
+            }
+        }
+    }
+
+    /// Whether some cycle of `k` moves that `node` reaches spends less than `k * least`. `path` has the
+    /// nodes so far and what was spent before each one, less `least` for each move.
+    pub fn has_cheap_cycle(
+        &self,
+        node: usize,
+        least: i32,
+        spent: i32,
+        path: &mut Vec<(usize, i32)>,
+    ) -> bool {
         if let Some(&(_, before)) = path.iter().find(|&&(other, _)| other == node) {
             return spent < before;
         }
@@ -204,7 +233,7 @@ impl Problem {
         });
         let found = edges
             .into_iter()
-            .any(|edge| self.has_refund_cycle(edge.to, spent + edge.spends, path));
+            .any(|edge| self.has_cheap_cycle(edge.to, least, spent + edge.spends - least, path));
         path.pop();
         found
     }

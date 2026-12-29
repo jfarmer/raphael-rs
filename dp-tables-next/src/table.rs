@@ -1,10 +1,10 @@
 //! From a plan to the values.
 use crate::{
-    BuildError, Complete, Encoding, Graph, Interrupted, NoWalk, Node, OneScore, Outcomes, Position,
+    BuildError, Complete, Encoding, Interrupted, NoWalk, Node, OneScore, Outcomes, Position,
     Refusal, Walk, X8,
     fill::Moves,
     graph::{KnownNode, NodeId, NodeMap, unique_number},
-    stages::{Move, Packed},
+    stages::{Layers, Move, Packed},
 };
 use dp_tables::{AtomicFlag, memory::vec_bytes};
 use std::{num::NonZeroUsize, sync::Arc};
@@ -34,56 +34,98 @@ pub struct Place {
     pub(crate) index: u32,
     /// See `Rows::shape`.
     shape: u32,
+    pub(crate) layers: NodeLayers,
+}
+
+/// The layers of a node.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NodeLayers {
+    /// The layer of budget 0. See `Graph::costs`.
+    pub shift: u16,
+    /// The highest layer that the table has for the node.
+    pub last: u16,
+}
+
+impl NodeLayers {
+    /// The layer of the node with this budget, or `None` if the table does not have it.
+    #[inline]
+    pub fn layer(self, budget: usize) -> Option<usize> {
+        let layer = budget.checked_add(self.shift.into())?;
+        (layer <= self.last.into()).then_some(layer)
+    }
 }
 
 /// The rows of a shape. All of its plans and tables use this.
 pub(crate) struct Rows<N> {
     pub node_map: Arc<NodeMap<N>>,
-    /// The row that each node reads.
-    pub of: Vec<u32>,
-    pub count: usize,
+    /// Where each node is, or `None` if no walk in the scope reaches it.
+    pub places: Vec<Option<Place>>,
+    /// The node whose moves each row has.
+    pub nodes: Vec<NodeId>,
+    /// The highest layer that a node of each row needs.
+    pub last: Vec<u16>,
     /// A different number for every shape. Lookups compare it with `Place::shape`.
     shape: u32,
 }
 
 impl<N: Node> Rows<N> {
-    pub fn new<E>(graph: &Graph<N, E>, owners: &[NodeId]) -> Self {
+    /// Each node reads the row of its owner, which has the same shift.
+    pub fn new(
+        node_map: &Arc<NodeMap<N>>,
+        owners: &[NodeId],
+        node_layers: &[Option<NodeLayers>],
+    ) -> Self {
+        let in_scope = (0..).map(NodeId).zip(owners).zip(node_layers);
+        let own = in_scope.filter(|((node, owner), layers)| node == *owner && layers.is_some());
+        let nodes: Vec<_> = own.map(|((node, _), _)| node).collect();
         let mut own = vec![0; owners.len()];
-        for (row, NodeId(node)) in (0..).zip(own_rows(owners)) {
+        for (row, &NodeId(node)) in (0..).zip(&nodes) {
             own[node as usize] = row;
         }
-        let of = owners.iter().map(|&NodeId(owner)| own[owner as usize]);
+        let shape = unique_number();
+        let mut last = vec![0; nodes.len()];
+        let places = owners.iter().zip(node_layers).map(|(owner, layers)| {
+            let layers = (*layers)?;
+            let index = own[owner.0 as usize];
+            let last = &mut last[index as usize];
+            *last = layers.last.max(*last);
+            Some(Place {
+                index,
+                shape,
+                layers,
+            })
+        });
         Self {
-            node_map: Arc::clone(&graph.node_map),
-            of: of.collect(),
-            count: own_rows(owners).count(),
-            shape: unique_number(),
+            node_map: Arc::clone(node_map),
+            places: places.collect(),
+            nodes,
+            last,
+            shape,
         }
     }
 
     pub fn bytes(&self) -> usize {
-        vec_bytes(&self.of)
+        vec_bytes(&self.places) + vec_bytes(&self.nodes) + vec_bytes(&self.last)
     }
 
-    pub fn place(&self, node: KnownNode) -> Option<Place> {
-        let NodeId(node) = self.node_map.id(node);
-        let &index = self.of.get(node as usize)?;
-        let shape = self.shape;
-        Some(Place { index, shape })
+    pub fn place(&self, NodeId(node): NodeId) -> Option<Place> {
+        self.places[node as usize]
     }
 
-    /// `place` for a caller that does not have a `KnownNode`.
+    /// The layers of the row that a node reads. The node needs only a part of them if another node
+    /// of the row has more budget.
+    pub fn row_layers(&self, node: NodeId) -> NodeLayers {
+        let place = self.place(node).expect("the scope has the node");
+        NodeLayers {
+            last: self.last[place.index as usize],
+            ..place.layers
+        }
+    }
+
+    /// `place` for a caller that does not have a `NodeId`.
     pub fn find(&self, node: &N) -> Option<Place> {
-        self.place(self.node_map.find(node)?)
+        self.place(self.node_map.id(self.node_map.find(node)?))
     }
-}
-
-/// The nodes that have their own row, in the order of the rows.
-pub(crate) fn own_rows(owners: &[NodeId]) -> impl Iterator<Item = NodeId> {
-    (0..)
-        .map(NodeId)
-        .zip(owners)
-        .filter_map(|(node, &owner)| (node == owner).then_some(node))
 }
 
 /// See `Estimate::updates`. Layer 0 has none, because every move costs something.
@@ -97,7 +139,7 @@ pub struct Plan<N, C: Encoding> {
     pub(crate) complete: Complete,
     pub(crate) moves: Arc<Moves<C::Weight>>,
     pub(crate) rows: Arc<Rows<N>>,
-    pub(crate) layers: usize,
+    pub(crate) layers: Layers,
     pub(crate) columns: usize,
 }
 
@@ -140,7 +182,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     /// solver can drop the graph and the other plans.
     pub fn reserve(&self) -> Result<Reserved<N, C>, Refusal> {
         Ok(Reserved {
-            layers: self.empty_layers(self.layers)?,
+            layers: self.empty_layers(self.layers.count)?,
             plan: self.clone(),
         })
     }
@@ -159,7 +201,6 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         Table {
             cells: self.cells,
             rows: Arc::clone(&self.rows),
-            layers: self.layers,
             columns: self.columns,
             values: Vec::new(),
         }
@@ -167,7 +208,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 
     /// The memory for the cells of `count` layers.
     fn empty_layers(&self, count: usize) -> Result<Vec<Vec<C::Cell>>, Refusal> {
-        let cells = self.rows.count.checked_mul(self.columns);
+        let cells = self.rows.nodes.len().checked_mul(self.columns);
         let cells = cells.ok_or(Refusal::TooLarge)?;
         let layer = |_| {
             let mut layer = Vec::new();
@@ -192,10 +233,10 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         &self,
         read: impl Fn(usize, usize, usize) -> C::Cell,
         m: &Move<C::Weight>,
-        budget: usize,
+        layer: usize,
         demand: usize,
     ) -> C::Cell {
-        match m.map(|(packed, _)| self.outcome_value(&read, packed, budget, demand)) {
+        match m.map(|(packed, _)| self.outcome_value(&read, packed, layer, demand)) {
             Outcomes::Single(value) => value,
             Outcomes::Worst([a, b]) => self.cells.worse(a, b),
         }
@@ -205,13 +246,13 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         &self,
         read: impl Fn(usize, usize, usize) -> C::Cell,
         packed: Packed<C::Weight>,
-        budget: usize,
+        layer: usize,
         demand: usize,
     ) -> C::Cell {
-        if usize::from(packed.needs) > budget {
+        if usize::from(packed.needs) > layer {
             return self.cells.no_walk();
         }
-        let left = budget - usize::from(packed.cost);
+        let left = layer - usize::from(packed.cost);
         let missing = demand.saturating_sub(packed.cover.into());
         let mut after = read(left, packed.child.row() as usize, missing);
         if self.can_end(packed, left, missing) {
@@ -220,7 +261,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         self.cells.earn(after, packed.weight)
     }
 
-    /// Whether a walk can end with a move after which this budget and this demand are left.
+    /// Whether a walk can end with a move after which this demand is left and that leads to layer
+    /// `left`. `Complete::Exactly` has no refunds, so its layers are the budgets.
     fn can_end(&self, packed: Packed<C::Weight>, left: usize, missing: usize) -> bool {
         match self.complete {
             Complete::WithLeftovers => packed.child.ends() && missing == 0,
@@ -258,8 +300,6 @@ impl<N: Node, C: Encoding> Reserved<N, C> {
 pub struct Table<N, C: Encoding> {
     cells: C,
     rows: Arc<Rows<N>>,
-    /// The number of layers when the table is complete. `values` has the filled ones.
-    layers: usize,
     columns: usize,
     /// Each layer has the cells of all rows.
     values: Vec<Vec<C::Cell>>,
@@ -287,14 +327,17 @@ impl<N: Node, C: Encoding> Table<N, C> {
         let Ok(budget) = usize::try_from(budget) else {
             return Bound::NoWalk;
         };
-        self.assert_filled(budget);
-        let (Some(place), true) = (self.rows.find(&node), budget < self.layers) else {
+        let Some(place) = self.rows.find(&node) else {
             return Bound::Unknown;
         };
+        let Some(layer) = place.layers.layer(budget) else {
+            return Bound::Unknown;
+        };
+        self.assert_filled(layer, budget);
         let demand = usize::try_from(demand).unwrap_or(0).min(self.columns - 1);
         let score = self
             .cells
-            .score(self.cell(budget, place.index as usize, demand));
+            .score(self.cell(layer, place.index as usize, demand));
         score.map_or(Bound::NoWalk, Bound::AtMost)
     }
 
@@ -309,7 +352,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
 
     /// The same as `Shape::place`, for a solver that has dropped the shape.
     pub fn place(&self, node: KnownNode) -> Option<Place> {
-        self.rows.place(node)
+        self.rows.place(self.rows.node_map.id(node))
     }
 
     /// `bound` for the inner loop of a search, as a plain number: `no_walk` if there is no complete
@@ -344,12 +387,12 @@ impl<N: Node, C: Encoding> Table<N, C> {
         let Ok(budget) = usize::try_from(budget) else {
             return empty(self.cells.no_walk());
         };
-        self.assert_filled(budget);
-        let Some(layer) = self.values.get(budget) else {
+        let Some(layer) = place.layers.layer(budget) else {
             return empty(self.cells.most());
         };
+        self.assert_filled(layer, budget);
         Bounds {
-            row: &layer[place.index as usize * self.columns..][..self.columns],
+            row: &self.values[layer][place.index as usize * self.columns..][..self.columns],
             ..empty(self.cells.no_walk())
         }
     }
@@ -388,9 +431,9 @@ impl<N: Node, C: Encoding> Table<N, C> {
         Ok(())
     }
 
-    fn assert_filled(&self, budget: usize) {
-        let is_missing = (self.values.len()..self.layers).contains(&budget);
-        assert!(!is_missing, "the table is not filled up to budget {budget}");
+    fn assert_filled(&self, layer: usize, budget: usize) {
+        let is_filled = layer < self.values.len();
+        assert!(is_filled, "the table is not filled up to budget {budget}");
     }
 }
 
@@ -432,14 +475,15 @@ pub struct Growing<N, C: Encoding> {
 }
 
 impl<N: Node, C: Encoding> Growing<N, C> {
-    /// Fill the table up to `budget`. After an error, the budgets that are filled stay.
+    /// Fill the table up to `budget`. With `Scope::FromRoot`, this is the budget of the root. After an
+    /// error, the budgets that are filled stay.
     ///
     /// # Panics
     ///
     /// Panics if `budget` is above the one in `Scope`.
     pub fn extend_to(&mut self, budget: u16, stop: &AtomicFlag) -> Result<(), BuildError> {
-        let layers = usize::from(budget) + 1;
-        let most = self.plan.layers;
+        let layers = self.plan.layers.up_to(budget);
+        let most = self.plan.layers.count;
         assert!(layers <= most, "budget {budget} is above the scope");
         let missing = layers.saturating_sub(self.table.values.len());
         let layers = self.plan.empty_layers(missing)?;
@@ -448,7 +492,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
 
     /// Free the memory of every budget above `budget`.
     pub fn shorten_to(&mut self, budget: u16) {
-        self.table.values.truncate(usize::from(budget) + 1);
+        self.table.values.truncate(self.plan.layers.up_to(budget));
     }
 
     pub fn table(&self) -> &Table<N, C> {
@@ -463,7 +507,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
 
     /// The number of cells that are filled.
     pub fn filled_cells(&self) -> usize {
-        self.table.values.len() * self.plan.rows.count * self.plan.columns
+        self.table.values.len() * self.plan.rows.nodes.len() * self.plan.columns
     }
 
     /// The memory of the cells and the moves, without the parts that other tables also use.
@@ -500,32 +544,33 @@ impl<N: Node, C: Encoding> Growing<N, C> {
         assert!(demand <= most, "the demand is above the one of the root");
         let place = table.rows.find(&node).expect("the bound is known");
         let mut row = place.index as usize;
-        let mut budget = budget as usize;
+        let layer = place.layers.layer(budget as usize);
+        let mut layer = layer.expect("the bound is known");
         let mut demand = demand.max(0) as usize;
         let complete = plan.cells.complete();
         let cell = |layer, row, column| table.cell(layer, row, column);
         let mut walk = Vec::new();
         loop {
-            let best = cell(budget, row, demand);
+            let best = cell(layer, row, demand);
             if plan.complete == Complete::Whenever && best == complete {
                 return Ok(Walk(walk));
             }
             let m = (plan.moves.with_edges(row))
-                .find(|m| plan.value(cell, m, budget, demand) == best)
+                .find(|m| plan.value(cell, m, layer, demand) == best)
                 .expect("a move has the value of the cell");
             let (packed, edge) = match m {
                 Outcomes::Single(outcome) => outcome,
                 Outcomes::Worst([a, b]) => {
-                    let value = plan.outcome_value(cell, a.0, budget, demand);
+                    let value = plan.outcome_value(cell, a.0, layer, demand);
                     if value == best { a } else { b }
                 }
             };
             walk.push(edge);
-            budget -= usize::from(packed.cost);
+            layer -= usize::from(packed.cost);
             demand = demand.saturating_sub(packed.cover.into());
             row = packed.child.row() as usize;
-            let next = cell(budget, row, demand);
-            if plan.can_end(packed, budget, demand) && plan.cells.better(next, complete) == complete
+            let next = cell(layer, row, demand);
+            if plan.can_end(packed, layer, demand) && plan.cells.better(next, complete) == complete
             {
                 return Ok(Walk(walk));
             }

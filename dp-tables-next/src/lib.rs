@@ -7,7 +7,7 @@
 //!
 //! `Graph` -> `Costed` -> `Shape` -> `Plan` -> `Reserved` -> `Table`
 //!
-//! Refunds, `Scope::FromRoot`, `merge_equal`, shared budgets and the estimates are `todo!()`.
+//! `merge_equal`, shared budgets and the estimates are `todo!()`.
 
 mod cells;
 mod fill;

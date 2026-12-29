@@ -4,10 +4,10 @@ use crate::{
     BuildError, Encoding, Graph, Node, Refusal,
     fill::{MoveList, Moves},
     graph::{EdgeId, KnownNode, NodeId, Outcomes},
-    table::{Place, Plan, Rows, own_rows, updates},
+    table::{NodeLayers, Place, Plan, Rows, updates},
 };
 use dp_tables::{AtomicFlag, memory::vec_bytes};
-use std::{hash::Hash, sync::Arc};
+use std::{collections::BinaryHeap, hash::Hash, sync::Arc};
 
 /// What a move takes from the budget.
 #[derive(Clone, Copy, Debug)]
@@ -83,7 +83,7 @@ pub enum Scope {
     /// Those that a walk from the root with this budget can read.
     FromRoot(u16),
     /// All nodes with every budget up to this one, for a solver that reads the root with every
-    /// budget.
+    /// budget. After a refund, a walk can have more, so the table also has what such a walk reads.
     Everything(u16),
 }
 
@@ -122,36 +122,131 @@ impl<N: Node, E> Graph<N, E> {
         complete: Complete,
         cost: impl Fn(&N, &E, &N) -> Cost,
     ) -> Result<Costed<N, E>, BuildError> {
-        let Scope::Everything(budget) = scope else {
-            todo!("Scope::FromRoot")
+        let costs = read_edges(self, cost);
+        if complete == Complete::Exactly && costs.iter().any(|cost| cost.spends <= 0) {
+            return Err(Refusal::RefundWithExactBudget.into());
+        }
+        let shifts = least_shifts(self, &costs).ok_or(Refusal::CheapCycle)?;
+        let (budget, shift) = match scope {
+            Scope::FromRoot(budget) => (budget, shifts[0]),
+            Scope::Everything(budget) => {
+                let most = shifts.iter().copied().max();
+                (budget, most.expect("a graph has a root"))
+            }
         };
-        // `Packed` has a `u16` for a cost. A cost of `u16::MAX` must be more than any budget.
-        if budget == u16::MAX {
+        // `Packed` has a `u16` for a cost.
+        let last = u16::try_from(i64::from(budget) + shift).map_err(|_| Refusal::TooLarge)?;
+        if last == u16::MAX {
             return Err(Refusal::TooLarge.into());
         }
-        let costs = read_edges(self, cost);
-        if costs.iter().any(|cost| cost.spends <= 0) {
-            if complete == Complete::Exactly {
-                return Err(Refusal::RefundWithExactBudget.into());
-            }
-            todo!("refunds")
-        }
+        let starts = match scope {
+            Scope::FromRoot(_) => 1,
+            Scope::Everything(_) => shifts.len(),
+        };
+        let node_layers = layers_to_read(self, &costs, &shifts, budget, starts);
         Ok(Costed {
             graph: Arc::clone(self),
+            scope,
             complete,
             costs,
-            layers: usize::from(budget) + 1,
+            node_layers,
+            layers: Layers {
+                count: usize::from(last) + 1,
+                shift: shift as usize,
+            },
         })
+    }
+}
+
+/// See `Graph::costs`. Return `None` if a cycle of `k` moves costs less than `k`.
+fn least_shifts<N, E>(graph: &Graph<N, E>, costs: &[Cost]) -> Option<Vec<i64>> {
+    let mut shifts = vec![0; graph.moves.len()];
+    // Without such a cycle, the walk that decides a shift visits no node twice.
+    for _ in 0..=shifts.len() {
+        let mut changed = false;
+        // Most moves lead to a later node.
+        for (from, moves) in graph.moves.iter().enumerate().rev() {
+            for &(NodeId(to), EdgeId(edge)) in moves.iter().flat_map(Outcomes::as_slice) {
+                let least = 1 - i64::from(costs[edge as usize].spends) + shifts[to as usize];
+                if least > shifts[from] {
+                    shifts[from] = least;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return Some(shifts);
+        }
+    }
+    None
+}
+
+/// The layers of each node that a walk can read if it begins with `budget` at one of the first
+/// `starts` nodes. After a refund, a walk can have more than `budget`.
+fn layers_to_read<N, E>(
+    graph: &Graph<N, E>,
+    costs: &[Cost],
+    shifts: &[i64],
+    budget: u16,
+    starts: usize,
+) -> Vec<Option<NodeLayers>> {
+    let mut layers = vec![None; shifts.len()];
+    let starts = shifts[..starts].iter().zip(0..);
+    // Every move leads to an earlier layer, so the first layer that is found for a node is its last.
+    let mut found: BinaryHeap<_> = starts
+        .map(|(&shift, node)| (i64::from(budget) + shift, node))
+        .collect();
+    while let Some((last, node)) = found.pop() {
+        if layers[node].is_some() {
+            continue;
+        }
+        let shift = shifts[node];
+        layers[node] = Some(NodeLayers {
+            shift: shift as u16,
+            last: last as u16,
+        });
+        let budget = last - shift;
+        let is_possible =
+            |&&(_, EdgeId(edge)): &&_| i64::from(costs[edge as usize].needs) <= budget;
+        for outcomes in &graph.moves[node] {
+            let outcomes = outcomes.as_slice();
+            if outcomes.iter().filter(is_possible).count() < outcomes.len() {
+                continue;
+            }
+            for &(NodeId(to), EdgeId(edge)) in outcomes {
+                let left = budget - i64::from(costs[edge as usize].spends);
+                found.push((left + shifts[to as usize], to as usize));
+            }
+        }
+    }
+    layers
+}
+
+/// The layers of a table. A node with budget `b` is in layer `NodeLayers::shift + b`.
+#[derive(Clone, Copy)]
+pub(crate) struct Layers {
+    pub count: usize,
+    /// The shift of the root with `Scope::FromRoot`, and the largest one with `Scope::Everything`.
+    shift: usize,
+}
+
+impl Layers {
+    /// The number of layers that a table with this budget has. This can be more than `count`.
+    pub fn up_to(self, budget: u16) -> usize {
+        usize::from(budget) + self.shift + 1
     }
 }
 
 /// A graph with a budget. It has everything that depends only on costs.
 pub struct Costed<N, E> {
     graph: Arc<Graph<N, E>>,
+    scope: Scope,
     complete: Complete,
     /// The cost of each edge.
     costs: Vec<Cost>,
-    layers: usize,
+    /// The layers of each node, or `None` if no walk in the scope reaches it.
+    node_layers: Vec<Option<NodeLayers>>,
+    layers: Layers,
 }
 
 impl<N: Node, E> Costed<N, E> {
@@ -193,8 +288,9 @@ impl<N: Node, E> Costed<N, E> {
         let covers = self.graph.edges.iter().map(cover);
         let owners: Vec<_> = (0..self.graph.nodes.len() as u32).map(NodeId).collect();
         Shape {
-            rows: Arc::new(Rows::new(&self.graph, &owners)),
+            rows: Arc::new(Rows::new(&self.graph.node_map, &owners, &self.node_layers)),
             graph: Arc::clone(&self.graph),
+            scope: self.scope,
             complete: self.complete,
             limits: Arc::new(self.costs.iter().copied().zip(covers).collect()),
             layers: self.layers,
@@ -208,10 +304,11 @@ impl<N: Node, E> Costed<N, E> {
 /// Everything about a table except what its moves are worth.
 pub struct Shape<N, E> {
     graph: Arc<Graph<N, E>>,
+    scope: Scope,
     complete: Complete,
     /// The cost and the cover of each edge. The shapes that `stand_in` returns use the same ones.
     limits: Arc<Vec<(Cost, Cover)>>,
-    layers: usize,
+    layers: Layers,
     /// The demand of the root.
     demand: u16,
     /// The node whose row each node reads.
@@ -247,7 +344,8 @@ impl<N: Node, E> Shape<N, E> {
     }
 
     fn move_list(&self) -> Arc<MoveList<()>> {
-        let moves = own_rows(&self.owners).map(|node| self.moves_of(node, |_| ()));
+        let moves = self.rows.nodes.iter();
+        let moves = moves.map(|&node| self.moves_of(node, |_| ()));
         Arc::new(MoveList::new(moves))
     }
 
@@ -267,27 +365,27 @@ impl<N: Node, E> Shape<N, E> {
     /// Where the tables have a node, or `None` if no walk in the scope reaches it. The place is valid
     /// for every table of this shape, so a search can find it once and then read many tables.
     pub fn place(&self, node: KnownNode) -> Option<Place> {
-        self.rows.place(node)
+        self.rows.place(self.rows.node_map.id(node))
     }
 
     /// The number of moves that a fill reads for each amount of budget. A move with two outcomes counts
     /// twice.
     pub fn move_count(&self) -> usize {
-        let moves =
-            own_rows(&self.owners).flat_map(|NodeId(node)| &self.graph.moves[node as usize]);
+        let moves = self.rows.nodes.iter();
+        let moves = moves.flat_map(|&node| self.possible_moves(node));
         moves.map(|outcomes| outcomes.as_slice().len()).sum()
     }
 
     /// The cell updates that fill a table up to `budget`, as in `Estimate::updates`.
     pub fn update_count(&self, budget: u16) -> u64 {
-        let filled = usize::from(budget) + 1;
-        updates(filled.min(self.layers), self.columns(), self.move_count())
+        let filled = self.layers.up_to(budget).min(self.layers.count);
+        updates(filled, self.columns(), self.move_count())
     }
 
     /// The most cells that a table has for one amount of budget. A solver uses this to decide how many
     /// tables it wants.
     pub fn cells_per_budget(&self) -> usize {
-        self.rows.count * self.columns()
+        self.rows.nodes.len() * self.columns()
     }
 
     /// Nodes share a row if their moves have equal edges, costs and covers and lead to nodes that
@@ -312,7 +410,7 @@ impl<N: Node, E> Shape<N, E> {
     /// CLAIM by the solver: `stand_in(s)` is worth at least as much as `s`. The row of `s` is
     /// dropped, and its lookups read the row of `stand_in(s)`. If the claim is wrong, the bound is too
     /// low and the solver can lose the best walk. A node keeps its row if the graph does not have
-    /// its stand-in.
+    /// its stand-in, or if the stand-in has another shift, see `Graph::costs`.
     ///
     /// The claim can depend on the weights. In a debug build `earns` checks that a move of the
     /// stand-in beats each move of `s`. It compares the costs before the shifts, and the children
@@ -320,12 +418,24 @@ impl<N: Node, E> Shape<N, E> {
     ///
     /// # Panics
     ///
-    /// Panics if a stand-in has another node as its own stand-in.
+    /// Panics if a stand-in has another node as its own stand-in. Panics with `Scope::FromRoot`,
+    /// because a stand-in can cover more than its node and then need other demands.
     #[must_use]
     pub fn stand_in(&self, stand_in: impl Fn(&N) -> N) -> Self {
-        let find = |NodeId(id): NodeId| {
-            let stand_in = self.graph.find(&stand_in(&self.graph.nodes[id as usize]));
-            stand_in.map_or(NodeId(id), |node| self.graph.node_map.id(node))
+        let has_all_demands = matches!(self.scope, Scope::Everything(_));
+        assert!(has_all_demands, "a stand-in needs `Scope::Everything`");
+        let node_layers: Vec<_> = (self.rows.places.iter())
+            .map(|place| place.map(|place| place.layers))
+            .collect();
+        let shift = |node| self.rows.place(node).map(|place| place.layers.shift);
+        let find = |node: NodeId| {
+            let stand_in = self
+                .graph
+                .find(&stand_in(&self.graph.nodes[node.0 as usize]));
+            let stand_in = stand_in.map(|stand_in| self.graph.node_map.id(stand_in));
+            // All nodes that share a row have the same shift.
+            let stand_in = stand_in.filter(|&stand_in| shift(stand_in) == shift(node));
+            stand_in.unwrap_or(node)
         };
         let owners: Vec<_> = self.owners.iter().map(|&owner| find(owner)).collect();
         for &NodeId(owner) in &owners {
@@ -333,8 +443,9 @@ impl<N: Node, E> Shape<N, E> {
             assert!(is_last, "a stand-in has another node as its own stand-in");
         }
         let shape = Self {
-            rows: Arc::new(Rows::new(&self.graph, &owners)),
+            rows: Arc::new(Rows::new(&self.graph.node_map, &owners, &node_layers)),
             graph: Arc::clone(&self.graph),
+            scope: self.scope,
             complete: self.complete,
             limits: Arc::clone(&self.limits),
             layers: self.layers,
@@ -360,14 +471,11 @@ impl<N: Node, E> Shape<N, E> {
     ) -> Result<Plan<N, C>, BuildError> {
         let moves_of = |node| self.moves_of(node, |edge| cells.weight(score(edge)));
         if cfg!(debug_assertions) {
-            for (node, &owner) in (0..).map(NodeId).zip(&self.owners) {
+            let nodes = (0..).map(NodeId).zip(&self.owners);
+            let in_scope = nodes.filter(|&(node, _)| self.rows.place(node).is_some());
+            for (node, &owner) in in_scope {
                 let better = moves_of(owner);
-                // A walk cannot make a move that needs more than the whole budget.
-                let is_possible = |m: &Move<C::Weight>| {
-                    let mut outcomes = m.as_slice().iter();
-                    outcomes.all(|(packed, _)| usize::from(packed.needs) < self.layers)
-                };
-                for m in moves_of(node).into_iter().filter(is_possible) {
+                for m in moves_of(node) {
                     let is_beaten = better
                         .iter()
                         .any(|other| beats(other, &m, self.complete, cells));
@@ -375,18 +483,18 @@ impl<N: Node, E> Shape<N, E> {
                 }
             }
         }
-        let weights = own_rows(&self.owners)
-            .flat_map(|NodeId(node)| &self.graph.moves[node as usize])
+        let weights = (self.rows.nodes.iter())
+            .flat_map(|&node| self.possible_moves(node))
             .flat_map(Outcomes::as_slice)
             .map(|&(_, edge)| cells.weight(score(self.graph.edge(edge))));
         // Every move costs at least one layer.
-        if !cells.has_headroom(self.layers.saturating_sub(1), weights) {
+        if !cells.has_headroom(self.layers.count - 1, weights) {
             return Err(Refusal::NoHeadroom.into());
         }
         let moves = match &self.shared_moves {
             Some(list) => Moves::shared(list, |edge| cells.weight(score(self.graph.edge(edge)))),
             None => {
-                let moves = own_rows(&self.owners).map(moves_of);
+                let moves = self.rows.nodes.iter().copied().map(moves_of);
                 let moves = moves.map(|moves| without_beaten(&moves, self.complete, cells));
                 Moves::Own(MoveList::new(moves))
             }
@@ -405,27 +513,45 @@ impl<N: Node, E> Shape<N, E> {
         usize::from(self.demand) + 1
     }
 
-    /// The moves of a node, first those with one outcome and then those with two.
+    /// The moves of a node that the last layer of its row has the budget for.
+    fn possible_moves(
+        &self,
+        node: NodeId,
+    ) -> impl Iterator<Item = &Outcomes<(NodeId, EdgeId)>> + Clone {
+        let NodeLayers { shift, last } = self.rows.row_layers(node);
+        let most = i32::from(last - shift);
+        self.graph.moves[node.0 as usize]
+            .iter()
+            .filter(move |outcomes| {
+                let mut edges = outcomes.as_slice().iter().map(|&(_, EdgeId(edge))| edge);
+                edges.all(|edge| self.limits[edge as usize].0.needs <= most)
+            })
+    }
+
+    /// The possible moves of a node, first those with one outcome and then those with two.
     fn moves_of<W: Copy>(&self, node: NodeId, weight: impl Fn(&E) -> W) -> Vec<Move<W>> {
-        let pack = |(NodeId(to), id): (NodeId, EdgeId)| {
+        let from = self.rows.row_layers(node);
+        let pack = |(to, id): (NodeId, EdgeId)| {
             let edge = id.0 as usize;
             let (cost, cover) = self.limits[edge];
-            // `costs` accepts only budgets below `u16::MAX`.
-            let [spends, needs] =
-                [cost.spends, cost.needs].map(|cost| u16::try_from(cost).unwrap_or(u16::MAX));
+            let child = self
+                .rows
+                .place(to)
+                .expect("a possible move stays in the scope");
+            let spends = cost.spends + i32::from(from.shift) - i32::from(child.layers.shift);
             let packed = Packed {
-                child: Child::new(self.rows.of[to as usize], cover.end == End::Allowed),
-                cost: spends,
-                needs,
+                child: Child::new(child.index, cover.end == End::Allowed),
+                cost: spends as u16,
+                needs: cost.needs as u16 + from.shift,
                 cover: cover.demand.clamp(0, self.demand.into()) as u16,
                 weight: weight(&self.graph.edges[edge]),
             };
             (packed, id)
         };
-        let moves = &self.graph.moves[node.0 as usize];
+        let moves = self.possible_moves(node);
         let is_single = |outcomes: &&Outcomes<_>| matches!(outcomes, Outcomes::Single(_));
-        let single = moves.iter().filter(is_single);
-        let moves = single.chain(moves.iter().filter(|outcomes| !is_single(outcomes)));
+        let single = moves.clone().filter(is_single);
+        let moves = single.chain(moves.filter(|outcomes| !is_single(outcomes)));
         moves.map(|outcomes| outcomes.map(pack)).collect()
     }
 }

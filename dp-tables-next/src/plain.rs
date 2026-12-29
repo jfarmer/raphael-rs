@@ -19,13 +19,13 @@ impl<N: Node, C: Encoding> Plan<N, C> {
                 .map(|demand| cell(&moves, demand))
                 .collect()
         };
-        (0..self.rows.count).map(row).collect()
+        (0..self.rows.nodes.len()).map(row).collect()
     }
 
     /// A table with every bound of the plan.
     pub(crate) fn fill_plain(&self) -> PlainTable<'_, N, C> {
         let mut layers = Vec::new();
-        for _ in 0..self.layers {
+        for _ in 0..self.layers.count {
             layers.push(self.next_layer(&layers));
         }
         PlainTable { plan: self, layers }
@@ -48,12 +48,17 @@ impl<N: Node, C: Encoding> PlainTable<'_, N, C> {
         if budget < 0 {
             return Bound::NoWalk;
         }
-        let place = self.plan.rows.find(&node);
-        let (Some(place), Some(layer)) = (place, self.layers.get(budget as usize)) else {
+        let Some(place) = self.plan.rows.find(&node) else {
+            return Bound::Unknown;
+        };
+        let Some(layer) = place.layers.layer(budget as usize) else {
             return Bound::Unknown;
         };
         let demand = demand.clamp(0, self.plan.columns as i32 - 1) as usize;
-        let score = self.plan.cells.score(layer[place.index as usize][demand]);
+        let score = self
+            .plan
+            .cells
+            .score(self.layers[layer][place.index as usize][demand]);
         score.map_or(Bound::NoWalk, Bound::AtMost)
     }
 }

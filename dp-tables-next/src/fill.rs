@@ -270,7 +270,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         S: Iterator<Item = Packed<C::Weight>>,
         P: Iterator<Item = [Packed<C::Weight>; 2]>,
     {
-        layer.resize(self.rows.count * self.columns, self.nothing());
+        layer.resize(self.rows.nodes.len() * self.columns, self.nothing());
         layer
             .par_chunks_exact_mut(self.columns)
             .enumerate()
