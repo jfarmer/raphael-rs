@@ -645,9 +645,8 @@ impl<R: Rules> Table<R> {
         }
         let longest_delay: NonZeroUsize = longest_delay.into();
         let mut layout = layout;
-        let last = layout.layers.iter().map(|l| l.needed.lo() + l.needed.width()).max().unwrap_or(0);
         let gain = (0..layout.rows.len()).flat_map(|n| rules.moves(NodeId(n)).map(|m| usize::from(m.gain))).max();
-        let pad = gain.unwrap_or(0).min(last).next_multiple_of(crate::strip::W);
+        let pad = gain.unwrap_or(0).next_multiple_of(crate::strip::W);
         for t in 0..layout.layers.len() {
             layout.layers[t].pad = pad;
             let end = (t + longest_delay.get()).min(layout.layers.len() - 1);
