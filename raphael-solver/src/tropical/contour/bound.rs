@@ -3,25 +3,26 @@
 //! If no table fits, the quality cap is the upper bound of every state.
 mod model;
 mod plan;
-mod reach;
 mod refusal;
 mod row;
 mod schedule;
 mod table;
 
 use crate::tropical::bound_table::{Finished, FrozenBound};
+use crate::tropical::contour::policy;
 use crate::tropical::graph::{LossLevel, Node, NodeId, WorstCase};
 use crate::tropical::state_block::States;
 use crate::tropical::{CraftSettings, Statistics};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
+use dp_tables::strip;
 pub(in crate::tropical) use model::ColumnWidth;
 use model::{Account, Potential};
 use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
 use schedule::{Nodes, Place, Schedule};
-use table::{Lookup, Table};
+use table::Table;
 use tropical_algebra::number::Number;
 use wide::{CmpGt, i32x8};
 
@@ -45,16 +46,26 @@ impl PlannedBound {
         self.settings
     }
 
-    /// See `FittingPlan::work`. Return `None` if no table fits.
+    /// See `Table::work` in `dp_tables`. Return `None` if no table fits.
     pub(in crate::tropical) fn work(&self) -> Option<u64> {
         let accepted = self.first.accepted.as_ref();
         accepted.map(|(_, plan)| plan.work())
     }
 
+    /// Filling a table of this bound seldom takes fewer cell updates than this. The table has at
+    /// least `strip::W` columns in every layer. `moves` is the number of moves in the graph of
+    /// Horizon, which is similar, but merges the nodes for each number of unused charges. There are
+    /// only some of these nodes before a charge is used, so those do not count.
+    pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> u64 {
+        let layers = i32::from(sim.max_cp) / policy::CP_STEP;
+        let charges = sim.stellar_steady_hand_charges.max(1);
+        moves as u64 * u64::from(charges) * strip::W as u64 * layers as u64
+    }
+
     /// The memory that `build` needs for the table and for filling it.
     pub(in crate::tropical) fn bytes(&self) -> usize {
         let accepted = self.first.accepted.as_ref();
-        accepted.map_or(0, |(_, plan)| plan.fitting().bytes())
+        accepted.map_or(0, |(nodes, plan)| nodes.bytes() + plan.fitting().bytes())
     }
 
     /// Return `None` if no table fits.
@@ -85,7 +96,7 @@ impl PlannedBound {
         };
         error.refusal()?;
         // There was not enough memory for this table. Fill the first one for which there is. This
-        // compiles the graphs again.
+        // compiles the graph again.
         drop(nodes);
         let Selection { accepted, refusals } =
             select(self.settings, stop, |plan| Table::build(plan, stop))?;
@@ -120,14 +131,13 @@ pub(in crate::tropical) struct Frozen<'a> {
     account: Account,
     /// `None` if the table has no row for the level.
     by_loss: [Option<Place>; LossLevel::COUNT],
-    /// The progress that a state without progress needs besides the bonus of Muscle Memory.
+    /// See `Nodes::progress_needed`.
     progress_needed: i32,
 }
 
 impl Bound {
     fn new(nodes: Nodes, table: Table, stats: &mut Statistics) -> Self {
         debug_assert_eq!(nodes.by_id().len(), table.schedule().places.len());
-        debug_assert_eq!(nodes.relaxation, table.schedule().budget.specialists);
         table.count(stats);
         #[cfg(test)]
         table.check(&nodes);
@@ -135,7 +145,7 @@ impl Bound {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.table.bytes()
+        self.nodes.bytes() + self.table.bytes()
     }
 
     /// Return `None` if the table has no row for `effects`.
@@ -149,8 +159,7 @@ impl Bound {
             bound: self,
             account: budget.account(effects, phase),
             by_loss,
-            progress_needed: i32::from(nodes.settings.max_progress())
-                - i32::from(nodes.muscle_memory(effects)),
+            progress_needed: nodes.progress_needed(effects),
         })
     }
 
@@ -176,18 +185,13 @@ impl Bound {
 
     #[inline]
     fn upper_at(&self, place: Place, s: SimulationState, earned: u32) -> Option<u32> {
-        let nodes = &self.nodes;
-        let budget = self.table.schedule().budget;
+        let Schedule {
+            budget, columns, ..
+        } = self.table.schedule();
         let t = budget.state(s, place.potential) as usize;
-        let need = i32::from(nodes.settings.max_progress())
-            - i32::from(s.progress)
-            - i32::from(nodes.muscle_memory(s.effects));
-        let cell = Lookup {
-            row: place.row,
-            demand: budget.demand(need) as usize,
-            earned,
-        };
-        self.table.read(t, cell)
+        let need = self.nodes.progress_needed(s.effects) - i32::from(s.progress);
+        let demand = columns.demand(need) as usize;
+        self.table.upper(t, place.row, demand, earned)
     }
 }
 
@@ -198,22 +202,20 @@ impl FrozenBound for Frozen<'_> {
     #[inline]
     fn upper(&self, states: States) -> i32x8 {
         let table = &self.bound.table;
-        let Schedule { budget, scale, .. } = table.schedule();
+        let Schedule {
+            budget,
+            columns,
+            scale,
+            ..
+        } = table.schedule();
         let target = i32::from(scale.target);
-        let demand = budget.demand(i32x8::splat(self.progress_needed) - states.progress);
+        let demand = columns.demand(i32x8::splat(self.progress_needed) - states.progress);
         let demand = demand.to_array();
         let layer = budget.layer(states.cp.at_least(0), states.durability, self.account);
         let quality = states.quality.to_array();
         let read = |i: usize, row, layer, earned| {
-            let demand = demand[i] as usize;
-            let cell = Lookup {
-                row,
-                demand,
-                earned,
-            };
-            table
-                .read(layer as usize, cell)
-                .map_or(-1, |value| value as i32)
+            let upper = table.upper(layer as usize, row, demand[i] as usize, earned);
+            upper.map_or(-1, |value| value as i32)
         };
         if !states.unreliable_quality.simd_gt(i32x8::ZERO).any() {
             let Some(Place { row, potential }) = self.by_loss[LossLevel::NONE.index()] else {

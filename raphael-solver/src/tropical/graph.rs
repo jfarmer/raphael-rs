@@ -3,8 +3,12 @@
 use super::CheckedSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
-pub(super) use dp_tables::length_table::NodeId;
-use dp_tables::{memory::OutOfMemory, reach::ReachError, recurrence::FillError};
+pub(super) use dp_tables::NodeId;
+use dp_tables::{
+    memory::{OutOfMemory, map_bytes, vec_bytes},
+    reach::ReachError,
+    table::FillError,
+};
 use raphael_sim::{
     Action, Combo, Effects, LimitedUse, Settings, SimulationState, TricksOfTheTrade,
 };
@@ -90,7 +94,7 @@ pub(super) struct Outcome<N> {
 pub(super) enum Outcomes<T> {
     Single(T),
     /// The two cases of a touch that Poor can hit, see `LossSamples`. The value of the touch is at
-    /// most the smaller of the two.
+    /// most the smaller of the two. The case with the smaller possible loss comes first.
     Either([T; 2]),
 }
 
@@ -177,6 +181,11 @@ impl<E> Moves<E> {
         }
     }
 
+    /// The memory that the moves have allocated.
+    pub(super) fn bytes(&self) -> usize {
+        vec_bytes(&self.single) + vec_bytes(&self.either)
+    }
+
     pub(super) fn push(&mut self, outcomes: Outcomes<E>) {
         match outcomes {
             Outcomes::Single(e) => self.single.push(e),
@@ -199,6 +208,11 @@ impl<E> Moves<E> {
                 .collect(),
         }
     }
+}
+
+/// The memory that the moves of all nodes have allocated.
+pub(super) fn moves_bytes<E>(moves: &Vec<Moves<E>>) -> usize {
+    vec_bytes(moves) + moves.iter().map(Moves::bytes).sum::<usize>()
 }
 
 /// One of the two cases of a state, see `LossSamples`. The value of a state is at most the smaller
@@ -264,6 +278,11 @@ impl NodeIndex {
         self.by_effects[node.loss.index()]
             .get(&node.effects)
             .copied()
+    }
+
+    fn bytes(&self) -> usize {
+        let maps = self.by_effects.iter().map(map_bytes);
+        vec_bytes(&self.by_id) + maps.sum::<usize>()
     }
 
     fn get_or_insert(&mut self, node: Node) -> NodeId {
@@ -511,31 +530,20 @@ impl<R: Relaxation> Nodes<R> {
 
     /// Clear or merge the effects that neither bound distinguishes. Both bounds pay for repairs
     /// and Trained Perfection separately, `Nodes::muscle_memory` counts Muscle Memory, and more
-    /// turns of Great Strides are never worse.
+    /// turns of Great Strides are never worse. Both also allow each specialist action any number of
+    /// times.
     #[inline]
     fn key(&self, mut effects: Effects) -> Effects {
         effects.set_manipulation(0);
         effects.set_trained_perfection_active(false);
         effects.set_trained_perfection_available(false);
         effects.set_muscle_memory(0);
+        effects.set_heart_and_soul_available(true);
+        effects.set_quick_innovation_available(true);
         if effects.great_strides() > 0 {
             effects.set_great_strides(3);
         }
         self.relaxation.key(effects)
-    }
-
-    /// Add a copy of each node with `change` applied to its effects. The copies have the order of
-    /// the nodes, and `change` must not lead to a node that is already in the graph.
-    pub(super) fn add_copies(&mut self, change: impl Fn(Effects) -> Effects) {
-        let count = self.index.by_id.len();
-        for id in 0..count {
-            let Node { effects, loss } = self.index.by_id[id];
-            let copy = self.index.get_or_insert(Node {
-                effects: change(effects),
-                loss,
-            });
-            debug_assert_eq!(copy, NodeId(count + id));
-        }
     }
 
     /// Let `find` return `replacement[i]` instead of node i. The replaced nodes keep their place in
@@ -551,8 +559,20 @@ impl<R: Relaxation> Nodes<R> {
         }
     }
 
+    /// The memory that the nodes have allocated.
+    pub(super) fn bytes(&self) -> usize {
+        self.index.bytes()
+    }
+
     pub(super) fn by_id(&self) -> &[Node] {
         &self.index.by_id
+    }
+
+    /// The progress that a state with `effects` and no progress needs besides the bonus of Muscle
+    /// Memory.
+    #[inline]
+    pub(super) fn progress_needed(&self, effects: Effects) -> i32 {
+        i32::from(self.settings.max_progress()) - i32::from(self.muscle_memory(effects))
     }
 
     /// Credit for the progress that an active Muscle Memory can still add.

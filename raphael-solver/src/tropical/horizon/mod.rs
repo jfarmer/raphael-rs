@@ -40,12 +40,11 @@ const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 /// A bound with more nodes is not built.
 const NODE_LIMIT: usize = 24_000;
-const MAXIMUM_TABLE_BYTES: usize = 1300 << 20;
 const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this, unless
 /// the columns of its table are wide.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
-/// The number of cell updates (see `FittingPlan::work`) that filling Contour's table does in the
+/// The number of cell updates (see `Layout::work`) that filling Contour's table does in the
 /// time in which Horizon expands one label. This is the median of 476 crafts in a native build on
 /// a GitHub runner. `Bound::choose_prices` assumes that updates of Horizon's tables take as long.
 const UPDATES_PER_LABEL: u64 = 3_900;
