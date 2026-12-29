@@ -4815,7 +4815,6 @@ version = "0.0.0"
 dependencies = [
  "bitfield-struct",
  "bump-scope",
- "bytemuck",
  "dp-tables",
  "env_logger",
  "expect-test",

@@ -25,16 +25,13 @@ use crate::{AtomicFlag, SolverException};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::{
+    length_table::{LengthTable, Shape},
     memory::SearchMemory,
-    strip::Strip,
-    table::{Cell, Cells, Choice, End, FillError, Layout, Move, MoveOf, Needed, Rules, Table},
+    recurrence::{FillError, Read, ReadOf, Recurrence},
+    strip,
 };
 use raphael_sim::*;
-use std::{
-    num::{NonZeroU8, NonZeroU16},
-    ops::RangeInclusive,
-    sync::Arc,
-};
+use std::{iter, num::NonZeroU8, ops::RangeInclusive};
 use tropical_algebra::{
     Binomial, MaxPlus, Monomial,
     number::Number,
@@ -46,6 +43,7 @@ const NEG: i32 = -1_000_000_000;
 const UNIT: i32 = 64;
 /// A credit of this size keeps the value of an impossible cell negative.
 const LARGEST_CREDIT: i32 = -NEG / 4;
+const W: usize = 4;
 /// The final action can overdraw this many units of durability.
 const OVERDRAWN_UNITS: i32 = 1;
 /// The most units that Trained Perfection saves.
@@ -119,7 +117,7 @@ impl Grid {
                 || sim.is_action_allowed::<QuickInnovation>(),
         };
         let (demand, _) = grid.root(sim);
-        grid.rows = Strip::covering(0, demand as usize).width();
+        grid.rows = (demand as usize + 1).next_multiple_of(W);
         grid
     }
 
@@ -161,18 +159,13 @@ impl Relaxation for Grid {
 
     fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Edge {
         let (gain, reward) = self.project(step.progress, outcome.quality.into());
-        let steps = step.action.steps().into();
         Edge {
             to: Move {
                 child: outcome.child,
-                gain: gain.try_into().expect("an action gains few columns"),
-                delay: NonZeroU16::new(steps).expect("an action is a step"),
-                // Even a zero demand requires an actual finishing synthesis, so another action needs
-                // a step after it. A walk only ends without a step left, so `end` does not need to
-                // forbid it.
-                start: steps + u16::from(!step.synthesis),
-                end: End::Allowed,
-                weight: (),
+                steps: NonZeroU8::new(step.action.steps()).expect("an action is a step"),
+                // Even a zero demand requires an actual finishing synthesis.
+                least_rest: u8::from(!step.synthesis),
+                gain: gain as usize,
             },
             cp: step.cp,
             dur: step.dur,
@@ -186,10 +179,41 @@ impl Relaxation for Grid {
     }
 }
 
+/// The part of a move that does not depend on the prices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Move {
+    child: NodeId,
+    steps: NonZeroU8,
+    /// The least number of steps after the move. It is zero if the move can be the last one.
+    least_rest: u8,
+    /// The columns that the move covers. Column 0 needs nothing more.
+    gain: usize,
+}
+
+impl Move {
+    /// The number of steps after the move in a walk of `length` steps, or `None` if no such walk
+    /// begins with the move.
+    #[inline]
+    fn rest(self, length: usize) -> Option<usize> {
+        let rest = length.checked_sub(self.steps.get().into())?;
+        (rest >= self.least_rest.into()).then_some(rest)
+    }
+
+    /// The cells that the move reads in a walk of `length` steps. `None` as for `rest`.
+    #[inline]
+    fn read<W>(self, length: usize, weight: W) -> Option<Read<NodeId, W>> {
+        Some(Read {
+            layer: self.rest(length)?,
+            node: self.child,
+            gain: self.gain,
+            weight,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Edge {
-    /// The move without its weight, which depends on the prices.
-    to: Move<()>,
+    to: Move,
     cp: i32,
     dur: i32,
     limited: Option<LimitedUse>,
@@ -271,21 +295,6 @@ fn budget(state: SimulationState, k: usize) -> Term {
 
 type Graph = graph::Graph<Grid>;
 
-/// The dimensions of one length of a price table in which no nodes share a row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Shape {
-    nodes: usize,
-    /// The number of values in the row of a node.
-    width: usize,
-}
-
-impl Shape {
-    /// The number of values, or `None` if it overflows.
-    fn size(self) -> Option<usize> {
-        self.nodes.checked_mul(self.width)
-    }
-}
-
 impl Graph {
     fn compile(
         settings: CheckedSettings,
@@ -296,7 +305,14 @@ impl Graph {
         let mut graph = Self::build(grid, settings, super::NODE_LIMIT, stop)?;
         let key = |e: &Edge| {
             (
-                e.to.child, e.to.delay, e.to.gain, e.cp, e.dur, e.limited, e.reward, e.to.start,
+                e.to.child,
+                e.to.steps,
+                e.to.gain,
+                e.cp,
+                e.dur,
+                e.limited,
+                e.reward,
+                e.to.least_rest,
             )
         };
         for row in &mut graph.edges {
@@ -353,6 +369,16 @@ impl Graph {
         Shape {
             nodes: self.edges.len(),
             width: self.nodes.relaxation.rows,
+        }
+    }
+
+    /// One step without an action.
+    fn tick(&self, NodeId(id): NodeId) -> Move {
+        Move {
+            child: self.tick[id],
+            steps: NonZeroU8::MIN,
+            least_rest: 1,
+            gain: 0,
         }
     }
 
@@ -548,7 +574,9 @@ struct Proposal {
 // The tables share the layers in `plan`. Tables are added, extended and
 // dropped only here, so that they fit in the plan if there are more than `least_tables`.
 struct PriceTables {
-    rows: TableRows,
+    g: Graph,
+    /// The number of moves in `g`, with the tick of each node.
+    moves: u64,
     root: Root,
     domain: PriceDomain,
     plan: PricePlan,
@@ -560,11 +588,13 @@ struct PriceTables {
 impl PriceTables {
     /// Call `Graph::split_heart` before this, because the constraints on the prices depend on
     /// whether Heart and Soul has a price.
-    fn new(g: &Graph, plan: PricePlan) -> Result<Self, BoundError> {
+    fn new(g: Graph, plan: PricePlan) -> Result<Self, BoundError> {
         let sim = &g.nodes.settings.simulator_settings;
         let relaxation = g.nodes.relaxation;
         let (demand, reward) = relaxation.root(sim);
+        let moves = g.edges.iter().map(|row| row.iter().count() + 1);
         Ok(Self {
+            moves: moves.sum::<usize>() as u64,
             root: Root {
                 state: SimulationState::new(sim),
                 column: demand as usize,
@@ -575,7 +605,7 @@ impl PriceTables {
             plan,
             least_tables: 0,
             tables: Vec::with_capacity(plan.price_limit(usize::from(DEFAULT_HORIZON))),
-            rows: TableRows::new(g),
+            g,
         })
     }
 
@@ -599,7 +629,7 @@ impl PriceTables {
         let length = cuts.length;
         // Preserve price order, including ties between supporting cuts.
         for table in &self.tables {
-            for cut in table.cuts(self.root, length) {
+            for cut in table.cuts(&self.g, self.root, length) {
                 if !cuts.terms.contains(&cut) {
                     cuts.terms.push(cut);
                 }
@@ -611,9 +641,9 @@ impl PriceTables {
         let den = i128::from(lower.denominator);
         let hi = i128::from(upper.max(0)) * den;
         let gap = hi - i128::from(lower.level) * i128::from(UNIT);
-        // The value is not convex in the prices if a move has two outcomes. The cuts still
+        // In adversarial mode the value is not convex in the prices. The cuts still
         // propose prices, but `lower` can exceed the bound.
-        debug_assert!(gap >= 0 || self.rows.exact.moves.iter().any(|m| !m.either.is_empty()));
+        debug_assert!(gap >= 0 || self.g.nodes.settings.simulator_settings.adversarial);
         if gap <= i128::from(TOLERANCE) * den * i128::from(UNIT) {
             return None;
         }
@@ -640,21 +670,21 @@ impl PriceTables {
             price,
             lower,
         } = proposal;
-        let mut added = PriceTable::new(&self.rows, price).ok_or(BoundError::Unavailable)?;
+        let mut added = PriceTable::new(&self.g, price, stats).ok_or(BoundError::Unavailable)?;
         // Drop the old table before filling the new one, which can then use its memory.
         if self.tables.len() >= self.least_tables {
             let indices = 0..self.tables.len();
             let best = (indices.clone()).min_by_key(|&i| self.root.upper(&self.tables[i], length));
             let mut others = indices.filter(|&i| Some(i) != best);
             let slack = others.clone().find(|&i| {
-                let cuts = self.tables[i].cuts(self.root, length);
+                let cuts = self.tables[i].cuts(&self.g, self.root, length);
                 cuts.into_iter().all(|cut| lower.is_slack(cut))
             });
             if let Some(dropped) = slack.or_else(|| others.next()) {
                 self.tables.remove(dropped);
             }
         }
-        added.extend(length, stop, stats)?;
+        added.extend(&self.g, length, stop, stats)?;
         self.tables.push(added);
         Ok(())
     }
@@ -662,28 +692,40 @@ impl PriceTables {
     /// The number of cell updates that fill a table for all lengths up to `k`. A table whose rows
     /// are shared needs fewer.
     fn table_work(&self, k: usize) -> u64 {
-        let Rows { moves, width, .. } = &*self.rows.exact;
-        let updates = moves.iter().map(|row| row.iter().count());
-        updates.sum::<usize>() as u64 * *width as u64 * k as u64
+        self.moves * self.g.shape().width as u64 * k as u64
+    }
+
+    /// The number of cell updates that fill the tables as they are now. A row that nodes share
+    /// counts once, with the average number of moves of a node.
+    fn filled_work(&self) -> u64 {
+        let tables = self.tables.iter();
+        let values = tables.map(|table| ((table.values.count() - 1) * table.values.size()) as u64);
+        values.sum::<u64>() * self.moves / self.g.shape().nodes as u64
+    }
+
+    /// Filling Contour's table seldom takes fewer cell updates than this. It has a similar graph and
+    /// at least `strip::W` columns, usually for each CP.
+    fn small_work(&self) -> u64 {
+        self.moves * strip::W as u64 * u64::from(self.g.nodes.settings.max_cp())
     }
 
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
         self.tables.iter().rev()
     }
 
-    fn add(&mut self, price: Prices) -> Option<()> {
-        self.tables.push(PriceTable::new(&self.rows, price)?);
+    fn add(&mut self, price: Prices, stats: &mut Statistics) -> Option<()> {
+        self.tables.push(PriceTable::new(&self.g, price, stats)?);
         Some(())
     }
 
     fn bytes(&self) -> usize {
-        self.tables.iter().map(|t| t.table.values().bytes()).sum()
+        self.tables.iter().map(|table| table.values.bytes()).sum()
     }
 
     /// Free the lengths above `end`. `extend_to` fills them again.
     fn shorten_to(&mut self, end: usize) {
         for table in &mut self.tables {
-            table.table.shorten_to(end + 1);
+            table.values.shorten_to(end);
         }
     }
 
@@ -723,7 +765,7 @@ impl PriceTables {
         let excess = self.tables.len().saturating_sub(self.limit(end));
         self.tables.drain(..excess);
         for table in self.tables.iter_mut().rev() {
-            table.extend(end, stop, stats)?;
+            table.extend(&self.g, end, stop, stats)?;
             if !more(table) {
                 break;
             }
@@ -732,140 +774,43 @@ impl PriceTables {
     }
 }
 
-/// The rows of a price table and the moves that fill them.
-struct Rows {
-    /// The row of each node of the graph.
-    of: Vec<NodeId>,
-    /// The moves of each row. The weight of a move is what it spends and earns.
-    moves: Vec<Moves<Move<Term>>>,
-    /// The number of columns.
-    width: usize,
-}
-
-impl Rows {
-    /// Every node reads the row of `owner(node)`, whose values must be upper bounds for the node.
-    /// `owner` must return itself for the nodes that it returns.
-    fn new(g: &Graph, owner: impl Fn(NodeId) -> NodeId) -> Self {
-        let Shape { nodes, width } = g.shape();
-        let nodes = (0..nodes).map(NodeId);
-        let mut row = vec![NodeId(usize::MAX); nodes.len()];
-        let owners: Vec<_> = nodes.clone().filter(|&node| owner(node) == node).collect();
-        for (i, node) in owners.iter().enumerate() {
-            row[node.0] = NodeId(i);
-        }
-        let of: Vec<_> = nodes.map(|node| row[owner(node).0]).collect();
-        let moves = owners.iter().map(|node| {
-            let mut moves = g.edges[node.0].map(|e| Move {
-                child: of[e.to.child.0],
-                ..e.to.with_weight(e.term())
-            });
-            // One step without an action.
-            let tick = Move {
-                child: of[g.tick[node.0].0],
-                gain: 0,
-                delay: NonZeroU16::MIN,
-                start: 2,
-                end: End::Allowed,
-                weight: T,
-            };
-            moves.single.insert(0, tick);
-            moves
-        });
-        Self {
-            moves: moves.collect(),
-            of,
-            width,
-        }
-    }
-}
-
-/// The rows of all price tables.
-struct TableRows {
-    /// One row for each node.
-    exact: Arc<Rows>,
-    /// The rows if durability is free. Waste Not only saves durability and prevents some actions, so
-    /// a state without it has every move of the state with it at the same price. Its row is an upper
-    /// bound for both.
-    free_durability: Arc<Rows>,
-}
-
-impl TableRows {
-    fn new(g: &Graph) -> Self {
-        Self {
-            exact: Arc::new(Rows::new(g, |node| node)),
-            free_durability: Arc::new(Rows::new(g, |node| g.without_waste_not(node))),
-        }
-    }
-
-    fn for_prices(&self, price: Prices) -> &Arc<Rows> {
-        if price.dur == 0 {
-            &self.free_durability
-        } else {
-            &self.exact
-        }
-    }
-}
-
 /// The moves of the graph at the prices of a table.
-struct PricedMoves {
-    rows: Arc<Rows>,
-    /// The weight of each move of `rows`.
-    weights: Vec<Moves<MaxPlus<i32>>>,
+struct PricedMoves<'a> {
+    g: &'a Graph,
+    weights: &'a [Moves<MaxPlus<i32>>],
+    tick: MaxPlus<i32>,
 }
 
-impl PricedMoves {
-    fn new(rows: &Arc<Rows>, price: Prices) -> Self {
-        let weights = rows
-            .moves
-            .iter()
-            .map(|moves| moves.map(|m| price.value(m.weight)));
-        Self {
-            weights: weights.collect(),
-            rows: Arc::clone(rows),
-        }
-    }
-
-    fn term(&self, step: dp_tables::table::Step) -> Term {
-        let moves = &self.rows.moves[step.node.0];
-        match step.choice {
-            Choice::Move(i) => moves.single[i].weight,
-            Choice::Pair(i, outcome) => moves.either[i][outcome].weight,
-        }
+impl PricedMoves<'_> {
+    /// Without a step, only the state that needs nothing more has finished.
+    fn fill_first(row: &mut [MaxPlus<i32>]) {
+        row.fill(Self::EMPTY);
+        row[0] = MaxPlus(0);
     }
 }
 
-impl Rules for PricedMoves {
+impl Recurrence for PricedMoves<'_> {
+    type Node = NodeId;
     type Value = MaxPlus<i32>;
 
-    const LEAST: Self::Value = MaxPlus(NEG);
-    const MOST: Self::Value = MaxPlus(-NEG);
+    const EMPTY: Self::Value = MaxPlus(NEG);
 
-    /// A macro has exactly as many steps as its length.
-    fn end(&self, left: usize) -> Option<Self::Value> {
-        (left == 0).then_some(MaxPlus(0))
+    #[inline]
+    fn moves(&self, length: usize, node: NodeId) -> impl Iterator<Item = ReadOf<Self>> {
+        let edges = self.g.edges[node.0].single.iter().map(|e| e.to);
+        let weights = self.weights[node.0].single.iter().copied();
+        iter::once((self.g.tick(node), self.tick))
+            .chain(edges.zip(weights))
+            .filter_map(move |(to, weight)| to.read(length, weight))
     }
 
     #[inline]
-    fn moves(&self, NodeId(row): NodeId) -> impl Iterator<Item = MoveOf<Self>> {
-        let weights = self.weights[row].single.iter();
-        let moves = self.rows.moves[row].single.iter().zip(weights);
-        moves.map(|(m, &weight)| m.with_weight(weight))
-    }
-
-    #[inline]
-    fn pairs(&self, NodeId(row): NodeId) -> impl Iterator<Item = [MoveOf<Self>; 2]> {
-        let weights = self.weights[row].either.iter();
-        let pairs = self.rows.moves[row].either.iter().zip(weights);
-        pairs.map(|([a, b], &[x, y])| [a.with_weight(x), b.with_weight(y)])
-    }
-}
-
-/// The value in a column of a row of `PriceTable`.
-#[inline]
-fn value(row: Cells<'_, MaxPlus<i32>>, column: usize) -> MaxPlus<i32> {
-    match row.at(column) {
-        Cell::Value(value) => value,
-        Cell::Unneeded => unreachable!("the table has every column"),
+    fn pairs(&self, length: usize, node: NodeId) -> impl Iterator<Item = [ReadOf<Self>; 2]> {
+        let edges = self.g.edges[node.0].either.iter();
+        let weights = self.weights[node.0].either.iter();
+        edges.zip(weights).filter_map(move |([a, b], &[x, y])| {
+            Some([a.to.read(length, x)?, b.to.read(length, y)?])
+        })
     }
 }
 
@@ -873,7 +818,9 @@ struct PriceTable {
     price: Prices,
     /// `Prices::perfection` for each `perfection_index`.
     perfection: [MaxPlus<i32>; 4],
-    table: Table<PricedMoves>,
+    /// The weights of `Graph::edges`.
+    weights: Vec<Moves<MaxPlus<i32>>>,
+    values: LengthTable<MaxPlus<i32>>,
 }
 impl PriceTable {
     // Every walk has at most MAX_HORIZON edges. Even after adding
@@ -882,18 +829,34 @@ impl PriceTable {
         i64::from(radius) * i64::from(MAX_HORIZON) < i64::from(-NEG) / 3
     }
 
-    /// Return `None` if the prices are too large.
-    fn new(rows: &TableRows, price: Prices) -> Option<Self> {
-        let rows = rows.for_prices(price);
-        let rules = PricedMoves::new(rows, price);
-        let weights = rules.weights.iter().flat_map(Moves::iter);
-        let radius = weights.map(|v| v.0.abs()).max()?;
+    /// Return `None` if the prices are too large or there is no memory.
+    fn new(g: &Graph, price: Prices, stats: &mut Statistics) -> Option<Self> {
+        let weights: Vec<_> = g
+            .edges
+            .iter()
+            .map(|row| row.map(|e| price.value(e.term())))
+            .collect();
+        let radius = weights
+            .iter()
+            .flat_map(Moves::iter)
+            .map(|v| v.0.abs())
+            .max()?
+            .max(price.tick);
         if !Self::is_safe(radius) {
             return None;
         }
-        let last = usize::from(MAX_HORIZON);
-        let needed = Needed::everything(rows.moves.len(), rows.width, last + 1);
-        let layout = Layout::new(needed);
+        // Waste Not only saves durability and prevents some actions. If durability is free, a state
+        // without it has every move of the state with it at the same price, so its row is an upper
+        // bound for both. `witness` never uses Waste Not here, because it prefers a tick.
+        let owner = |node| {
+            if price.dur == 0 {
+                g.without_waste_not(node)
+            } else {
+                node
+            }
+        };
+        let values = LengthTable::new(g.shape(), owner, PricedMoves::fill_first).ok()?;
+        stats.bound_values = stats.bound_values.saturating_add(values.size());
         let mut perfection = [MaxPlus(0); 4];
         for (available, active) in [(false, false), (true, false), (false, true), (true, true)] {
             let effects = Effects::new()
@@ -904,44 +867,41 @@ impl PriceTable {
         Some(Self {
             price,
             perfection,
-            table: Table::new(rules, layout),
+            weights,
+            values,
         })
     }
 
     #[cfg(test)]
     fn build(
-        rows: &TableRows,
+        g: &Graph,
         horizon: usize,
         price: Prices,
         stop: &AtomicFlag,
     ) -> Result<Self, BoundError> {
         let mut stats = Statistics::default();
-        let mut result = Self::new(rows, price).ok_or(BoundError::Unavailable)?;
-        result.extend(horizon, stop, &mut stats)?;
+        let mut result = Self::new(g, price, &mut stats).ok_or(BoundError::Unavailable)?;
+        result.extend(g, horizon, stop, &mut stats)?;
         Ok(result)
     }
 
     fn extend(
         &mut self,
+        g: &Graph,
         end: usize,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<(), FillError> {
-        let count = self.table.values().count();
-        let result = self.table.extend(end + 1, stop);
-        let values = self.table.values();
-        let added = (count..values.count()).map(|k| values.layout().filled_cells(k));
-        stats.bound_values = stats.bound_values.saturating_add(added.sum());
+        let moves = PricedMoves {
+            g,
+            weights: &self.weights,
+            tick: MaxPlus(self.price.tick),
+        };
+        let count = self.values.count();
+        let result = self.values.extend(&moves, end, stop);
+        let added = (self.values.count() - count) * self.values.size();
+        stats.bound_values = stats.bound_values.saturating_add(added);
         result
-    }
-
-    /// The values of `node` in a walk of `k` steps.
-    #[inline]
-    fn row(&self, k: usize, node: NodeId) -> Cells<'_, MaxPlus<i32>> {
-        let values = self.table.values();
-        let row = self.table.rules().rows.of[node.0];
-        let cells = values.cells(k, values.layout().row(row));
-        cells.expect("the table has every row")
     }
 
     /// The value of the budget and of Trained Perfection. The value of a product is the sum of the
@@ -956,7 +916,7 @@ impl PriceTable {
     }
 
     fn upper(&self, s: SimulationState, k: usize, node: NodeId, p: usize) -> i32 {
-        let v = value(self.row(k, node), p);
+        let v = self.values.row(k, node)[p];
         if v.0 < NEG / 2 {
             return NEG;
         }
@@ -964,8 +924,8 @@ impl PriceTable {
     }
 
     /// The terms of `witness`, without and with Trained Perfection if it is available.
-    fn cuts(&self, root: Root, k: usize) -> Vec<Term> {
-        match self.witness(root.state, k, root.column) {
+    fn cuts(&self, g: &Graph, root: Root, k: usize) -> Vec<Term> {
+        match self.witness(g, root.state, k, root.column) {
             Some(term) if root.state.effects.trained_perfection_available() => {
                 (term * optional_perfection()).into_iter().collect()
             }
@@ -975,14 +935,49 @@ impl PriceTable {
 
     // Differentiate only along a maximizing walk. A tie supplies a valid
     // supporting plane regardless of which maximizing successor we take.
-    fn witness(&self, root: SimulationState, k: usize, p: usize) -> Option<Term> {
+    fn witness(&self, g: &Graph, root: SimulationState, k: usize, mut p: usize) -> Option<Term> {
         let v = self.upper(root, k, NodeId(0), p);
         if v == NEG {
             return None;
         }
-        let rules = self.table.rules();
-        let walk = self.table.best_walk(k, rules.rows.of[0], p);
-        let term = (walk.into_iter()).fold(budget(root, k), |term, step| term * rules.term(step));
+        let mut term = budget(root, k);
+        let mut id = 0;
+        let mut left = k;
+        while left > 0 {
+            let val = self.values.row(left, NodeId(id))[p];
+            let tick = g.tick(NodeId(id));
+            if let Some(rest) = tick.rest(left)
+                && val == self.values.row(rest, tick.child)[p] * MaxPlus(self.price.tick)
+            {
+                NodeId(id) = tick.child;
+                left = rest;
+                term *= T;
+                continue;
+            }
+            let value = |e: &Edge, weight| {
+                let row = self.values.row(e.to.rest(left)?, e.to.child);
+                Some(row[p.saturating_sub(e.to.gain)] * weight)
+            };
+            let (edges, weights) = (&g.edges[id], &self.weights[id]);
+            let single = edges.single.iter().zip(&weights.single);
+            // The smaller outcome of a touch attains its value.
+            let either = edges.either.iter().zip(&weights.either);
+            let either = either.filter_map(|(touch, weights)| {
+                touch
+                    .iter()
+                    .zip(weights)
+                    .min_by_key(|&(e, &weight)| value(e, weight).map(|v| v.0))
+            });
+            let (e, _) = single
+                .chain(either)
+                .find(|&(e, &weight)| value(e, weight) == Some(val))
+                .expect("attaining predecessor");
+            NodeId(id) = e.to.child;
+            p = p.saturating_sub(e.to.gain);
+            left -= usize::from(e.to.steps.get());
+            term *= e.term();
+        }
+        assert_eq!(p, 0);
         assert_eq!(
             term.widen()
                 .eval(self.price.coordinates().map(i64::from), i64::from(UNIT))
@@ -1003,10 +998,11 @@ pub(super) enum Verdict {
 }
 
 pub(super) struct Bound {
-    nodes: Nodes<Grid>,
     prices: PriceTables,
     /// The cell updates that `choose_prices` has allowed for so far.
     chosen_work: u64,
+    /// Whether `build` stopped adding tables because of `enough`.
+    pub(super) stopped_early: bool,
     pub(super) candidate_lengths: RangeInclusive<u8>,
 }
 
@@ -1023,17 +1019,20 @@ impl SearchMemory for Bound {
 impl Bound {
     /// The number of values for one length in a table where no nodes share a row.
     pub(super) fn layer_size(&self) -> usize {
-        let Rows { of, width, .. } = &*self.prices.rows.exact;
-        of.len() * width
+        let Shape { nodes, width } = self.prices.g.shape();
+        nodes * width
     }
 
     pub(super) fn axis(&self) -> Axis {
-        self.nodes.relaxation.axis
+        self.prices.g.nodes.relaxation.axis
     }
 
+    /// Stop adding tables once `enough` returns true for the number of cell updates that filled the
+    /// tables so far.
     pub(super) fn build(
         settings: HorizonSettings,
         axis: Axis,
+        enough: impl Fn(u64) -> bool,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Result<Self, CapExcluded>, BoundError> {
@@ -1045,13 +1044,14 @@ impl Bound {
             PricePlan::for_shape(g.shape()).ok_or(BoundError::Unavailable)?
         };
         let mut horizon = usize::from(DEFAULT_HORIZON);
-        let mut prices = PriceTables::new(&g, plan)?;
+        let mut prices = PriceTables::new(g, plan)?;
         let root = prices.root;
         let mut price = Prices::default();
         let mut current = 1;
+        let mut stopped_early = false;
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
-            if prices.add(price).is_none() {
+            if prices.add(price, stats).is_none() {
                 break;
             }
             // A length excluded at any price never becomes feasible again.
@@ -1081,6 +1081,12 @@ impl Bound {
                     }
                 }
             }
+            let work = prices.filled_work();
+            // `enough` can plan Contour's bound, which takes time too.
+            if work > prices.small_work() && enough(work) {
+                stopped_early = true;
+                break;
+            }
             let Some(proposal) = prices.propose(&mut RootCuts::new(current)) else {
                 break;
             };
@@ -1088,7 +1094,7 @@ impl Bound {
             // The first price is enough for easy crafts. For the others, check whether a macro of
             // any length can reach the cap before building more tables.
             if first_price {
-                match Classes::new(&g).check_cap(stop) {
+                match Classes::new(&prices.g).check_cap(stop) {
                     CapCheck::Excluded(proof) => {
                         return settings
                             .exclude_cap(proof)
@@ -1110,9 +1116,9 @@ impl Bound {
             horizon as u8
         };
         Ok(Ok(Self {
-            nodes: g.nodes,
             prices,
             chosen_work: 0,
+            stopped_early,
             candidate_lengths: current as u8..=last_candidate_length,
         }))
     }
@@ -1320,7 +1326,7 @@ impl<'a> BoundTable for LayerBound<'a> {
         let Child::Unfinished(child) = self.after(steps)? else {
             return None;
         };
-        let nodes = &self.bound.nodes;
+        let nodes = &self.bound.prices.g.nodes;
         Some(Frozen {
             child,
             nodes: Cases::find(nodes, effects)?,
@@ -1340,7 +1346,7 @@ impl FrozenBound for Frozen<'_> {
     #[inline]
     fn upper(&self, states: States) -> i32x8 {
         let ChildBound { bound, steps_left } = self.child;
-        let nodes = &bound.nodes;
+        let nodes = &bound.prices.g.nodes;
         let k = usize::from(steps_left.get());
         let quality = i32x8::splat(nodes.settings.max_quality().into());
         let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
@@ -1352,9 +1358,9 @@ impl FrozenBound for Frozen<'_> {
             let target = reward * UNIT;
             let mut excess = i32x8::MAX;
             for table in bound.prices.newest_first() {
-                let row = table.row(k, node);
-                let values = i32x8::new(demand.map(|demand| value(row, demand as usize).0));
-                let MaxPlus(upper) = MaxPlus(values) * table.credit(resources, self.effects, k);
+                let row = table.values.row(k, node);
+                let value = i32x8::new(demand.map(|demand| row[demand as usize].0));
+                let MaxPlus(upper) = MaxPlus(value) * table.credit(resources, self.effects, k);
                 excess = excess.min(upper - target);
                 if excess.simd_lt(i32x8::ZERO).all() {
                     break;
@@ -1374,7 +1380,7 @@ impl ChildBound<'_> {
     /// Whether every table allows a macro through `state` that reaches the cap.
     #[inline]
     pub(super) fn allows(self, state: SimulationState) -> bool {
-        let nodes = &self.bound.nodes;
+        let nodes = &self.bound.prices.g.nodes;
         let cases = WorstCase::split(state.unreliable_quality, nodes.loss_samples);
         cases.as_slice().iter().all(|case| {
             (nodes.find(case.node(state.effects)))
@@ -1385,7 +1391,7 @@ impl ChildBound<'_> {
     #[inline]
     fn node_allows(self, node: NodeId, state: SimulationState, earned: u32) -> bool {
         let k = usize::from(self.steps_left.get());
-        let nodes = &self.bound.nodes;
+        let nodes = &self.bound.prices.g.nodes;
         let p = (nodes.settings.max_progress() - state.progress)
             .saturating_sub(nodes.muscle_memory(state.effects));
         let (demand, reward) = nodes.relaxation.project(
