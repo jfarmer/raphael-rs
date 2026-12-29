@@ -251,8 +251,8 @@ impl<N: Node, E> Shape<N, E> {
         Arc::new(MoveList::new(moves))
     }
 
-    /// The memory of this shape, without `cost_and_cover_bytes`. With `MoveStorage::SharedShape`, this has the
-    /// moves of all its tables. `Table::shared_bytes` is a part of it.
+    /// The memory of this shape, without `cost_and_cover_bytes`. With `MoveStorage::SharedShape`, this
+    /// has the moves of all its tables. `Table::shared_bytes` is a part of it.
     pub fn bytes(&self) -> usize {
         let moves = self.shared_moves.as_ref().map_or(0, |moves| moves.bytes());
         vec_bytes(&self.owners) + self.rows.bytes() + moves
