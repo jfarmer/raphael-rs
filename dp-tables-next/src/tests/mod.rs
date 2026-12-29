@@ -176,7 +176,7 @@ fn fill_matches_plain_fill() {
         let plain = plan.fill_plain();
         for &node in nodes {
             for budget in -1..=BUDGET + 1 {
-                for demand in -1..=TARGET {
+                for demand in -1..=plan.columns as i32 {
                     let position = at(node, budget, demand);
                     assert_eq!(table.bound(position), plain.bound(position), "{position:?}");
                 }
@@ -195,6 +195,11 @@ fn fill_matches_plain_fill() {
             let costed = costed.unwrap();
             let shapes = [
                 costed.covers(TARGET - 1, &scratch(&stop), Edge::cover),
+                // Rows with several blocks and a rest.
+                costed.covers(5 * TARGET - 1, &scratch(&stop), |edge| {
+                    let covers = 5 * edge.covers;
+                    Edge { covers, ..*edge }.cover()
+                }),
                 Ok(costed.without_demand()),
             ];
             for shape in shapes.into_iter().flatten() {
@@ -251,10 +256,13 @@ fn without_demand_matches_brute_force() {
 fn may_have_walk_matches_brute_force() {
     let stop = AtomicFlag::new();
     let mut rng = StdRng::seed_from_u64(3);
-    let mut answers = [0; 3];
+    let [mut no, mut yes, mut refused] = [0; 3];
+    // The positions without a walk for which the answer is `true`.
+    let [mut missed, mut missed_with_demand] = [0; 2];
     for _ in 0..1_000 {
         let problem = Problem::random(&mut rng, -1);
         let graph = problem.graph();
+        let simplified = problem.simplified();
         for &from in &graph.nodes {
             let is_refused = problem.has_refund_cycle(from, 0, &mut Vec::new());
             for budget in 0..=3 {
@@ -262,19 +270,34 @@ fn may_have_walk_matches_brute_force() {
                     let position = at(from, budget, demand);
                     let read = |_: &_, edge: &Edge, _: &_| (edge.cost(), edge.cover());
                     let answer = graph.may_have_walk(position, &scratch(&stop), read);
-                    let expected = if is_refused {
-                        Err(Refusal::CheapCycle.into())
-                    } else {
-                        Ok(problem.can_cover(from, budget, demand, &mut Vec::new()))
+                    if is_refused {
+                        assert_eq!(answer, Err(Refusal::CheapCycle.into()), "{problem:?}");
+                        refused += 1;
+                        continue;
+                    }
+                    let has_walk = |problem: &Problem| {
+                        problem.can_cover(from, budget, demand, &mut Vec::new())
                     };
-                    assert_eq!(answer, expected, "{position:?} {problem:?}");
-                    answers[answer.map_or(2, usize::from)] += 1;
+                    let expected = demand == 0 || has_walk(&simplified);
+                    assert_eq!(answer, Ok(expected), "{position:?} {problem:?}");
+                    match (expected, has_walk(&problem)) {
+                        (false, has_walk) => {
+                            assert!(!has_walk, "{position:?} {problem:?}");
+                            no += 1;
+                        }
+                        (true, true) => yes += 1,
+                        (true, false) => {
+                            missed += 1;
+                            missed_with_demand += usize::from(demand > 0);
+                        }
+                    }
                 }
             }
         }
     }
-    println!("{answers:?} answers: no, yes, refused");
-    assert!(answers.iter().all(|&count| count > 1_000));
+    println!("{no} no, {yes} yes, {refused} refused");
+    println!("{missed} yes without a walk, {missed_with_demand} of them with a demand above 0");
+    assert!([no, yes, refused].iter().all(|&count| count > 1_000));
 }
 
 #[test]

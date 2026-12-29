@@ -145,6 +145,18 @@ impl Problem {
         best
     }
 
+    /// The problem as `Graph::may_have_walk` sees it: every outcome is a move of its own, and a walk
+    /// can end with every move.
+    pub fn simplified(&self) -> Self {
+        let moves = self.0.iter().map(|moves| {
+            let edges = moves.iter().flat_map(Outcomes::as_slice);
+            edges
+                .map(|&edge| Outcomes::Single(Edge { ends: true, ..edge }))
+                .collect()
+        });
+        Self(moves.collect())
+    }
+
     /// Whether a walk from `node` can cover `missing`. Moves can cost nothing or give budget back. A
     /// walk that comes to the same place twice can leave out what it did in between, so `path` has the
     /// places so far.

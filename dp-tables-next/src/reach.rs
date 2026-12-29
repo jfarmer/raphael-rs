@@ -1,16 +1,23 @@
 //! Whether a position may have a complete walk, without a table.
 use crate::{
-    BuildError, Cost, Cover, End, Graph, Node, Outcomes, Position, Refusal, Scratch,
+    BuildError, Cost, Cover, Graph, Node, Outcomes, Position, Refusal, Scratch,
     graph::{EdgeId, NodeId},
     stages::read_edges,
 };
+use dp_tables::{
+    memory::MemoryBudget,
+    reach::{self, Merged},
+};
+use std::num::TryFromIntError;
 
 impl<N: Node, E> Graph<N, E> {
     /// Whether `from` may have a complete walk. `false` is a proof that it has none. `true` proves
     /// nothing.
     ///
     /// This does not need a table. Unlike `costs`, it allows cycles that cost nothing, but not cycles
-    /// that give budget back.
+    /// that give budget back. It takes both outcomes of a move for moves of their own and lets a walk
+    /// end with every move, and it does not look for a walk if the demand is 0. So it can miss that a
+    /// position has no complete walk.
     ///
     /// # Panics
     ///
@@ -23,59 +30,52 @@ impl<N: Node, E> Graph<N, E> {
     ) -> Result<bool, BuildError> {
         let NodeId(start) = self.ids[&from.node];
         let start = start as usize;
-        let demand = from.demand.max(0);
         let edges = read_edges(self, read);
         let spent = least_spent(self, &edges, start).ok_or(Refusal::CheapCycle)?;
-        // A walk never arrives in a node with more budget than this.
-        let budgets =
-            (spent.iter()).map(|spent| spent.map_or(-1, |spent| i64::from(from.budget) - spent));
-        let lengths: Vec<_> = budgets
-            .map(|most| usize::try_from(most + 1).unwrap_or(0))
-            .collect();
-        let cells = lengths.iter().sum::<usize>();
-        if cells.saturating_mul(size_of::<Option<i32>>()) > scratch.bytes {
-            return Err(Refusal::TooLarge.into());
+        if from.budget < 0 {
+            return Ok(false);
         }
-        // The most demand that a walk from each node with each budget covers, up to `demand`. `None` if
-        // no walk can end.
-        let mut most: Vec<Vec<Option<i32>>> =
-            lengths.iter().map(|&length| vec![None; length]).collect();
-        let mut changed = true;
-        // Moves that cost nothing or give budget back read cells that can still change.
-        while changed {
-            if scratch.stop.is_set() {
-                return Err(BuildError::Interrupted);
-            }
-            changed = false;
-            for budget in 0..lengths.iter().copied().max().unwrap_or(0) {
-                for (node, moves) in self.moves.iter().enumerate() {
-                    if budget >= lengths[node] {
-                        continue;
-                    }
-                    let outcome = |(NodeId(to), EdgeId(edge)): (NodeId, EdgeId)| {
-                        let (cost, cover) = edges[edge as usize];
-                        if i64::from(cost.needs) > budget as i64 {
-                            return None;
-                        }
-                        let left = budget as i64 - i64::from(cost.spends);
-                        let next = most[to as usize][left as usize];
-                        let next = next.max((cover.end == End::Allowed).then_some(0));
-                        next.map(|next| next.saturating_add(cover.demand.max(0)).min(demand))
-                    };
-                    // `None` is less than every number.
-                    let values = moves.iter().map(|&outcomes| match outcomes.map(outcome) {
-                        Outcomes::Single(value) => value,
-                        Outcomes::Worst([a, b]) => a.min(b),
-                    });
-                    let best = values.max().flatten();
-                    if best > most[node][budget] {
-                        most[node][budget] = best;
-                        changed = true;
-                    }
-                }
-            }
-        }
-        Ok(most[start].last().is_some_and(|&most| most == Some(demand)))
+        // `Merged` does not allow a move that gives budget back. Shift the budget of each node by what
+        // a walk to it spends at least. No move gives back more than the difference of two shifts. The
+        // shift of `start` is the most that a walk from there gets back, so no shift is negative.
+        let refund = -spent
+            .iter()
+            .flatten()
+            .min()
+            .expect("a walk reaches `start`");
+        let shift = |NodeId(node): NodeId| spent[node as usize].map(|spent| spent + refund);
+        let highest = i64::from(from.budget) + refund;
+        let shifted = |node, (to, EdgeId(edge)): (NodeId, EdgeId)| {
+            let (cost, cover) = edges[edge as usize];
+            let [before, after] = [shift(node)?, shift(to)?];
+            let needs = i64::from(cost.needs) + before;
+            // No walk has the budget for a move that is left out here.
+            (needs <= highest).then(|| {
+                Ok(reach::Move {
+                    child: dp_tables::NodeId(to.0 as usize),
+                    gain: cover.demand.clamp(0, u16::MAX.into()) as u16,
+                    delay: u16::try_from(i64::from(cost.spends) + before - after)?,
+                    start: u16::try_from(needs)?,
+                })
+            })
+        };
+        let moves = (0..).map(NodeId).zip(&self.moves).map(|(node, moves)| {
+            let outcomes = moves.iter().flat_map(Outcomes::as_slice);
+            outcomes
+                .filter_map(|&outcome| shifted(node, outcome))
+                .collect()
+        });
+        let moves: Result<Vec<Vec<_>>, TryFromIntError> = moves.collect();
+        let moves = moves.map_err(|_| Refusal::TooLarge)?;
+        // `Merged` answers for the first row.
+        let mut order: Vec<_> = (0..moves.len()).collect();
+        order.swap(0, start);
+        let rows = (order.iter())
+            .map(|&node| (dp_tables::NodeId(node), node, moves[node].iter().copied()));
+        let merged = Merged::new(rows);
+        let demand = from.demand.max(0) as usize;
+        let highest = usize::try_from(highest).map_err(|_| Refusal::TooLarge)?;
+        Ok(merged.reaches(demand, highest, MemoryBudget(scratch.bytes), scratch.stop)?)
     }
 }
 

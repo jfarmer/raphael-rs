@@ -9,6 +9,7 @@ use dp_tables::{
     reach::ReachError,
     table::FillError,
 };
+use dp_tables_next::BuildError;
 use raphael_sim::{
     Action, Combo, Effects, LimitedUse, Settings, SimulationState, TricksOfTheTrade,
 };
@@ -375,6 +376,15 @@ impl From<ReachError> for BoundError {
         match error {
             ReachError::Interrupted => Self::Interrupted,
             ReachError::TooLarge | ReachError::OutOfMemory => Self::Unavailable,
+        }
+    }
+}
+
+impl From<BuildError> for BoundError {
+    fn from(error: BuildError) -> Self {
+        match error {
+            BuildError::Interrupted => Self::Interrupted,
+            BuildError::NoWalk(_) | BuildError::Refused(_) => Self::Unavailable,
         }
     }
 }

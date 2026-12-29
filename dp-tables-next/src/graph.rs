@@ -1,10 +1,13 @@
 //! Nodes, and the moves between them, in the solver's own types.
 use crate::{BuildError, Refusal};
-use dp_tables::AtomicFlag;
-use std::{collections::HashMap, hash::Hash, sync::Arc};
+use dp_tables::{
+    AtomicFlag,
+    memory::{map_bytes, vec_bytes},
+};
+use rustc_hash::FxHashMap;
+use std::{hash::Hash, sync::Arc};
 
-/// The crate should use a faster hasher. (e.g., `FxHashMap`, as in the solver)
-pub(crate) type Map<K, V> = HashMap<K, V>;
+pub(crate) type Map<K, V> = FxHashMap<K, V>;
 
 /// Anything that can be a key.
 pub trait Node: Copy + Eq + Hash + Send + Sync {}
@@ -86,7 +89,7 @@ impl<N: Node, E> Graph<N, E> {
     ) -> Result<Arc<Self>, BuildError> {
         let mut graph = Self {
             nodes: vec![root],
-            ids: Map::from([(root, NodeId(0))]),
+            ids: Map::from_iter([(root, NodeId(0))]),
             edges: Vec::new(),
             moves: Vec::new(),
         };
@@ -135,7 +138,15 @@ impl<N: Node, E> Graph<N, E> {
         self.nodes.len()
     }
 
+    /// The memory of the graph, without what the nodes and the edges allocate.
     pub fn bytes(&self) -> usize {
-        todo!()
+        let Self {
+            nodes,
+            ids,
+            edges,
+            moves,
+        } = self;
+        let each = moves.iter().map(vec_bytes).sum::<usize>();
+        vec_bytes(nodes) + map_bytes(ids) + vec_bytes(edges) + vec_bytes(moves) + each
     }
 }

@@ -27,6 +27,7 @@ clippy.use_self = "warn"
 
 [workspace.dependencies]
 dp-tables = { path = "dp-tables" }
+dp-tables-next = { path = "dp-tables-next" }
 raphael-sim = { path = "raphael-sim" }
 raphael-solver = { path = "raphael-solver" }
 raphael-data = { path = "raphael-data" }

@@ -544,6 +544,7 @@ fn a_table_with_wide_columns_is_built_later() {
             bound: Bound::build(settings, axis, |_| false, &stop, &mut stats)
                 .unwrap()
                 .unwrap(),
+            durability_graph: None,
             durability: OnceCell::new(),
         };
         let result = solver.search(&mut stats);

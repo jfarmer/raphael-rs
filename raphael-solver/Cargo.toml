@@ -11,6 +11,7 @@ crate-type = ["rlib"]
 [dependencies]
 bytemuck = { workspace = true, features = ["derive"] }
 dp-tables = { workspace = true }
+dp-tables-next = { workspace = true }
 raphael-sim = { workspace = true }
 tropical-algebra = { workspace = true }
 rustc-hash = "2.1.1"

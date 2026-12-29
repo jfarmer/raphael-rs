@@ -7,11 +7,12 @@
 //!
 //! `Graph` -> `Costed` -> `Shape` -> `Plan` -> `Reserved` -> `Table`
 //!
-//! `plain` fills the tables until the engine replaces it. Refunds, `Scope::FromRoot`, `merge_equal`,
-//! shared budgets and the sizes in bytes are `todo!()`.
+//! Refunds, `Scope::FromRoot`, `merge_equal`, shared budgets and the estimates are `todo!()`.
 
 mod cells;
+mod fill;
 mod graph;
+#[cfg(test)]
 mod plain;
 mod reach;
 mod stages;
@@ -23,6 +24,8 @@ pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
 pub use graph::{Graph, Moves, Node, Outcomes, Position, Walk};
 pub use stages::{Complete, Cost, Costed, Cover, End, MoveStorage, Scope, Scratch, Shape};
 pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};
+
+use dp_tables::reach::ReachError;
 
 /// One number for each of eight positions.
 pub type X8 = [i32; 8];
@@ -60,6 +63,16 @@ pub enum Refusal {
 impl From<Interrupted> for BuildError {
     fn from(Interrupted: Interrupted) -> Self {
         Self::Interrupted
+    }
+}
+
+impl From<ReachError> for BuildError {
+    fn from(error: ReachError) -> Self {
+        match error {
+            ReachError::Interrupted => Self::Interrupted,
+            ReachError::TooLarge => Self::Refused(Refusal::TooLarge),
+            ReachError::OutOfMemory => Self::Refused(Refusal::OutOfMemory),
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 //! values of a later part does the earlier work once.
 use crate::{
     Bound, BuildError, Encoding, Graph, NoWalk, Node, Points, Position, Refusal,
+    fill::Moves,
     graph::{EdgeId, NodeId, Outcomes},
     table::{Place, Plan, Rows, own_rows, updates},
 };
@@ -400,7 +401,7 @@ impl<N: Node, E> Shape<N, E> {
         Ok(Plan {
             cells,
             complete: self.complete,
-            moves: Arc::new(moves),
+            moves: Arc::new(Moves::new(&moves)),
             rows: Arc::clone(&self.rows),
             layers: self.layers,
             columns: self.columns(),

@@ -3,7 +3,7 @@
 //! legal suffix earns at most p*CP + max(sum(progress - p*CP_spent)).
 //! A clipped refund only decreases the CP available on a real path.
 use super::*;
-use crate::tropical::TABLE_BYTES;
+use crate::tropical::{TABLE_BYTES, graph::NodeId};
 use dp_tables::{
     memory::{map_bytes, vec_bytes},
     reach::{self, Merged},
@@ -235,7 +235,7 @@ impl Table {
     }
 
     /// One upper bound for each price, or `None` if the table does not cover the state.
-    fn upper(&self, s: SimulationState, k: u8) -> Option<[i32; 4]> {
+    pub(super) fn upper(&self, s: SimulationState, k: u8) -> Option<[i32; 4]> {
         let k = usize::from(k);
         if k >= self.values.count() {
             return None;

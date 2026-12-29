@@ -4,14 +4,17 @@
 //! rewards can reject a prefix, but only an exhausted layer can win.
 //! If Horizon gives up at a length, Contour solves the whole craft from the start.
 mod bound;
+/// The base's table, to compare `durability_next` with it.
+#[cfg(test)]
 mod durability;
+mod durability_next;
 mod settings;
 
 use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
-    graph::{BoundError, NodeId},
+    graph::BoundError,
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth},
     reversed,
     shared_action::SharedAction,
@@ -26,6 +29,7 @@ use crate::{
 };
 use bound::{Axis, Bound, Child, ChildBound, Frozen, LayerBound, Verdict};
 use dp_tables::label_list::append;
+use durability_next::{DurabilityGraph, ProgressInSteps};
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use settings::{CapExcluded, HorizonSettings};
@@ -198,7 +202,7 @@ struct Checks<'a> {
     settings: HorizonSettings,
     bound: LayerBound<'a>,
     quality_bound: Option<&'a PooledQualityBound>,
-    durability: Option<&'a durability::Table>,
+    durability: Option<&'a ProgressInSteps>,
 }
 
 impl Checks<'_> {
@@ -366,7 +370,9 @@ pub(super) struct HorizonSolver<'a> {
     query: &'a Query<'a>,
     settings: HorizonSettings,
     bound: Bound,
-    durability: OnceCell<Option<durability::Table>>,
+    /// The graph for `durability`, if it was explored before the table is needed.
+    durability_graph: Option<DurabilityGraph>,
+    durability: OnceCell<Option<ProgressInSteps>>,
 }
 
 impl<'a> HorizonSolver<'a> {
@@ -405,11 +411,15 @@ impl<'a> HorizonSolver<'a> {
         let long = bound
             .as_ref()
             .is_none_or(|bound| *bound.candidate_lengths.start() > DEFAULT_HORIZON);
+        let mut durability_graph = None;
         if long && axis == Axis::Quality {
             let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
-            let verdict = BoundError::optional(durability::check_progress(settings, stop, stats))?;
-            if verdict == Some(Verdict::Excluded) {
-                return Err(SolverException::NoSolution);
+            durability_graph = BoundError::optional(DurabilityGraph::explore(settings, stop))?;
+            if let Some(graph) = &durability_graph {
+                let verdict = BoundError::optional(graph.check_progress(settings, stop, stats))?;
+                if verdict == Some(Verdict::Excluded) {
+                    return Err(SolverException::NoSolution);
+                }
             }
         }
         let Some(bound) = bound else {
@@ -419,6 +429,7 @@ impl<'a> HorizonSolver<'a> {
             query,
             settings: horizon_settings,
             bound,
+            durability_graph,
             durability: OnceCell::new(),
         };
         match solver.search(stats) {
@@ -434,13 +445,14 @@ impl<'a> HorizonSolver<'a> {
     // projection. The two admissible bounds intersect in any order.
     // Charging a layer per price is a performance choice.
     fn durability_bound<'b>(
-        settings: HorizonSettings,
+        settings: CraftSettings,
         stop: &AtomicFlag,
         bound: LayerBound<'_>,
-        durability: &'b OnceCell<Option<durability::Table>>,
+        graph: &mut Option<DurabilityGraph>,
+        durability: &'b OnceCell<Option<ProgressInSteps>>,
         incoming: usize,
         stats: &mut Statistics,
-    ) -> Result<Option<&'b durability::Table>, SolverException> {
+    ) -> Result<Option<&'b ProgressInSteps>, SolverException> {
         if bound.axis() != Axis::Quality
             || stats.expanded_labels + incoming <= 4 * bound.layer_size()
         {
@@ -450,7 +462,12 @@ impl<'a> HorizonSolver<'a> {
             Some(table) => table,
             None => {
                 let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
-                let built = durability::Table::build(settings, stop, stats);
+                let graph = match graph.take() {
+                    Some(graph) => Ok(graph),
+                    None => DurabilityGraph::explore(settings, stop),
+                };
+                let built =
+                    graph.and_then(|graph| ProgressInSteps::build(&graph, settings, stop, stats));
                 let built = BoundError::optional(built)?;
                 durability.get_or_init(|| built)
             }
@@ -508,7 +525,9 @@ impl<'a> HorizonSolver<'a> {
                     || expensive && timing == BoundTiming::BeforeLength)
             {
                 let durability = self.durability.get().and_then(Option::as_ref);
-                let other = durability.map_or(0, durability::Table::bytes);
+                let graph = self.durability_graph.as_ref();
+                let other = durability.map_or(0, ProgressInSteps::bytes)
+                    + graph.map_or(0, DurabilityGraph::bytes);
                 let quality_bound = query.build_quality_bound(other, &mut self.bound, stats)?;
                 // A bound without a table removes no labels, so the search would stay stalled.
                 let useless = stalled && !quality_bound.has_table();
@@ -541,13 +560,19 @@ impl<'a> HorizonSolver<'a> {
                 // The sum over all layers can exceed `usize` on the web.
                 written_bytes =
                     written_bytes.saturating_add(count.saturating_mul(size_of::<Label>()));
-                let durability =
-                    Self::durability_bound(settings, stop, bound, &self.durability, count, stats)?;
+                let durability = Self::durability_bound(
+                    query.settings(),
+                    stop,
+                    bound,
+                    &mut self.durability_graph,
+                    &self.durability,
+                    count,
+                    stats,
+                )?;
+                let durability_bytes = durability.map_or(0, ProgressInSteps::bytes)
+                    + (self.durability_graph.as_ref()).map_or(0, DurabilityGraph::bytes);
                 let other_bytes = |labels: usize, pending: &Pending<Label>, trace: &Trace| {
-                    durability.map_or(0, durability::Table::bytes)
-                        + labels * size_of::<Label>()
-                        + pending.bytes()
-                        + trace.bytes()
+                    durability_bytes + labels * size_of::<Label>() + pending.bytes() + trace.bytes()
                 };
                 let mut left = count;
                 // Bound transient storage even when one layer fans out widely.

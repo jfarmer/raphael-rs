@@ -2,11 +2,14 @@
 use crate::{
     BuildError, Complete, Encoding, Graph, Interrupted, NoWalk, Node, OneScore, Outcomes, Position,
     Refusal, Walk, X8,
+    fill::Moves,
     graph::{Map, NodeId},
-    plain::Layer,
-    stages::Move,
+    stages::{Move, Packed},
 };
-use dp_tables::AtomicFlag;
+use dp_tables::{
+    AtomicFlag,
+    memory::{map_bytes, vec_bytes},
+};
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
@@ -52,7 +55,7 @@ impl<N: Node> Rows<N> {
     pub fn new<E>(graph: &Graph<N, E>, owners: &[NodeId]) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let shape = NEXT.fetch_add(1, Ordering::Relaxed);
-        let mut of = Map::new();
+        let mut of = Map::default();
         for node in own_rows(owners) {
             let index = of.len();
             of.insert(graph.nodes[node.0 as usize], Place { index, shape });
@@ -83,8 +86,7 @@ pub(crate) fn updates(layers: usize, columns: usize, moves: usize) -> u64 {
 pub struct Plan<N, C: Encoding> {
     pub(crate) cells: C,
     pub(crate) complete: Complete,
-    /// The moves of each row.
-    pub(crate) moves: Arc<Vec<Vec<Move<C::Weight>>>>,
+    pub(crate) moves: Arc<Moves<C::Weight>>,
     pub(crate) rows: Arc<Rows<N>>,
     pub(crate) layers: usize,
     pub(crate) columns: usize,
@@ -128,7 +130,10 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     /// Allocate everything that the fill needs. After this only the flag can end the fill, so the
     /// solver can drop the graph and the other plans.
     pub fn reserve(&self) -> Result<Reserved<N, C>, Refusal> {
-        Ok(Reserved { plan: self.clone() })
+        Ok(Reserved {
+            layers: self.empty_layers(self.layers)?,
+            plan: self.clone(),
+        })
     }
 
     /// A table that grows with the budget and keeps its moves.
@@ -137,28 +142,99 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     ///
     /// Panics if amounts of budget share cells, because the crate cannot find a walk then.
     pub fn into_growing(self) -> Growing<N, C> {
-        let table = Table {
+        let table = self.empty_table();
+        Growing { plan: self, table }
+    }
+
+    fn empty_table(&self) -> Table<N, C> {
+        Table {
             cells: self.cells,
             rows: Arc::clone(&self.rows),
             layers: self.layers,
             columns: self.columns,
             values: Vec::new(),
+        }
+    }
+
+    /// The memory for the cells of `count` layers.
+    fn empty_layers(&self, count: usize) -> Result<Vec<Vec<C::Cell>>, Refusal> {
+        let cells = self.rows.count.checked_mul(self.columns);
+        let cells = cells.ok_or(Refusal::TooLarge)?;
+        let layer = |_| {
+            let mut layer = Vec::new();
+            layer
+                .try_reserve_exact(cells)
+                .map_err(|_| Refusal::OutOfMemory)?;
+            Ok(layer)
         };
-        Growing { plan: self, table }
+        (0..count).map(layer).collect()
+    }
+
+    /// The value of a cell to which no move leads.
+    pub(crate) fn nothing(&self) -> C::Cell {
+        match self.complete {
+            Complete::Whenever => self.cells.complete(),
+            Complete::WithLeftovers | Complete::Exactly => self.cells.no_walk(),
+        }
+    }
+
+    /// The best value of a walk that begins with `m`. `read` gets a layer, a row and a column.
+    pub(crate) fn value(
+        &self,
+        read: impl Fn(usize, usize, usize) -> C::Cell,
+        m: &Move<C::Weight>,
+        budget: usize,
+        demand: usize,
+    ) -> C::Cell {
+        match m.map(|(packed, _)| self.outcome_value(&read, packed, budget, demand)) {
+            Outcomes::Single(value) => value,
+            Outcomes::Worst([a, b]) => self.cells.worse(a, b),
+        }
+    }
+
+    fn outcome_value(
+        &self,
+        read: impl Fn(usize, usize, usize) -> C::Cell,
+        packed: Packed<C::Weight>,
+        budget: usize,
+        demand: usize,
+    ) -> C::Cell {
+        if usize::from(packed.needs) > budget {
+            return self.cells.no_walk();
+        }
+        let left = budget - usize::from(packed.cost);
+        let missing = demand.saturating_sub(packed.cover.into());
+        let mut after = read(left, packed.child.row() as usize, missing);
+        if self.can_end(packed, left, missing) {
+            after = self.cells.better(after, self.cells.complete());
+        }
+        self.cells.earn(after, packed.weight)
+    }
+
+    /// Whether a walk can end with a move after which this budget and this demand are left.
+    fn can_end(&self, packed: Packed<C::Weight>, left: usize, missing: usize) -> bool {
+        match self.complete {
+            Complete::WithLeftovers => packed.child.ends() && missing == 0,
+            Complete::Exactly => packed.child.ends() && missing == 0 && left == 0,
+            Complete::Whenever => true,
+        }
     }
 }
 
 /// The memory of a table and what the fill reads.
 pub struct Reserved<N, C: Encoding> {
     plan: Plan<N, C>,
+    /// Empty, with the memory for the cells.
+    layers: Vec<Vec<C::Cell>>,
 }
 
 impl<N: Node, C: Encoding> Reserved<N, C> {
     /// The table does not keep the moves.
     pub fn fill(self, stop: &AtomicFlag) -> Result<Table<N, C>, Interrupted> {
-        let mut growing = self.plan.into_growing();
-        growing.fill_layers(growing.plan.layers, stop)?;
-        Ok(growing.table)
+        let mut table = self.plan.empty_table();
+        table.values.reserve_exact(self.layers.len());
+        table.fill(&self.plan, self.layers, stop)?;
+        Ok(table)
     }
 }
 
@@ -176,7 +252,8 @@ pub struct Table<N, C: Encoding> {
     /// The number of layers when the table is complete. `values` has the filled ones.
     layers: usize,
     columns: usize,
-    values: Vec<Layer<C::Cell>>,
+    /// Each layer has the cells of all rows.
+    values: Vec<Vec<C::Cell>>,
 }
 
 /// What a table says about the complete walks from a position.
@@ -202,11 +279,11 @@ impl<N: Node, C: Encoding> Table<N, C> {
             return Bound::NoWalk;
         };
         self.assert_filled(budget);
-        let (Some(place), Some(layer)) = (self.place(&node), self.values.get(budget)) else {
+        let (Some(place), true) = (self.place(&node), budget < self.layers) else {
             return Bound::Unknown;
         };
         let demand = usize::try_from(demand).unwrap_or(0).min(self.columns - 1);
-        let score = self.cells.score(layer[place.index][demand]);
+        let score = self.cells.score(self.cell(budget, place.index, demand));
         score.map_or(Bound::NoWalk, Bound::AtMost)
     }
 
@@ -247,20 +324,42 @@ impl<N: Node, C: Encoding> Table<N, C> {
             return empty(self.cells.most());
         };
         Bounds {
-            row: &layer[place.index],
+            row: &layer[place.index * self.columns..][..self.columns],
             ..empty(self.cells.no_walk())
         }
     }
 
     /// The memory that is freed if this table is dropped.
     pub fn own_bytes(&self) -> usize {
-        todo!()
+        vec_bytes(&self.values) + self.values.iter().map(vec_bytes).sum::<usize>()
     }
 
     /// The memory that this table shares with the other tables of its `Shape`. A solver that adds up
     /// several tables counts it once.
     pub fn shared_bytes(&self) -> usize {
-        todo!()
+        map_bytes(&self.rows.of)
+    }
+
+    fn cell(&self, layer: usize, row: usize, column: usize) -> C::Cell {
+        self.values[layer][row * self.columns + column]
+    }
+
+    /// Fill one more layer for each one of `layers`, which are empty. After an error, the layers that
+    /// are finished stay.
+    fn fill(
+        &mut self,
+        plan: &Plan<N, C>,
+        layers: Vec<Vec<C::Cell>>,
+        stop: &AtomicFlag,
+    ) -> Result<(), Interrupted> {
+        for mut layer in layers {
+            if stop.is_set() {
+                return Err(Interrupted);
+            }
+            plan.fill_layer(&self.values, &mut layer);
+            self.values.push(layer);
+        }
+        Ok(())
     }
 
     fn assert_filled(&self, budget: usize) {
@@ -316,18 +415,9 @@ impl<N: Node, C: Encoding> Growing<N, C> {
         let layers = usize::try_from(budget.saturating_add(1)).unwrap_or(0);
         let most = self.plan.layers;
         assert!(layers <= most, "budget {budget} is above the scope");
-        Ok(self.fill_layers(layers, stop)?)
-    }
-
-    fn fill_layers(&mut self, layers: usize, stop: &AtomicFlag) -> Result<(), Interrupted> {
-        while self.table.values.len() < layers {
-            if stop.is_set() {
-                return Err(Interrupted);
-            }
-            let layer = self.plan.next_layer(&self.table.values);
-            self.table.values.push(layer);
-        }
-        Ok(())
+        let missing = layers.saturating_sub(self.table.values.len());
+        let layers = self.plan.empty_layers(missing)?;
+        Ok(self.table.fill(&self.plan, layers, stop)?)
     }
 
     /// Free the memory of every budget above `budget`.
@@ -342,8 +432,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
 
     /// The updates of the budgets that are filled, as in `Estimate::updates`.
     pub fn update_count(&self) -> u64 {
-        let moves = self.plan.moves.iter().flatten();
-        let moves = moves.map(|outcomes| outcomes.as_slice().len()).sum();
+        let moves = self.plan.moves.count();
         updates(self.table.values.len(), self.plan.columns, moves)
     }
 
@@ -354,7 +443,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
 
     /// The memory of the cells and the moves, without the parts that other tables also use.
     pub fn own_bytes(&self) -> usize {
-        todo!()
+        self.table.own_bytes() + self.plan.moves.bytes()
     }
 
     /// A complete walk that earns the bound of `from`. If ending it is worth as much as going on, it
@@ -388,20 +477,20 @@ impl<N: Node, C: Encoding> Growing<N, C> {
         let mut budget = budget as usize;
         let mut demand = demand.max(0) as usize;
         let complete = plan.cells.complete();
-        let layers = &table.values;
+        let cell = |layer, row, column| table.cell(layer, row, column);
         let mut walk = Vec::new();
         loop {
-            let best = layers[budget][row][demand];
+            let best = cell(budget, row, demand);
             if plan.complete == Complete::Whenever && best == complete {
                 return Ok(Walk(walk));
             }
-            let m = (plan.moves[row].iter())
-                .find(|m| plan.value(layers, m, budget, demand) == best)
+            let m = (plan.moves.with_edges(row))
+                .find(|m| plan.value(cell, m, budget, demand) == best)
                 .expect("a move has the value of the cell");
-            let (packed, edge) = match *m {
+            let (packed, edge) = match m {
                 Outcomes::Single(outcome) => outcome,
                 Outcomes::Worst([a, b]) => {
-                    let value = plan.outcome_value(layers, a.0, budget, demand);
+                    let value = plan.outcome_value(cell, a.0, budget, demand);
                     if value == best { a } else { b }
                 }
             };
@@ -409,7 +498,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             budget -= usize::from(packed.cost);
             demand = demand.saturating_sub(packed.cover.into());
             row = packed.child.row() as usize;
-            let next = layers[budget][row][demand];
+            let next = cell(budget, row, demand);
             if plan.can_end(packed, budget, demand) && plan.cells.better(next, complete) == complete
             {
                 return Ok(Walk(walk));
