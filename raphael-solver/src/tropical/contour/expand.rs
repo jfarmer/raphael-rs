@@ -38,6 +38,11 @@ impl Cut {
         self.threshold
     }
 
+    /// The least upper bound of a label at `depth` for which `eligible` is true.
+    pub fn least_upper(self, depth: u16) -> u16 {
+        (self.threshold).saturating_add(u16::from(depth >= self.best_steps))
+    }
+
     pub fn eligible(self, upper: u16, depth: u16) -> bool {
         upper >= self.threshold && (upper > self.threshold || depth < self.best_steps)
     }

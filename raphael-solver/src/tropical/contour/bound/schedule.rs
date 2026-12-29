@@ -191,7 +191,7 @@ pub(super) type Nodes = graph::Nodes<Specialists>;
 #[derive(Clone)]
 pub(super) struct Graph {
     pub(super) nodes: Nodes,
-    edges: Vec<Moves<Edge>>,
+    pub(super) edges: Vec<Moves<Edge>>,
     price: Price,
 }
 

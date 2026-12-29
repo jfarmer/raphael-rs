@@ -169,6 +169,15 @@ impl Budget {
     pub(super) fn cost(self, cp: i32, d: i32, shift: i32) -> i32 {
         (cp * self.den + d * self.num + shift).div_euclid(self.grid.cp_step * self.den)
     }
+    /// `cost` in units and without rounding.
+    pub(super) fn raw_cost(self, cp: i32, d: i32) -> i32 {
+        cp * self.den + d * self.num
+    }
+
+    pub(super) fn cp_units(self, cp: i32) -> i32 {
+        cp * self.den
+    }
+
     /// The least layer of a state with positive durability, before the offset. The durability is at
     /// least one unit, and `account` adds one for a final step that overdraws.
     pub(super) fn min_live_cost(self, phase: i32) -> i32 {

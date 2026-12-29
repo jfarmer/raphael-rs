@@ -8,6 +8,7 @@ mod refusal;
 mod repairs;
 mod row;
 mod schedule;
+mod swapped;
 mod table;
 
 use crate::tropical::bound_table::{Finished, FrozenBound};
