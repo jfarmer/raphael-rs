@@ -45,32 +45,36 @@ struct Edge {
     cp: i32,
 }
 
-/// How actions and crafts look to the two questions. In both, the budget of a craft covers what its
-/// actions cost.
-#[derive(Clone, Copy)]
-struct Terms {
-    /// The progress for one CP. Each price gives an upper bound, because a craft gets the same price
-    /// for its CP as its actions pay.
-    cp_prices: [i32; 4],
-}
+/// How actions and crafts look to `check_progress`: CP is the budget and progress is the demand.
+///
+/// The simulator can restore less CP than an action gives, so a craft never has more than its budget.
+struct CpTerms;
 
-impl Terms {
-    // Whether a macro finishes: CP is the budget and progress is the demand. The simulator can restore
-    // less CP than an action gives, so a craft never has more than its budget.
-    fn cp_cost(edge: &Edge) -> (Cost, Cover) {
+impl CpTerms {
+    fn action(edge: &Edge) -> (Cost, Cover) {
         (Cost::new(edge.cp), Cover::new(edge.progress.into()))
     }
 
-    fn whole_craft(settings: &Settings) -> Position<Node> {
+    fn craft(settings: &Settings) -> Position<Node> {
         Position {
             node: Node::new(SimulationState::new(settings)),
             budget: settings.max_cp.into(),
             demand: settings.max_progress.into(),
         }
     }
+}
 
-    // The progress in some steps: steps are the budget, and progress is the score.
-    fn step_cost(edge: &Edge) -> Cost {
+/// How actions and crafts look to `ProgressInSteps`: steps are the budget, and progress is the score.
+/// The table does not limit CP. Actions pay for it with progress instead.
+#[derive(Clone, Copy)]
+struct StepTerms {
+    /// The progress for one CP. Each price gives an upper bound, because a craft gets the same price
+    /// for its CP as its actions pay.
+    cp_prices: [i32; 4],
+}
+
+impl StepTerms {
+    fn cost(edge: &Edge) -> Cost {
         Cost::new(edge.steps.into())
     }
 
@@ -146,13 +150,13 @@ impl DurabilityGraph {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Verdict, BuildError> {
-        let craft = Terms::whole_craft(&settings.simulator_settings);
+        let craft = CpTerms::craft(&settings.simulator_settings);
         let scratch = Scratch {
             bytes: TABLE_BYTES.0,
             stop,
         };
         let may_finish =
-            (self.0).may_have_walk(craft, &scratch, |_, edge, _| Terms::cp_cost(edge))?;
+            (self.0).may_have_walk(craft, &scratch, |_, edge, _| CpTerms::action(edge))?;
         // `may_have_walk` can stop before it has computed all of these.
         let values = self.0.node_count() * (usize::from(settings.max_cp()) + 1);
         stats.bound_values = stats.bound_values.saturating_add(values);
@@ -167,7 +171,7 @@ impl DurabilityGraph {
 /// Upper bounds on the progress that a craft can still make in a number of steps.
 pub(super) struct ProgressInSteps {
     target: u16,
-    terms: Terms,
+    terms: StepTerms,
     table: Table<Node, FourPoints>,
 }
 
@@ -182,14 +186,14 @@ impl ProgressInSteps {
         // The bounds hold for all prices that are not negative. These go up to the base progress for
         // eight CP.
         let base = i32::from(sim.base_progress);
-        let terms = Terms {
+        let terms = StepTerms {
             cp_prices: [0, base / 32, base / 16, base / 8],
         };
         let steps = Scope::Everything(DEFAULT_HORIZON.into());
         // The actions of a craft can stop at any time.
         let table = graph
             .costs(steps, Complete::Whenever, |_, edge, _| {
-                Terms::step_cost(edge)
+                StepTerms::cost(edge)
             })?
             .without_demand()
             .earns(FourPoints, |edge| terms.score(edge))?
@@ -209,7 +213,7 @@ impl ProgressInSteps {
 
     /// One upper bound for each price, or `None` if the table does not cover the state.
     fn upper(&self, state: SimulationState, steps: u8) -> Option<[i32; 4]> {
-        let Bound::AtMost(scores) = self.table.bound(Terms::craft(state, steps)) else {
+        let Bound::AtMost(scores) = self.table.bound(StepTerms::craft(state, steps)) else {
             return None;
         };
         let credit = self.terms.credit(state);
@@ -226,11 +230,13 @@ impl ProgressInSteps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SolverSettings;
     use crate::tropical::{horizon::durability, tests::settings};
+    use Action::*;
     use dp_tables_next::Outcomes;
     use rand::{Rng, SeedableRng, rngs::StdRng};
 
-    fn random_settings(rng: &mut StdRng) -> crate::SolverSettings {
+    fn random_settings(rng: &mut StdRng) -> SolverSettings {
         // These are only in combos.
         let in_combos = [
             Action::HeartAndSoul,
@@ -359,5 +365,161 @@ mod tests {
         println!("{excluded} excluded, {allowed} not excluded, {with_refund} crafts with refunds");
         println!("bytes: {old_bytes} old, {new_bytes} new, {graph_bytes} of the graph");
         assert!(excluded > 50 && allowed > 50 && with_refund > 20);
+    }
+
+    /// The upper bounds for a state and a number of steps, as in `ProgressInSteps::upper`.
+    type Upper = Box<dyn Fn(SimulationState, u8) -> Option<[i32; 4]>>;
+
+    /// The upper bounds of both tables, those of the base first.
+    fn both_tables(settings: SolverSettings) -> [Upper; 2] {
+        let craft = CraftSettings::new(settings).unwrap();
+        let stop = AtomicFlag::new();
+        let mut stats = Statistics::default();
+        let old = durability::Table::build(HorizonSettings::new(craft), &stop, &mut stats);
+        let old = old.unwrap();
+        let graph = DurabilityGraph::explore(craft, &stop).unwrap();
+        let new = ProgressInSteps::build(&graph, craft, &stop, &mut stats).unwrap();
+        [
+            Box::new(move |state, steps| old.upper(state, steps)),
+            Box::new(move |state, steps| new.upper(state, steps)),
+        ]
+    }
+
+    /// The verdicts of both checks, the one of the base first.
+    fn both_verdicts(settings: SolverSettings) -> [Verdict; 2] {
+        let craft = CraftSettings::new(settings).unwrap();
+        let stop = AtomicFlag::new();
+        let mut stats = Statistics::default();
+        let old = durability::check_progress(craft, &stop, &mut stats).unwrap();
+        let graph = DurabilityGraph::explore(craft, &stop).unwrap();
+        let new = graph.check_progress(craft, &stop, &mut stats).unwrap();
+        [old, new]
+    }
+
+    /// The most progress of any macro with `k` steps. Every state on the way must have a bound that is
+    /// not too low.
+    fn exact(settings: SolverSettings, state: SimulationState, k: u8, upper: &Upper) -> u16 {
+        if state.is_final(&settings.simulator_settings) || k == 0 {
+            return state.progress;
+        }
+        let mut best = state.progress;
+        for via in FULL_SEARCH_ACTIONS {
+            if via.steps() <= k
+                && let Ok(child) = use_action_combo(&settings, state, via)
+            {
+                best = best.max(exact(settings, child, k - via.steps(), upper));
+            }
+        }
+        for upper in upper(state, k).unwrap() {
+            assert!(
+                upper >= i32::from(best - state.progress),
+                "{state:?} {k} {best} {upper}"
+            );
+        }
+        best
+    }
+
+    #[test]
+    fn every_price_covers_exact_progress_after_any_prefix() {
+        for actions in [
+            &[
+                BasicSynthesis,
+                CarefulSynthesis,
+                Veneration,
+                Groundwork,
+                WasteNot,
+                Manipulation,
+                MasterMend,
+            ][..],
+            &[
+                BasicTouch,
+                CarefulSynthesis,
+                PrudentSynthesis,
+                TrainedPerfection,
+                TricksOfTheTrade,
+                HeartAndSoul,
+                IntensiveSynthesis,
+                MuscleMemory,
+                QuickInnovation,
+            ][..],
+            &[
+                RapidSynthesis,
+                HastyTouch,
+                DaringTouch,
+                StellarSteadyHand,
+                Groundwork,
+                DelicateSynthesis,
+            ][..],
+            &[
+                TrainedEye,
+                BasicTouch,
+                BasicSynthesis,
+                MuscleMemory,
+                Veneration,
+                Manipulation,
+            ][..],
+        ] {
+            let mut s = settings(actions);
+            if actions.contains(&StellarSteadyHand) {
+                s.simulator_settings.stellar_steady_hand_charges = 1;
+            }
+            s.simulator_settings.max_durability = 25;
+            s.simulator_settings.max_progress = 900;
+            let tables = both_tables(s);
+            for cp in [0, 7, 18, 86, 164, 165, 275] {
+                let mut state = SimulationState::new(&s.simulator_settings);
+                state.cp = cp;
+                let [achieved, same] = tables.each_ref().map(|upper| exact(s, state, 6, upper));
+                assert_eq!(achieved, same);
+                if achieved > 0 {
+                    let mut probe = s;
+                    probe.simulator_settings.max_cp = cp;
+                    probe.simulator_settings.max_progress = achieved;
+                    // The exact walk may have used a clipped refund. Lifting
+                    // the clip never justifies declaring it impossible.
+                    assert_eq!(both_verdicts(probe), [Verdict::Unknown; 2]);
+                }
+            }
+        }
+    }
+
+    // Without a price on CP, the bound is exact when no action depends on what the table drops.
+    #[test]
+    fn a_free_price_gives_the_exact_progress_with_enough_cp() {
+        let mut s = settings(&[
+            BasicSynthesis,
+            Veneration,
+            Groundwork,
+            WasteNot,
+            Manipulation,
+            HeartAndSoul,
+            IntensiveSynthesis,
+        ]);
+        s.simulator_settings.max_cp = 1000;
+        s.simulator_settings.max_durability = 25;
+        s.simulator_settings.max_progress = u16::MAX;
+        let state = SimulationState::new(&s.simulator_settings);
+        for upper in both_tables(s) {
+            for k in 0..=7 {
+                let achieved = exact(s, state, k, &upper);
+                assert_eq!(upper(state, k).unwrap()[0], i32::from(achieved), "{k}");
+            }
+        }
+    }
+
+    #[test]
+    fn progress_shortfall_requires_a_global_upper_bound() {
+        let mut s = settings(&[BasicSynthesis, CarefulSynthesis, BasicTouch]);
+        s.simulator_settings.max_cp = 14;
+        s.simulator_settings.max_durability = 20;
+        s.simulator_settings.base_progress = 100;
+        for (target, verdict) in [
+            (240, Verdict::Unknown),
+            (360, Verdict::Unknown),
+            (361, Verdict::Excluded),
+        ] {
+            s.simulator_settings.max_progress = target;
+            assert_eq!(both_verdicts(s), [verdict; 2]);
+        }
     }
 }
