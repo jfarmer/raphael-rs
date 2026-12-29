@@ -309,11 +309,10 @@ impl Group {
     }
 }
 
-/// The rows for one width of the progress columns. `arcs` and `needs` are indexed by `TableNode`.
+/// The arcs of each `TableNode` for one width of the progress columns.
 pub(super) struct PackedRows {
     pub(super) columns: Columns,
     pub(super) arcs: Vec<Moves<Arc>>,
-    pub(super) needs: Vec<Need<Group>>,
 }
 
 // Only active effects have a row. Keep its address and the corresponding
@@ -388,14 +387,6 @@ impl Limits {
     }
 }
 
-/// A node of the graph with a row in the table.
-#[derive(Clone, Copy)]
-struct Filled {
-    node: NodeId,
-    /// The highest layer that has the row.
-    last: i32,
-}
-
 // Row numbers, time coordinates and reachability limits belong to a
 // single build. Arc packing borrows them together. They do not depend on the
 // progress columns.
@@ -404,8 +395,10 @@ pub(super) struct RowIndex<'a> {
     pub(super) budget: Budget,
     /// Indexed by the `NodeId` of the graph.
     potentials: Vec<Potential>,
+    /// The node of each `TableNode`.
+    filled: Vec<NodeId>,
     /// Indexed by `TableNode`.
-    filled: Vec<Filled>,
+    pub(super) needs: Vec<Need<Group>>,
     /// The row of each node of the graph. Every node that `Limits` reaches has one.
     rows: Vec<Option<TableNode>>,
 }
@@ -424,29 +417,30 @@ impl<'a> RowIndex<'a> {
     ) -> Self {
         let nodes = last.iter().enumerate();
         let mut filled: Vec<_> = nodes
-            .filter(|&(_, &last)| last >= 0)
-            .map(|(i, &last)| Filled {
-                node: NodeId(i),
-                last,
-            })
+            .filter_map(|(i, &last)| Some((NodeId(i), usize::try_from(last).ok()?)))
             .collect();
         // Consecutive rows with similar effects read children that are close in memory. Rows that
         // differ only in Inner Quiet are consecutive, because it is in the lowest bits of
         // `Effects`.
-        let key = |row: &Filled| {
-            let node = graph.nodes.by_id()[row.node.0];
+        let key = |&(NodeId(i), _): &(NodeId, usize)| {
+            let node = graph.nodes.by_id()[i];
             (node.loss, node.effects)
         };
-        table::sort_nodes(&mut filled, |row| reads[row.node.0], key);
+        table::sort_nodes(&mut filled, |&(NodeId(i), _)| reads[i], key);
         let mut rows = vec![None; last.len()];
-        for (row, filled) in (0..).zip(&filled) {
-            rows[filled.node.0] = Some(TableNode(row));
+        for (row, &(NodeId(i), _)) in (0..).zip(&filled) {
+            rows[i] = Some(TableNode(row));
         }
+        let needs = filled.iter().map(|&(NodeId(i), last)| Need {
+            last,
+            group: Group::new(graph.nodes.by_id()[i].effects, potentials[i]),
+        });
         Self {
             graph,
             budget,
+            needs: needs.collect(),
+            filled: filled.into_iter().map(|(node, _)| node).collect(),
             potentials,
-            filled,
             rows,
         }
     }
@@ -464,14 +458,17 @@ impl<'a> RowIndex<'a> {
             .collect()
     }
 
-    fn pack(&self, columns: Columns, parent: Filled, e: &Edge) -> Option<Packed> {
+    /// The arc of `e` in the row of `parent`.
+    fn pack(&self, columns: Columns, parent: TableNode, e: &Edge) -> Option<Packed> {
+        let NodeId(row) = parent.into();
         let NodeId(child) = e.child;
         let budget = self.budget;
-        let Potential { phase, offset } = self.potentials[parent.node.0];
+        let Potential { phase, offset } = self.potentials[self.filled[row].0];
         let to = self.potentials[child];
         let cost = budget.edge_cost(e, phase, to.phase);
         let start = offset + cost.max(budget.min_live_cost(phase));
-        if start > parent.last {
+        let start = usize::try_from(start).expect("an offset is not negative");
+        if start > self.needs[row].last {
             return Some(Packed::Inactive);
         }
         let delay = delay(offset, cost, to.offset);
@@ -487,65 +484,53 @@ impl<'a> RowIndex<'a> {
         }))
     }
 
-    fn singles(&self, columns: Columns, parent: Filled, edges: &[Edge]) -> Option<Vec<Arc>> {
-        let mut arcs = Vec::new();
-        for e in edges {
-            if let Packed::Active(arc) = self.pack(columns, parent, e)? {
-                arcs.push(arc);
-            }
-        }
-        // Group the smaller, packed arcs after removing inactive edges.
-        arcs.sort_unstable_by_key(|e| e.child);
-        let kept = skyline::remove_covered(&mut arcs, ());
-        arcs.truncate(kept);
-        Some(arcs)
-    }
-
-    fn pairs(
-        &self,
-        columns: Columns,
-        parent: Filled,
-        edges: &[[Edge; 2]],
-    ) -> Option<Vec<[Arc; 2]>> {
-        let mut either: Vec<[Arc; 2]> = Vec::new();
-        for [lower, higher] in edges {
-            if let (Packed::Active(lower), Packed::Active(higher)) = (
-                self.pack(columns, parent, lower)?,
-                self.pack(columns, parent, higher)?,
-            ) {
-                // The outcomes have the same cost, and `Budget::phase` reads only effects.
-                debug_assert_eq!(lower.start, higher.start);
-                insert_pair(&mut either, [lower, higher]);
-            }
-        }
-        Some(either)
-    }
-
-    fn row(&self, columns: Columns, row: Filled) -> Option<(Moves<Arc>, Need<Group>)> {
-        let NodeId(i) = row.node;
+    fn row(&self, columns: Columns, row: TableNode) -> Option<Moves<Arc>> {
+        let NodeId(i) = self.filled[NodeId::from(row).0];
         let edges = &self.graph.edges[i];
-        let single = self.singles(columns, row, &edges.single)?;
-        let either = self.pairs(columns, row, &edges.either)?;
-        let effects = self.graph.nodes.by_id()[i].effects;
-        let need = Need {
-            last: usize::try_from(row.last).expect("a row has a layer"),
-            group: Group::new(effects, self.potentials[i]),
-        };
-        Some((Moves { single, either }, need))
+        let pack = |e: &Edge| self.pack(columns, row, e);
+        Some(Moves {
+            single: singles(&edges.single, pack)?,
+            either: pairs(&edges.either, pack)?,
+        })
     }
 
     /// `width` is that of a column, in thousandths of the base progress. Return `None` if a value
     /// does not fit its packed type.
     pub(super) fn pack_rows(&self, width: i32) -> Option<PackedRows> {
         let columns = Columns::new(&self.graph.nodes.settings.simulator_settings, width);
-        let rows = self.filled.par_iter().map(|&row| self.row(columns, row));
-        let (arcs, needs) = rows.collect::<Option<_>>()?;
+        let rows = (0..self.filled.len() as u32).into_par_iter();
+        let arcs = rows.map(|row| self.row(columns, TableNode(row)));
         Some(PackedRows {
             columns,
-            arcs,
-            needs,
+            arcs: arcs.collect::<Option<_>>()?,
         })
     }
+}
+
+fn singles(edges: &[Edge], pack: impl Fn(&Edge) -> Option<Packed>) -> Option<Vec<Arc>> {
+    let mut arcs = Vec::new();
+    for e in edges {
+        if let Packed::Active(arc) = pack(e)? {
+            arcs.push(arc);
+        }
+    }
+    // Group the smaller, packed arcs after removing inactive edges.
+    arcs.sort_unstable_by_key(|e| e.child);
+    let kept = skyline::remove_covered(&mut arcs, ());
+    arcs.truncate(kept);
+    Some(arcs)
+}
+
+fn pairs(edges: &[[Edge; 2]], pack: impl Fn(&Edge) -> Option<Packed>) -> Option<Vec<[Arc; 2]>> {
+    let mut either: Vec<[Arc; 2]> = Vec::new();
+    for [lower, higher] in edges {
+        if let (Packed::Active(lower), Packed::Active(higher)) = (pack(lower)?, pack(higher)?) {
+            // The outcomes have the same cost, and `Budget::phase` reads only effects.
+            debug_assert_eq!(lower.start, higher.start);
+            insert_pair(&mut either, [lower, higher]);
+        }
+    }
+    Some(either)
 }
 
 #[cfg(test)]
@@ -693,11 +678,11 @@ pub(super) mod tests {
                         let limits = Limits::new(budget, &potentials, &costs, root);
                         let index = RowIndex::new(&graph, budget, potentials.to_vec(), &limits);
                         let Limits { last, reads } = limits;
-                        let parent = Filled {
-                            node: NodeId(0),
-                            last: root,
-                        };
-                        match index.pack(columns, parent, &edge).unwrap() {
+                        // Without a layer the node has no row.
+                        if root < 0 {
+                            continue;
+                        }
+                        match index.pack(columns, TableNode(0), &edge).unwrap() {
                             Packed::Inactive => {
                                 assert!(root < start);
                                 assert_eq!(last, [root, -1]);

@@ -28,7 +28,7 @@ use classes::{CapCheck, Classes};
 use dp_tables::{
     memory::{SearchMemory, vec_bytes},
     strip::Strip,
-    table::{Cells, Choice, End, FillError, Layout, Move, MoveOf, Row, Rules, Table},
+    table::{Cells, Choice, End, FillError, Layout, Move, MoveOf, Row, Rules, Table, layer_bytes},
 };
 use raphael_sim::*;
 use std::{
@@ -402,8 +402,8 @@ impl PricePlan {
 
     /// The plan for tables in which no nodes share a row.
     fn for_nodes(nodes: usize, columns: Strip) -> Option<Self> {
-        let row = (columns.width()).saturating_mul(size_of::<<PricedMoves as Rules>::Value>());
-        Self::new(TABLE_BYTES.0 / nodes.saturating_mul(row))
+        let layer = layer_bytes::<<PricedMoves as Rules>::Value>(nodes, columns);
+        Self::new(TABLE_BYTES.0 / layer)
     }
 
     // The number of prices whose tables all fit when they reach length `end`.

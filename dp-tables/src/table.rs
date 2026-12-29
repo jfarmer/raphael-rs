@@ -142,6 +142,13 @@ impl Group {
     }
 }
 
+/// The memory of the cells of a layer in which all rows have these columns, or `usize::MAX` if it is
+/// larger.
+pub fn layer_bytes<V>(rows: usize, columns: Strip) -> usize {
+    let cells = Group { columns, rows }.cells();
+    cells.saturating_mul(size_of::<V>())
+}
+
 /// Which cells a table needs, and how they are stored.
 #[derive(Clone, Debug)]
 pub struct Layout {
@@ -674,7 +681,7 @@ impl<R: Rules> Table<R> {
     ///
     /// # Panics
     ///
-    /// See `new`.
+    /// Panics if two nodes have the highest layer. See also `new`.
     pub fn for_walks<G: Eq + Hash>(
         rules: R,
         needs: &[Need<G>],
@@ -685,12 +692,15 @@ impl<R: Rules> Table<R> {
         let mut nodes: Vec<_> = (0..needs.len()).map(NodeId).collect();
         // `Merged::new` needs fewer rounds if most moves lead to later rows.
         nodes.sort_by_key(|node| Reverse(needs[node.0].last));
+        let highest = needs[nodes[0].0].last;
+        let is_only = nodes[1..].iter().all(|node| needs[node.0].last < highest);
+        assert!(is_only, "two nodes have the highest layer");
         let merged = Merged::new(nodes.iter().map(|&node| {
             let pairs = rules.pairs(node).flatten();
             let moves = rules.moves(node).chain(pairs).map(Into::into);
             (node, &needs[node.0].group, moves)
         }));
-        let reach = Reach::new(&merged, needs[nodes[0].0].last, memory, stop)?;
+        let reach = Reach::new(&merged, highest, memory, stop)?;
         let strips = reach.strips(target);
         let last = needs.iter().map(|need| need.last).collect();
         Ok(strips.map(|strips| Self::new(rules, Layout::new(strips, last))))

@@ -17,16 +17,12 @@ use dp_tables::{
 /// The arcs of each row of a table. The weight of a move is the quality that it adds.
 pub(super) struct QualityMoves {
     arcs: Vec<Moves<Arc>>,
-    /// The code of a finish without more quality.
-    finish: Code,
+    pub(super) scale: Scale,
 }
 
 impl QualityMoves {
     pub(super) fn new(arcs: Vec<Moves<Arc>>, scale: Scale) -> Self {
-        Self {
-            arcs,
-            finish: scale.finish(),
-        }
+        Self { arcs, scale }
     }
 }
 
@@ -56,7 +52,7 @@ impl Rules for QualityMoves {
     const MOST: Code = Code::TARGET;
 
     fn end(&self, _: usize) -> Option<Code> {
-        Some(self.finish)
+        Some(self.scale.finish())
     }
 
     #[inline]

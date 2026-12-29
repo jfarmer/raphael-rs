@@ -198,7 +198,6 @@ impl Budget {
             + durability_units(durability) * self.num
             + extra
             + account.scaled;
-        // Every term is at least 0.
         scaled >> LAYER.ilog2() as i32
     }
 

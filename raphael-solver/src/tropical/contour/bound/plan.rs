@@ -29,30 +29,22 @@ impl Plan {
         stop: &AtomicFlag,
     ) -> Result<Self, TableError> {
         let max_progress = index.graph.nodes.settings.max_progress();
-        let PackedRows {
-            columns,
-            arcs,
-            needs,
-        } = index.pack_rows(width).ok_or(Refusal::Unrepresentable)?;
+        let PackedRows { columns, arcs } =
+            index.pack_rows(width).ok_or(Refusal::Unrepresentable)?;
         let target = columns.demand(i32::from(max_progress)) as usize;
         let scale = Scale {
             target: index.graph.nodes.settings.max_quality(),
         };
         let rules = QualityMoves::new(arcs, scale);
-        let table = Table::for_walks(rules, &needs, target, TABLE_BYTES, stop)?;
+        let table = Table::for_walks(rules, &index.needs, target, TABLE_BYTES, stop)?;
         let table = table.ok_or(TableError::NoSolution)?;
-        Ok(Self::new(index, columns, scale, table))
+        Ok(Self::new(index, columns, table))
     }
 
-    fn new(
-        index: &RowIndex<'_>,
-        columns: Columns,
-        scale: Scale,
-        table: Table<QualityMoves>,
-    ) -> Self {
+    fn new(index: &RowIndex<'_>, columns: Columns, table: Table<QualityMoves>) -> Self {
         Self {
             schedule: Schedule {
-                scale,
+                scale: table.rules().scale,
                 budget: index.budget,
                 columns,
                 places: index.places(table.values().layout()),
@@ -201,16 +193,16 @@ mod tests {
     use raphael_sim::Action;
     use std::cell::RefCell;
 
-    /// A plan with every row and `width` columns in every layer.
-    fn plan_with_width(settings: CheckedSettings, width: usize) -> Plan {
+    /// A plan with every row and `columns` columns in every layer.
+    fn plan_with_width(settings: CheckedSettings, columns: usize) -> Plan {
         let graph = compile(settings);
         let index = graph.index_rows().unwrap();
         let packed = index.pack_rows(policy::WIDTHS[0]).unwrap();
-        let layers = packed.needs.iter().map(|need| need.last).max().unwrap() + 1;
-        let layout = Layout::everything(packed.needs.len(), Strip::first(width), layers);
+        let layers = index.needs.iter().map(|need| need.last).max().unwrap() + 1;
+        let layout = Layout::everything(index.needs.len(), Strip::first(columns), layers);
         let scale = Scale { target: 0 };
         let table = Table::new(QualityMoves::new(packed.arcs, scale), layout);
-        Plan::new(&index, packed.columns, scale, table)
+        Plan::new(&index, packed.columns, table)
     }
 
     #[test]
