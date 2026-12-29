@@ -50,10 +50,10 @@ impl Plan {
             places,
             strips,
         };
-        Self::new(schedule, rows).ok_or(TableError::Refused(Refusal::TableTooLarge))
+        Self::from_schedule(schedule, rows).ok_or(TableError::Refused(Refusal::TableTooLarge))
     }
 
-    fn new(schedule: Schedule, rows: Rows) -> Option<Self> {
+    fn from_schedule(schedule: Schedule, rows: Rows) -> Option<Self> {
         let limits: Vec<_> = (rows.by_id.iter())
             .map(|&row| rows.filled[usize::from(row)].limit)
             .collect();
@@ -75,7 +75,7 @@ impl Plan {
     #[cfg(test)]
     pub(super) fn with_strip(mut self, strip: Strip) -> Option<Self> {
         self.schedule.strips.fill(strip);
-        Self::new(self.schedule, self.rows)
+        Self::from_schedule(self.schedule, self.rows)
     }
 
     pub(super) fn with_blocks(mut self, layers: NonZeroUsize) -> Option<Self> {
