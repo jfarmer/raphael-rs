@@ -46,20 +46,6 @@ pub(super) struct Swapped {
     strip: usize,
 }
 
-/// Lower `best` to the budget of an arc.
-#[inline]
-fn relax(best: &mut [u16], child: &[u16], shift: usize, cost: u16) {
-    let shift = shift.min(best.len());
-    let (reached, rest) = best.split_at_mut(shift);
-    let first = child[0].saturating_add(cost);
-    for b in reached {
-        *b = (*b).min(first);
-    }
-    for (b, c) in rest.iter_mut().zip(child) {
-        *b = (*b).min(c.saturating_add(cost));
-    }
-}
-
 /// `relax` for a finished craft, which needs no more budget.
 fn finish(best: &mut [u16], quality: usize, cost: u16) {
     for b in best.iter_mut().take(quality + 1) {
@@ -122,6 +108,8 @@ impl Swapped {
                 row
             })
             .collect();
+        let credit_of_root = credit(0);
+        // Muscle Memory is paid by each state, so no state needs more.
         let target = budget.demand(i32::from(sim.max_progress)) as usize;
         let mut this = Self {
             row_of,
@@ -133,7 +121,18 @@ impl Swapped {
             unit,
             strip,
         };
-        this.fill(target);
+        let start = SimulationState::new(&sim);
+        let sets = &this.repairs;
+        let budget = budgets.map(|b| {
+            let own: i32 = b.scaled::<i32>(
+                start.cp.into(),
+                start.durability.into(),
+                b.account(start.effects, 0),
+            );
+            own + credit_of_root + sets.iter().map(|&set| b.gain(set)).max().unwrap()
+        });
+        let root = this.row_of[0].unwrap() as usize;
+        this.fill(target, root, budget);
         this
     }
 
@@ -165,7 +164,7 @@ impl Swapped {
         order
     }
 
-    fn fill(&mut self, target: usize) {
+    fn fill(&mut self, target: usize, root: usize, budget: [i32; P]) {
         let start = std::time::Instant::now();
         let Self {
             rows,
@@ -174,7 +173,16 @@ impl Swapped {
             ..
         } = self;
         let (rows, strip) = (&*rows, *strip);
-        let level = rows.len() * P * strip;
+        let n = rows.len();
+        let level = n * P * strip;
+        let mut parents = vec![Vec::new(); n];
+        for (r, row) in rows.iter().enumerate() {
+            for a in row.single[1].iter().chain(row.either[1].iter().flatten()) {
+                parents[a.row as usize].push((r as u32, a.quality));
+            }
+        }
+        let most = most_budget(rows, root, budget, target);
+        let prepared = start.elapsed().as_secs_f64();
         let gains = rows.iter().flat_map(|row| {
             let either = row.either[0].iter().flatten();
             row.single[0]
@@ -183,25 +191,33 @@ impl Swapped {
                 .map(|a| usize::from(a.progress))
         });
         let together = gains.min().unwrap_or(1);
+        let mut lens = vec![[0_u16; P]; (target + 1) * n];
         let (updates, visits) = (AtomicU64::new(0), AtomicU64::new(0));
         let mut p = 1;
         while p <= target {
             let (before, after) = values.split_at_mut(p * level);
-            let before = &*before;
-            (after.par_chunks_mut(level).take(together).enumerate()).for_each(|(k, cells)| {
-                let (u, v) = fill_level(rows, strip, before, cells, p + k);
+            let (lens_before, lens_after) = lens.split_at_mut(p * n);
+            let before = (&*before, &*lens_before);
+            (after
+                .par_chunks_mut(level)
+                .zip(lens_after.par_chunks_mut(n))
+                .take(together)
+                .enumerate())
+            .for_each(|(k, (cells, lens))| {
+                let p = p + k;
+                let most = &most[p * n..][..n];
+                let (u, v) = fill_level(rows, &parents, strip, before, cells, lens, most, p);
                 updates.fetch_add(u, Ordering::Relaxed);
                 visits.fetch_add(v, Ordering::Relaxed);
             });
             p += together;
         }
-        let used = values.par_iter().filter(|&&v| v != NEVER).count();
+        let used: usize = lens.iter().flatten().map(|&len| usize::from(len)).sum();
         log::info!(
-            "beam swapped table: {} rows, {target} progress, {strip} quality, {P} prices, {} MiB, {together} together, {:.0} M updates, {:.2} visits of a row, {:.2} finite, {:.2} s",
-            rows.len(),
+            "beam swapped table: {n} rows, {target} progress, {strip} quality, {P} prices, {} MiB, {together} together, {:.0} M updates, {:.2} visits, {:.3} of the cells used, {prepared:.2} s to prepare, {:.2} s",
             values.len() >> 19,
-            updates.into_inner() as f64 * (strip * P) as f64 / 1e6,
-            visits.into_inner() as f64 / (rows.len() * target) as f64,
+            updates.into_inner() as f64 / 1e6,
+            visits.into_inner() as f64 / (n * target * P) as f64,
             used as f64 / values.len() as f64,
             start.elapsed().as_secs_f64(),
         );
@@ -257,28 +273,142 @@ impl Swapped {
     }
 }
 
-/// Return the arcs that were applied, for one price, and the visits of rows.
+/// The largest budget with which a state can arrive at each row, for each progress that it can still
+/// need (or more) and each price. It is negative if no state arrives.
+fn most_budget(rows: &[Row], root: usize, budget: [i32; P], target: usize) -> Vec<[i32; P]> {
+    let n = rows.len();
+    let mut most = vec![[-1; P]; (target + 1) * n];
+    most[target * n + root] = budget;
+    for p in (0..=target).rev() {
+        let mut pending: Vec<usize> = (0..n).rev().filter(|r| most[p * n + r][0] >= 0).collect();
+        let mut queued = vec![false; n];
+        pending.iter().for_each(|&r| queued[r] = true);
+        while let Some(r) = pending.pop() {
+            queued[r] = false;
+            let from = most[p * n + r];
+            let row = &rows[r];
+            for a in row
+                .single
+                .iter()
+                .flatten()
+                .chain(row.either.iter().flatten().flatten())
+            {
+                let q = p.saturating_sub(a.progress.into());
+                let child = a.row as usize;
+                let mut better = false;
+                for w in 0..P {
+                    let left = from[w] - i32::from(a.cost[w]);
+                    // The child does not have to be able to act.
+                    if from[w] >= i32::from(row.live[w]) && left > most[q * n + child][w] {
+                        most[q * n + child][w] = left;
+                        better = true;
+                    }
+                }
+                if better && q == p && !queued[child] {
+                    queued[child] = true;
+                    pending.push(child);
+                }
+            }
+        }
+    }
+    for i in n..most.len() {
+        for w in 0..P {
+            most[i][w] = most[i][w].max(most[i - n][w]);
+        }
+    }
+    most
+}
+
+/// Apply an arc to the columns from `low` on, for a child whose first `len` columns are not `NEVER`.
+/// Return the number of columns.
+#[inline]
+fn relax_from(
+    best: &mut [u16],
+    child: &[u16],
+    shift: usize,
+    cost: u16,
+    low: usize,
+    len: usize,
+) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let shift = shift.min(best.len());
+    let end = (shift + len).min(best.len());
+    if low < shift {
+        let first = child[0].saturating_add(cost);
+        for b in &mut best[low..shift] {
+            *b = (*b).min(first);
+        }
+    }
+    let start = low.max(shift);
+    if start < end {
+        for (b, c) in best[start..end]
+            .iter_mut()
+            .zip(&child[start - shift..end - shift])
+        {
+            *b = (*b).min(c.saturating_add(cost));
+        }
+    }
+    end.saturating_sub(low)
+}
+
+/// Return the updated cells and the visits of rows.
 fn fill_level(
     rows: &[Row],
+    parents: &[Vec<(u32, u16)>],
     strip: usize,
-    before: &[u16],
+    before: (&[u16], &[[u16; P]]),
     cells: &mut [u16],
+    lens: &mut [[u16; P]],
+    most: &[[i32; P]],
     p: usize,
 ) -> (u64, u64) {
     let size = P * strip;
     let level = rows.len() * size;
     let (mut updates, mut visits) = (0, 0);
-    let (mut one, mut two) = (vec![0; strip], vec![0; strip]);
-    // The moves that add progress read finished columns.
-    for (row, cells) in rows.iter().zip(cells.chunks_mut(size)) {
-        for (w, best) in cells.chunks_mut(strip).enumerate() {
-            let apply = |best: &mut [u16], a: &Arc| match p
+    let (mut one, mut two) = (vec![NEVER; strip], vec![NEVER; strip]);
+    // Raise the budgets to the least one to act, drop those that no state has, and return the length.
+    let close = |best: &mut [u16], live: u16, most: i32| {
+        let mut len = 0;
+        for b in best.iter_mut() {
+            *b = (*b).max(live);
+            len += u16::from(i32::from(*b) <= most);
+        }
+        best[len.into()..].fill(NEVER);
+        len
+    };
+    let merge = |best: &mut [u16], one: &mut [u16], two: &mut [u16], low: usize| {
+        for ((best, a), b) in best[low..]
+            .iter_mut()
+            .zip(&mut one[low..])
+            .zip(&mut two[low..])
+        {
+            *best = (*best).min(*(&*a).max(&*b));
+            (*a, *b) = (NEVER, NEVER);
+        }
+    };
+    for (r, row) in rows.iter().enumerate() {
+        for w in 0..P {
+            if most[r][w] < i32::from(row.live[w]) {
+                continue;
+            }
+            let best = &mut cells[r * size + w * strip..][..strip];
+            let mut apply = |best: &mut [u16], a: &Arc| match p
                 .checked_sub(a.progress.into())
                 .filter(|&p| p > 0)
             {
                 Some(p) => {
                     let at = p * level + a.row as usize * size + w * strip;
-                    relax(best, &before[at..at + strip], a.quality.into(), a.cost[w]);
+                    let len = before.1[p * rows.len() + a.row as usize][w];
+                    updates += relax_from(
+                        best,
+                        &before.0[at..at + strip],
+                        a.quality.into(),
+                        a.cost[w],
+                        0,
+                        len.into(),
+                    );
                 }
                 None => finish(best, a.quality.into(), a.cost[w]),
             };
@@ -286,62 +416,82 @@ fn fill_level(
                 apply(best, a);
             }
             for [a, b] in &row.either[0] {
-                one.fill(NEVER);
-                two.fill(NEVER);
                 apply(&mut one, a);
                 apply(&mut two, b);
-                for ((best, a), b) in best.iter_mut().zip(&one).zip(&two) {
-                    *best = (*best).min(*a.max(b));
-                }
+                merge(best, &mut one, &mut two, 0);
             }
-            best.iter_mut().for_each(|b| *b = (*b).max(row.live[w]));
+            lens[r][w] = close(best, row.live[w], most[r][w]);
         }
-        updates += (row.single[0].len() + 2 * row.either[0].len()) as u64;
     }
-    // The other moves stay in this column. Repeat the rows with a changed child.
-    let mut changed_at = vec![1_u32; rows.len()];
-    let mut visited_at = vec![0_u32; rows.len()];
-    let mut clock = 1;
-    let mut next = vec![0; size];
+    // The other moves stay in this column. Repeat the rows with a changed child, from the first
+    // column that can change.
+    const CLEAN: u16 = u16::MAX;
+    let mut from = vec![[CLEAN; P]; rows.len()];
+    let tell = |from: &mut Vec<[u16; P]>, r: usize, w: usize, low: usize| {
+        for &(parent, quality) in &parents[r] {
+            let first = if low == 0 {
+                0
+            } else {
+                low + usize::from(quality)
+            };
+            if first < strip {
+                let from = &mut from[parent as usize][w];
+                *from = (*from).min(first as u16);
+            }
+        }
+    };
+    for r in 0..rows.len() {
+        for w in 0..P {
+            if lens[r][w] > 0 {
+                tell(&mut from, r, w, 0);
+            }
+        }
+    }
+    let mut next = vec![0; strip];
     loop {
         let mut settled = true;
         for (r, row) in rows.iter().enumerate() {
-            let either = row.either[1].iter().flatten();
-            let mut children = row.single[1].iter().chain(either);
-            if !children.any(|a| changed_at[a.row as usize] > visited_at[r]) {
-                continue;
-            }
-            clock += 1;
-            visited_at[r] = clock;
-            visits += 1;
-            updates += (row.single[1].len() + 2 * row.either[1].len()) as u64;
-            next.copy_from_slice(&cells[r * size..][..size]);
-            for (w, best) in next.chunks_mut(strip).enumerate() {
-                let child = |a: &Arc| &cells[a.row as usize * size + w * strip..][..strip];
+            for w in 0..P {
+                let low = usize::from(std::mem::replace(&mut from[r][w], CLEAN));
+                if low >= strip || most[r][w] < i32::from(row.live[w]) {
+                    continue;
+                }
+                visits += 1;
+                let at = r * size + w * strip;
+                next.copy_from_slice(&cells[at..at + strip]);
+                let mut apply = |best: &mut [u16], a: &Arc| {
+                    let child = a.row as usize;
+                    let cells = &cells[child * size + w * strip..][..strip];
+                    updates += relax_from(
+                        best,
+                        cells,
+                        a.quality.into(),
+                        a.cost[w],
+                        low,
+                        lens[child][w].into(),
+                    );
+                };
                 for a in &row.single[1] {
-                    relax(best, child(a), a.quality.into(), a.cost[w]);
+                    apply(&mut next, a);
                 }
                 for [a, b] in &row.either[1] {
-                    one.fill(NEVER);
-                    two.fill(NEVER);
-                    relax(&mut one, child(a), a.quality.into(), a.cost[w]);
-                    relax(&mut two, child(b), b.quality.into(), b.cost[w]);
-                    for ((best, a), b) in best.iter_mut().zip(&one).zip(&two) {
-                        *best = (*best).min(*a.max(b));
-                    }
+                    apply(&mut one, a);
+                    apply(&mut two, b);
+                    merge(&mut next, &mut one, &mut two, low);
                 }
-                best.iter_mut().for_each(|b| *b = (*b).max(row.live[w]));
-            }
-            let old = &mut cells[r * size..][..size];
-            if *old != *next {
-                old.copy_from_slice(&next);
-                clock += 1;
-                changed_at[r] = clock;
-                settled = false;
+                let len = close(&mut next, row.live[w], most[r][w]);
+                let old = &mut cells[at..at + strip];
+                let first = old.iter().zip(&next).position(|(a, b)| a != b);
+                if let Some(first) = first {
+                    old.copy_from_slice(&next);
+                    lens[r][w] = len;
+                    tell(&mut from, r, w, first);
+                    settled = false;
+                }
             }
         }
         if settled {
-            return (updates, visits);
+            return (updates as u64, visits);
         }
     }
 }
