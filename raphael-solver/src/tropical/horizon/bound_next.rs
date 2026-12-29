@@ -29,8 +29,8 @@ pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::SearchMemory;
 use dp_tables_next::{
-    Bounds, BuildError, Complete, Cost, Cover, End, Graph, Growing, KnownNode, MoveStorage, Place,
-    Points, Position, Refusal, Scope, Scratch, Shape,
+    Bounds, BuildError, Complete, Cost, Cover, End, Graph, Growing, MoveStorage, Place, Points,
+    Position, Refusal, Scope, Scratch, Shape,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive, sync::Arc};
@@ -292,7 +292,10 @@ impl PriceGraph {
         let (demand, _) = terms.root(sim);
         let demand = u16::try_from(demand).map_err(|_| Refusal::TooLarge)?;
         let model = Model::new(terms, settings);
-        let mut graph = Graph::explore(model.start(), NODE_LIMIT, stop, |node, out| {
+        let graph = Graph::explore(model.start(), NODE_LIMIT, stop, |node, out| {
+            // `best_walk` takes the first of several best moves, and the prices of the next table come
+            // from that walk. With the step without an action first, a walk never uses Waste Not if
+            // durability is free.
             out.to(model.tick(node), Edge::Tick);
             model.for_each_action(node, |step, outcomes| {
                 let to = |Outcome { child, quality }| (child, terms.edge(step, quality));
@@ -302,22 +305,6 @@ impl PriceGraph {
                 }
             });
         })?;
-        // `best_walk` takes the first of several best moves, and the prices of the next table come from
-        // that walk. With the step without an action first, a walk never uses Waste Not if durability is
-        // free.
-        graph.sort_moves(|child: KnownNode, edge| match *edge {
-            Edge::Tick => None,
-            Edge::Action(a) => Some((
-                child,
-                a.steps,
-                a.gain,
-                a.cp,
-                a.dur,
-                a.limited,
-                a.reward,
-                a.end == End::Forbidden,
-            )),
-        });
         let graph = Arc::new(graph);
         let scratch = Scratch {
             bytes: TABLE_BYTES.0,
@@ -348,7 +335,7 @@ impl PriceGraph {
         })
     }
 
-    fn for_prices(&self, price: Prices) -> &Shape<Node, Edge> {
+    pub(super) fn for_prices(&self, price: Prices) -> &Shape<Node, Edge> {
         if price.dur == 0 {
             &self.free_durability
         } else {
@@ -563,7 +550,7 @@ struct Proposal {
 // The tables share the lengths in `plan`. Tables are added, extended and
 // dropped only here, so that they fit in the plan if there are more than `least_tables`.
 pub(super) struct PriceTables {
-    graph: PriceGraph,
+    pub(super) graph: PriceGraph,
     root: Root,
     domain: PriceDomain,
     plan: PricePlan,

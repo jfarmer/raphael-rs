@@ -7,7 +7,6 @@ use dp_tables::{
 use rustc_hash::FxHashMap;
 use std::{
     hash::Hash,
-    mem::take,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -79,9 +78,7 @@ impl<N: Node> NodeMap<N> {
 
 /// A node that a graph has. `Shape::place` and `Table::place` turn it into a `Place` without hashing. In
 /// a debug build, they check that the node is from their graph.
-///
-/// The order is the one in which `Graph::explore` found the nodes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KnownNode {
     id: NodeId,
     /// See `NodeMap::graph`.
@@ -138,6 +135,9 @@ pub struct Graph<N, E> {
 }
 
 impl<N: Node, E> Graph<N, E> {
+    /// The moves of a node keep the order in which `expand` adds them. `Growing::best_walk` takes the first
+    /// best move, so this order decides ties.
+    ///
     /// If two moves of a node are equal, the graph has only the first one. `E` must have everything that
     /// the closures of the later stages read, because moves with equal edges get equal costs, covers
     /// and scores.
@@ -182,32 +182,6 @@ impl<N: Node, E> Graph<N, E> {
             edges,
             moves,
         })
-    }
-
-    /// Sort the moves of each node: first those with one outcome by their key, then those with two by
-    /// both keys. `Growing::best_walk` takes the first best move, so this order decides ties. Without
-    /// this call, the moves have the order in which `explore` got them.
-    ///
-    /// `key` gets the node after the move and the edge.
-    pub fn sort_moves<K: Ord>(&mut self, key: impl Fn(KnownNode, &E) -> K) {
-        let graph = self.node_map.graph;
-        for moves in &mut self.moves {
-            moves.sort_by_cached_key(|outcomes| {
-                outcomes.map(|(id, EdgeId(edge))| {
-                    key(KnownNode { id, graph }, &self.edges[edge as usize])
-                })
-            });
-        }
-        // `read_edges` needs the edges in the order of the moves.
-        let mut edges: Vec<_> = take(&mut self.edges).into_iter().map(Some).collect();
-        for outcomes in self.moves.iter_mut().flatten() {
-            *outcomes = outcomes.map(|(to, EdgeId(edge))| {
-                let edge = edges[edge as usize].take();
-                self.edges
-                    .push(edge.expect("every outcome has its own edge"));
-                (to, EdgeId(self.edges.len() as u32 - 1))
-            });
-        }
     }
 
     /// See `NodeMap::find`.

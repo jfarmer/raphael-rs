@@ -1190,69 +1190,6 @@ fn equal_moves_are_dropped() {
     assert_eq!(moves, expected);
 }
 
-/// `sort_moves` changes the order of the moves, and with it the walk at a tie, but no bound.
-#[test]
-fn sorted_moves_decide_ties() {
-    let stop = AtomicFlag::new();
-    let mut rng = StdRng::seed_from_u64(6);
-    let [mut other_order, mut other_walk] = [0; 2];
-    for _ in 0..1_000 {
-        let mut problem = Problem::random(&mut rng, 1);
-        // Few scores, so that there are ties.
-        for outcomes in problem.0.iter_mut().flatten() {
-            *outcomes = outcomes.map(|edge| Edge {
-                scores: edge.scores.map(|score| score % 2),
-                ..edge
-            });
-        }
-        let graph = problem.graph();
-        let mut sorted = problem.unshared_graph();
-        let numbers = sorted.nodes.clone();
-        let number = |node| numbers.iter().position(|&other| other == node).unwrap();
-        // The order in which `explore` finds the nodes comes first.
-        let rest = |edge: &Edge| (edge.scores, edge.spends, edge.needs, edge.covers, edge.ends);
-        sorted.sort_moves(|to, edge| (to, rest(edge)));
-        let sorted = Arc::new(sorted);
-        for ((node, moves), (same, sorted_moves)) in graph.nodes().zip(sorted.nodes()) {
-            assert_eq!(node, same);
-            let in_graph: Vec<_> = moves.map(|m| m.map(|(_, &edge)| edge)).collect();
-            let moves: Vec<_> = sorted_moves
-                .map(|m| {
-                    m.map(|(&to, &edge)| {
-                        assert_eq!(to, edge.to);
-                        edge
-                    })
-                })
-                .collect();
-            let mut expected = in_graph.clone();
-            expected.sort_by_key(|m| m.map(|edge| (number(edge.to), rest(&edge))));
-            assert_eq!(moves, expected);
-            other_order += usize::from(moves != in_graph);
-        }
-        let [table, sorted_table] = [&graph, &sorted].map(|graph| {
-            let costed = graph.costs(
-                Scope::Everything(BUDGET),
-                Complete::WithLeftovers,
-                |_, edge, _| edge.cost(),
-            );
-            let shape = costed.unwrap().covers(TARGET, &scratch(&stop), Edge::cover);
-            let plan = shape.unwrap().earns(Points, |edge| edge.scores[0]).unwrap();
-            let mut growing = plan.into_growing();
-            growing.extend_to(BUDGET, &stop).unwrap();
-            growing
-        });
-        let root = at(0, BUDGET.into(), TARGET.into());
-        assert_eq!(table.table().bound(root), sorted_table.table().bound(root));
-        if let (Ok(walk), Ok(sorted_walk)) = (table.best_walk(root), sorted_table.best_walk(root)) {
-            let edges: Vec<_> = walk.edges(&graph).copied().collect();
-            let sorted_edges: Vec<_> = sorted_walk.edges(&sorted).copied().collect();
-            other_walk += usize::from(edges != sorted_edges);
-        }
-    }
-    println!("{other_order} nodes with another order, {other_walk} other walks");
-    assert!(other_order > 100 && other_walk > 10);
-}
-
 /// `Packed` has a `u16` for a cost, and `u16::MAX` stands for more than any budget.
 #[test]
 fn largest_budget_is_refused() {

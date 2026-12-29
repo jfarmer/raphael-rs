@@ -743,7 +743,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
     /// ends.
     ///
     /// If several moves have the best value, the walk takes the first one in the order of the
-    /// graph, with all moves of one outcome before those of two. See `Graph::sort_moves`.
+    /// graph, with all moves of one outcome before those of two. See `Graph::explore`.
     ///
     /// # Panics
     ///

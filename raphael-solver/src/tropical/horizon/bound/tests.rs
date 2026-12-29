@@ -1020,12 +1020,12 @@ fn random_crafts(
     })
 }
 
-/// The graph for the new tables has the nodes and the moves of `Graph::compile` in the same order.
-/// The step without an action is its first move.
+/// The graph for the new tables has the nodes and the moves of `Graph::compile`, in any order. The step
+/// without an action is its first move.
 #[test]
 fn bound_next_has_the_same_graph() {
     let stop = AtomicFlag::new();
-    let [mut nodes, mut single, mut pairs] = [0; 3];
+    let [mut nodes, mut singles, mut pairs] = [0; 3];
     for (s, axis, next_axis) in random_crafts(2, 100) {
         let checked = CheckedSettings::new(s).unwrap();
         let g = Graph::compile(checked, axis, &stop).unwrap();
@@ -1050,26 +1050,50 @@ fn bound_next_has_the_same_graph() {
             (node(e.to.child), bound_next::Edge::Action(edge))
         };
         assert_eq!(next.graph.node_count(), g.nodes.by_id().len());
-        for (id, (&found, moves)) in next.graph.nodes().enumerate() {
-            assert_eq!(found, g.nodes.by_id()[id]);
+        for (&found, moves) in next.graph.nodes() {
+            let NodeId(id) = g.nodes.find(found).expect("the base has the node");
             let Moves { single: s, either } = &g.edges[id];
             let tick = (node(g.tick[id]), bound_next::Edge::Tick);
-            let expected = iter::once(Outcomes::Single(tick))
-                .chain(s.iter().map(|e| Outcomes::Single(edge(e))))
-                .chain(
-                    either
-                        .iter()
-                        .map(|e| Outcomes::Worst(e.each_ref().map(edge))),
-                );
-            let moves = moves.map(|outcomes| outcomes.map(|(&node, &edge)| (node, edge)));
-            assert!(moves.eq(expected), "{axis:?} {id}");
+            let mut moves = moves.map(|outcomes| outcomes.map(|(&node, &edge)| (node, edge)));
+            assert_eq!(moves.next(), Some(Outcomes::Single(tick)));
+            let moves: Vec<_> = moves.collect();
+            let single = s.iter().map(|e| Outcomes::Single(edge(e)));
+            let either = either
+                .iter()
+                .map(|e| Outcomes::Worst(e.each_ref().map(edge)));
+            let expected: Vec<_> = single.chain(either).collect();
+            // Neither list has equal moves.
+            assert_eq!(moves.len(), expected.len());
+            assert!(expected.iter().all(|m| moves.contains(m)), "{axis:?} {id}");
             nodes += 1;
-            single += s.len();
-            pairs += either.len();
+            singles += s.len();
+            pairs += g.edges[id].either.len();
         }
     }
-    println!("{nodes} nodes, {single} single moves, {pairs} pairs");
+    println!("{nodes} nodes, {singles} single moves, {pairs} pairs");
     assert!(pairs > 0);
+}
+
+/// Tables of the base with the prices and the lengths of the tables of `new`.
+fn tables_of_base(rows: &TableRows, new: &bound_next::Bound, stop: &AtomicFlag) -> Vec<PriceTable> {
+    let tables = new.prices.tables.iter().map(|new_table| {
+        let bound_next::Prices {
+            cp,
+            dur,
+            tick,
+            heart,
+        } = new_table.price;
+        let price = Prices {
+            cp,
+            dur,
+            tick,
+            heart,
+        };
+        let shape = new.prices.graph.for_prices(new_table.price);
+        let lengths = new_table.table.filled_cells() / shape.cells_per_budget();
+        PriceTable::build(rows, lengths - 1, price, stop)
+    });
+    tables.collect::<Result<_, _>>().ok().unwrap()
 }
 
 /// The new tables have the same prices, and every bound is equal.
@@ -1114,57 +1138,49 @@ fn assert_same_tables(
     }
 }
 
+/// Each new table is compared with a table of the base that has its prices. Both versions choose the next
+/// prices from a best walk. There can be several, and the versions take different ones.
 #[test]
 fn bound_next_has_the_same_bounds() {
     let stop = AtomicFlag::new();
     let mut compared = 0;
-    let [mut unavailable, mut excluded, mut chosen, mut tables] = [0; 4];
+    let [mut excluded, mut chosen, mut tables] = [0; 3];
     for (s, axis, next_axis) in random_crafts(3, 25) {
-        let craft = CraftSettings::new(s).unwrap();
-        let checked = HorizonSettings::new(craft);
-        let [mut old_stats, mut new_stats] = [Statistics::default(); 2];
-        let old = Bound::build(checked, axis, |_| false, &stop, &mut old_stats);
-        let new = bound_next::Bound::build(checked, next_axis, |_| false, &stop, &mut new_stats);
-        assert_eq!(old_stats.bound_values, new_stats.bound_values);
-        let (mut old, mut new) = match (old, new) {
-            (Ok(Ok(old)), Ok(Ok(new))) => (old, new),
-            (Ok(Err(_)), Ok(Err(_))) => {
-                excluded += 1;
-                continue;
-            }
-            (Err(BoundError::Unavailable), Err(BoundError::Unavailable)) => {
-                unavailable += 1;
-                continue;
-            }
-            (old, new) => panic!("{:?} {:?}", old.is_ok(), new.is_ok()),
+        let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
+        let mut stats = Statistics::default();
+        let new = bound_next::Bound::build(checked, next_axis, |_| false, &stop, &mut stats);
+        let Ok(new) = new else {
+            continue;
         };
-        assert_eq!(old.candidate_lengths, new.candidate_lengths);
-        assert_eq!(old.layer_size(), new.layer_size());
+        let Ok(mut new) = new else {
+            excluded += 1;
+            continue;
+        };
         let g = Graph::compile(*checked, axis, &stop).unwrap();
-        assert_same_tables(&g, &old.prices.tables, &new.prices.tables, &mut compared);
-        for steps in [*old.candidate_lengths.start(), 35] {
+        let rows = TableRows::new(&g);
+        let mut compare = |new: &bound_next::Bound| {
+            let old = tables_of_base(&rows, new, &stop);
+            assert_same_tables(&g, &old, &new.prices.tables, &mut compared);
+            tables += old.len();
+        };
+        compare(&new);
+        for steps in [*new.candidate_lengths.start(), 35] {
             let steps = steps.try_into().unwrap();
-            let before = old_stats.bound_values;
-            let old_verdict = old.choose_prices(steps, 1 << 32, &stop, &mut old_stats);
-            let new_verdict = new.choose_prices(steps, 1 << 32, &stop, &mut new_stats);
-            assert_eq!(
-                old_verdict.unwrap() == Verdict::Excluded,
-                new_verdict.unwrap() == bound_next::Verdict::Excluded
-            );
-            assert_eq!(old_stats.bound_values, new_stats.bound_values);
-            chosen += usize::from(old_stats.bound_values > before);
-            assert_same_tables(&g, &old.prices.tables, &new.prices.tables, &mut compared);
+            let before = stats.bound_values;
+            new.choose_prices(steps, 1 << 32, &stop, &mut stats).ok();
+            if stats.bound_values > before {
+                chosen += 1;
+                compare(&new);
+            }
         }
-        tables += old.prices.tables.len();
     }
-    println!(
-        "{compared} bounds of {tables} tables, {excluded} excluded, {unavailable} unavailable"
-    );
+    println!("{compared} bounds of {tables} tables, {excluded} excluded");
     println!("{chosen} calls of `choose_prices` filled tables");
     assert!(chosen > 0 && excluded > 0);
 }
 
-/// The search gets the same answers as from the base, with no more hash lookups.
+/// The search gets the same answers as from tables of the base with the same prices, with no more hash
+/// lookups.
 #[test]
 fn bound_next_has_the_same_answers() {
     use crate::tropical::graph::NODE_LOOKUPS;
@@ -1180,6 +1196,7 @@ fn bound_next_has_the_same_answers() {
         let (Ok(Ok(mut old)), Ok(Ok(mut new))) = (old, new) else {
             continue;
         };
+        old.prices.tables = tables_of_base(&old.prices.rows, &new, &stop);
         let sim = s.simulator_settings;
         let horizon = 30.try_into().unwrap();
         let mut old = old.prepare(horizon, &stop, &mut stats).ok().unwrap();
