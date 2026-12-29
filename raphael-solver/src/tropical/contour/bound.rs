@@ -127,7 +127,6 @@ pub(in crate::tropical) struct Frozen<'a> {
 impl Bound {
     fn new(nodes: Nodes, table: Table, stats: &mut Statistics) -> Self {
         debug_assert_eq!(nodes.by_id().len(), table.schedule().places.len());
-        debug_assert_eq!(nodes.relaxation, table.schedule().budget.specialists);
         table.count(stats);
         #[cfg(test)]
         table.check(&nodes);

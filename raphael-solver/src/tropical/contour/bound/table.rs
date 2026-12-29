@@ -183,12 +183,7 @@ mod tests {
             }
             let finish = schedule.scale.finish();
             let stride = layout.cells().div_ceil(200000).max(1);
-            let Nodes {
-                settings,
-                relaxation,
-                ..
-            } = *nodes;
-            let g = Graph::compile(settings, &AtomicFlag::new(), relaxation, usize::MAX).unwrap();
+            let g = Graph::compile(nodes.settings, &AtomicFlag::new()).unwrap();
             assert!(g.nodes.by_id() == nodes.by_id());
             let check = |t: usize, i: usize, p: usize| {
                 let Place { potential, row } = schedule.places[i].unwrap();

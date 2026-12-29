@@ -1,5 +1,5 @@
 use super::{
-    model::{Grid, Specialists},
+    model::Grid,
     plan::Plan,
     schedule::{Graph, tests::compile},
     *,
@@ -56,13 +56,7 @@ impl Bound {
         progress_scale: i32,
         stats: &mut Statistics,
     ) -> Option<Self> {
-        let graph = schedule::Graph::compile(
-            *query.settings(),
-            query.stop(),
-            model::Specialists::Exact,
-            policy::GRAPH_LIMIT,
-        )
-        .ok()?;
+        let graph = schedule::Graph::compile(*query.settings(), query.stop()).ok()?;
         let table = Table::try_grid(
             &graph,
             model::Grid {
@@ -108,7 +102,6 @@ mod priced_examples {
         let mut best = FxHashMap::default();
         assert!(best_quality(&settings, SimulationState::new(sim), &mut best).is_some());
         let stop = AtomicFlag::new();
-        let priced = Specialists::priced(sim).unwrap();
         for (cp_step, progress_scale) in [
             (1, policy::WIDTHS[0]),
             (2, policy::WIDTHS[1]),
@@ -120,13 +113,7 @@ mod priced_examples {
                 progress_scale,
             };
             for layers in [1, 3, 6] {
-                let graph = Graph::compile(
-                    CheckedSettings::new(settings).unwrap(),
-                    &stop,
-                    priced,
-                    policy::GRAPH_LIMIT,
-                )
-                .unwrap();
+                let graph = Graph::compile(CheckedSettings::new(settings).unwrap(), &stop).unwrap();
                 let table = Table::try_grid(&graph, grid, layers, &stop).unwrap();
                 let table = Bound::new(graph.nodes, table, &mut Statistics::default());
                 for (&s, &score) in &best {

@@ -5,8 +5,7 @@ use std::num::NonZeroUsize;
 use raphael_sim::TricksOfTheTrade;
 
 // The pooled table is the first one that fits in TABLE_BYTES. Widen the
-// progress columns only after trying blocks of layers and priced specialist
-// actions.
+// progress columns only after trying blocks of layers.
 //
 // Widths are in thousandths of base progress. Most actions are a multiple
 // of the first. Rapid Synthesis is a multiple of the other two.
