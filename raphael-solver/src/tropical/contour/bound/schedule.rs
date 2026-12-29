@@ -310,14 +310,15 @@ impl Graph {
             ..
         } = index;
         let mut counted = FxHashSet::default();
-        let counted_limits = (by_id.iter().map(|&row| usize::from(row)))
-            .filter(|&row| {
-                let NodeId(i) = nodes[row];
-                let Node { effects, loss } = self.nodes.by_id()[i];
-                loss == LossLevel::NONE || counted.insert(effects)
-            })
-            .map(|row| filled[row].limit)
-            .collect();
+        let mut counted_limits = Vec::new();
+        for &id in &by_id {
+            let row = usize::from(id);
+            let NodeId(i) = nodes[row];
+            let Node { effects, loss } = self.nodes.by_id()[i];
+            if loss == LossLevel::NONE || counted.insert(effects) {
+                counted_limits.push(filled[row].limit);
+            }
+        }
         let rows = Rows {
             filled,
             by_id,
