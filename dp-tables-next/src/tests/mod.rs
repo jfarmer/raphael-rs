@@ -349,7 +349,7 @@ fn fill_matches_plain_fill() {
     for least_cost in [1, -1] {
         for scope in [Scope::Everything(BUDGET), Scope::FromRoot(BUDGET)] {
             for _ in 0..1_000 {
-                let problem = Problem::random(&mut rng, least_cost);
+                let problem = Problem::random(&mut rng, least_cost).with_copies(&mut rng);
                 if problem.has_cheap_cycle(0, 1, 0, &mut Vec::new()) {
                     continue;
                 }
@@ -367,7 +367,7 @@ fn fill_matches_plain_fill() {
                     (&wide, Some(8 * TARGET)),
                     (&problem, None),
                 ] {
-                    let graph = problem.graph();
+                    let graph = problem.graph_of_copies();
                     let mut read = HashSet::new();
                     let in_scope = matches!(scope, Scope::FromRoot(_)).then(|| {
                         let demand = target.unwrap_or(0).into();
@@ -392,6 +392,12 @@ fn fill_matches_plain_fill() {
                             assert!(matches!(scope, Scope::FromRoot(_)));
                             assert_eq!(shape.err(), Some(BuildError::NoWalk(NoWalk(()))));
                             continue;
+                        };
+                        // The rows of every other shape are merged.
+                        let shape = if compared % 2 == 0 {
+                            shape
+                        } else {
+                            shape.merge_equal()
                         };
                         let points = shape.earns(Points, |edge| edge.scores[0]).unwrap();
                         let counts = compare(&points, &graph.nodes, in_scope, |a, b| a >= b);
@@ -505,7 +511,7 @@ fn may_have_walk_matches_brute_force() {
 fn stand_ins_are_never_too_low() {
     let stop = AtomicFlag::new();
     let mut rng = StdRng::seed_from_u64(4);
-    let [mut merged_nodes, mut kept_nodes] = [0; 2];
+    let [mut merged_nodes, mut kept_nodes, mut dropped_rows] = [0; 3];
     // With a move from the stand-in to the root that costs nothing, the stand-in has a larger shift.
     for (least_cost, spends) in [(1, 1), (-1, 1), (-1, 0)] {
         for _ in 0..500 {
@@ -553,6 +559,11 @@ fn stand_ins_are_never_too_low() {
                 kept_nodes += usize::from(row != better_row);
                 let plan = merged.earns(Points, |edge| edge.scores[0]).unwrap();
                 let table = plan.reserve().unwrap().fill(&stop).unwrap();
+                let equal = merged.merge_equal();
+                dropped_rows += merged.cells_per_budget() - equal.cells_per_budget();
+                let equal_plan = equal.earns(Points, |edge| edge.scores[0]).unwrap();
+                let equal_table = equal_plan.reserve().unwrap().fill(&stop).unwrap();
+                let equal_plain = equal_plan.fill_plain();
                 for &node in &graph.nodes {
                     for budget in 0..=i32::from(BUDGET) {
                         for demand in 0..=2 {
@@ -563,6 +574,8 @@ fn stand_ins_are_never_too_low() {
                                 score: 0,
                             };
                             let bound = table.bound(at(node, budget, demand));
+                            assert_eq!(bound, equal_table.bound(at(node, budget, demand)));
+                            assert_eq!(bound, equal_plain.bound(at(node, budget, demand)));
                             if let Some(value) = problem.best(node, question) {
                                 assert!(
                                     matches!(bound, Bound::AtMost(bound) if bound >= value),
@@ -578,8 +591,8 @@ fn stand_ins_are_never_too_low() {
             }
         }
     }
-    println!("{merged_nodes} merged, {kept_nodes} kept");
-    assert!(merged_nodes > 500 && kept_nodes > 200);
+    println!("{merged_nodes} merged, {kept_nodes} kept, {dropped_rows} cells of equal rows");
+    assert!(merged_nodes > 500 && kept_nodes > 200 && dropped_rows > 100);
 }
 
 #[test]
@@ -592,6 +605,63 @@ fn stand_in_from_root_panics() {
     assert_panics("a stand-in needs `Scope::Everything`", || {
         shape.stand_in(|&node| node)
     });
+}
+
+#[test]
+fn merge_equal_changes_no_value() {
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(8);
+    let [mut dropped_rows, mut with_other_last] = [0; 2];
+    for least_cost in [1, -1] {
+        for scope in [Scope::Everything(BUDGET), Scope::FromRoot(BUDGET)] {
+            for _ in 0..500 {
+                let problem = Problem::random(&mut rng, least_cost).with_copies(&mut rng);
+                let graph = problem.graph_of_copies();
+                for complete in COMPLETES {
+                    let Ok(costed) = graph.costs(scope, complete, |_, edge, _| edge.cost()) else {
+                        assert!(least_cost < 1);
+                        continue;
+                    };
+                    let shape = match costed.covers(2 * TARGET, &scratch(&stop), Edge::cover) {
+                        Ok(shape) => shape,
+                        Err(error) => {
+                            assert_eq!(error, BuildError::NoWalk(NoWalk(())));
+                            continue;
+                        }
+                    };
+                    let merged = shape.merge_equal();
+                    let places = graph.nodes.iter().filter_map(|node| {
+                        let node = graph.find(node).unwrap();
+                        assert_eq!(shape.place(node).is_some(), merged.place(node).is_some());
+                        merged.place(node)
+                    });
+                    let places: Vec<_> = places.collect();
+                    for a in &places {
+                        for b in places.iter().filter(|b| a.index == b.index) {
+                            assert_eq!(a.layers.shift, b.layers.shift);
+                            with_other_last += usize::from(a.layers.last < b.layers.last);
+                        }
+                    }
+                    dropped_rows += shape.cells_per_budget() / merged.cells_per_budget() - 1;
+                    let [table, merged_table] = [&shape, &merged].map(|shape| {
+                        let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+                        plan.reserve().unwrap().fill(&stop).unwrap()
+                    });
+                    for &node in &graph.nodes {
+                        for budget in -1..=i32::from(BUDGET) + 3 {
+                            for demand in 0..=i32::from(2 * TARGET) {
+                                let position = at(node, budget, demand);
+                                let bounds = [&table, &merged_table].map(|t| t.bound(position));
+                                assert_eq!(bounds[0], bounds[1], "{position:?} {problem:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{dropped_rows} tables with half the rows, {with_other_last} pairs with other layers");
+    assert!(dropped_rows > 500 && with_other_last > 500);
 }
 
 /// Each case is a line of "Lookups outside the table" in the design.

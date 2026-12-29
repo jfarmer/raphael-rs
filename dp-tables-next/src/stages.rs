@@ -310,7 +310,8 @@ impl<N: Node, E> Costed<N, E> {
         // rounds if most moves lead to later rows.
         rows.sort_by_key(|&row| Reverse(shape.rows.last[row]));
         let moves = |row: usize| {
-            let moves = shape.moves_of(nodes[row], |_| ()).into_iter();
+            let layers = shape.rows.row_layers(nodes[row]);
+            let moves = shape.moves_of(nodes[row], layers, |_| ()).into_iter();
             let packed = moves.flat_map(|m| m.as_slice().to_vec());
             packed.map(|(packed, _)| most_cover::Move {
                 child: dp_tables::NodeId(packed.child.row() as usize),
@@ -399,7 +400,7 @@ impl<N: Node, E> Shape<N, E> {
 
     fn move_list(&self) -> Arc<MoveList<()>> {
         let moves = self.rows.nodes.iter();
-        let moves = moves.map(|&node| self.moves_of(node, |_| ()));
+        let moves = moves.map(|&node| self.moves_of(node, self.rows.row_layers(node), |_| ()));
         Arc::new(MoveList::new(moves))
     }
 
@@ -426,7 +427,7 @@ impl<N: Node, E> Shape<N, E> {
     /// twice.
     pub fn move_count(&self) -> usize {
         let moves = self.rows.nodes.iter();
-        let moves = moves.flat_map(|&node| self.possible_moves(node));
+        let moves = moves.flat_map(|&node| self.possible_moves(node, self.rows.row_layers(node)));
         moves.map(|outcomes| outcomes.as_slice().len()).sum()
     }
 
@@ -459,7 +460,71 @@ impl<N: Node, E> Shape<N, E> {
     where
         E: Eq,
     {
-        todo!()
+        let classes = self.equal_nodes();
+        // A move that a node never has the budget for can lead out of the scope. The node with the
+        // highest last layer has the budget for every move that the others do.
+        let mut best: Vec<Option<NodeId>> = vec![None; classes.len()];
+        let last = |&node: &NodeId| self.rows.row_layers(node).last;
+        for &node in &self.rows.nodes {
+            let best = &mut best[classes[node.0 as usize] as usize];
+            if best.is_none_or(|best| last(&node) > last(&best)) {
+                *best = Some(node);
+            }
+        }
+        let owners = classes.iter().zip(&self.owners);
+        let owners = owners.map(|(&class, &owner)| best[class as usize].unwrap_or(owner));
+        self.with_owners(owners.collect())
+    }
+
+    /// The class of each node. The nodes of a class have equal moves to nodes of the same classes.
+    fn equal_nodes(&self) -> Vec<u32>
+    where
+        E: Eq,
+    {
+        let moves = |node: usize| &self.graph.moves[self.owners[node].0 as usize];
+        let edges = |node| moves(node).iter().flat_map(Outcomes::as_slice);
+        let nodes = 0..self.owners.len();
+        // Split the nodes by everything except the nodes that their moves lead to.
+        let mut found: Map<Vec<_>, Vec<(u32, usize)>> = Map::default();
+        let mut count = 0;
+        let first = nodes.clone().map(|node| {
+            let limits = moves(node).iter().map(|outcomes| {
+                outcomes.map(|(_, EdgeId(edge))| {
+                    let (cost, cover) = self.limits[edge as usize];
+                    let can_end = cover.end == End::Allowed;
+                    (cost.spends, cost.needs, cover.demand, can_end)
+                })
+            });
+            let found = found.entry(limits.collect()).or_default();
+            let is_equal = |&&(_, other): &&(u32, usize)| {
+                let mut pairs = edges(node).zip(edges(other));
+                pairs.all(|(&(_, a), &(_, b))| self.graph.edge(a) == self.graph.edge(b))
+            };
+            if let Some(&(class, _)) = found.iter().find(is_equal) {
+                return class;
+            }
+            found.push((count, node));
+            count += 1;
+            count - 1
+        });
+        let mut classes: Vec<_> = first.collect();
+        loop {
+            let mut found = Map::default();
+            let split = nodes.clone().map(|node| {
+                let children = edges(node).map(|&(NodeId(to), _)| classes[to as usize]);
+                let next = found.len() as u32;
+                *found
+                    .entry((classes[node], children.collect::<Vec<_>>()))
+                    .or_insert(next)
+            });
+            let split = split.collect();
+            let is_stable = found.len() as u32 == count;
+            count = found.len() as u32;
+            classes = split;
+            if is_stable {
+                return classes;
+            }
+        }
     }
 
     /// CLAIM by the solver: `stand_in(s)` is worth at least as much as `s`. The row of `s` is
@@ -479,15 +544,15 @@ impl<N: Node, E> Shape<N, E> {
     pub fn stand_in(&self, stand_in: impl Fn(&N) -> N) -> Self {
         let has_all_demands = matches!(self.scope, Scope::Everything(_));
         assert!(has_all_demands, "a stand-in needs `Scope::Everything`");
-        let node_layers: Vec<_> = (self.rows.places.iter())
-            .map(|place| place.map(|place| place.layers))
-            .collect();
         let shift = |node| self.rows.place(node).map(|place| place.layers.shift);
         let find = |node: NodeId| {
             let stand_in = self
                 .graph
                 .find(&stand_in(&self.graph.nodes[node.0 as usize]));
-            let stand_in = stand_in.map(|stand_in| self.graph.node_map.id(stand_in));
+            let stand_in = stand_in.map(|stand_in| {
+                let NodeId(stand_in) = self.graph.node_map.id(stand_in);
+                self.owners[stand_in as usize]
+            });
             // All nodes that share a row have the same shift.
             let stand_in = stand_in.filter(|&stand_in| shift(stand_in) == shift(node));
             stand_in.unwrap_or(node)
@@ -497,6 +562,14 @@ impl<N: Node, E> Shape<N, E> {
             let is_last = owners[owner as usize] == NodeId(owner);
             assert!(is_last, "a stand-in has another node as its own stand-in");
         }
+        self.with_owners(owners)
+    }
+
+    /// The same shape, but each node reads the row of its owner.
+    fn with_owners(&self, owners: Vec<NodeId>) -> Self {
+        let node_layers: Vec<_> = (self.rows.places.iter())
+            .map(|place| place.map(|place| place.layers))
+            .collect();
         let shape = Self {
             rows: Arc::new(Rows::new(&self.graph.node_map, &owners, &node_layers)),
             graph: Arc::clone(&self.graph),
@@ -525,13 +598,17 @@ impl<N: Node, E> Shape<N, E> {
         cells: C,
         score: impl Fn(&E) -> C::Score,
     ) -> Result<Plan<N, C>, BuildError> {
-        let moves_of = |node| self.moves_of(node, |edge| cells.weight(score(edge)));
+        let weight = |edge: &_| cells.weight(score(edge));
+        let moves_of = |node| self.moves_of(node, self.rows.row_layers(node), weight);
         if cfg!(debug_assertions) {
             let nodes = (0..).map(NodeId).zip(&self.owners);
-            let in_scope = nodes.filter(|&(node, _)| self.rows.place(node).is_some());
-            for (node, &owner) in in_scope {
+            let in_scope = nodes.filter_map(|(node, &owner)| {
+                let place = self.rows.place(node)?;
+                Some((node, owner, place.layers))
+            });
+            for (node, owner, layers) in in_scope {
                 let better = moves_of(owner);
-                for m in moves_of(node) {
+                for m in self.moves_of(node, layers, weight) {
                     let is_beaten = better
                         .iter()
                         .any(|other| beats(other, &m, self.complete, cells));
@@ -540,7 +617,7 @@ impl<N: Node, E> Shape<N, E> {
             }
         }
         let weights = (self.rows.nodes.iter())
-            .flat_map(|&node| self.possible_moves(node))
+            .flat_map(|&node| self.possible_moves(node, self.rows.row_layers(node)))
             .flat_map(Outcomes::as_slice)
             .map(|&(_, edge)| cells.weight(score(self.graph.edge(edge))));
         // Every move costs at least one layer.
@@ -566,12 +643,12 @@ impl<N: Node, E> Shape<N, E> {
         })
     }
 
-    /// The moves of a node that the last layer of its row has the budget for.
+    /// The moves of a node that the last one of `layers` has the budget for.
     fn possible_moves(
         &self,
         node: NodeId,
+        NodeLayers { shift, last }: NodeLayers,
     ) -> impl Iterator<Item = &Outcomes<(NodeId, EdgeId)>> + Clone {
-        let NodeLayers { shift, last } = self.rows.row_layers(node);
         let most = i32::from(last - shift);
         self.graph.moves[node.0 as usize]
             .iter()
@@ -582,8 +659,12 @@ impl<N: Node, E> Shape<N, E> {
     }
 
     /// The possible moves of a node, first those with one outcome and then those with two.
-    fn moves_of<W: Copy>(&self, node: NodeId, weight: impl Fn(&E) -> W) -> Vec<Move<W>> {
-        let from = self.rows.row_layers(node);
+    fn moves_of<W: Copy>(
+        &self,
+        node: NodeId,
+        from: NodeLayers,
+        weight: impl Fn(&E) -> W,
+    ) -> Vec<Move<W>> {
         let pack = |(to, id): (NodeId, EdgeId)| {
             let edge = id.0 as usize;
             let (cost, cover) = self.limits[edge];
@@ -601,7 +682,7 @@ impl<N: Node, E> Shape<N, E> {
             };
             (packed, id)
         };
-        let moves = self.possible_moves(node);
+        let moves = self.possible_moves(node, from);
         let is_single = |outcomes: &&Outcomes<_>| matches!(outcomes, Outcomes::Single(_));
         let single = moves.clone().filter(is_single);
         let moves = single.chain(moves.filter(|outcomes| !is_single(outcomes)));

@@ -5,7 +5,7 @@ use dp_tables::AtomicFlag;
 use rand::{Rng, rngs::StdRng};
 use std::{collections::HashSet, sync::Arc};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
     pub to: usize,
     pub spends: i32,
@@ -97,8 +97,33 @@ impl Problem {
         Self(moves.collect())
     }
 
+    /// The same problem with two copies of each node. Each move leads to one of the two copies.
+    pub fn with_copies(&self, rng: &mut StdRng) -> Self {
+        let count = self.0.len();
+        let nodes = self.0.iter().chain(&self.0);
+        let moves = nodes.map(|moves| {
+            let moves = moves.iter().map(|outcomes| {
+                outcomes.map(|edge| Edge {
+                    to: edge.to + count * rng.random_range(0..2),
+                    ..edge
+                })
+            });
+            moves.collect()
+        });
+        Self(moves.collect())
+    }
+
     pub fn graph(&self) -> Arc<Graph<usize, Edge>> {
         Arc::new(self.unshared_graph())
+    }
+
+    /// The graph of a problem from `with_copies`. The edges do not say to which copy they lead.
+    pub fn graph_of_copies(&self) -> Arc<Graph<usize, Edge>> {
+        let mut graph = self.unshared_graph();
+        for edge in &mut graph.edges {
+            edge.to %= self.0.len() / 2;
+        }
+        Arc::new(graph)
     }
 
     pub fn unshared_graph(&self) -> Graph<usize, Edge> {

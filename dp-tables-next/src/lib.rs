@@ -7,7 +7,7 @@
 //!
 //! `Graph` -> `Costed` -> `Shape` -> `Plan` -> `Reserved` -> `Table`
 //!
-//! `merge_equal`, shared budgets and the estimates are `todo!()`.
+//! Shared budgets and the estimates are `todo!()`.
 
 mod cells;
 mod fill;
