@@ -12,7 +12,7 @@ use raphael_sim::TricksOfTheTrade;
 pub(super) const WIDTHS: [i32; 3] = [300, 625, 1250];
 const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
 // CP per budget layer. Try whole CP first.
-pub(super) const QUANTA: [i32; 2] = [1, 2];
+pub(super) const QUANTA: [i32; 1] = [2];
 // Largest CP span of a stored block. A lookup in a block can round the
 // budget up by almost this much. Blocks are used when single layers do not
 // fit, and the smallest block that fits is taken.
