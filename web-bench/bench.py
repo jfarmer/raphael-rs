@@ -74,11 +74,11 @@ def solve(port, version, craft, runs, wait=0):
     return solve_some(port, version, [craft], runs, wait)[0]
 
 
-def solve_all(port, version, crafts, runs):
+def solve_all(port, version, crafts, runs, wait=0):
     """Solves the crafts in one Chrome, each on a new page. Starts a new Chrome after a craft that fails."""
     done = []
     while len(done) < len(crafts):
-        done += solve_some(port, version, crafts[len(done):], runs)
+        done += solve_some(port, version, crafts[len(done):], runs, wait)
     return done
 
 

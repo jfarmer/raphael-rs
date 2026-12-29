@@ -2,7 +2,7 @@ name: All recipes in Chrome
 
 on:
   push:
-    branches: ["bench/all-recipes-415"]
+    branches: ["bench/all-recipes-415-wait"]
 
 permissions:
   contents: read

@@ -13,6 +13,8 @@ TRIAL = ["620,40,9,80,982,1635,100,0,4", "636,55,7600,21100,308,290,100,0,0", "6
 SHORT = 0.3
 BATCH = 25
 CHROME_START = 0.9
+# Chrome is still busy when a page has just loaded.
+WAIT = 300
 
 
 def read_crafts():
@@ -46,7 +48,7 @@ def trial(port):
         assert all(x["end"] == "finished" for x in replies.values())
         assert replies["stock"]["answers"] == replies["tropical"]["answers"]
     short = [craft for craft, seconds in read_crafts() if seconds < SHORT][:BATCH]
-    assert all(x["end"] == "finished" for version in bench.VERSIONS for x in bench.solve_all(port, version, short, 1))
+    assert all(x["end"] == "finished" for version in bench.VERSIONS for x in bench.solve_all(port, version, short, 1, WAIT))
 
 
 def main():
@@ -62,7 +64,7 @@ def main():
     with open(sys.argv[3], "w") as out:
         for i, crafts in enumerate(mine):
             for version in bench.VERSIONS if i % 2 else bench.VERSIONS[::-1]:
-                for craft, reply in zip(crafts, bench.solve_all(port, version, crafts, 1)):
+                for craft, reply in zip(crafts, bench.solve_all(port, version, crafts, 1, WAIT)):
                     out.write(json.dumps(dict(craft=craft, version=version, **reply, **machine)) + "\n")
                 out.flush()
             if i % 25 == 0:
