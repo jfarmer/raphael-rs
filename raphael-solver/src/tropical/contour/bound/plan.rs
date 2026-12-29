@@ -1,6 +1,5 @@
 use super::{
-    model::{ColumnWidth, widths},
-    reach,
+    model::{ColumnWidth, Columns, widths},
     refusal::{Refusal, Refusals, TableError},
     row::Scale,
     schedule::{Graph, Nodes, PackedRows, Place, RowIndex, Schedule},
@@ -9,10 +8,7 @@ use super::{
 use crate::tropical::contour::policy;
 use crate::tropical::{CraftSettings, TABLE_BYTES};
 use crate::{AtomicFlag, SolverException};
-use dp_tables::{
-    strip::Strip,
-    table::{Layout, Table},
-};
+use dp_tables::table::Table;
 use std::num::NonZeroUsize;
 
 /// Everything that filling a table needs.
@@ -33,21 +29,27 @@ impl Plan {
         stop: &AtomicFlag,
     ) -> Result<Self, TableError> {
         let max_progress = index.graph.nodes.settings.max_progress();
-        let packed = index.pack_rows(width).ok_or(Refusal::Unrepresentable)?;
-        let target = packed.columns.demand(i32::from(max_progress)) as usize;
-        let strips = reach::strips(&packed.rows, target, stop)?;
-        Ok(Self::new(index, packed, strips))
-    }
-
-    pub(super) fn new(index: &RowIndex<'_>, packed: PackedRows, strips: Vec<Strip>) -> Self {
-        let PackedRows { columns, rows } = packed;
+        let PackedRows {
+            columns,
+            arcs,
+            needs,
+        } = index.pack_rows(width).ok_or(Refusal::Unrepresentable)?;
+        let target = columns.demand(i32::from(max_progress)) as usize;
         let scale = Scale {
             target: index.graph.nodes.settings.max_quality(),
         };
-        let last = rows.iter().map(|row| row.limit as usize).collect();
-        let layout = Layout::new(strips, last);
-        let arcs = rows.into_iter().map(|row| row.arcs).collect();
-        let table = Table::new(QualityMoves::new(arcs, scale), layout);
+        let rules = QualityMoves::new(arcs, scale);
+        let table = Table::for_walks(rules, &needs, target, TABLE_BYTES, stop)?;
+        let table = table.ok_or(TableError::NoSolution)?;
+        Ok(Self::new(index, columns, scale, table))
+    }
+
+    fn new(
+        index: &RowIndex<'_>,
+        columns: Columns,
+        scale: Scale,
+        table: Table<QualityMoves>,
+    ) -> Self {
         let layout = table.values().layout();
         let places = index.places.iter().map(|&place| {
             let Place { potential, row } = place?;
@@ -194,21 +196,26 @@ pub(super) fn select<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{PlannedBound, model::Columns, schedule::tests::compile};
+    use super::super::{PlannedBound, schedule::tests::compile};
     use super::*;
     use crate::tropical::{CheckedSettings, Statistics, tests::settings};
-    use dp_tables::strip::W;
+    use dp_tables::{
+        strip::{Strip, W},
+        table::Layout,
+    };
     use raphael_sim::Action;
     use std::cell::RefCell;
 
-    /// A plan with `width` columns in every layer.
+    /// A plan with every row and `width` columns in every layer.
     fn plan_with_width(settings: CheckedSettings, width: usize) -> Plan {
         let graph = compile(settings);
         let index = graph.index_rows(1).unwrap();
         let packed = index.pack_rows(policy::WIDTHS[0]).unwrap();
-        let layers = packed.rows.iter().map(|row| row.limit).max().unwrap() + 1;
-        let strips = vec![Strip::covering(0, width - 1); layers as usize];
-        Plan::new(&index, packed, strips)
+        let layers = packed.needs.iter().map(|need| need.last).max().unwrap() + 1;
+        let layout = Layout::everything(packed.needs.len(), Strip::first(width), layers);
+        let scale = Scale { target: 0 };
+        let table = Table::new(QualityMoves::new(packed.arcs, scale), layout);
+        Plan::new(&index, packed.columns, scale, table)
     }
 
     #[test]

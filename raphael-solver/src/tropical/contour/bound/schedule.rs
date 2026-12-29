@@ -7,7 +7,10 @@ use crate::AtomicFlag;
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{self, LossLevel, Moves, NodeId, Outcomes};
-use dp_tables::{memory::vec_bytes, table};
+use dp_tables::{
+    memory::vec_bytes,
+    table::{self, Need},
+};
 use raphael_sim::{Effects, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
 use std::num::NonZeroU16;
@@ -20,13 +23,6 @@ use tropical_algebra::{
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
 #[repr(transparent)]
 pub(super) struct TableNode(u32);
-
-impl TableNode {
-    #[cfg(test)]
-    pub(super) fn new(row: u32) -> Self {
-        Self(row)
-    }
-}
 
 impl From<TableNode> for NodeId {
     fn from(row: TableNode) -> Self {
@@ -334,8 +330,8 @@ fn insert_pair(either: &mut Vec<[Arc; 2]>, new: [Arc; 2]) {
     }
 }
 
-/// `reach` merges the rows of a group, because there are far fewer groups than rows. The rows of a
-/// group differ only in effects on quality. Rows with another offset or phase convert CP and
+/// The group of a row for `Need::group`. There are far fewer groups than rows. The rows of a group
+/// differ only in effects on quality. Rows with another offset or phase convert CP and
 /// durability to budget differently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Group {
@@ -354,17 +350,11 @@ impl Group {
     }
 }
 
-/// The row of each `TableNode` for one width of the progress columns.
+/// The rows for one width of the progress columns. The last two are indexed by `TableNode`.
 pub(super) struct PackedRows {
     pub(super) columns: Columns,
-    pub(super) rows: Vec<PackedRow>,
-}
-
-pub(super) struct PackedRow {
-    /// The highest layer that has the row.
-    pub(super) limit: u32,
-    pub(super) group: Group,
-    pub(super) arcs: Moves<Arc>,
+    pub(super) arcs: Vec<Moves<Arc>>,
+    pub(super) needs: Vec<Need<Group>>,
 }
 
 // Only active effects have a row. Keep its address and the corresponding
@@ -543,17 +533,17 @@ impl RowIndex<'_> {
         Some(either)
     }
 
-    fn row(&self, columns: Columns, node: NodeId) -> Option<PackedRow> {
+    fn row(&self, columns: Columns, node: NodeId) -> Option<(Moves<Arc>, Need<Group>)> {
         let NodeId(i) = node;
         let edges = &self.graph.edges[i];
         let single = self.singles(columns, node, &edges.single)?;
         let either = self.pairs(columns, node, &edges.either)?;
         let effects = self.graph.nodes.by_id()[i].effects;
-        Some(PackedRow {
-            limit: u32::try_from(self.limits[i]).ok()?,
+        let need = Need {
+            last: usize::try_from(self.limits[i]).ok()?,
             group: Group::new(effects, self.places[i]?.potential),
-            arcs: Moves { single, either },
-        })
+        };
+        Some((Moves { single, either }, need))
     }
 
     /// `width` is that of a column, in thousandths of the base progress. Return `None` if a value
@@ -561,8 +551,12 @@ impl RowIndex<'_> {
     pub(super) fn pack_rows(&self, width: i32) -> Option<PackedRows> {
         let columns = Columns::new(&self.graph.nodes.settings.simulator_settings, width);
         let rows = self.filled.par_iter().map(|&node| self.row(columns, node));
-        rows.collect::<Option<_>>()
-            .map(|rows| PackedRows { columns, rows })
+        let (arcs, needs) = rows.collect::<Option<_>>()?;
+        Some(PackedRows {
+            columns,
+            arcs,
+            needs,
+        })
     }
 }
 

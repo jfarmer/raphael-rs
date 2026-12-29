@@ -3,7 +3,8 @@
 pub use crate::row::End;
 use crate::{
     AtomicFlag, NodeId,
-    memory::{OutOfMemory, vec_bytes},
+    memory::{Budget, OutOfMemory, vec_bytes},
+    reach::{Merged, Reach, ReachError},
     row::{Rows, Source, Value},
     strip::Strip,
 };
@@ -12,6 +13,7 @@ use rayon::prelude::*;
 use std::{
     cmp::Reverse,
     collections::VecDeque,
+    hash::Hash,
     num::{NonZeroU16, NonZeroUsize},
 };
 
@@ -91,6 +93,16 @@ pub trait Rules: Sync {
     fn bytes(&self) -> usize;
 }
 
+/// What `Table::for_walks` needs to know about a node.
+#[derive(Clone, Copy, Debug)]
+pub struct Need<G> {
+    /// The highest layer that needs the node.
+    pub last: usize,
+    /// The columns are computed with the moves of all nodes of a group in one row. That is faster,
+    /// but if these moves cover different columns then the table gets more columns than it needs.
+    pub group: G,
+}
+
 /// The stored row of a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -146,7 +158,7 @@ impl Layout {
     ///
     /// Panics if a layer begins before the columns of an earlier one, or if a node is needed in a
     /// layer that does not exist.
-    pub fn new(strips: Vec<Strip>, last: Vec<usize>) -> Self {
+    fn new(strips: Vec<Strip>, last: Vec<usize>) -> Self {
         assert!(strips.is_sorted_by_key(|strip| strip.lo()));
         assert!(last.iter().all(|&last| last < strips.len()));
         let mut stored: Vec<_> = (0..last.len()).map(NodeId).collect();
@@ -646,6 +658,37 @@ impl<R: Rules> Table<R> {
         }
     }
 
+    /// A table with the cells that a walk from the root can need. The root is the only node with the
+    /// highest layer, and the walk begins there with the cost of that layer and `target` columns.
+    /// `needs` has every node. `memory` limits the values that are computed to find these cells.
+    ///
+    /// Return `None` if the moves of the groups show that no walk covers `target`. If they do not,
+    /// the filled table can still show it.
+    ///
+    /// # Panics
+    ///
+    /// See `new`.
+    pub fn for_walks<G: Eq + Hash>(
+        rules: R,
+        needs: &[Need<G>],
+        target: usize,
+        memory: Budget,
+        stop: &AtomicFlag,
+    ) -> Result<Option<Self>, ReachError> {
+        let mut nodes: Vec<_> = (0..needs.len()).map(NodeId).collect();
+        // `Merged::new` needs fewer rounds if most moves lead to later rows.
+        nodes.sort_by_key(|node| Reverse(needs[node.0].last));
+        let merged = Merged::new(nodes.iter().map(|&node| {
+            let pairs = rules.pairs(node).flatten();
+            let moves = rules.moves(node).chain(pairs).map(Into::into);
+            (node, &needs[node.0].group, moves)
+        }));
+        let reach = Reach::new(&merged, needs[nodes[0].0].last, memory, stop)?;
+        let strips = reach.strips(target);
+        let last = needs.iter().map(|need| need.last).collect();
+        Ok(strips.map(|strips| Self::new(rules, Layout::new(strips, last))))
+    }
+
     fn empty_recent(layout: &Layout) -> Option<Recent<R::Value>> {
         (!layout.stores_layers()).then(Recent::default)
     }
@@ -932,8 +975,6 @@ impl<R: Rules> Table<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::Budget;
-    use crate::reach::{Merged, Reach};
     use rand::{Rng, SeedableRng, rngs::StdRng};
     use std::collections::HashSet;
     use tropical_algebra::MaxPlus;
@@ -956,8 +997,9 @@ mod tests {
         const LEAST: Value = MaxPlus(-1_000_000);
         const MOST: Value = MaxPlus(1_000_000);
 
-        fn end(&self, _: usize) -> Option<Value> {
-            Some(MaxPlus(0))
+        // Layers in which no walk ends are read in another way.
+        fn end(&self, left: usize) -> Option<Value> {
+            (left % 4 != 1).then_some(MaxPlus(0))
         }
 
         fn moves(&self, NodeId(node): NodeId) -> impl Iterator<Item = Move<Value>> {
@@ -1035,6 +1077,7 @@ mod tests {
                 value += m.weight.0;
             }
             assert_eq!(c, 0);
+            assert!(self.end(t).is_some());
             value
         }
 
@@ -1047,7 +1090,7 @@ mod tests {
             let mut value = |m: Move<Value>| {
                 let left = t - usize::from(m.delay.get());
                 let end = if m.end == End::Allowed && usize::from(m.gain) >= c {
-                    0
+                    self.end(left).unwrap_or(Self::LEAST).0
                 } else {
                     Self::LEAST.0
                 };
@@ -1072,13 +1115,9 @@ mod tests {
             best
         }
 
-        /// A layout with the cells that a walk from node 0 with cost `h` and `target` columns can
+        /// A table with the cells that a walk from node 0 with cost `h` and `target` columns can
         /// need.
-        fn layout(&self, h: usize, target: usize) -> Option<Layout> {
-            let nodes = 0..self.items.len();
-            let rows = nodes.map(|node| (NodeId(node), node, self.all(node).map(Into::into)));
-            let merged = Merged::new(rows);
-            let reach = Reach::new(&merged, h, Budget(usize::MAX), &AtomicFlag::new()).unwrap();
+        fn table(&self, h: usize, target: usize) -> Option<Table<Self>> {
             let mut last = vec![None; self.items.len()];
             let mut todo = vec![(0, h)];
             while let Some((node, t)) = todo.pop() {
@@ -1088,8 +1127,14 @@ mod tests {
                     todo.extend(moves.map(|m| (m.child.0, t - usize::from(m.delay.get()))));
                 }
             }
-            let last = last.into_iter().map(|last| last.unwrap_or(0)).collect();
-            Some(Layout::new(reach.strips(target)?, last))
+            let needs: Vec<_> = (last.into_iter().enumerate())
+                .map(|(group, last)| Need {
+                    last: last.unwrap_or(0),
+                    group,
+                })
+                .collect();
+            let memory = Budget(usize::MAX);
+            Table::for_walks(self.clone(), &needs, target, memory, &AtomicFlag::new()).unwrap()
         }
     }
 
@@ -1122,7 +1167,8 @@ mod tests {
             let mut memo = vec![None; (H + 1) * 6 * 64];
             let everything = Layout::everything(6, Strip::first(TARGET + 1), H + 1);
             let mut layouts = vec![(everything, 1)];
-            if let Some(layout) = bag.layout(H, TARGET) {
+            if let Some(table) = bag.table(H, TARGET) {
+                let layout = table.values().layout();
                 layouts.extend((1..=4).map(|n| (layout.clone(), n)));
             }
             let mut separate = None;
@@ -1200,6 +1246,58 @@ mod tests {
             }
         }
         assert!(left_out > 0 && above > 0 && walks > 0 && dropped > 0);
+    }
+
+    fn one_item(gain: u16, delay: u16, start: u16) -> Move<Value> {
+        Move {
+            child: NodeId(0),
+            gain,
+            delay: delay.try_into().unwrap(),
+            start,
+            end: End::Allowed,
+            weight: MaxPlus(1),
+        }
+    }
+
+    fn table_for_walks(
+        items: Vec<Move<Value>>,
+        pairs: Vec<[Move<Value>; 2]>,
+        target: usize,
+        stop: &AtomicFlag,
+    ) -> Result<Option<Table<Bag>>, ReachError> {
+        let bag = Bag {
+            items: vec![items],
+            pairs: vec![pairs],
+        };
+        let need = Need { last: 10, group: 0 };
+        Table::for_walks(bag, &[need], target, Budget(usize::MAX), stop)
+    }
+
+    #[test]
+    fn there_is_no_table_if_no_walk_covers_the_columns() {
+        let never = AtomicFlag::new();
+        // Five of the first item fit. The second of two others has 8 of the 10 units left, which is
+        // less than its start.
+        let long = one_item(40, 2, 10);
+        for (items, pairs, most) in [
+            (vec![one_item(50, 2, 2)], vec![], 250),
+            (vec![one_item(50, 2, 10)], vec![], 50),
+            (vec![], vec![[long, long]], 40),
+        ] {
+            let has_table = |target| {
+                let table = table_for_walks(items.clone(), pairs.clone(), target, &never);
+                table.unwrap().is_some()
+            };
+            assert!(has_table(most) && !has_table(most + 1), "{most}");
+        }
+    }
+
+    #[test]
+    fn cancellation_stops_the_search_for_the_cells() {
+        let stop = AtomicFlag::new();
+        stop.set();
+        let result = table_for_walks(vec![one_item(50, 2, 2)], vec![], 250, &stop);
+        assert_eq!(result.err(), Some(ReachError::Interrupted));
     }
 
     #[test]

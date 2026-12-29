@@ -300,7 +300,7 @@ impl Most {
 
 /// The most gain with each budget up to the budget of the root.
 #[derive(Debug)]
-pub struct Reach {
+pub(crate) struct Reach {
     from_root: Vec<Most>,
     from_any: Vec<Most>,
     /// The most gain of a walk from the root. The last value of `from_root` can be higher, because
@@ -343,7 +343,10 @@ impl Reach {
     /// that is still possible.
     fn strip(&self, t: usize, target: usize) -> Strip {
         let made = self.from_root[self.from_root.len() - 1 - t];
-        Strip::covering(target - made.within(target), self.last_column(t, target))
+        Strip::covering(
+            target - made.within(target),
+            self.from_any[t].within(target),
+        )
     }
 
     /// The columns of each layer up to the budget of the root. The first column never decreases
@@ -357,11 +360,6 @@ impl Reach {
         }
         let layers = 0..self.from_any.len();
         Some(layers.map(|t| self.strip(t, target)).collect())
-    }
-
-    /// The last column of the layer with budget `t` before `strip` rounds it.
-    pub fn last_column(&self, t: usize, target: usize) -> usize {
-        self.from_any[t].within(target)
     }
 }
 

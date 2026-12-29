@@ -3,7 +3,6 @@
 //! If no table fits, the quality cap is the upper bound of every state.
 mod model;
 mod plan;
-mod reach;
 mod refusal;
 mod row;
 mod schedule;
