@@ -381,8 +381,17 @@ impl<'a> HorizonSolver<'a> {
         let stop = query.stop();
         let sim = &settings.simulator_settings;
         let axis = Axis::select(sim);
+        // If the cap is out of reach then Horizon's tables are wasted, and the table of Contour's
+        // bound can show it. After an error, `search` plans that bound again and handles the error.
+        let enough = |work| {
+            settings.allow_non_max_quality_solutions
+                && query.quality_bound_work().map_or(true, |table_work| {
+                    table_work.is_some_and(|table_work| work >= table_work)
+                })
+        };
         let timer = ScopedTimer::new("Tropical / Horizon / Bound");
-        let bound = BoundError::optional(Bound::build(horizon_settings, axis, stop, stats))?;
+        let bound = Bound::build(horizon_settings, axis, enough, stop, stats);
+        let bound = BoundError::optional(bound)?;
         drop(timer);
         let cap_required = settings.required_quality() == sim.max_quality;
         let bound = match bound {
@@ -494,7 +503,11 @@ impl<'a> HorizonSolver<'a> {
             {
                 timing = BoundTiming::AfterEqualWork;
             }
-            if untested && (stalled || expensive && timing == BoundTiming::BeforeLength) {
+            if untested
+                && (stalled
+                    || self.bound.stopped_early
+                    || expensive && timing == BoundTiming::BeforeLength)
+            {
                 let durability = self.durability.get().and_then(Option::as_ref);
                 let other = durability.map_or(0, durability::Table::bytes);
                 let quality_bound = query.build_quality_bound(other, &mut self.bound, stats)?;

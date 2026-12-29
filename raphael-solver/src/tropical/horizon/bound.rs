@@ -28,6 +28,7 @@ use dp_tables::{
     length_table::{LengthTable, Shape},
     memory::SearchMemory,
     recurrence::{FillError, Read, ReadOf, Recurrence},
+    strip,
 };
 use raphael_sim::*;
 use std::{iter, num::NonZeroU8, ops::RangeInclusive};
@@ -574,6 +575,8 @@ struct Proposal {
 // dropped only here, so that they fit in the plan if there are more than `least_tables`.
 struct PriceTables {
     g: Graph,
+    /// The number of moves in `g`, with the tick of each node.
+    moves: u64,
     root: Root,
     domain: PriceDomain,
     plan: PricePlan,
@@ -589,7 +592,9 @@ impl PriceTables {
         let sim = &g.nodes.settings.simulator_settings;
         let relaxation = g.nodes.relaxation;
         let (demand, reward) = relaxation.root(sim);
+        let moves = g.edges.iter().map(|row| row.iter().count() + 1);
         Ok(Self {
+            moves: moves.sum::<usize>() as u64,
             root: Root {
                 state: SimulationState::new(sim),
                 column: demand as usize,
@@ -687,9 +692,21 @@ impl PriceTables {
     /// The number of cell updates that fill a table for all lengths up to `k`. A table whose rows
     /// are shared needs fewer.
     fn table_work(&self, k: usize) -> u64 {
-        // Every node also has a tick.
-        let updates = self.g.edges.iter().map(|row| row.iter().count() + 1);
-        updates.sum::<usize>() as u64 * self.g.shape().width as u64 * k as u64
+        self.moves * self.g.shape().width as u64 * k as u64
+    }
+
+    /// The number of cell updates that fill the tables as they are now. A row that nodes share
+    /// counts once, with the average number of moves of a node.
+    fn filled_work(&self) -> u64 {
+        let tables = self.tables.iter();
+        let values = tables.map(|table| ((table.values.count() - 1) * table.values.size()) as u64);
+        values.sum::<u64>() * self.moves / self.g.shape().nodes as u64
+    }
+
+    /// Filling Contour's table seldom takes fewer cell updates than this. It has a similar graph and
+    /// at least `strip::W` columns, usually for each CP.
+    fn small_work(&self) -> u64 {
+        self.moves * strip::W as u64 * u64::from(self.g.nodes.settings.max_cp())
     }
 
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
@@ -984,6 +1001,8 @@ pub(super) struct Bound {
     prices: PriceTables,
     /// The cell updates that `choose_prices` has allowed for so far.
     chosen_work: u64,
+    /// Whether `build` stopped adding tables because of `enough`.
+    pub(super) stopped_early: bool,
     pub(super) candidate_lengths: RangeInclusive<u8>,
 }
 
@@ -1008,9 +1027,12 @@ impl Bound {
         self.prices.g.nodes.relaxation.axis
     }
 
+    /// Stop adding tables once `enough` returns true for the number of cell updates that filled the
+    /// tables so far.
     pub(super) fn build(
         settings: HorizonSettings,
         axis: Axis,
+        enough: impl Fn(u64) -> bool,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Result<Self, CapExcluded>, BoundError> {
@@ -1026,6 +1048,7 @@ impl Bound {
         let root = prices.root;
         let mut price = Prices::default();
         let mut current = 1;
+        let mut stopped_early = false;
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
             if prices.add(price, stats).is_none() {
@@ -1058,6 +1081,12 @@ impl Bound {
                     }
                 }
             }
+            let work = prices.filled_work();
+            // `enough` can plan Contour's bound, which takes time too.
+            if work > prices.small_work() && enough(work) {
+                stopped_early = true;
+                break;
+            }
             let Some(proposal) = prices.propose(&mut RootCuts::new(current)) else {
                 break;
             };
@@ -1089,6 +1118,7 @@ impl Bound {
         Ok(Ok(Self {
             prices,
             chosen_work: 0,
+            stopped_early,
             candidate_lengths: current as u8..=last_candidate_length,
         }))
     }
