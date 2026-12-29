@@ -3,9 +3,7 @@ use super::{
     schedule::{Graph, tests::compile},
     *,
 };
-use crate::tropical::{
-    CheckedSettings, Query, contour::policy, state_block::StateBlock, tests::settings,
-};
+use crate::tropical::{CheckedSettings, Query, state_block::StateBlock, tests::settings};
 use rustc_hash::FxHashSet;
 
 impl PlannedBound {
@@ -278,6 +276,18 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
             }
         }
     }
+}
+
+#[test]
+fn every_charge_but_one_adds_work() {
+    let mut sim = settings(&[]).simulator_settings;
+    let mut work = |charges| {
+        sim.stellar_steady_hand_charges = charges;
+        PlannedBound::small_work(&sim, 100)
+    };
+    let one = work(1);
+    assert!(one > 0);
+    assert_eq!([work(0), work(3)], [one, 3 * one]);
 }
 
 #[test]

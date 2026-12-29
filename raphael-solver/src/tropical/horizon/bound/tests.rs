@@ -319,10 +319,19 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
             for (k, p) in
                 (1..=6).flat_map(|k| (0..g.nodes.relaxation.columns.width()).map(move |p| (k, p)))
             {
-                let [a, b] = [&shared, &full].map(|table| table.witness(root, k, p));
+                let [a, b] = [&shared, &full].map(|table| table.witness(at(root, p), k));
                 assert_eq!(a, b, "{k} {p}");
             }
         }
+    }
+}
+
+/// A walk from `state` that covers `column`.
+fn at(state: SimulationState, column: usize) -> Root {
+    Root {
+        state,
+        column,
+        target: 0,
     }
 }
 
@@ -479,7 +488,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
         }
         for k in 1..=6 {
             for p in 0..g.nodes.relaxation.columns.width() {
-                let cut = table.witness(root, k, p);
+                let cut = table.witness(at(root, p), k);
                 assert_eq!(cut.is_some(), table.upper(root, k, NodeId(0), p) != NEG);
             }
         }

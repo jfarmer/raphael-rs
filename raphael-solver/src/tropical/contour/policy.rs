@@ -16,7 +16,7 @@ const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
 // long to fill. With them, 4,411 crafts that fill a table took 20% longer to
 // solve. A craft whose cheapest repair restores over 750 durability has no table,
 // because some actions then cost less than a layer.
-pub(in crate::tropical) const CP_STEP: i32 = 2;
+pub(super) const CP_STEP: i32 = 2;
 // Most layers in a stored block. A lookup in a block can round the budget up
 // by almost the CP of its layers. Blocks are used when single layers do not
 // fit, and the smallest block that fits is taken.

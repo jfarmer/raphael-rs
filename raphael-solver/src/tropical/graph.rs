@@ -94,7 +94,7 @@ pub(super) struct Outcome<N> {
 pub(super) enum Outcomes<T> {
     Single(T),
     /// The two cases of a touch that Poor can hit, see `LossSamples`. The value of the touch is at
-    /// most the smaller of the two.
+    /// most the smaller of the two. The case with the smaller possible loss comes first.
     Either([T; 2]),
 }
 
@@ -208,6 +208,11 @@ impl<E> Moves<E> {
                 .collect(),
         }
     }
+}
+
+/// The memory that the moves of all nodes have allocated.
+pub(super) fn moves_bytes<E>(moves: &Vec<Moves<E>>) -> usize {
+    vec_bytes(moves) + moves.iter().map(Moves::bytes).sum::<usize>()
 }
 
 /// One of the two cases of a state, see `LossSamples`. The value of a state is at most the smaller
@@ -561,6 +566,13 @@ impl<R: Relaxation> Nodes<R> {
 
     pub(super) fn by_id(&self) -> &[Node] {
         &self.index.by_id
+    }
+
+    /// The progress that a state with `effects` and no progress needs besides the bonus of Muscle
+    /// Memory.
+    #[inline]
+    pub(super) fn progress_needed(&self, effects: Effects) -> i32 {
+        i32::from(self.settings.max_progress()) - i32::from(self.muscle_memory(effects))
     }
 
     /// Credit for the progress that an active Muscle Memory can still add.

@@ -14,10 +14,10 @@ use super::{
 use crate::tropical::{
     TABLE_BYTES,
     bound_table::{BoundTable, Finished, FrozenBound},
-    contour::CP_STEP,
+    contour::PlannedBound,
     graph::{
         self, BoundError, LossLevel, LossSamples, Moves, Node, NodeId, Nodes, Outcome, Relaxation,
-        Step, WorstCase,
+        Step, WorstCase, moves_bytes,
     },
     repair::{MANIPULATION_UNITS, Repair, durability_units},
     state_block::States,
@@ -27,7 +27,7 @@ pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::{
     memory::{SearchMemory, vec_bytes},
-    strip::{self, Strip},
+    strip::Strip,
     table::{Cells, Choice, End, FillError, Layout, Move, MoveOf, Row, Rules, Table},
 };
 use raphael_sim::*;
@@ -402,8 +402,8 @@ impl PricePlan {
 
     /// The plan for tables in which no nodes share a row.
     fn for_nodes(nodes: usize, columns: Strip) -> Option<Self> {
-        let length = Layout::everything(nodes, columns, 1);
-        Self::new(TABLE_BYTES.0 / length.cell_bytes::<<PricedMoves as Rules>::Value>())
+        let row = (columns.width()).saturating_mul(size_of::<<PricedMoves as Rules>::Value>());
+        Self::new(TABLE_BYTES.0 / nodes.saturating_mul(row))
     }
 
     // The number of prices whose tables all fit when they reach length `end`.
@@ -576,21 +576,7 @@ impl PriceTables {
     /// The number of cell updates that fill the tables as they are now.
     fn filled_work(&self) -> u64 {
         let tables = self.tables.iter().map(|table| &table.table);
-        tables
-            .map(|table| table.rules().rows.work(table.values().count()))
-            .sum()
-    }
-
-    /// Filling Contour's table seldom takes fewer cell updates than this. It has at least `strip::W`
-    /// columns in every layer. Its graph is similar, but has nodes for each number of unused charges,
-    /// which `Grid::key` merges. It has only some of the nodes before a charge is used, so those do
-    /// not count.
-    fn small_work(&self) -> u64 {
-        let rows = self.rows.exact.moves.iter();
-        let moves = rows.map(|moves| moves.iter().count()).sum::<usize>();
-        let layers = i32::from(self.root.state.cp) / CP_STEP;
-        let charges = self.root.state.effects.stellar_steady_hand_charges();
-        moves as u64 * u64::from(charges.max(1)) * strip::W as u64 * layers as u64
+        tables.map(|table| table.work(table.values().count())).sum()
     }
 
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
@@ -657,10 +643,6 @@ impl PriceTables {
         }
         Ok(())
     }
-}
-
-fn moves_bytes<E>(moves: &Vec<Moves<E>>) -> usize {
-    vec_bytes(moves) + moves.iter().map(Moves::bytes).sum::<usize>()
 }
 
 /// The rows of a price table and the moves that fill them.
@@ -914,7 +896,7 @@ impl PriceTable {
 
     /// The terms of `witness`, without and with Trained Perfection if it is available.
     fn cuts(&self, root: Root, k: usize) -> Vec<Term> {
-        match self.witness(root.state, k, root.column) {
+        match self.witness(root, k) {
             Some(term) if root.state.effects.trained_perfection_available() => {
                 (term * optional_perfection()).into_iter().collect()
             }
@@ -924,18 +906,19 @@ impl PriceTable {
 
     // Differentiate only along a maximizing walk. A tie supplies a valid
     // supporting plane regardless of which maximizing successor we take.
-    fn witness(&self, root: SimulationState, k: usize, p: usize) -> Option<Term> {
-        let v = self.upper(root, k, NodeId(0), p);
+    fn witness(&self, root: Root, k: usize) -> Option<Term> {
+        let v = root.upper(self, k);
         if v == NEG {
             return None;
         }
         let rules = self.table.rules();
-        let walk = self.table.best_walk(k, rules.rows.of[0], p);
-        let term = (walk.into_iter()).fold(budget(root, k), |term, step| term * rules.term(step));
+        let walk = self.table.best_walk(k, rules.rows.of[0], root.column);
+        let start = budget(root.state, k);
+        let term = (walk.into_iter()).fold(start, |term, step| term * rules.term(step));
         assert_eq!(
             term.widen()
                 .eval(self.price.coordinates().map(i64::from), i64::from(UNIT))
-                * MaxPlus(i64::from(self.price.perfection(root.effects).0)),
+                * MaxPlus(i64::from(self.price.perfection(root.state.effects).0)),
             MaxPlus(i64::from(v))
         );
         Some(term)
@@ -999,7 +982,8 @@ impl Bound {
         let mut price = Prices::default();
         let mut current = 1;
         let mut stopped_early = false;
-        let small_work = prices.small_work();
+        let moves = prices.rows.exact.moves.iter().map(|row| row.iter().count());
+        let small_work = PlannedBound::small_work(&settings.simulator_settings, moves.sum());
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
             if prices.add(price).is_none() {
@@ -1283,8 +1267,7 @@ impl<'a> BoundTable for LayerBound<'a> {
             child,
             nodes: Cases::find(nodes, effects)?,
             effects,
-            progress_needed: i32::from(nodes.settings.max_progress())
-                - i32::from(nodes.muscle_memory(effects)),
+            progress_needed: nodes.progress_needed(effects),
         })
     }
 }
@@ -1344,10 +1327,9 @@ impl ChildBound<'_> {
     fn node_allows(self, node: NodeId, state: SimulationState, earned: u32) -> bool {
         let k = usize::from(self.steps_left.get());
         let nodes = &self.bound.nodes;
-        let p = (nodes.settings.max_progress() - state.progress)
-            .saturating_sub(nodes.muscle_memory(state.effects));
+        let progress = nodes.progress_needed(state.effects) - i32::from(state.progress);
         let (demand, reward) = nodes.relaxation.project(
-            p.into(),
+            progress.max(0),
             u32::from(nodes.settings.max_quality()).saturating_sub(earned) as i32,
         );
         (self.bound.prices.newest_first())

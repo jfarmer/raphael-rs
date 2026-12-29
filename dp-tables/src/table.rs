@@ -1,9 +1,8 @@
 //! One table for walks through a graph. A cell has the best value of a walk that starts in a node,
 //! can spend the cost of the layer, and must cover the columns that are left.
-pub use crate::row::End;
 use crate::{
     AtomicFlag, NodeId,
-    memory::{Budget, OutOfMemory, vec_bytes},
+    memory::{MemoryBudget, OutOfMemory, vec_bytes},
     reach::{Merged, Reach, ReachError},
     row::{Rows, Source, Value},
     strip::Strip,
@@ -20,6 +19,13 @@ use std::{
 /// The fewest cells that a thread fills or stores. Every layer waits for all of its rows, so waking
 /// threads for less would cost more than it saves.
 const LEAST_CELLS: usize = 1024;
+
+/// Whether a walk can end with a move. It ends only if the move covers all columns that are left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum End {
+    Allowed,
+    Forbidden,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Move<W> {
@@ -73,7 +79,9 @@ impl From<OutOfMemory> for FillError {
 pub trait Rules: Sync {
     type Value: Value + Zeroable;
 
-    /// The least value of a cell. It is the value if no walk covers the columns.
+    /// Every cell begins with this value. If no walk covers the columns, the cell still gets this
+    /// value joined with the weights of moves. The rules must be able to tell that from the value of
+    /// a walk.
     const LEAST: Self::Value;
     /// At least the value of every walk.
     const MOST: Self::Value;
@@ -159,8 +167,10 @@ impl Layout {
     /// Panics if a layer begins before the columns of an earlier one, or if a node is needed in a
     /// layer that does not exist.
     fn new(strips: Vec<Strip>, last: Vec<usize>) -> Self {
-        assert!(strips.is_sorted_by_key(|strip| strip.lo()));
-        assert!(last.iter().all(|&last| last < strips.len()));
+        let in_order = strips.is_sorted_by_key(|strip| strip.lo());
+        assert!(in_order, "a layer begins before an earlier one");
+        let exist = last.iter().all(|&last| last < strips.len());
+        assert!(exist, "a node needs a layer that does not exist");
         let mut stored: Vec<_> = (0..last.len()).map(NodeId).collect();
         stored.sort_by_key(|node| Reverse(last[node.0]));
         let mut rows: Vec<_> = last
@@ -253,11 +263,6 @@ impl Layout {
         cells.fold(0, usize::saturating_add)
     }
 
-    /// The memory of the stored cells, or `usize::MAX` if it is larger.
-    pub fn cell_bytes<V>(&self) -> usize {
-        self.cells().saturating_mul(size_of::<V>())
-    }
-
     /// The memory of the layout itself, without the cells.
     pub fn bytes(&self) -> usize {
         let Self {
@@ -305,7 +310,7 @@ pub struct Cells<'a, V> {
     first: usize,
     /// The columns that the layer needs.
     cells: &'a [V],
-    /// The value if no walk covers the columns.
+    /// The value of the columns after `cells`, which no walk covers.
     least: V,
     /// The value of the columns that the layer leaves out.
     most: V,
@@ -373,15 +378,11 @@ impl<V: Value> Values<V> {
     /// Panics if the layer is not filled.
     #[inline]
     pub fn cells(&self, t: usize, row: Row) -> Option<Cells<'_, V>> {
-        if t > row.last {
-            return None;
-        }
-        assert!(t < self.count);
         let Layer {
             needed,
             group,
             stored,
-        } = self.layout.layers[t];
+        } = self.layer(t, row)?;
         let first = row.index * stored.width() + needed.lo() - stored.lo();
         Some(Cells {
             first: needed.lo(),
@@ -389,6 +390,16 @@ impl<V: Value> Values<V> {
             least: self.least,
             most: self.most,
         })
+    }
+
+    /// Layer `t`, or `None` if it does not need `row`.
+    #[inline]
+    fn layer(&self, t: usize, row: Row) -> Option<Layer> {
+        if t > row.last {
+            return None;
+        }
+        assert!(t < self.count, "the layer is not filled");
+        Some(self.layout.layers[t])
     }
 
     /// The value of `row` in layer `t` for `column`. See `cells`. This is `Rules::MOST` if the layout
@@ -401,15 +412,11 @@ impl<V: Value> Values<V> {
     /// The value of a cell, or `None` if the layout leaves it out.
     #[inline]
     fn needed(&self, t: usize, row: Row, column: usize) -> Option<V> {
-        if t > row.last {
-            return None;
-        }
-        assert!(t < self.count);
         let Layer {
             needed,
             group,
             stored,
-        } = self.layout.layers[t];
+        } = self.layer(t, row)?;
         // Another layer of the group can store a value outside `needed` that is too low for this one.
         if column < needed.lo() {
             return None;
@@ -635,10 +642,10 @@ impl<R: Rules> Table<R> {
             let pairs = rules.pairs(node).flatten();
             for m in rules.moves(node).chain(pairs) {
                 let delay = usize::from(m.delay.get());
-                assert!(m.start >= m.delay.get());
-                let is_used = usize::from(m.start) <= row.last;
-                assert!(!is_used || row.last - delay <= layout.rows[m.child.0].last);
-                if is_used {
+                assert!(m.start >= m.delay.get(), "a move costs more than its start");
+                if usize::from(m.start) <= row.last {
+                    let has_child = row.last - delay <= layout.rows[m.child.0].last;
+                    assert!(has_child, "a layer does not need a row that a move reads");
                     let longest = &mut reads[m.child.0];
                     *longest = delay.max(*longest);
                 }
@@ -672,7 +679,7 @@ impl<R: Rules> Table<R> {
         rules: R,
         needs: &[Need<G>],
         target: usize,
-        memory: Budget,
+        memory: MemoryBudget,
         stop: &AtomicFlag,
     ) -> Result<Option<Self>, ReachError> {
         let mut nodes: Vec<_> = (0..needs.len()).map(NodeId).collect();
@@ -731,10 +738,9 @@ impl<R: Rules> Table<R> {
         cells.saturating_add(self.rules.bytes() + layout.bytes() + groups)
     }
 
-    /// `Layout::work` for all layers.
-    pub fn work(&self) -> u64 {
-        let layout = &self.values.layout;
-        layout.work(layout.layers(), |node| {
+    /// `Layout::work` for the first `count` layers.
+    pub fn work(&self, count: usize) -> u64 {
+        self.values.layout.work(count, |node| {
             self.rules.moves(node).count() + 2 * self.rules.pairs(node).count()
         })
     }
@@ -1133,7 +1139,7 @@ mod tests {
                     group,
                 })
                 .collect();
-            let memory = Budget(usize::MAX);
+            let memory = MemoryBudget(usize::MAX);
             Table::for_walks(self.clone(), &needs, target, memory, &AtomicFlag::new()).unwrap()
         }
     }
@@ -1270,7 +1276,7 @@ mod tests {
             pairs: vec![pairs],
         };
         let need = Need { last: 10, group: 0 };
-        Table::for_walks(bag, &[need], target, Budget(usize::MAX), stop)
+        Table::for_walks(bag, &[need], target, MemoryBudget(usize::MAX), stop)
     }
 
     #[test]
@@ -1324,7 +1330,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "t < self.count")]
+    #[should_panic(expected = "the layer is not filled")]
     fn a_layer_cannot_be_read_before_it_is_filled() {
         let bag = Bag::random(&mut StdRng::seed_from_u64(0), 6);
         let mut table = Table::new(bag, Layout::everything(6, Strip::first(8), 9));

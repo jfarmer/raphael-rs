@@ -1,6 +1,9 @@
 //! Fill one row of a table. Each cell gets the best over all moves of an earlier cell joined with
 //! the weight of the move.
-use crate::strip::{Strip, W};
+use crate::{
+    strip::{Strip, W},
+    table::End,
+};
 use std::ops::{AddAssign, Mul};
 use tropical_algebra::MaxPlus;
 use wide::i32x4;
@@ -147,13 +150,6 @@ impl<'a, V: Value> Source<'a, V> {
     }
 }
 
-/// Whether a walk can end with a move. It ends only if the move covers all columns that are left.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum End {
-    Allowed,
-    Forbidden,
-}
-
 /// The rows of an earlier layer, as the moves to a row of `width` columns read them.
 #[derive(Clone, Copy, Debug)]
 pub struct Rows<'a, V> {
@@ -174,9 +170,14 @@ pub struct Rows<'a, V> {
 }
 
 impl<'a, V: Value> Rows<'a, V> {
-    /// `cells` has rows with the columns of `from`. `to` must not begin before `from`. Otherwise the
-    /// values of a move can be too low. `before` is the value of the columns before `from`.
+    /// `cells` has rows with the columns of `from`. `before` is the value of the columns before
+    /// `from`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `to` begins before `from`. The values of a move could then be too low.
     pub fn new(cells: &'a [V], from: Strip, to: Strip, end: Option<V>, before: V) -> Self {
+        assert!(from.lo() <= to.lo(), "the new row begins too early");
         let has_first = from.lo() == 0;
         Self {
             cells,
@@ -196,16 +197,19 @@ impl<'a, V: Value> Rows<'a, V> {
     #[inline(always)]
     pub fn source(&self, row: usize, gain: u16, weight: V::Weight, end: End) -> Source<'a, V> {
         let row = &self.cells[row * self.len..][..self.len];
-        // Most moves cover no columns.
-        if gain == 0 && end == End::Forbidden {
-            let start = self.offset.min(row.len());
+        let uncovered = |start: usize| {
+            let start = start.min(row.len());
             let size = self.width.min(row.len() - start);
-            return Source {
+            Source {
                 covered: 0,
                 covered_value: row[0],
                 cells: &row[start..start + size],
                 weight,
-            };
+            }
+        };
+        // Most moves cover no columns.
+        if gain == 0 && end == End::Forbidden {
+            return uncovered(self.offset);
         }
         if self.only_shifts {
             return Source::shifted(row, gain, weight);
@@ -219,14 +223,7 @@ impl<'a, V: Value> Rows<'a, V> {
         let start = usize::from(end.is_some());
         let covered = gain + start;
         if covered <= self.offset {
-            let start = (self.offset - gain).min(row.len());
-            let size = self.width.min(row.len() - start);
-            return Source {
-                covered: 0,
-                covered_value: row[0],
-                cells: &row[start..start + size],
-                weight,
-            };
+            return uncovered(self.offset - gain);
         }
         let value = match end {
             Some(end) => {

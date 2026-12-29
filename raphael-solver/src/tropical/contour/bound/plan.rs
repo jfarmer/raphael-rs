@@ -98,7 +98,8 @@ pub(super) struct EstimatedPlan {
 
 impl EstimatedPlan {
     pub(super) fn new(plan: FittingPlan) -> Self {
-        let work = plan.0.table.work();
+        let table = &plan.0.table;
+        let work = table.work(table.values().layout().layers());
         Self { plan, work }
     }
 

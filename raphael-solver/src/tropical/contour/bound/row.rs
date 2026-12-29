@@ -120,10 +120,7 @@ impl Scale {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dp_tables::{
-        row::{End, Rows},
-        strip::Strip,
-    };
+    use dp_tables::{row::Rows, strip::Strip, table::End};
 
     #[test]
     fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {

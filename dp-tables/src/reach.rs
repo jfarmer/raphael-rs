@@ -6,7 +6,7 @@ use super::{
     strip::{Strip, W},
     table,
 };
-use crate::{AtomicFlag, NodeId, memory::Budget};
+use crate::{AtomicFlag, NodeId, memory::MemoryBudget};
 use bytemuck::allocation::try_zeroed_vec;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -159,7 +159,7 @@ impl Merged {
         &self,
         target: usize,
         h: usize,
-        memory: Budget,
+        memory: MemoryBudget,
         stop: &AtomicFlag,
     ) -> Result<bool, ReachError> {
         let mut table = Values::new(self.rows.len(), h, memory)?;
@@ -249,7 +249,7 @@ struct Values {
 }
 
 impl Values {
-    fn new(rows: usize, h: usize, memory: Budget) -> Result<Self, ReachError> {
+    fn new(rows: usize, h: usize, memory: MemoryBudget) -> Result<Self, ReachError> {
         let stride = (h / W + 2).checked_mul(W).ok_or(ReachError::TooLarge)?;
         let len = (rows.checked_mul(stride))
             .filter(|&len| len <= memory.0 / size_of::<u16>())
@@ -313,7 +313,7 @@ impl Reach {
     pub fn new(
         merged: &Merged,
         h: usize,
-        memory: Budget,
+        memory: MemoryBudget,
         stop: &AtomicFlag,
     ) -> Result<Self, ReachError> {
         let mut table = Values::new(merged.rows.len(), h, memory)?;
@@ -381,7 +381,7 @@ mod tests {
         let numbered = rows.iter().enumerate();
         let merged =
             Merged::new(numbered.map(|(row, m)| (NodeId(row), group(row), m.iter().copied())));
-        Reach::new(&merged, h, Budget(usize::MAX), &AtomicFlag::new()).unwrap()
+        Reach::new(&merged, h, MemoryBudget(usize::MAX), &AtomicFlag::new()).unwrap()
     }
 
     /// One budget and one row at a time. A move without a delay must lead to a later row.
@@ -442,7 +442,8 @@ mod tests {
             );
             let most = usize::from(of_whole_walk.0);
             for (target, expected) in [(0, true), (most, true), (most + 1, false)] {
-                let reaches = separate.reaches(target, h, Budget(usize::MAX), &AtomicFlag::new());
+                let reaches =
+                    separate.reaches(target, h, MemoryBudget(usize::MAX), &AtomicFlag::new());
                 assert_eq!(reaches, Ok(expected), "{target} of {most}");
             }
 
@@ -473,7 +474,7 @@ mod tests {
     fn the_largest_budget_is_too_large() {
         let rows = [(NodeId(0), (), [a_move(0, 1, 1, 1)].into_iter())];
         let merged = Merged::new(rows.into_iter());
-        let reaches = |h| merged.reaches(1, h, Budget(64), &AtomicFlag::new());
+        let reaches = |h| merged.reaches(1, h, MemoryBudget(64), &AtomicFlag::new());
         assert_eq!(reaches(1), Ok(true));
         assert_eq!(reaches(usize::MAX), Err(ReachError::TooLarge));
     }

@@ -8,7 +8,7 @@ use dp_tables::{
     memory::{map_bytes, vec_bytes},
     reach::{self, Merged},
     strip::Strip,
-    table::{self, End, Layout, Move, MoveOf, Rules, Values},
+    table::{self, End, Layout, Move, MoveOf, Row, Rules, Values},
 };
 use raphael_sim::{Effects, SpecialQualityState, TricksOfTheTrade};
 use rustc_hash::FxHashMap;
@@ -40,7 +40,7 @@ struct Edge {
 
 pub(super) struct Table {
     target: u16,
-    index: FxHashMap<Key, NodeId>,
+    index: FxHashMap<Key, Row>,
     values: Values<MaxPlus<i32x4>>,
     price: i32x4,
 }
@@ -219,10 +219,12 @@ impl Table {
         let layout = Layout::everything(rows.len(), Strip::first(1), layers);
         let table = table::Table::new(StepMoves { rows, price }, layout);
         let values = table.fill(stop).map_err(|(error, _)| error)?;
-        stats.bound_values += 4 * values.layout().cells();
+        let layout = values.layout();
+        stats.bound_values += 4 * layout.cells();
+        let rows = (index.into_iter()).map(|(key, node)| (key, layout.row(node)));
         Ok(Self {
             target: sim.max_progress,
-            index,
+            index: rows.collect(),
             values,
             price,
         })
@@ -238,9 +240,8 @@ impl Table {
         if k >= self.values.count() {
             return None;
         }
-        let &node = self.index.get(&key(s))?;
+        let &row = self.index.get(&key(s))?;
         let cp = i32x4::splat(i32::from(s.cp));
-        let row = self.values.layout().row(node);
         let MaxPlus(value) = self.values.read(k, row, 0);
         Some((value + self.price * cp).to_array())
     }

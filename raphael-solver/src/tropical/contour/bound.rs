@@ -9,11 +9,13 @@ mod schedule;
 mod table;
 
 use crate::tropical::bound_table::{Finished, FrozenBound};
+use crate::tropical::contour::policy;
 use crate::tropical::graph::{LossLevel, Node, NodeId, WorstCase};
 use crate::tropical::state_block::States;
 use crate::tropical::{CraftSettings, Statistics};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
+use dp_tables::strip;
 pub(in crate::tropical) use model::ColumnWidth;
 use model::{Account, Potential};
 use plan::{EstimatedPlan, Selection, select};
@@ -48,6 +50,16 @@ impl PlannedBound {
     pub(in crate::tropical) fn work(&self) -> Option<u64> {
         let accepted = self.first.accepted.as_ref();
         accepted.map(|(_, plan)| plan.work())
+    }
+
+    /// Filling a table of this bound seldom takes fewer cell updates than this. The table has at
+    /// least `strip::W` columns in every layer. `moves` is the number of moves in the graph of
+    /// Horizon, which is similar, but merges the nodes for each number of unused charges. There are
+    /// only some of these nodes before a charge is used, so those do not count.
+    pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> u64 {
+        let layers = i32::from(sim.max_cp) / policy::CP_STEP;
+        let charges = sim.stellar_steady_hand_charges.max(1);
+        moves as u64 * u64::from(charges) * strip::W as u64 * layers as u64
     }
 
     /// The memory that `build` needs for the table and for filling it.
@@ -119,7 +131,7 @@ pub(in crate::tropical) struct Frozen<'a> {
     account: Account,
     /// `None` if the table has no row for the level.
     by_loss: [Option<Place>; LossLevel::COUNT],
-    /// The progress that a state without progress needs besides the bonus of Muscle Memory.
+    /// See `Nodes::progress_needed`.
     progress_needed: i32,
 }
 
@@ -147,8 +159,7 @@ impl Bound {
             bound: self,
             account: budget.account(effects, phase),
             by_loss,
-            progress_needed: i32::from(nodes.settings.max_progress())
-                - i32::from(nodes.muscle_memory(effects)),
+            progress_needed: nodes.progress_needed(effects),
         })
     }
 
@@ -174,14 +185,11 @@ impl Bound {
 
     #[inline]
     fn upper_at(&self, place: Place, s: SimulationState, earned: u32) -> Option<u32> {
-        let nodes = &self.nodes;
         let Schedule {
             budget, columns, ..
         } = self.table.schedule();
         let t = budget.state(s, place.potential) as usize;
-        let need = i32::from(nodes.settings.max_progress())
-            - i32::from(s.progress)
-            - i32::from(nodes.muscle_memory(s.effects));
+        let need = self.nodes.progress_needed(s.effects) - i32::from(s.progress);
         let demand = columns.demand(need) as usize;
         self.table.upper(t, place.row, demand, earned)
     }

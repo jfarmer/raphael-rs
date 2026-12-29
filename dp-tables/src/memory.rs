@@ -34,9 +34,9 @@ pub fn map_bytes<K, V, S>(map: &HashMap<K, V, S>) -> usize {
 
 /// The most memory that a search can use, in bytes.
 #[derive(Clone, Copy, Debug)]
-pub struct Budget(pub usize);
+pub struct MemoryBudget(pub usize);
 
-impl Budget {
+impl MemoryBudget {
     /// Free parts of `memory` until it fits in the budget together with `other` bytes.
     pub fn make_room(
         self,
@@ -71,7 +71,7 @@ mod tests {
 
     #[test]
     fn parts_are_freed_only_until_there_is_room() {
-        let budget = Budget(90);
+        let budget = MemoryBudget(90);
         for (other, left, result) in [
             (84, &[1, 2, 3][..], Ok(())),
             (85, &[2, 3], Ok(())),

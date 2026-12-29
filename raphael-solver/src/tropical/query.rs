@@ -156,7 +156,7 @@ impl<'a> Query<'a> {
         self.progress.report(processed);
     }
 
-    /// See `Budget::make_room`. The shared bound counts too.
+    /// See `MemoryBudget::make_room`. The shared bound counts too.
     pub(super) fn make_room(
         &self,
         other: usize,

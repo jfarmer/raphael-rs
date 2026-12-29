@@ -37,7 +37,7 @@ impl Strip {
     ///
     /// Panics if the number of columns does not fit in a `usize`.
     #[must_use]
-    pub fn union(self, other: Self) -> Self {
+    pub(crate) fn union(self, other: Self) -> Self {
         let lo = self.lo.min(other.lo);
         // The column after the last one may not fit in a `usize`.
         let last = |strip: Self| strip.lo + (strip.width - 1);

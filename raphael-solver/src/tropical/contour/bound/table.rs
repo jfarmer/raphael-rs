@@ -5,10 +5,12 @@ use super::{
     schedule::{Arc, Schedule},
 };
 use crate::AtomicFlag;
-use crate::tropical::{Statistics, graph::Moves};
+use crate::tropical::{
+    Statistics,
+    graph::{Moves, moves_bytes},
+};
 use dp_tables::{
     NodeId,
-    memory::vec_bytes,
     table::{End, Move, MoveOf, Row, Rules, Values},
 };
 
@@ -69,7 +71,7 @@ impl Rules for QualityMoves {
     }
 
     fn bytes(&self) -> usize {
-        vec_bytes(&self.arcs) + self.arcs.iter().map(Moves::bytes).sum::<usize>()
+        moves_bytes(&self.arcs)
     }
 }
 
