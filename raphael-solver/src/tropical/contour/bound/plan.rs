@@ -139,9 +139,8 @@ fn exact_node_limit(
     progress_scale: i32,
     stop: &AtomicFlag,
 ) -> Result<usize, SolverException> {
-    let [.., cp_step] = policy::QUANTA;
     let grid = Grid {
-        cp_step,
+        cp_step: policy::CP_STEP,
         progress_scale,
     };
     let mut plan = match Plan::for_graph(priced, grid, stop) {
@@ -153,18 +152,13 @@ fn exact_node_limit(
             });
         }
     };
-    let layers = NonZeroUsize::new((policy::BLOCK_CP / cp_step) as usize);
-    plan.share(layers.expect("the largest block has a layer"));
+    plan.share(policy::BLOCK_LAYERS);
     let nodes = TABLE_BYTES as u64 * priced.nodes.by_id().len() as u64 / plan.bytes() as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
 
-// Try single layers at every CP step before blocks. Blocks at 1 CP give a
-// tighter bound than single layers at 2 CP, because a block rounds the
-// budget up once per lookup and the CP step rounds it on every arc. They
-// also fill twice as many layers, and trying them first was slower overall
-// in measurements. Return the first plan that `accept` takes. `refusals` gets
-// the reason for each table that is refused.
+// Try single layers before blocks. Return the first plan that `accept` takes.
+// `refusals` gets the reason for each table that is refused.
 fn choose<T>(
     graph: &Graph,
     progress_scale: i32,
@@ -177,34 +171,24 @@ fn choose<T>(
             .map_err(|plan| (Refusal::TableTooLarge.into(), plan))
             .and_then(accept)
     };
-    let mut plans = Vec::with_capacity(policy::QUANTA.len());
-    for cp_step in policy::QUANTA {
-        let grid = Grid {
-            cp_step,
-            progress_scale,
-        };
-        let error = match Plan::for_graph(graph, grid, stop) {
-            Ok(plan) => match accept(plan) {
-                Ok(accepted) => return Ok(Some(accepted)),
-                Err((error, plan)) => {
-                    plans.push(*plan);
-                    error
-                }
-            },
-            Err(error) => error,
-        };
-        refusals.0.push(error.refusal()?);
-    }
-    for mut plan in plans {
-        let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
-        for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
-            plan.share(layers);
-            match accept(plan) {
-                Ok(accepted) => return Ok(Some(accepted)),
-                Err((error, refused)) => {
-                    refusals.0.push(error.refusal()?);
-                    plan = *refused;
-                }
+    let grid = Grid {
+        cp_step: policy::CP_STEP,
+        progress_scale,
+    };
+    let mut plan = match Plan::for_graph(graph, grid, stop) {
+        Ok(plan) => plan,
+        Err(error) => {
+            refusals.0.push(error.refusal()?);
+            return Ok(None);
+        }
+    };
+    for layers in (1..=policy::BLOCK_LAYERS.get()).filter_map(NonZeroUsize::new) {
+        plan.share(layers);
+        match accept(plan) {
+            Ok(accepted) => return Ok(Some(accepted)),
+            Err((error, refused)) => {
+                refusals.0.push(error.refusal()?);
+                plan = *refused;
             }
         }
     }
@@ -351,11 +335,7 @@ mod tests {
                     let plan = plan.into_plan();
                     let budget = plan.schedule.budget;
                     let layers = plan.table.values().layout().shared().get();
-                    let Grid {
-                        cp_step,
-                        progress_scale,
-                    } = budget.grid;
-                    let table = (budget.specialists, progress_scale, cp_step, layers);
+                    let table = (budget.specialists, budget.grid.progress_scale, layers);
                     tried.borrow_mut().push(table);
                     Err::<(), _>((Refusal::OutOfMemory.into(), Box::new(plan)))
                 },
@@ -363,18 +343,8 @@ mod tests {
             .unwrap();
             let mut expected = Vec::new();
             for (specialists, width) in widths {
-                for (cp_step, layers) in [
-                    (1, 1),
-                    (2, 1),
-                    (1, 2),
-                    (1, 3),
-                    (1, 4),
-                    (1, 5),
-                    (1, 6),
-                    (2, 2),
-                    (2, 3),
-                ] {
-                    expected.push((specialists, width, cp_step, layers));
+                for layers in [1, 2, 3] {
+                    expected.push((specialists, width, layers));
                 }
             }
             let refusals = vec![Refusal::OutOfMemory; expected.len()];
