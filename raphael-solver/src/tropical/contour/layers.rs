@@ -286,6 +286,22 @@ impl Layers {
         self.expanded.free_first()
     }
 
+    pub fn waiting_labels(&self) -> usize {
+        self.waiting.iter().map(SortedLabels::len).sum()
+    }
+
+    /// Lower the upper bound of each waiting label, and drop the labels that `cut` then excludes.
+    pub fn lower_bounds(&mut self, cut: Cut, upper: impl Fn(&Label) -> Option<u32> + Sync) {
+        for (depth, SortedLabels(row)) in (0..).zip(&mut self.waiting) {
+            row.par_iter_mut().for_each(|label| {
+                // A label that cannot finish may keep any bound that `cut` excludes.
+                let bound = upper(label).map_or(0, |bound| bound.min(label.upper.into()) as u16);
+                label.upper = bound;
+            });
+            row.retain(|label| cut.eligible(label.upper, depth));
+        }
+    }
+
     pub fn is_finished(&self) -> bool {
         self.waiting.iter().all(SortedLabels::is_empty)
     }

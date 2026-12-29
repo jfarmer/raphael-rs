@@ -288,7 +288,7 @@ mod tests {
     impl FrozenBound for Infallible {
         const FINISHED: Finished = Finished::Keep;
 
-        fn upper(&self, _: States) -> i32x8 {
+        fn upper(&self, _: States, _: i32) -> i32x8 {
             match *self {}
         }
     }

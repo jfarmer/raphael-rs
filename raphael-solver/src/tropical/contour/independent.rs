@@ -117,6 +117,13 @@ fn compare(sim: Settings) {
                 use_table
             );
         }
+        let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let answer = match ContourSolver::solve_counting_repairs(&mut query, &mut stats) {
+            Ok(winner) => Some(score(&sim, &winner.actions)),
+            Err(SolverException::NoSolution) => None,
+            Err(e) => panic!("{e:?}"),
+        };
+        assert_eq!(answer, expected, "whole repairs {settings:?}");
     }
 }
 

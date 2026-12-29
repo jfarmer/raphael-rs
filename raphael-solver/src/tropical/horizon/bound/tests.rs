@@ -953,7 +953,7 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
                     StateBlock::fill(&mut blocks, &run, |v| v.state, &actions);
                     let change = shared.change().unwrap();
                     let states = blocks[0].after(change, sim.max_cp.into());
-                    let upper = shared.frozen().unwrap().upper(states);
+                    let upper = shared.frozen().unwrap().upper(states, 0);
                     for (label, upper) in run.iter().zip(upper.to_array()) {
                         if let Ok(child) = use_action_combo(&s, label.state, shared.action())
                             && !child.is_final(&sim)

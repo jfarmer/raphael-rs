@@ -30,6 +30,7 @@ use crate::{
     actions::ActionCombo,
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics,
+        horizon::UPDATES_PER_LABEL,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
         reversed, sort_key,
         trace::{Entry, Recorded, Trace},
@@ -37,7 +38,7 @@ use crate::{
     utils::ScopedTimer,
 };
 use beam::Beam;
-pub(super) use bound::{ColumnWidth, PlannedBound};
+pub(super) use bound::{ColumnWidth, PlannedBound, PlannedRepairs};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -192,6 +193,16 @@ fn order_labels(v: &mut [Label]) {
     v.par_sort_unstable_by_key(|label| (label.key(), label.upper, label.parent));
 }
 
+/// For the experiment: the share of the cost of the added tables that the search has to reach first.
+fn percent() -> u64 {
+    match option_env!("PERCENT") {
+        Some("0") => 0,
+        Some("20") => 20,
+        Some("50") => 50,
+        _ => 100,
+    }
+}
+
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
 /// Start from the original state, even if Horizon has already built the bound.
@@ -210,6 +221,36 @@ impl<'a> ContourSolver<'a> {
         })
     }
 
+    /// Like `solve`, but replace the table by two that count whole repairs once the search has cost
+    /// as much as filling them.
+    pub(super) fn solve_counting_repairs(
+        query: &mut Query<'_>,
+        stats: &mut Statistics,
+    ) -> Result<Candidate, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Contour");
+        let (mut beam, mut width, due) = {
+            let solver = ContourSolver::new(query, stats)?;
+            let mut beam = Beam::new(&solver);
+            let mut width = solver.first_width();
+            let due = solver.passes(&mut beam, &mut width, true, stats)?;
+            (beam, width, due)
+        };
+        if let Some(planned) = due {
+            let labels = stats.expanded_labels;
+            query.count_whole_repairs(planned, &mut beam, stats)?;
+            let solver = ContourSolver::new(query, stats)?;
+            let left = beam.lower_bounds(&solver);
+            #[cfg(test)]
+            eprintln!("SWAP {left:?}");
+            log::info!("beam repairs after {labels} labels, at width {width}, waiting {left:?}");
+            solver.passes(&mut beam, &mut width, false, stats)?;
+        }
+        if query.stop().is_set() {
+            return Err(SolverException::Interrupted);
+        }
+        beam.incumbent.ok_or(SolverException::NoSolution)
+    }
+
     pub(super) fn solve(
         query: &'a Query<'a>,
         stats: &mut Statistics,
@@ -224,23 +265,61 @@ impl<'a> ContourSolver<'a> {
     }
 
     fn search(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-        let settings = self.query.settings();
+        let mut beam = Beam::new(self);
+        self.passes(&mut beam, &mut self.first_width(), false, stats)?;
+        Ok(beam.incumbent)
+    }
+
+    fn first_width(&self) -> NonZeroUsize {
         // A narrow pass finds a good macro, which excludes labels of the next pass. If full
         // quality is required then a pass without a limit stops at the length of the first macro
         // that it finds. Without a table, all labels have the same upper bound, so no macro below
         // full quality excludes any.
-        let narrow = settings.allow_non_max_quality_solutions && self.quality_bound.has_table();
-        let mut width = if narrow {
+        let settings = self.query.settings();
+        if settings.allow_non_max_quality_solutions && self.quality_bound.has_table() {
             NonZeroUsize::MIN
         } else {
             NonZeroUsize::MAX
-        };
-        let mut beam = Beam::new(self);
-        while !beam.is_finished() {
-            beam.run(self, width, stats)?;
-            width = width.saturating_mul(TWICE);
         }
-        Ok(beam.incumbent)
+    }
+
+    /// Run passes until no label waits. If `replace` is set, return the plan of the tables that count
+    /// whole repairs once the passes have cost as much as filling them.
+    fn passes(
+        &self,
+        beam: &mut Beam,
+        width: &mut NonZeroUsize,
+        mut replace: bool,
+        stats: &mut Statistics,
+    ) -> Result<Option<PlannedRepairs>, SolverException> {
+        let before = stats.expanded_labels;
+        let mut planned: Option<PlannedRepairs> = None;
+        let mut due = |stats: &Statistics| {
+            let Some(first) = self.quality_bound.table_work().filter(|_| replace) else {
+                return Ok(false);
+            };
+            let labels = (stats.expanded_labels - before) as u64;
+            // Tests replace the table early.
+            let work = labels.saturating_mul(if cfg!(test) { first } else { UPDATES_PER_LABEL });
+            // Planning takes time too, so wait until the search has cost as much as the first table.
+            let percent = percent();
+            if work < first / 100 * percent {
+                return Ok(false);
+            }
+            if planned.is_none() {
+                planned = PlannedRepairs::new(self.query.settings(), self.query.stop())?;
+                replace = planned.is_some();
+            }
+            let work_needed = planned.as_ref().and_then(PlannedRepairs::work);
+            Ok(work_needed.is_some_and(|needed| work >= needed / 100 * percent))
+        };
+        while !beam.is_finished() {
+            if beam.run(self, *width, stats, &mut due)? {
+                return Ok(planned);
+            }
+            *width = width.saturating_mul(TWICE);
+        }
+        Ok(None)
     }
 
     fn root(&self) -> Label {
@@ -470,7 +549,7 @@ mod stellar {
                     let mut beam = Beam::new(&solver);
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
-                        beam.run(&solver, width, &mut stats).unwrap();
+                        beam.run(&solver, width, &mut stats, |_| Ok(false)).unwrap();
                         while forget && beam.free_least_useful().is_some() {}
                         let found = beam.incumbent.as_ref();
                         let optimal = found.is_some_and(|x| x.score.rank(sim.max_quality) == best);

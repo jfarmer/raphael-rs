@@ -194,6 +194,13 @@ pub(super) struct Pending<L> {
 }
 
 impl<L: PendingLabel + Send> Pending<L> {
+    /// Drop the labels for which `keep` returns false. It gets the depth of the label too.
+    pub fn retain_at_depth(&mut self, keep: impl Fn(&L, u16) -> bool + Sync) {
+        for (depth, layer) in (self.next_depth..).zip(&mut self.layers) {
+            layer.retain(|label| keep(label, depth));
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             next_depth: 0,

@@ -1,5 +1,5 @@
 use super::{
-    model::{ColumnWidth, Grid, Specialists, widths},
+    model::{ColumnWidth, Grid, Price, Specialists, widths},
     reach,
     refusal::{Refusal, Refusals, TableError},
     row::{Code, Scale},
@@ -365,11 +365,26 @@ fn choose<T>(
 /// Try the plans of each graph in order, until `accept` takes one.
 pub(super) fn select<T>(
     settings: CraftSettings,
+    price: Price,
+    graphs: &mut Vec<Graph>,
     stop: &AtomicFlag,
     accept: impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
 ) -> Result<Selection<T>, SolverException> {
+    let mut compile = |specialists, node_limit| {
+        let same = |graph: &&Graph| {
+            graph.nodes.relaxation == specialists && graph.nodes.by_id().len() <= node_limit
+        };
+        if let Some(graph) = graphs.iter().find(same) {
+            return Ok::<_, TableError>(graph.clone().with_price(price));
+        }
+        let graph = Graph::compile(*settings, stop, specialists, node_limit)?;
+        if price != Price::Cheapest {
+            graphs.push(graph.clone());
+        }
+        Ok(graph.with_price(price))
+    };
     let priced = Specialists::priced(&settings.simulator_settings)
-        .map(|priced| Graph::compile(*settings, stop, priced, policy::GRAPH_LIMIT));
+        .map(|priced| compile(priced, policy::GRAPH_LIMIT));
     let all_widths = widths(*settings)?;
     let (exact_widths, node_limit) = match &priced {
         // In measurements, wider columns cost more labels than pricing did.
@@ -383,7 +398,7 @@ pub(super) fn select<T>(
         }
         None => (&all_widths[..], policy::GRAPH_LIMIT),
     };
-    let exact = Graph::compile(*settings, stop, Specialists::Exact, node_limit);
+    let exact = compile(Specialists::Exact, node_limit);
     let choices = [(Some(exact), exact_widths), (priced, &all_widths[..])];
     let mut refusals = Refusals::default();
     for (graph, widths) in choices {
@@ -545,6 +560,8 @@ mod tests {
             let tried = RefCell::new(Vec::new());
             let selection = select(
                 CraftSettings::new(settings).unwrap(),
+                Price::Cheapest,
+                &mut Vec::new(),
                 &AtomicFlag::new(),
                 |plan| {
                     let plan = plan.into_plan();

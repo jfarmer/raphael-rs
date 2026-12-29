@@ -102,7 +102,7 @@ impl<'a> TropicalSolver<'a> {
             horizon::HorizonResult::Solved(candidate) => candidate,
             horizon::HorizonResult::Handoff => {
                 query.drop_bound_if_out_of_memory();
-                ContourSolver::solve(&query, stats)?
+                ContourSolver::solve_counting_repairs(&mut query, stats)?
             }
         };
         let actions = query.replay(winner)?;

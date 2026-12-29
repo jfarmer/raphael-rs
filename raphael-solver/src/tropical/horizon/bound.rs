@@ -1314,7 +1314,7 @@ impl FrozenBound for Frozen<'_> {
     /// Negative if a table excludes the state. Otherwise the smallest difference between the value
     /// of a table and the reward that is still needed, in units of `1 / UNIT`.
     #[inline]
-    fn upper(&self, states: States) -> i32x8 {
+    fn upper(&self, states: States, _: i32) -> i32x8 {
         let ChildBound { bound, steps_left } = self.child;
         let nodes = &bound.prices.g.nodes;
         let k = usize::from(steps_left.get());

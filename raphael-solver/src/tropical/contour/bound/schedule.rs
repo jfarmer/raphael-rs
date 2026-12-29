@@ -1,12 +1,14 @@
 use super::{
-    model::{Budget, Edge, Grid, Potential, Specialists},
+    model::{Budget, Edge, Grid, Potential, Price, Specialists},
     refusal::TableError,
+    repairs::most_repair_cp,
     row::Scale,
 };
 use crate::AtomicFlag;
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{self, LossLevel, Moves, Node, NodeId, Outcomes};
+use crate::tropical::repair::whole_repairs;
 use dp_tables::strip::Strip;
 use raphael_sim::{Effects, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -185,9 +187,12 @@ fn merged_moves(moves: &Moves<Edge>, first: &[NodeId]) -> impl Iterator<Item = O
 
 pub(super) type Nodes = graph::Nodes<Specialists>;
 
+/// The graphs of two prices are the same, so `select` can use one for both.
+#[derive(Clone)]
 pub(super) struct Graph {
     pub(super) nodes: Nodes,
     edges: Vec<Moves<Edge>>,
+    price: Price,
 }
 
 impl Graph {
@@ -223,7 +228,15 @@ impl Graph {
                 *row = merged;
             }
         }
-        Ok(Self { nodes, edges })
+        Ok(Self {
+            nodes,
+            edges,
+            price: Price::Cheapest,
+        })
+    }
+
+    pub(super) fn with_price(self, price: Price) -> Self {
+        Self { price, ..self }
     }
 
     fn phases(&self, budget: Budget) -> Vec<i32> {
@@ -253,7 +266,7 @@ impl Graph {
     /// The schedule and the highest layer of each node, which is negative if the node has no row.
     fn budget_schedule(&self, grid: Grid) -> Option<(BudgetSchedule, Vec<i32>)> {
         let sim = &self.nodes.settings.simulator_settings;
-        let budget = Budget::new(sim, grid, self.nodes.relaxation);
+        let budget = Budget::new(sim, grid, self.nodes.relaxation, self.price);
         let phase = self.phases(budget);
         let costs = self.edge_costs(budget, &phase)?;
         let offset = costs.offsets()?;
@@ -261,7 +274,19 @@ impl Graph {
             phase: phase[0],
             offset: offset[0],
         };
-        let root_budget = usize::try_from(budget.state(SimulationState::new(sim), root)).ok()?;
+        let start = SimulationState::new(sim);
+        let highest = match self.price {
+            Price::Cheapest => budget.state(start, root),
+            Price::WholeRepairs(_) => {
+                let account = budget.account(start.effects, root.phase);
+                let (cp, durability) = (i32::from(start.cp), i32::from(start.durability));
+                let scaled = budget.scaled(cp, durability, account);
+                let sets = whole_repairs(sim, most_repair_cp(sim));
+                let gain = sets.into_iter().map(|set| budget.gain(set)).max()?;
+                budget.layer_of(scaled + gain) + root.offset
+            }
+        };
+        let root_budget = usize::try_from(highest).ok()?;
         let schedule = BudgetSchedule {
             budget,
             phase,
@@ -678,7 +703,7 @@ pub(super) mod tests {
             progress_scale: policy::WIDTHS[0],
         };
         let schedule = BudgetSchedule {
-            budget: Budget::new(&sim, grid, Specialists::Exact),
+            budget: Budget::new(&sim, grid, Specialists::Exact, Price::Cheapest),
             phase: vec![0; nodes.len()],
             offset: vec![0; nodes.len()],
             root_budget: 0,
@@ -830,7 +855,12 @@ pub(super) mod tests {
                 cp_step,
                 progress_scale: policy::WIDTHS[0],
             };
-            let budget = Budget::new(&settings.simulator_settings, grid, Specialists::Exact);
+            let budget = Budget::new(
+                &settings.simulator_settings,
+                grid,
+                Specialists::Exact,
+                Price::Cheapest,
+            );
             for phase in [[0, 0], [0, 1], [1, 0]] {
                 for (cp, dur) in [(-20, 1), (0, 1), (0, 4), (7, 2), (18, 0), (24, 4)] {
                     let edge = Edge {

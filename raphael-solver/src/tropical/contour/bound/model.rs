@@ -69,6 +69,15 @@ pub(super) struct Potential {
     pub(super) offset: i32,
 }
 
+/// The price of a unit of durability.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Price {
+    /// That of the cheapest repair. The table covers any number of repairs.
+    Cheapest,
+    /// This many eighths of it. The caller adds each set of whole repairs to the budget.
+    WholeRepairs(i32),
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Budget {
     // Units are five durability points. Extra credit offsets repair overpricing.
@@ -124,17 +133,22 @@ impl Credit {
 }
 
 impl Budget {
-    pub(super) fn new(sim: &Settings, grid: Grid, specialists: Specialists) -> Self {
+    pub(super) fn new(sim: &Settings, grid: Grid, specialists: Specialists, price: Price) -> Self {
         let repairs = Repair::options(sim);
         let mut best = Repair { cp: 100, units: 1 };
         for r in repairs {
             best = best.cheaper(r);
         }
-        let (num, den) = policy::price(best.cp, best.units);
+        let (mut num, den) = policy::price(best.cp, best.units);
         assert!(num >= 0 && den > 0 && grid.cp_step > 0 && grid.progress_scale > 0);
         let mut credit = Credit::NONE;
-        for r in repairs {
-            credit = credit.cover(r, num, den);
+        match price {
+            Price::Cheapest => {
+                for r in repairs {
+                    credit = credit.cover(r, num, den);
+                }
+            }
+            Price::WholeRepairs(eighths) => num = num * eighths / 8,
         }
         Self {
             num,
@@ -193,6 +207,23 @@ impl Budget {
         let scaled =
             cp * self.den + durability_units(durability) * self.num + extra + account.scaled;
         scaled.quotient(self.grid.cp_step * self.den)
+    }
+
+    /// What a set of repairs adds to a budget, in units.
+    pub(super) fn gain(self, repairs: Repair) -> i32 {
+        repairs.units * self.num - repairs.cp * self.den
+    }
+
+    /// The budget without repairs, in units.
+    #[inline]
+    pub(super) fn scaled<N: Number>(self, cp: N, durability: N, account: Account) -> N {
+        cp * self.den + durability_units(durability) * self.num + account.scaled
+    }
+
+    /// The layer of a budget in units, without the offset.
+    #[inline]
+    pub(super) fn layer_of(self, scaled: i32) -> i32 {
+        scaled.div_euclid(self.grid.cp_step * self.den)
     }
 
     #[inline]
@@ -388,7 +419,7 @@ mod tests {
                     };
                     let specialists = Specialists::priced(&sim).unwrap_or(Specialists::Exact);
                     for specialists in [Specialists::Exact, specialists] {
-                        let budget = Budget::new(&sim, grid, specialists);
+                        let budget = Budget::new(&sim, grid, specialists, Price::Cheapest);
                         for _ in 0..1000 {
                             let effects = Effects::new()
                                 .with_inner_quiet(rng.random_range(0..=10))

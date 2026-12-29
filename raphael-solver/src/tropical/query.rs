@@ -7,7 +7,7 @@ use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
 use super::{
     MEMORY, Statistics,
-    contour::{ColumnWidth, PlannedBound, PooledQualityBound},
+    contour::{ColumnWidth, PlannedBound, PlannedRepairs, PooledQualityBound},
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use dp_tables::memory::SearchMemory;
@@ -235,6 +235,22 @@ impl<'a> Query<'a> {
             return Err(SolverException::Interrupted);
         }
         Ok(quality_bound)
+    }
+
+    /// Add two tables that count whole repairs to the bound, if there is room for them.
+    pub(super) fn count_whole_repairs(
+        &mut self,
+        planned: PlannedRepairs,
+        memory: &mut impl SearchMemory,
+        stats: &mut Statistics,
+    ) -> Result<(), SolverException> {
+        if self.make_room(planned.bytes(), memory).is_err() {
+            return Ok(());
+        }
+        if let Some(bound) = self.quality_bound.get_mut() {
+            bound.add_repairs(planned, self.stop, stats)?;
+        }
+        Ok(())
     }
 
     /// Drop the plan and the bound if they ran out of memory, so that `quality_bound` makes them

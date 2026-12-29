@@ -12,16 +12,23 @@ use rustc_hash::FxHashSet;
 impl PlannedBound {
     /// A plan for the first table with wide columns.
     pub(in crate::tropical) fn with_wide_columns(self, stop: &AtomicFlag) -> Self {
-        let first = select(self.settings, stop, |plan| match plan.column_width() {
-            ColumnWidth::Narrow => Err((
-                refusal::Refusal::TableTooLarge.into(),
-                Box::new(plan.into_plan()),
-            )),
-            ColumnWidth::Wide => Ok(EstimatedPlan::new(plan)),
-        })
+        let first = select(
+            self.settings,
+            self.price,
+            &mut Vec::new(),
+            stop,
+            |plan| match plan.column_width() {
+                ColumnWidth::Narrow => Err((
+                    refusal::Refusal::TableTooLarge.into(),
+                    Box::new(plan.into_plan()),
+                )),
+                ColumnWidth::Wide => Ok(EstimatedPlan::new(plan)),
+            },
+        )
         .unwrap();
         assert!(first.accepted.is_some());
         Self {
+            price: self.price,
             settings: self.settings,
             first,
         }
@@ -371,13 +378,16 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
                 continue;
             };
             for cp in 0..=sim.max_cp {
-                let upper = frozen.upper(States {
-                    cp: i32x8::splat(cp.into()),
-                    durability: i32x8::splat(sim.max_durability.into()),
-                    progress: i32x8::new(progress.map(i32::from)),
-                    quality: i32x8::new(quality.map(i32::from)),
-                    unreliable_quality: i32x8::new(unreliable_quality.map(i32::from)),
-                });
+                let upper = frozen.upper(
+                    States {
+                        cp: i32x8::splat(cp.into()),
+                        durability: i32x8::splat(sim.max_durability.into()),
+                        progress: i32x8::new(progress.map(i32::from)),
+                        quality: i32x8::new(quality.map(i32::from)),
+                        unreliable_quality: i32x8::new(unreliable_quality.map(i32::from)),
+                    },
+                    0,
+                );
                 let expected: [i32; StateBlock::LEN] =
                     std::array::from_fn(|i| bound.upper(state(cp, i)).map_or(-1, |v| v as i32));
                 assert_eq!(upper.to_array(), expected, "{effects:?} {cp}");

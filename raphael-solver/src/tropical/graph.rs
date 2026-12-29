@@ -245,6 +245,7 @@ impl WorstCase {
     }
 }
 
+#[derive(Clone)]
 struct NodeIndex {
     /// One map for each `LossLevel`.
     by_effects: [FxHashMap<Effects, NodeId>; LossLevel::COUNT],
@@ -375,6 +376,7 @@ impl From<FillError> for BoundError {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Nodes<R> {
     pub(super) relaxation: R,
     pub(super) settings: CheckedSettings,

@@ -5,6 +5,7 @@ mod model;
 mod plan;
 mod reach;
 mod refusal;
+mod repairs;
 mod row;
 mod schedule;
 mod table;
@@ -16,10 +17,12 @@ use crate::tropical::{CraftSettings, Statistics};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 pub(in crate::tropical) use model::ColumnWidth;
-use model::{Account, Potential};
+use model::{Account, Potential, Price};
 use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
+pub(super) use repairs::RepairBound;
+pub(in crate::tropical) use repairs::{FrozenRepairs, PlannedRepairs};
 use schedule::{Nodes, Place, Schedule};
 use table::{Lookup, Table};
 use tropical_algebra::number::Number;
@@ -28,6 +31,7 @@ use wide::{CmpGt, i32x8};
 /// The first table that fits, before it is filled.
 pub(in crate::tropical) struct PlannedBound {
     settings: CraftSettings,
+    price: Price,
     first: Selection<EstimatedPlan>,
 }
 
@@ -36,9 +40,24 @@ impl PlannedBound {
         settings: CraftSettings,
         stop: &AtomicFlag,
     ) -> Result<Self, SolverException> {
+        Self::with_price(settings, Price::Cheapest, &mut Vec::new(), stop)
+    }
+
+    fn with_price(
+        settings: CraftSettings,
+        price: Price,
+        graphs: &mut Vec<schedule::Graph>,
+        stop: &AtomicFlag,
+    ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
-        let first = select(settings, stop, |plan| Ok(EstimatedPlan::new(plan)))?;
-        Ok(Self { settings, first })
+        let first = select(settings, price, graphs, stop, |plan| {
+            Ok(EstimatedPlan::new(plan))
+        })?;
+        Ok(Self {
+            settings,
+            price,
+            first,
+        })
     }
 
     pub(super) fn settings(&self) -> CraftSettings {
@@ -88,7 +107,9 @@ impl PlannedBound {
         // compiles the graphs again.
         drop(nodes);
         let Selection { accepted, refusals } =
-            select(self.settings, stop, |plan| Table::build(plan, stop))?;
+            select(self.settings, self.price, &mut Vec::new(), stop, |plan| {
+                Table::build(plan, stop)
+            })?;
         let bound = match accepted {
             Some((nodes, table)) => BuiltBound::Table(Bound::new(nodes, table, stats)),
             None => BuiltBound::SearchWithoutTable,
@@ -140,9 +161,17 @@ impl Bound {
 
     /// Return `None` if the table has no row for `effects`.
     pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
+        self.freeze_nodes(effects, self.nodes.find_levels(effects))
+    }
+
+    fn freeze_nodes(
+        &self,
+        effects: Effects,
+        levels: [Option<NodeId>; LossLevel::COUNT],
+    ) -> Option<Frozen<'_>> {
         let nodes = &self.nodes;
         let Schedule { budget, places, .. } = self.table.schedule();
-        let by_loss = nodes.find_levels(effects).map(|node| places[node?.0]);
+        let by_loss = levels.map(|node| places[node?.0]);
         // All levels have the same phase, because it depends only on the effects.
         let Potential { phase, .. } = by_loss.iter().flatten().next()?.potential;
         Some(Frozen {
@@ -196,7 +225,7 @@ impl FrozenBound for Frozen<'_> {
 
     /// The unit is one point of quality. This is -1 if a state cannot finish.
     #[inline]
-    fn upper(&self, states: States) -> i32x8 {
+    fn upper(&self, states: States, _: i32) -> i32x8 {
         let table = &self.bound.table;
         let Schedule { budget, scale, .. } = table.schedule();
         let target = i32::from(scale.target);

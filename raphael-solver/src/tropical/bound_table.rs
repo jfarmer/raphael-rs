@@ -26,8 +26,9 @@ pub(super) trait FrozenBound {
     const FINISHED: Finished;
 
     /// An upper bound for each state that is neither unpaid nor finished. The other states must be
-    /// accepted, but their values are not used. The unit depends on the table.
-    fn upper(&self, states: States) -> i32x8;
+    /// accepted, but their values are not used. The unit depends on the table. If a bound is below
+    /// `min_upper` then any value below `min_upper` can be returned instead.
+    fn upper(&self, states: States, min_upper: i32) -> i32x8;
 }
 
 /// What to do with a child that finishes the craft.
@@ -121,7 +122,7 @@ fn check<F: FrozenBound>(
     });
     for (block, uppers) in blocks.iter_mut().zip(uppers) {
         let states = block.after(change, max_cp);
-        *uppers = frozen.upper(states);
+        *uppers = frozen.upper(states, min_upper);
         let unpaid = states.cp.simd_lt(i32x8::ZERO);
         let unfinished = states.progress.simd_lt(max_progress);
         let below = uppers.simd_lt(i32x8::splat(min_upper));
@@ -154,7 +155,7 @@ mod tests {
             impl FrozenBound for $name {
                 const FINISHED: Finished = $finished;
 
-                fn upper(&self, _: States) -> i32x8 {
+                fn upper(&self, _: States, _: i32) -> i32x8 {
                     i32x8::splat(self.0)
                 }
             }

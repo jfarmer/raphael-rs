@@ -43,6 +43,11 @@ pub(super) fn price(n: i32, d: i32) -> (i32, i32) {
     ((2 * n + d / 2) / d, 2)
 }
 
+// The prices of the two tables that count whole repairs, in eighths of the price of the cheapest
+// repair. The low one excludes too many repairs and the high one too few. Chosen by counting the
+// labels that nine prices remove.
+pub(super) const REPAIR_PRICES: [i32; 2] = [6, 10];
+
 // Each reduced budget layer is a barrier. Avoid waking workers for
 // small effects graphs, and in `table::store` near the top where few rows are live.
 pub(super) const ROW_GRAIN: usize = 16;

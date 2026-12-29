@@ -3,7 +3,11 @@
 //! macro is optimal when no label waits.
 use std::{collections::TryReserveError, num::NonZeroUsize};
 
-use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
+use crate::{
+    SolverException,
+    actions::ActionCombo,
+    tropical::{layer::PendingLabel, trace::Recorded},
+};
 
 use super::{
     Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
@@ -25,6 +29,8 @@ pub(super) struct Beam {
     pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
     trace: Trace,
+    /// Whether `run` stopped in the middle of a pass.
+    paused: bool,
 }
 
 impl SearchMemory for Beam {
@@ -44,11 +50,31 @@ impl Beam {
             pending: Pending::new(),
             incumbent: None,
             trace: Trace::new(),
+            paused: false,
         }
     }
 
+    /// Use the bound of `solver` for the waiting labels. Return how many waited and how many still do.
+    pub fn lower_bounds(&mut self, solver: &ContourSolver<'_>) -> (usize, usize) {
+        let settings = solver.query.settings();
+        let cut = Cut::new(
+            self.incumbent.as_ref(),
+            settings.required_quality(),
+            settings.max_quality(),
+        );
+        let before = self.layers.waiting_labels();
+        let upper = |label: &Label| solver.quality_bound.upper(label.state());
+        self.layers.lower_bounds(cut, upper);
+        // The labels that are left keep their old bounds, which are still valid.
+        self.pending.retain_at_depth(|label, depth| {
+            let bound = upper(label).map_or(0, |bound| bound.min(label.upper.into()) as u16);
+            cut.eligible(bound, depth)
+        });
+        (before, self.layers.waiting_labels())
+    }
+
     pub fn is_finished(&self) -> bool {
-        self.layers.is_finished()
+        !self.paused && self.layers.is_finished()
     }
 
     fn accept(
@@ -145,13 +171,17 @@ impl Beam {
         self.expand(solver, expansion, &recorded, stats)
     }
 
+    /// Run a pass, or the rest of one. Stop when `pause` returns true, and return whether it did.
     pub fn run(
         &mut self,
         solver: &ContourSolver<'_>,
         width: NonZeroUsize,
         stats: &mut Statistics,
-    ) -> Result<(), SolverException> {
-        self.pending = Pending::new();
+        mut pause: impl FnMut(&Statistics) -> Result<bool, SolverException>,
+    ) -> Result<bool, SolverException> {
+        if !std::mem::take(&mut self.paused) {
+            self.pending = Pending::new();
+        }
         while self.pending.waiting()
             || usize::from(self.pending.next_depth()) < self.layers.depths()
         {
@@ -160,8 +190,12 @@ impl Beam {
             }
             self.step(solver, width, stats)?;
             solver.query.report(stats.expanded_labels);
+            if pause(stats)? {
+                self.paused = true;
+                return Ok(true);
+            }
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -198,7 +232,7 @@ mod tests {
         let mut stats = Statistics::default();
         for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
             let width = NonZeroUsize::new(width).unwrap();
-            beam.run(&solver, width, &mut stats).unwrap();
+            beam.run(&solver, width, &mut stats, |_| Ok(false)).unwrap();
             assert_eq!(
                 (stats.expanded_labels, beam.is_finished()),
                 (expanded, finished)

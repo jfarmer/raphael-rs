@@ -5,7 +5,7 @@ use std::collections::TryReserveError;
 
 use super::{
     Candidate, CheckedSettings, ContourSolver, Label, LabelFields, PooledQualityBound, Recorded,
-    bound::Frozen, progress::Breakpoints,
+    progress::Breakpoints, quality_bound::FrozenQuality,
 };
 use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
 
@@ -72,7 +72,7 @@ impl<'a> Expansion<'a> {
         self,
         source: &Label,
         parent: u32,
-        shared: &SharedAction<Frozen<'_>>,
+        shared: &SharedAction<FrozenQuality<'_>>,
         upper: Option<i32>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
@@ -88,15 +88,19 @@ impl<'a> Expansion<'a> {
             upper
         } else {
             let bound = upper.map_or_else(
-                || self.quality_bound.upper(state),
+                || (self.quality_bound).upper_from(state, self.cut.threshold),
                 |upper| u32::try_from(upper).ok(),
             );
-            // Two bounds above the target can differ, because only `state` saturates.
+            // Two bounds above the target can differ, because only `state` saturates. Bounds below
+            // the threshold can differ too.
             debug_assert_eq!(
-                bound.map(|bound| bound.min(source.upper.into())),
+                bound
+                    .map(|bound| bound.min(source.upper.into()))
+                    .filter(|&bound| bound >= self.cut.threshold.into()),
                 self.quality_bound
                     .upper(state)
                     .map(|bound| bound.min(source.upper.into()))
+                    .filter(|&bound| bound >= self.cut.threshold.into())
             );
             let upper = bound?.min(source.upper.into()) as u16;
             let depth = self.depth + u16::from(shared.steps().get());

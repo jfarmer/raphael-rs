@@ -1,18 +1,28 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
     Effects, SimulationState, Statistics,
-    bound::{BuiltBound, Frozen, PlannedBound, Refusals},
+    bound::{
+        BuiltBound, Frozen, FrozenRepairs, PlannedBound, PlannedRepairs, Refusals, RepairBound,
+    },
 };
-use crate::tropical::bound_table::BoundTable;
+use crate::tropical::{
+    bound_table::{BoundTable, Finished, FrozenBound},
+    state_block::States,
+};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use std::num::NonZeroU8;
+use wide::i32x8;
 
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
     bound: BuiltBound,
     /// Why better tables were not built.
     refusals: Refusals,
+    /// A second bound, for the states that `bound` does not exclude.
+    repairs: Option<RepairBound>,
+    /// See `PlannedBound::work`.
+    work: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,6 +76,7 @@ impl PooledQualityBound {
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         let sim = planned.settings().simulator_settings;
+        let work = planned.work();
         let (bound, refusals) = planned.build(stop, stats)?;
         let target = sim.max_quality;
         let ceiling = match &bound {
@@ -82,7 +93,28 @@ impl PooledQualityBound {
             ceiling,
             bound,
             refusals,
+            repairs: None,
+            work,
         })
+    }
+
+    /// The work of filling the table, or `None` if there is no table or the other tables were added.
+    pub(super) fn table_work(&self) -> Option<u64> {
+        self.work
+            .filter(|_| self.has_table() && self.repairs.is_none())
+    }
+
+    /// Build the tables that count whole repairs. The ceiling stays the same, because the labels so
+    /// far were compared with it.
+    pub(in crate::tropical) fn add_repairs(
+        &mut self,
+        planned: PlannedRepairs,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<(), SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Pooled Bound / Whole Repairs");
+        self.repairs = planned.build(stop, stats)?;
+        Ok(())
     }
 
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
@@ -95,6 +127,8 @@ impl PooledQualityBound {
             ceiling: Ceiling::without_table(target),
             bound: BuiltBound::SearchWithoutTable,
             refusals: Refusals::table_too_large(),
+            repairs: None,
+            work: None,
         }
     }
 
@@ -111,10 +145,11 @@ impl PooledQualityBound {
     }
 
     pub(in crate::tropical) fn bytes(&self) -> usize {
-        match &self.bound {
+        let first = match &self.bound {
             BuiltBound::Table(bound) => bound.bytes(),
             BuiltBound::SearchWithoutTable => 0,
-        }
+        };
+        first + self.repairs.as_ref().map_or(0, RepairBound::bytes)
     }
 
     pub(super) fn ceiling(&self) -> Ceiling {
@@ -124,9 +159,21 @@ impl PooledQualityBound {
     /// Return `None` if the state cannot finish.
     #[inline]
     pub(super) fn upper(&self, state: SimulationState) -> Option<u32> {
-        match &self.bound {
-            BuiltBound::Table(bound) => bound.upper(state),
-            BuiltBound::SearchWithoutTable => Some(u32::from(self.ceiling.target)),
+        self.upper_from(state, 0)
+    }
+
+    /// Like `upper`, but the result can be any lower value if it is below `min_upper`.
+    #[inline]
+    pub(super) fn upper_from(&self, state: SimulationState, min_upper: u16) -> Option<u32> {
+        let first = match &self.bound {
+            BuiltBound::Table(bound) => bound.upper(state)?,
+            BuiltBound::SearchWithoutTable => u32::from(self.ceiling.target),
+        };
+        match &self.repairs {
+            Some(repairs) if first >= min_upper.into() => {
+                Some(first.min(repairs.upper(state, min_upper.into())?))
+            }
+            _ => Some(first),
         }
     }
 
@@ -140,12 +187,42 @@ impl PooledQualityBound {
     }
 }
 
-impl<'a> BoundTable for &'a PooledQualityBound {
-    type Frozen = Frozen<'a>;
+pub(in crate::tropical) enum FrozenQuality<'a> {
+    Pooled(Frozen<'a>),
+    Repairs(Frozen<'a>, FrozenRepairs<'a>),
+}
 
-    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a>> {
+impl FrozenBound for FrozenQuality<'_> {
+    const FINISHED: Finished = Finished::Keep;
+
+    #[inline]
+    fn upper(&self, states: States, min_upper: i32) -> i32x8 {
+        match self {
+            Self::Pooled(frozen) => frozen.upper(states, min_upper),
+            Self::Repairs(first, repairs) => {
+                // Most children are below `min_upper` in the first table.
+                repairs.lower(states, first.upper(states, min_upper), min_upper)
+            }
+        }
+    }
+}
+
+impl<'a> BoundTable for &'a PooledQualityBound {
+    type Frozen = FrozenQuality<'a>;
+
+    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<FrozenQuality<'a>> {
         match &self.bound {
-            BuiltBound::Table(bound) => bound.freeze(effects),
+            BuiltBound::Table(bound) => {
+                let first = bound.freeze(effects)?;
+                let repairs = self
+                    .repairs
+                    .as_ref()
+                    .and_then(|repairs| repairs.freeze(effects));
+                Some(match repairs {
+                    Some(repairs) => FrozenQuality::Repairs(first, repairs),
+                    None => FrozenQuality::Pooled(first),
+                })
+            }
             BuiltBound::SearchWithoutTable => None,
         }
     }

@@ -48,7 +48,7 @@ const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
 /// The number of cell updates (see `FittingPlan::work`) that filling Contour's table does in the
 /// time in which Horizon expands one label. This is the median of 476 crafts in a native build on
 /// a GitHub runner. `Bound::choose_prices` assumes that updates of Horizon's tables take as long.
-const UPDATES_PER_LABEL: u64 = 3_900;
+pub(super) const UPDATES_PER_LABEL: u64 = 3_900;
 
 const PART: usize = CHUNK * 512;
 
@@ -231,7 +231,7 @@ impl Checks<'_> {
             return run.iter().filter(allowed).count();
         };
         let counts = run.chunks(StateBlock::LEN).map(|labels| {
-            let uppers = frozen.upper(States::new(labels.iter().map(|v| v.state)));
+            let uppers = frozen.upper(States::new(labels.iter().map(|v| v.state)), 0);
             (labels.iter().zip(uppers.to_array()))
                 .filter(|&(v, upper)| upper >= 0 && self.durability_allows(bound, v.state))
                 .count()
