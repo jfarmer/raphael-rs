@@ -20,7 +20,7 @@ pub(super) const CP_STEP: i32 = 2;
 // by almost the CP of its layers. Blocks are used when single layers do not
 // fit, and the smallest block that fits is taken.
 // The limit was chosen by measuring 35 setups that need blocks.
-pub(super) const BLOCK_LAYERS: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+pub(super) const BLOCK_LAYERS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.
 // Both were chosen by measurement.
