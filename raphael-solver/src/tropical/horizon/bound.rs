@@ -1034,7 +1034,7 @@ impl Bound {
                 match Classes::new(&g).check_cap(stop) {
                     CapCheck::Excluded(proof) => {
                         return settings
-                            .exclude_cap(proof)
+                            .exclude_cap(proof.into())
                             .map(Err)
                             .ok_or(BoundError::Unavailable);
                     }

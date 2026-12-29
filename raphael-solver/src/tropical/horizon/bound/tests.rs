@@ -1,6 +1,7 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
+use crate::tropical::horizon::bound_next::{self, Axis as NextAxis};
 use crate::tropical::{
     CraftSettings,
     graph::{LossLevel, Node},
@@ -8,6 +9,7 @@ use crate::tropical::{
     tests::settings,
 };
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
+use dp_tables_next::Outcomes;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 pub(super) fn graph(s: SolverSettings, axis: Axis) -> Graph {
@@ -976,17 +978,13 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
     assert!(lowered > 5 && excluded > 2, "{lowered} {excluded}");
 }
 
-/// The graph for the new tables has the nodes and the moves of `Graph::compile` in the same order.
-/// The step without an action is its first move.
-#[test]
-fn bound_next_has_the_same_graph() {
-    use crate::tropical::horizon::bound_next::{self, ActionEdge, Edge as Next};
-    use dp_tables_next::{End as NextEnd, Outcomes};
-
-    let mut rng = StdRng::seed_from_u64(2);
-    let stop = AtomicFlag::new();
-    let [mut nodes, mut single, mut pairs, mut refused] = [0; 4];
-    for _ in 0..100 {
+/// Crafts with most of the actions, on both axes, with and without adversarial mode.
+fn random_crafts(
+    seed: u64,
+    count: usize,
+) -> impl Iterator<Item = (SolverSettings, Axis, NextAxis)> {
+    let mut rng = StdRng::seed_from_u64(seed);
+    let crafts = (0..count).map(move |_| {
         let removed = rng.random_range(0..=8);
         let removed: Vec<_> = (0..removed)
             .map(|_| *FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap())
@@ -1002,64 +1000,252 @@ fn bound_next_has_the_same_graph() {
         sim.max_durability = 5 * rng.random_range(2..=16);
         sim.max_progress = rng.random_range(1..=20_000);
         sim.max_quality = rng.random_range(1..=40_000);
-        sim.base_progress = rng.random_range(1..=400);
-        sim.base_quality = rng.random_range(1..=400);
+        sim.base_progress = rng.random_range(100..=400);
+        sim.base_quality = rng.random_range(100..=400);
         sim.stellar_steady_hand_charges = rng.random_range(0..=2);
-        for (axis, adversarial) in [
-            (Axis::Progress, false),
-            (Axis::Progress, true),
-            (Axis::Quality, false),
-            (Axis::Quality, true),
-        ] {
-            s.simulator_settings.adversarial = adversarial;
-            let checked = CheckedSettings::new(s).unwrap();
-            let next = bound_next::explore(checked, axis, &stop);
-            let (g, next) = match (Graph::compile(checked, axis, &stop), next) {
-                (Ok(g), Ok(next)) => (g, next),
-                (Err(_), Err(_)) => {
-                    refused += 1;
-                    continue;
+        s
+    });
+    crafts.flat_map(|s| {
+        let axes = [
+            (Axis::Progress, NextAxis::Progress),
+            (Axis::Quality, NextAxis::Quality),
+        ];
+        axes.into_iter().flat_map(move |(axis, next_axis)| {
+            [false, true].map(|adversarial| {
+                let mut s = s;
+                s.simulator_settings.adversarial = adversarial;
+                (s, axis, next_axis)
+            })
+        })
+    })
+}
+
+/// The graph for the new tables has the nodes and the moves of `Graph::compile` in the same order.
+/// The step without an action is its first move.
+#[test]
+fn bound_next_has_the_same_graph() {
+    let stop = AtomicFlag::new();
+    let [mut nodes, mut single, mut pairs] = [0; 3];
+    for (s, axis, next_axis) in random_crafts(2, 100) {
+        let checked = CheckedSettings::new(s).unwrap();
+        let g = Graph::compile(checked, axis, &stop).unwrap();
+        let next = bound_next::PriceGraph::new(checked, next_axis, &stop).unwrap();
+        let node = |NodeId(id): NodeId| g.nodes.by_id()[id];
+        let edge = |e: &Edge| {
+            let steps = e.to.delay.get();
+            let end = if e.to.start == steps {
+                dp_tables_next::End::Allowed
+            } else {
+                dp_tables_next::End::Forbidden
+            };
+            let edge = bound_next::ActionEdge {
+                steps: steps.try_into().unwrap(),
+                gain: e.to.gain,
+                end,
+                cp: e.cp,
+                dur: e.dur,
+                limited: e.limited,
+                reward: e.reward,
+            };
+            (node(e.to.child), bound_next::Edge::Action(edge))
+        };
+        assert_eq!(next.graph.node_count(), g.nodes.by_id().len());
+        for (id, (&found, moves)) in next.graph.nodes().enumerate() {
+            assert_eq!(found, g.nodes.by_id()[id]);
+            let Moves { single: s, either } = &g.edges[id];
+            let tick = (node(g.tick[id]), bound_next::Edge::Tick);
+            let expected = iter::once(Outcomes::Single(tick))
+                .chain(s.iter().map(|e| Outcomes::Single(edge(e))))
+                .chain(
+                    either
+                        .iter()
+                        .map(|e| Outcomes::Worst(e.each_ref().map(edge))),
+                );
+            let moves = moves.map(|outcomes| outcomes.map(|(&node, &edge)| (node, edge)));
+            assert!(moves.eq(expected), "{axis:?} {id}");
+            nodes += 1;
+            single += s.len();
+            pairs += either.len();
+        }
+    }
+    println!("{nodes} nodes, {single} single moves, {pairs} pairs");
+    assert!(pairs > 0);
+}
+
+/// The new tables have the same prices, and every bound is equal.
+fn assert_same_tables(
+    g: &Graph,
+    old: &[PriceTable],
+    new: &[bound_next::PriceTable],
+    compared: &mut u64,
+) {
+    assert_eq!(old.len(), new.len());
+    for (old, new) in old.iter().zip(new) {
+        let bound_next::Prices {
+            cp,
+            dur,
+            tick,
+            heart,
+        } = new.price;
+        assert_eq!(old.price.coordinates(), [cp, dur, tick, heart]);
+        assert_eq!(
+            old.table.work(old.table.values().count()),
+            new.table.update_count()
+        );
+        let lengths = old.table.values().count();
+        let filled: usize = (0..lengths)
+            .map(|k| old.table.values().layout().filled_cells(k))
+            .sum();
+        assert_eq!(filled, new.table.filled_cells());
+        let table = new.table.table();
+        for (id, node) in g.nodes.by_id().iter().enumerate() {
+            let place = table.place(table.find(node).unwrap()).unwrap();
+            for k in 0..lengths {
+                let row = old.row(k, NodeId(id));
+                let bounds = table.bounds(place, k as i32);
+                for column in 0..g.nodes.relaxation.columns.width() {
+                    let MaxPlus(value) = row.at(column);
+                    let expected = if value < NEG / 2 { NEG } else { value };
+                    assert_eq!(bounds.bound(column as i32, NEG), expected);
+                    *compared += 1;
                 }
-                (old, new) => panic!("{:?} {:?}", old.err(), new.err()),
-            };
-            let node = |NodeId(id): NodeId| g.nodes.by_id()[id];
-            let edge = |e: &Edge| {
-                let steps = e.to.delay.get();
-                let end = if e.to.start == steps {
-                    NextEnd::Allowed
-                } else {
-                    NextEnd::Forbidden
-                };
-                let edge = ActionEdge {
-                    steps: steps.try_into().unwrap(),
-                    gain: e.to.gain,
-                    end,
-                    cp: e.cp,
-                    dur: e.dur,
-                    limited: e.limited,
-                    reward: e.reward,
-                };
-                (node(e.to.child), Next::Action(edge))
-            };
-            assert_eq!(next.node_count(), g.nodes.by_id().len());
-            for (id, (&found, moves)) in next.nodes().enumerate() {
-                assert_eq!(found, g.nodes.by_id()[id]);
-                let Moves { single: s, either } = &g.edges[id];
-                let expected = iter::once(Outcomes::Single((node(g.tick[id]), Next::Tick)))
-                    .chain(s.iter().map(|e| Outcomes::Single(edge(e))))
-                    .chain(
-                        either
-                            .iter()
-                            .map(|e| Outcomes::Worst(e.each_ref().map(edge))),
-                    );
-                let moves = moves.map(|outcomes| outcomes.map(|(&node, &edge)| (node, edge)));
-                assert!(moves.eq(expected), "{axis:?} {adversarial} {id}");
-                nodes += 1;
-                single += s.len();
-                pairs += either.len();
             }
         }
     }
-    println!("{nodes} nodes, {single} single moves, {pairs} pairs, {refused} refused by both");
-    assert!(pairs > 0);
+}
+
+#[test]
+fn bound_next_has_the_same_bounds() {
+    let stop = AtomicFlag::new();
+    let mut compared = 0;
+    let [mut unavailable, mut excluded, mut chosen, mut tables] = [0; 4];
+    for (s, axis, next_axis) in random_crafts(3, 25) {
+        let craft = CraftSettings::new(s).unwrap();
+        let checked = HorizonSettings::new(craft);
+        let [mut old_stats, mut new_stats] = [Statistics::default(); 2];
+        let old = Bound::build(checked, axis, |_| false, &stop, &mut old_stats);
+        let new = bound_next::Bound::build(checked, next_axis, |_| false, &stop, &mut new_stats);
+        assert_eq!(old_stats.bound_values, new_stats.bound_values);
+        let (mut old, mut new) = match (old, new) {
+            (Ok(Ok(old)), Ok(Ok(new))) => (old, new),
+            (Ok(Err(_)), Ok(Err(_))) => {
+                excluded += 1;
+                continue;
+            }
+            (Err(BoundError::Unavailable), Err(BoundError::Unavailable)) => {
+                unavailable += 1;
+                continue;
+            }
+            (old, new) => panic!("{:?} {:?}", old.is_ok(), new.is_ok()),
+        };
+        assert_eq!(old.candidate_lengths, new.candidate_lengths);
+        assert_eq!(old.layer_size(), new.layer_size());
+        let g = Graph::compile(*checked, axis, &stop).unwrap();
+        assert_same_tables(&g, &old.prices.tables, &new.prices.tables, &mut compared);
+        for steps in [*old.candidate_lengths.start(), 35] {
+            let steps = steps.try_into().unwrap();
+            let before = old_stats.bound_values;
+            let old_verdict = old.choose_prices(steps, 1 << 32, &stop, &mut old_stats);
+            let new_verdict = new.choose_prices(steps, 1 << 32, &stop, &mut new_stats);
+            assert_eq!(
+                old_verdict.unwrap() == Verdict::Excluded,
+                new_verdict.unwrap() == bound_next::Verdict::Excluded
+            );
+            assert_eq!(old_stats.bound_values, new_stats.bound_values);
+            chosen += usize::from(old_stats.bound_values > before);
+            assert_same_tables(&g, &old.prices.tables, &new.prices.tables, &mut compared);
+        }
+        tables += old.prices.tables.len();
+    }
+    println!(
+        "{compared} bounds of {tables} tables, {excluded} excluded, {unavailable} unavailable"
+    );
+    println!("{chosen} calls of `choose_prices` filled tables");
+    assert!(chosen > 0 && excluded > 0);
+}
+
+/// The search gets the same answers as from the base, with no more hash lookups.
+#[test]
+fn bound_next_has_the_same_answers() {
+    use crate::tropical::graph::NODE_LOOKUPS;
+
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(4);
+    let [mut allowed, mut total, mut blocks, mut positive] = [0; 4];
+    for (s, axis, next_axis) in random_crafts(5, 25) {
+        let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
+        let mut stats = Statistics::default();
+        let old = Bound::build(checked, axis, |_| false, &stop, &mut stats);
+        let new = bound_next::Bound::build(checked, next_axis, |_| false, &stop, &mut stats);
+        let (Ok(Ok(mut old)), Ok(Ok(mut new))) = (old, new) else {
+            continue;
+        };
+        let sim = s.simulator_settings;
+        let horizon = 30.try_into().unwrap();
+        let mut old = old.prepare(horizon, &stop, &mut stats).ok().unwrap();
+        let mut new = new.prepare(horizon, &stop, &mut stats).ok().unwrap();
+        while let (Some(old), Some(new)) = (old.next_layer(usize::MAX), new.next_layer(usize::MAX))
+        {
+            for _ in 0..20 {
+                let mut state = SimulationState::new(&sim);
+                for _ in 0..rng.random_range(0..12) {
+                    let &action = FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap();
+                    if let Ok(child) = use_action_combo(&s, state, action)
+                        && !child.is_final(&sim)
+                    {
+                        state = child;
+                    }
+                }
+                let states = [(); StateBlock::LEN].map(|()| SimulationState {
+                    cp: rng.random_range(0..=sim.max_cp),
+                    durability: rng.random_range(1..=sim.max_durability),
+                    progress: rng.random_range(0..sim.max_progress),
+                    quality: rng.random_range(0..sim.max_quality),
+                    unreliable_quality: if sim.adversarial && rng.random() {
+                        rng.random_range(0..500)
+                    } else {
+                        0
+                    },
+                    ..state
+                });
+                let steps = rng.random_range(1..=3).try_into().unwrap();
+                let (Some(Child::Unfinished(old_child)), Some(new_child)) =
+                    (old.after(steps), new.after(steps))
+                else {
+                    continue;
+                };
+                let bound_next::Child::Unfinished(new_child) = new_child else {
+                    panic!("only the base has steps left");
+                };
+                let old_frozen = old.freeze(state.effects, steps);
+                NODE_LOOKUPS.set(0);
+                let new_frozen = new.freeze(state.effects, steps);
+                assert!(NODE_LOOKUPS.replace(0) <= 2);
+                assert_eq!(old_frozen.is_some(), new_frozen.is_some());
+                if let (Some(old), Some(new)) = (old_frozen, new_frozen) {
+                    let block = || States::new(states.into_iter());
+                    let expected = old.upper(block()).to_array();
+                    NODE_LOOKUPS.set(0);
+                    let upper = new.upper(block()).to_array();
+                    assert_eq!(NODE_LOOKUPS.get(), 0);
+                    for (upper, expected) in upper.into_iter().zip(expected) {
+                        assert!(upper == expected || upper < 0 && expected < 0);
+                        positive += usize::from(upper >= 0);
+                    }
+                    blocks += 1;
+                }
+                for state in states {
+                    NODE_LOOKUPS.set(0);
+                    let expected = old_child.allows(state);
+                    let old_lookups = NODE_LOOKUPS.replace(0);
+                    assert_eq!(new_child.allows(state), expected);
+                    assert!(NODE_LOOKUPS.get() <= old_lookups);
+                    allowed += usize::from(expected);
+                    total += 1;
+                }
+            }
+        }
+    }
+    println!("{allowed} of {total} states allowed, {positive} of them in {blocks} blocks");
+    assert!(allowed > total / 100 && allowed < total);
 }

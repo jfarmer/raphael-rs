@@ -6,13 +6,28 @@ use crate::{
 };
 use dp_tables::memory::vec_bytes;
 use rayon::prelude::*;
+use std::{ops::Range, sync::Arc};
 
 /// The fewest cells that a thread fills. Every layer waits for all of its rows, so waking threads
 /// for less would cost more than it saves.
 const LEAST_CELLS: usize = 1024;
 
+/// The moves of the rows of a plan.
+pub(crate) enum Moves<W> {
+    /// See `MoveStorage::Own`.
+    Own(MoveList<W>),
+    /// See `MoveStorage::SharedShape`.
+    Shared {
+        list: Arc<MoveList<()>>,
+        /// The weights of `MoveList::singles`.
+        singles: Vec<W>,
+        /// The weights of `MoveList::pairs`.
+        pairs: Vec<[W; 2]>,
+    },
+}
+
 /// The moves of all rows. The edges are in lists of their own, because the fill does not read them.
-pub(crate) struct Moves<W> {
+pub(crate) struct MoveList<W> {
     singles: Vec<Packed<W>>,
     single_edges: Vec<EdgeId>,
     pairs: Vec<[Packed<W>; 2]>,
@@ -22,8 +37,8 @@ pub(crate) struct Moves<W> {
     ends: Vec<[usize; 2]>,
 }
 
-impl<W: Copy> Moves<W> {
-    pub fn new(rows: &[Vec<Move<W>>]) -> Self {
+impl<W> MoveList<W> {
+    pub fn new(rows: impl Iterator<Item = Vec<Move<W>>>) -> Self {
         let mut all = Self {
             singles: Vec::new(),
             single_edges: Vec::new(),
@@ -32,15 +47,15 @@ impl<W: Copy> Moves<W> {
             ends: vec![[0; 2]],
         };
         for moves in rows {
-            for &outcomes in moves {
+            for outcomes in moves {
                 match outcomes {
                     Outcomes::Single((packed, edge)) => {
                         all.singles.push(packed);
                         all.single_edges.push(edge);
                     }
-                    Outcomes::Worst(pair) => {
-                        all.pairs.push(pair.map(|(packed, _)| packed));
-                        all.pair_edges.push(pair.map(|(_, edge)| edge));
+                    Outcomes::Worst([(a, edge_a), (b, edge_b)]) => {
+                        all.pairs.push([a, b]);
+                        all.pair_edges.push([edge_a, edge_b]);
                     }
                 }
             }
@@ -49,30 +64,14 @@ impl<W: Copy> Moves<W> {
         all
     }
 
-    fn singles(&self, row: usize) -> &[Packed<W>] {
-        &self.singles[self.ends[row][0]..self.ends[row + 1][0]]
-    }
-
-    fn pairs(&self, row: usize) -> &[[Packed<W>; 2]] {
-        &self.pairs[self.ends[row][1]..self.ends[row + 1][1]]
-    }
-
-    /// The moves of `row` with their edges, first those with one outcome and then those with two.
-    pub fn with_edges(&self, row: usize) -> impl Iterator<Item = Move<W>> {
-        let [first_single, first_pair] = self.ends[row];
-        let singles = self
-            .singles(row)
-            .iter()
-            .zip(&self.single_edges[first_single..]);
-        let pairs = self.pairs(row).iter().zip(&self.pair_edges[first_pair..]);
-        let singles = singles.map(|(&packed, &edge)| Outcomes::Single((packed, edge)));
-        singles.chain(
-            pairs.map(|(&[a, b], &[edge_a, edge_b])| Outcomes::Worst([(a, edge_a), (b, edge_b)])),
-        )
+    /// Where the moves of `row` are in `singles` and in `pairs`.
+    fn ranges(&self, row: usize) -> [Range<usize>; 2] {
+        let [from, to] = [self.ends[row], self.ends[row + 1]];
+        [from[0]..to[0], from[1]..to[1]]
     }
 
     /// A move with two outcomes counts twice.
-    pub fn count(&self) -> usize {
+    fn count(&self) -> usize {
         self.singles.len() + 2 * self.pairs.len()
     }
 
@@ -89,6 +88,61 @@ impl<W: Copy> Moves<W> {
             + vec_bytes(pairs)
             + vec_bytes(pair_edges)
             + vec_bytes(ends)
+    }
+}
+
+impl<W: Copy> Moves<W> {
+    /// The moves of `list` with the weights that `weight` gives to their edges.
+    pub fn shared(list: &Arc<MoveList<()>>, weight: impl Fn(EdgeId) -> W) -> Self {
+        let singles = list.single_edges.iter().map(|&edge| weight(edge));
+        let pairs = list.pair_edges.iter().map(|pair| pair.map(&weight));
+        Self::Shared {
+            singles: singles.collect(),
+            pairs: pairs.collect(),
+            list: Arc::clone(list),
+        }
+    }
+
+    /// The moves of `row` with their edges, first those with one outcome and then those with two.
+    pub fn with_edges(&self, row: usize) -> impl Iterator<Item = Move<W>> {
+        let [singles, pairs] = match self {
+            Self::Own(list) => list.ranges(row),
+            Self::Shared { list, .. } => list.ranges(row),
+        };
+        let single = |i: usize| match self {
+            Self::Own(list) => (list.singles[i], list.single_edges[i]),
+            Self::Shared { list, singles, .. } => (
+                list.singles[i].with_weight(singles[i]),
+                list.single_edges[i],
+            ),
+        };
+        let pair = |i: usize| {
+            [0, 1].map(|outcome| match self {
+                Self::Own(list) => (list.pairs[i][outcome], list.pair_edges[i][outcome]),
+                Self::Shared { list, pairs, .. } => (
+                    list.pairs[i][outcome].with_weight(pairs[i][outcome]),
+                    list.pair_edges[i][outcome],
+                ),
+            })
+        };
+        let singles = singles.map(move |i| Outcomes::Single(single(i)));
+        singles.chain(pairs.map(move |i| Outcomes::Worst(pair(i))))
+    }
+
+    /// A move with two outcomes counts twice.
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Own(list) => list.count(),
+            Self::Shared { list, .. } => list.count(),
+        }
+    }
+
+    /// The memory of the moves, without the list that other plans also use.
+    pub fn own_bytes(&self) -> usize {
+        match self {
+            Self::Own(list) => list.bytes(),
+            Self::Shared { singles, pairs, .. } => vec_bytes(singles) + vec_bytes(pairs),
+        }
     }
 }
 
@@ -149,7 +203,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     fn source<'a>(
         &self,
         earlier: &'a [Vec<C::Cell>],
-        m: &Packed<C::Weight>,
+        m: Packed<C::Weight>,
     ) -> Option<Source<'a, C>> {
         let budget = earlier.len();
         if usize::from(m.needs) > budget {
@@ -182,18 +236,53 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 
     /// Write the layer after `earlier` into `layer`, which is empty.
     pub(crate) fn fill_layer(&self, earlier: &[Vec<C::Cell>], layer: &mut Vec<C::Cell>) {
+        match &*self.moves {
+            Moves::Own(list) => self.fill_rows(earlier, layer, |row| {
+                let [singles, pairs] = list.ranges(row);
+                let singles = list.singles[singles].iter().copied();
+                (singles, list.pairs[pairs].iter().copied())
+            }),
+            Moves::Shared {
+                list,
+                singles: single_weights,
+                pairs: pair_weights,
+            } => self.fill_rows(earlier, layer, |row| {
+                let [singles, pairs] = list.ranges(row);
+                let single_weights = &single_weights[singles.clone()];
+                let pair_weights = &pair_weights[pairs.clone()];
+                let singles = list.singles[singles].iter().zip(single_weights);
+                let pairs = list.pairs[pairs].iter().zip(pair_weights);
+                (
+                    singles.map(|(packed, &weight)| packed.with_weight(weight)),
+                    pairs.map(|([a, b], &[x, y])| [a.with_weight(x), b.with_weight(y)]),
+                )
+            }),
+        }
+    }
+
+    /// `moves` returns the moves with one outcome and those with two of a row.
+    fn fill_rows<S, P>(
+        &self,
+        earlier: &[Vec<C::Cell>],
+        layer: &mut Vec<C::Cell>,
+        moves: impl Fn(usize) -> (S, P) + Sync,
+    ) where
+        S: Iterator<Item = Packed<C::Weight>>,
+        P: Iterator<Item = [Packed<C::Weight>; 2]>,
+    {
         layer.resize(self.rows.count * self.columns, self.nothing());
         layer
             .par_chunks_exact_mut(self.columns)
             .enumerate()
             .with_min_len(LEAST_CELLS.div_ceil(self.columns))
             .for_each(|(row, cells)| {
-                for m in self.moves.singles(row) {
+                let (singles, pairs) = moves(row);
+                for m in singles {
                     if let Some(source) = self.source(earlier, m) {
                         source.raise(self.cells, cells);
                     }
                 }
-                for [a, b] in self.moves.pairs(row) {
+                for [a, b] in pairs {
                     if let (Some(a), Some(b)) = (self.source(earlier, a), self.source(earlier, b)) {
                         a.raise_to_worse(&b, self.cells, cells);
                     }

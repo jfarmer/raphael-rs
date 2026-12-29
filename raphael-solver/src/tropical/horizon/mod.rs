@@ -3,8 +3,10 @@
 //! For each length the real simulator determines legality. Relaxed remaining
 //! rewards can reject a prefix, but only an exhausted layer can win.
 //! If Horizon gives up at a length, Contour solves the whole craft from the start.
-mod bound;
+/// The base's tables, to compare `bound_next` with them.
 #[cfg(test)]
+#[allow(dead_code)]
+mod bound;
 mod bound_next;
 /// The base's table, to compare `durability_next` with it.
 #[cfg(test)]
@@ -29,7 +31,7 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound, Child, ChildBound, Frozen, LayerBound, Verdict};
+use bound_next::{Axis, Bound, Child, ChildBound, Frozen, LayerBound, Verdict};
 use dp_tables::label_list::append;
 use durability_next::{DurabilityGraph, ProgressInSteps};
 use raphael_sim::{Action, SimulationState};

@@ -79,10 +79,26 @@ impl LossSamples {
 }
 
 /// Effects of a node in the graph of a bound, and the possible loss from Poor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), derive(Hash))]
 pub(super) struct Node {
     pub(super) effects: Effects,
     pub(super) loss: LossLevel,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The hash lookups of nodes in this thread, in `NodeIndex` and in the maps of `dp_tables_next`.
+    pub(super) static NODE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl std::hash::Hash for Node {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        NODE_LOOKUPS.set(NODE_LOOKUPS.get() + 1);
+        self.effects.hash(state);
+        self.loss.hash(state);
+    }
 }
 
 /// What an action leads to from a node.
@@ -200,6 +216,7 @@ impl<E> Moves<E> {
         self.single.iter().chain(self.either.iter().flatten())
     }
 
+    #[cfg(test)]
     pub(super) fn map<U>(&self, mut f: impl FnMut(&E) -> U) -> Moves<U> {
         Moves {
             single: self.single.iter().map(&mut f).collect(),
@@ -277,6 +294,8 @@ impl NodeIndex {
 
     #[inline]
     fn get(&self, node: Node) -> Option<NodeId> {
+        #[cfg(test)]
+        NODE_LOOKUPS.set(NODE_LOOKUPS.get() + 1);
         self.by_effects[node.loss.index()]
             .get(&node.effects)
             .copied()

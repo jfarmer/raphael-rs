@@ -61,6 +61,10 @@ impl<N: Node> Rows<N> {
         }
     }
 
+    pub fn bytes(&self) -> usize {
+        vec_bytes(&self.of)
+    }
+
     pub fn place(&self, node: KnownNode) -> Option<Place> {
         let NodeId(node) = self.node_map.id(node);
         let &index = self.of.get(node as usize)?;
@@ -356,9 +360,10 @@ impl<N: Node, C: Encoding> Table<N, C> {
     }
 
     /// The memory that this table shares with the other tables of its `Shape`, without the `NodeMap`,
-    /// which the tables of all shapes share. A solver that adds up several tables counts it once.
+    /// which the tables of all shapes share. A solver that adds up several tables counts it once, or
+    /// not at all if it counts `Shape::bytes`.
     pub fn shared_bytes(&self) -> usize {
-        vec_bytes(&self.rows.of)
+        self.rows.bytes()
     }
 
     fn cell(&self, layer: usize, row: usize, column: usize) -> C::Cell {
@@ -463,7 +468,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
 
     /// The memory of the cells and the moves, without the parts that other tables also use.
     pub fn own_bytes(&self) -> usize {
-        self.table.own_bytes() + self.plan.moves.bytes()
+        self.table.own_bytes() + self.plan.moves.own_bytes()
     }
 
     /// A complete walk that earns the bound of `from`. If ending it is worth as much as going on, it

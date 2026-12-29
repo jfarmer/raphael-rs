@@ -2,11 +2,11 @@
 //! values of a later part does the earlier work once.
 use crate::{
     BuildError, Encoding, Graph, Node, Refusal,
-    fill::Moves,
+    fill::{MoveList, Moves},
     graph::{EdgeId, KnownNode, NodeId, Outcomes},
     table::{Place, Plan, Rows, own_rows, updates},
 };
-use dp_tables::AtomicFlag;
+use dp_tables::{AtomicFlag, memory::vec_bytes};
 use std::{hash::Hash, sync::Arc};
 
 /// What a move takes from the budget.
@@ -139,7 +139,7 @@ impl<N: Node, E> Graph<N, E> {
         Ok(Costed {
             graph: Arc::clone(self),
             complete,
-            costs: Arc::new(costs),
+            costs,
             layers: usize::from(budget) + 1,
         })
     }
@@ -150,7 +150,7 @@ pub struct Costed<N, E> {
     graph: Arc<Graph<N, E>>,
     complete: Complete,
     /// The cost of each edge.
-    costs: Arc<Vec<Cost>>,
+    costs: Vec<Cost>,
     layers: usize,
 }
 
@@ -181,27 +181,26 @@ impl<N: Node, E> Costed<N, E> {
         _scratch: &Scratch<'_>,
         cover: impl Fn(&E) -> Cover,
     ) -> Result<Shape<N, E>, BuildError> {
-        Ok(self.shape(demand, self.graph.edges.iter().map(cover).collect()))
+        Ok(self.shape(demand, cover))
     }
 
     /// A table without a demand. A walk can end with every move.
     pub fn without_demand(&self) -> Shape<N, E> {
-        let covers = self.graph.edges.iter().map(|_| Cover::new(0, End::Allowed));
-        self.shape(0, covers.collect())
+        self.shape(0, |_| Cover::new(0, End::Allowed))
     }
 
-    fn shape(&self, demand: u16, covers: Vec<Cover>) -> Shape<N, E> {
+    fn shape(&self, demand: u16, cover: impl Fn(&E) -> Cover) -> Shape<N, E> {
+        let covers = self.graph.edges.iter().map(cover);
         let owners: Vec<_> = (0..self.graph.nodes.len() as u32).map(NodeId).collect();
         Shape {
             rows: Arc::new(Rows::new(&self.graph, &owners)),
             graph: Arc::clone(&self.graph),
             complete: self.complete,
-            costs: Arc::clone(&self.costs),
-            covers: Arc::new(covers),
+            limits: Arc::new(self.costs.iter().copied().zip(covers).collect()),
             layers: self.layers,
             demand,
             owners,
-            storage: MoveStorage::Own,
+            shared_moves: None,
         }
     }
 }
@@ -210,8 +209,8 @@ impl<N: Node, E> Costed<N, E> {
 pub struct Shape<N, E> {
     graph: Arc<Graph<N, E>>,
     complete: Complete,
-    costs: Arc<Vec<Cost>>,
-    covers: Arc<Vec<Cover>>,
+    /// The cost and the cover of each edge. The shapes that `stand_in` returns use the same ones.
+    limits: Arc<Vec<(Cost, Cover)>>,
     layers: usize,
     /// The demand of the root.
     demand: u16,
@@ -219,7 +218,8 @@ pub struct Shape<N, E> {
     owners: Vec<NodeId>,
     /// Every plan and table of this shape uses the same rows.
     rows: Arc<Rows<N>>,
-    storage: MoveStorage,
+    /// The moves with `MoveStorage::SharedShape`.
+    shared_moves: Option<Arc<MoveList<()>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,7 +236,32 @@ impl<N: Node, E> Shape<N, E> {
     /// Lever, speed and memory only.
     #[must_use]
     pub fn move_storage(self, storage: MoveStorage) -> Self {
-        Self { storage, ..self }
+        let shared_moves = match storage {
+            MoveStorage::Own => None,
+            MoveStorage::SharedShape => Some(self.move_list()),
+        };
+        Self {
+            shared_moves,
+            ..self
+        }
+    }
+
+    fn move_list(&self) -> Arc<MoveList<()>> {
+        let moves = own_rows(&self.owners).map(|node| self.moves_of(node, |_| ()));
+        Arc::new(MoveList::new(moves))
+    }
+
+    /// The memory of this shape, without `cost_and_cover_bytes`. With `MoveStorage::SharedShape`, this has the
+    /// moves of all its tables. `Table::shared_bytes` is a part of it.
+    pub fn bytes(&self) -> usize {
+        let moves = self.shared_moves.as_ref().map_or(0, |moves| moves.bytes());
+        vec_bytes(&self.owners) + self.rows.bytes() + moves
+    }
+
+    /// The memory of the costs and the covers. All shapes that `stand_in` and `merge_equal` make from
+    /// the same shape share it, so a solver that adds up several shapes counts it once.
+    pub fn cost_and_cover_bytes(&self) -> usize {
+        vec_bytes(&self.limits)
     }
 
     /// Where the tables have a node, or `None` if no walk in the scope reaches it. The place is valid
@@ -307,16 +332,19 @@ impl<N: Node, E> Shape<N, E> {
             let is_last = owners[owner as usize] == NodeId(owner);
             assert!(is_last, "a stand-in has another node as its own stand-in");
         }
-        Self {
+        let shape = Self {
             rows: Arc::new(Rows::new(&self.graph, &owners)),
             graph: Arc::clone(&self.graph),
             complete: self.complete,
-            costs: Arc::clone(&self.costs),
-            covers: Arc::clone(&self.covers),
+            limits: Arc::clone(&self.limits),
             layers: self.layers,
             demand: self.demand,
             owners,
-            storage: self.storage,
+            shared_moves: None,
+        };
+        match self.shared_moves {
+            Some(_) => shape.move_storage(MoveStorage::SharedShape),
+            None => shape,
         }
     }
 
@@ -347,24 +375,26 @@ impl<N: Node, E> Shape<N, E> {
                 }
             }
         }
-        let mut moves: Vec<_> = own_rows(&self.owners).map(moves_of).collect();
-        let weights: Vec<_> = (moves.iter().flatten())
+        let weights = own_rows(&self.owners)
+            .flat_map(|NodeId(node)| &self.graph.moves[node as usize])
             .flat_map(Outcomes::as_slice)
-            .map(|(packed, _)| packed.weight)
-            .collect();
+            .map(|&(_, edge)| cells.weight(score(self.graph.edge(edge))));
         // Every move costs at least one layer.
-        if !cells.has_headroom(self.layers.saturating_sub(1), &weights) {
+        if !cells.has_headroom(self.layers.saturating_sub(1), weights) {
             return Err(Refusal::NoHeadroom.into());
         }
-        if self.storage == MoveStorage::Own {
-            for moves in &mut moves {
-                *moves = without_beaten(moves, self.complete, cells);
+        let moves = match &self.shared_moves {
+            Some(list) => Moves::shared(list, |edge| cells.weight(score(self.graph.edge(edge)))),
+            None => {
+                let moves = own_rows(&self.owners).map(moves_of);
+                let moves = moves.map(|moves| without_beaten(&moves, self.complete, cells));
+                Moves::Own(MoveList::new(moves))
             }
-        }
+        };
         Ok(Plan {
             cells,
             complete: self.complete,
-            moves: Arc::new(Moves::new(&moves)),
+            moves: Arc::new(moves),
             rows: Arc::clone(&self.rows),
             layers: self.layers,
             columns: self.columns(),
@@ -379,7 +409,7 @@ impl<N: Node, E> Shape<N, E> {
     fn moves_of<W: Copy>(&self, node: NodeId, weight: impl Fn(&E) -> W) -> Vec<Move<W>> {
         let pack = |(NodeId(to), id): (NodeId, EdgeId)| {
             let edge = id.0 as usize;
-            let (cost, cover) = (self.costs[edge], self.covers[edge]);
+            let (cost, cover) = self.limits[edge];
             // `costs` accepts only budgets below `u16::MAX`.
             let [spends, needs] =
                 [cost.spends, cost.needs].map(|cost| u16::try_from(cost).unwrap_or(u16::MAX));
@@ -462,6 +492,18 @@ impl Child {
 
     pub fn ends(self) -> bool {
         self.0 & 1 == 1
+    }
+}
+
+impl<W> Packed<W> {
+    pub fn with_weight<X>(&self, weight: X) -> Packed<X> {
+        Packed {
+            child: self.child,
+            cost: self.cost,
+            needs: self.needs,
+            cover: self.cover,
+            weight,
+        }
     }
 }
 

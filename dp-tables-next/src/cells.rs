@@ -29,7 +29,7 @@ pub trait Encoding: Copy + Send + Sync {
     fn is_at_least(self, a: Self::Weight, b: Self::Weight) -> bool;
 
     /// Whether no walk of `moves` moves can make `no_walk` look like a score.
-    fn has_headroom(self, moves: usize, weights: &[Self::Weight]) -> bool;
+    fn has_headroom(self, moves: usize, weights: impl Iterator<Item = Self::Weight>) -> bool;
 
     /// `None` for `no_walk`.
     fn score(self, cell: Self::Cell) -> Option<Self::Score>;
@@ -108,8 +108,8 @@ impl Encoding for Points {
 
     /// The sum of the weights of a walk stays below a third of `LEAST`, so `score` can tell the two
     /// kinds of cells apart at a half.
-    fn has_headroom(self, moves: usize, weights: &[i32]) -> bool {
-        let largest = weights.iter().map(|weight| weight.unsigned_abs()).max();
+    fn has_headroom(self, moves: usize, weights: impl Iterator<Item = i32>) -> bool {
+        let largest = weights.map(i32::unsigned_abs).max();
         u64::from(largest.unwrap_or(0)) * (moves as u64) < u64::from(LEAST.unsigned_abs()) / 3
     }
 
@@ -173,7 +173,7 @@ impl Encoding for Capped {
     }
 
     /// `earn` leaves `no_walk` as it is.
-    fn has_headroom(self, _: usize, _: &[u16]) -> bool {
+    fn has_headroom(self, _: usize, _: impl Iterator<Item = u16>) -> bool {
         true
     }
 
@@ -223,8 +223,8 @@ impl Encoding for FourPoints {
         a.iter().zip(b).all(|(&a, b)| a >= b)
     }
 
-    fn has_headroom(self, moves: usize, weights: &[[i32; 4]]) -> bool {
-        Points.has_headroom(moves, weights.as_flattened())
+    fn has_headroom(self, moves: usize, weights: impl Iterator<Item = [i32; 4]>) -> bool {
+        Points.has_headroom(moves, weights.flatten())
     }
 
     /// Whether a walk exists does not depend on the weights, so all lanes agree.
