@@ -1,0 +1,30 @@
+name: Count the changed columns
+
+on:
+  push:
+    branches: ["experiment/changed-columns"]
+
+permissions:
+  contents: read
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          mkdir -p raphael-solver/examples && cp count-bench/due.rs raphael-solver/examples/
+          cargo build -q --release -p raphael-solver --example due
+          awk "NR % 4 == ${{ matrix.part }}" count-bench/crafts.txt > part.txt
+          while read -r craft; do
+            echo "$craft" > one.txt
+            echo "##$craft $(timeout 120 target/release/examples/due count one.txt | grep -m1 '^nodes' || echo none)"
+          done < part.txt
