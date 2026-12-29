@@ -64,7 +64,14 @@ impl Swapped {
         let sim = graph.nodes.settings.simulator_settings;
         let (grid, relaxation) = (budget.grid, graph.nodes.relaxation);
         let budgets = PRICES.map(|e| Budget::new(&sim, grid, relaxation, Price::WholeRepairs(e)));
-        let unit = most.div_ceil(columns as u32).max(1);
+        // The columns can be a share of the base quality, in percent, because most gains are multiples
+        // of a small share of it.
+        let share = super::repairs::setting("SHARE", option_env!("SHARE"), 0) as u32;
+        let unit = if share > 0 {
+            (u32::from(sim.base_quality) * share).div_ceil(100)
+        } else {
+            most.div_ceil(columns as u32).max(1)
+        };
         let strip = most.div_ceil(unit) as usize + 1;
         let credit = |i: usize| {
             let e = graph.nodes.by_id()[i].effects;

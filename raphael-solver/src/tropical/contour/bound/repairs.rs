@@ -269,6 +269,16 @@ impl RepairBound {
             let live: Vec<_> = (this.low.table.schedule().places.iter())
                 .map(Option::is_some)
                 .collect();
+            let demand = budgets[0].demand(i32::from(sim.max_progress)) as usize;
+            let rows = live.iter().filter(|&&live| live).count();
+            let cells = (demand + 1) * rows * 3 * (columns as usize + 1);
+            if cells > 5 << 30 {
+                log::info!(
+                    "beam swapped table: too large, {rows} rows, {} MiB",
+                    cells >> 19
+                );
+                return this;
+            }
             let root = this.upper(SimulationState::new(sim), 0).unwrap_or(0);
             let most = root.min(sim.max_quality.into()) + 1;
             this.swapped = Some(super::swapped::Swapped::build(
