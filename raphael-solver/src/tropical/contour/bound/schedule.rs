@@ -237,8 +237,8 @@ impl Graph {
         Some(EdgeCosts { costs, origins })
     }
 
-    /// The schedule and the highest layer of each node, which is negative if the node has no row.
-    fn budget_schedule(&self, grid: Grid) -> Option<(BudgetSchedule, Vec<i32>)> {
+    /// The schedule and the limits of its nodes.
+    fn budget_schedule(&self, grid: Grid) -> Option<(BudgetSchedule, Limits)> {
         let sim = &self.nodes.settings.simulator_settings;
         let budget = Budget::new(sim, grid, self.nodes.relaxation);
         let phase = self.phases(budget);
@@ -255,20 +255,26 @@ impl Graph {
             offset,
             root_budget,
         };
-        let hi = schedule.limits(&costs);
-        Some((schedule, hi))
+        let limits = schedule.limits(&costs);
+        Some((schedule, limits))
     }
 
     fn reindex(&self, grid: Grid) -> Option<RowIndex<'_>> {
-        let (budget_schedule, hi) = self.budget_schedule(grid)?;
+        let (budget_schedule, Limits { last, reads }) = self.budget_schedule(grid)?;
         // The limit of a node without a row is negative.
-        let mut filled: Vec<_> = (0..hi.len()).filter(|&i| hi[i] >= 0).map(NodeId).collect();
+        let mut filled: Vec<_> = (0..last.len())
+            .filter(|&i| last[i] >= 0)
+            .map(NodeId)
+            .collect();
+        let filled_reads: Vec<_> = filled.iter().map(|&NodeId(i)| reads[i]).collect();
+        let full_layers = table::full_layers(&filled_reads);
         // Consecutive rows with similar effects read children that are close in memory. Rows that
         // differ only in Inner Quiet are consecutive, because it is in the lowest bits of
-        // `Effects`.
+        // `Effects`. The rows that long moves read come first, because the table keeps only the first
+        // rows of old layers.
         filled.sort_unstable_by_key(|&NodeId(i)| {
             let node = self.nodes.by_id()[i];
-            (node.loss, node.effects)
+            (reads[i] <= full_layers, node.loss, node.effects)
         });
         let places = budget_schedule.places(&filled)?;
         Some(RowIndex {
@@ -276,7 +282,7 @@ impl Graph {
             budget_schedule,
             filled,
             places,
-            limits: hi,
+            limits: last,
         })
     }
 
@@ -425,6 +431,14 @@ struct BudgetSchedule {
     root_budget: usize,
 }
 
+/// Both are indexed by the `NodeId` of the graph.
+struct Limits {
+    /// The highest layer of each node, which is negative if the node has no row.
+    last: Vec<i32>,
+    /// The longest delay with which an edge reads each node.
+    reads: Vec<usize>,
+}
+
 /// An edge from layer `t` of the parent reads layer `t - delay` of the child. `cost` is
 /// `EdgeCost::layers`, which can be negative for a refund.
 fn delay(parent_offset: i32, cost: i32, child_offset: i32) -> i32 {
@@ -447,12 +461,13 @@ impl BudgetSchedule {
         Some(places)
     }
 
-    fn limits(&self, costs: &EdgeCosts) -> Vec<i32> {
+    fn limits(&self, costs: &EdgeCosts) -> Limits {
         let budget = self.budget;
         let offset = &self.offset;
         let phase = &self.phase;
         let h = self.root_budget;
         let mut hi = vec![-1; costs.node_count()];
+        let mut reads = vec![0; costs.node_count()];
         let mut heap = std::collections::BinaryHeap::new();
         hi[0] = h as i32;
         heap.push((hi[0], NodeId(0)));
@@ -466,14 +481,18 @@ impl BudgetSchedule {
                 let child = e.child as usize;
                 let y = t - offset[i] - e.layers;
                 let next = y + offset[child];
-                if y >= 0 && next > hi[child] {
-                    debug_assert!(next < t);
+                if y < 0 {
+                    continue;
+                }
+                debug_assert!(next < t);
+                reads[child] = reads[child].max((t - next) as usize);
+                if next > hi[child] {
                     hi[child] = next;
                     heap.push((next, NodeId(child)));
                 }
             }
         }
-        hi
+        Limits { last: hi, reads }
     }
 }
 
@@ -750,7 +769,7 @@ pub(super) mod tests {
                                 offset: offset.clone(),
                                 root_budget: root as usize,
                             };
-                            let hi = budget_schedule.limits(&costs);
+                            let hi = budget_schedule.limits(&costs).last;
                             let filled: Vec<_> =
                                 (0..2).filter(|&i| hi[i] >= 0).map(NodeId).collect();
                             let index = RowIndex {
