@@ -20,7 +20,7 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
-          for v in merged=e94b7392 value=9cf68859 final=9b7a3134; do
+          for v in merged=c48ddbd8 value=ddf53d82 final=74b32883; do
             git worktree add "../${v%=*}" "${v#*=}"
             mkdir -p "../${v%=*}/raphael-solver/examples"
             cp raphael-solver/examples/due.rs "../${v%=*}/raphael-solver/examples/"
