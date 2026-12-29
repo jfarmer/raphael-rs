@@ -2,6 +2,7 @@
 use crate::{
     BLOCK, Complete, Encoding, Node, Outcomes, Plan,
     graph::EdgeId,
+    layout::Strip,
     stages::{Move, Packed},
 };
 use dp_tables::memory::vec_bytes;
@@ -146,17 +147,24 @@ impl<W: Copy> Moves<W> {
     }
 }
 
-/// The values that a move gives to the columns of a row.
+/// The values that a move gives to the columns of a row. The move gives nothing to the columns after
+/// `cells`.
 struct Source<'a, C: Encoding> {
-    /// The first columns all get `covered_value`, which includes the weight.
+    /// The number of columns before those of `cells`.
     covered: usize,
+    /// The value for each of these columns. It includes the weight of the move.
     covered_value: C::Cell,
-    /// The earlier cells for the other columns.
+    /// The earlier cells for the next columns.
     cells: &'a [C::Cell],
     weight: C::Weight,
 }
 
 impl<C: Encoding> Source<'_, C> {
+    /// The column after the last one with a value.
+    fn end(&self) -> usize {
+        self.covered + self.cells.len()
+    }
+
     fn value(&self, encoding: C, column: usize) -> C::Cell {
         column
             .checked_sub(self.covered)
@@ -171,7 +179,7 @@ impl<C: Encoding> Source<'_, C> {
         for cell in covered {
             *cell = encoding.better(*cell, self.covered_value);
         }
-        encoding.raise(others, self.cells, self.weight);
+        encoding.raise(&mut others[..self.cells.len()], self.cells, self.weight);
     }
 
     /// Raise each cell of `row` to the worse value of the two moves.
@@ -179,61 +187,104 @@ impl<C: Encoding> Source<'_, C> {
     #[cold]
     #[inline(never)]
     fn raise_to_worse(&self, other: &Self, encoding: C, row: &mut [C::Cell]) {
-        let first = self.covered.max(other.covered);
+        // From this column on, one of the moves gives nothing.
+        let end = self.end().min(other.end());
+        let row = &mut row[..end];
+        let first = self.covered.max(other.covered).min(end);
         let worse = |column| {
             let [a, b] = [self, other].map(|source| source.value(encoding, column));
             encoding.worse(a, b)
         };
         // The last columns are fewer than a block.
-        let blocks_end = row.len() - (row.len() - first) % BLOCK;
-        for column in (0..first).chain(blocks_end..row.len()) {
+        let blocks_end = end - (end - first) % BLOCK;
+        for column in (0..first).chain(blocks_end..end) {
             row[column] = encoding.better(row[column], worse(column));
         }
-        let [a, b] = [self, other].map(|source| source.cells[first - source.covered..].as_chunks());
+        // If a move covers all columns up to `end`, there are no blocks.
         let blocks = row[first..blocks_end].as_chunks_mut().0;
+        let [a, b] = [self, other]
+            .map(|source| source.cells[first.saturating_sub(source.covered)..].as_chunks());
         for ((block, x), y) in blocks.iter_mut().zip(a.0).zip(b.0) {
             encoding.raise_to_worse(block, (x, self.weight), (y, other.weight));
         }
     }
 }
 
-impl<N: Node, C: Encoding> Plan<N, C> {
-    /// The values that `m` gives to the layer after `earlier`, or `None` if it needs more budget.
-    #[inline]
-    fn source<'a>(
-        &self,
-        earlier: &'a [Vec<C::Cell>],
-        m: Packed<C::Weight>,
-    ) -> Option<Source<'a, C>> {
-        let budget = earlier.len();
-        if usize::from(m.needs) > budget {
-            return None;
+/// An earlier layer, as the moves to a row of `width` columns read it.
+struct Earlier<'a, C: Encoding> {
+    cells: &'a [C::Cell],
+    /// The number of columns of each row in `cells`.
+    len: usize,
+    /// The value of the columns before the first one of these rows, or `None` if that is demand 0.
+    before: Option<C::Cell>,
+    /// The value of a walk that ends in this layer, or `None` if no walk can or these rows do not have
+    /// demand 0.
+    end: Option<C::Cell>,
+    /// The number of columns of these rows before the first one of the new row.
+    offset: usize,
+    width: usize,
+}
+
+impl<'a, C: Encoding> Earlier<'a, C> {
+    /// `cells` has rows with the demands of `from`.
+    fn new(encoding: C, cells: &'a [C::Cell], [from, to]: [Strip; 2], can_end: bool) -> Self {
+        // With other strips, the values of a move could be too low.
+        assert!(from.lo() <= to.lo(), "the new row begins too early");
+        let has_first = from.lo() == 0;
+        Self {
+            cells,
+            len: from.width(),
+            before: (!has_first).then(|| encoding.most()),
+            end: (can_end && has_first).then(|| encoding.complete()),
+            offset: to.lo() - from.lo(),
+            width: to.width(),
         }
-        let left = budget - usize::from(m.cost);
-        let from = &earlier[left][m.child.row() as usize * self.columns..][..self.columns];
-        let ends = m.child.ends()
-            && match self.complete {
-                Complete::WithLeftovers => true,
-                Complete::Exactly => left == 0,
-                // Every cell already allows a walk to end.
-                Complete::Whenever => false,
-            };
-        // If a walk can end here, column `cover` gets the same value as the columns before it.
-        let first = usize::from(ends);
-        let covered = (usize::from(m.cover) + first).min(self.columns);
-        let after = if ends {
-            self.cells.better(from[0], self.cells.complete())
-        } else {
-            from[0]
-        };
-        Some(Source {
-            covered,
-            covered_value: self.cells.earn(after, m.weight),
-            cells: &from[first..][..self.columns - covered],
-            weight: m.weight,
-        })
     }
 
+    /// The values that `m` gives. Column `c` reads column `c - m.cover` of the child. If a walk can end
+    /// with the move, it can end with every column that the move covers.
+    #[inline]
+    fn source(&self, encoding: C, m: Packed<C::Weight>) -> Source<'a, C> {
+        let row = &self.cells[m.child.row() as usize * self.len..][..self.len];
+        let weight = m.weight;
+        let uncovered = |start: usize| {
+            let start = start.min(row.len());
+            let size = self.width.min(row.len() - start);
+            Source {
+                covered: 0,
+                covered_value: row[0],
+                cells: &row[start..][..size],
+                weight,
+            }
+        };
+        let cover = usize::from(m.cover);
+        // Most moves cover nothing.
+        if cover == 0 && !m.child.ends() {
+            return uncovered(self.offset);
+        }
+        let end = self.end.filter(|_| m.child.ends());
+        // If a walk can end here, column `cover` gets the same value as the columns before it.
+        let start = usize::from(end.is_some());
+        let covered = cover + start;
+        if covered <= self.offset {
+            return uncovered(self.offset - cover);
+        }
+        let value = match end {
+            Some(end) => encoding.better(row[0], end),
+            None => self.before.unwrap_or(row[0]),
+        };
+        let covered = (covered - self.offset).min(self.width);
+        let size = (self.width - covered).min(row.len() - start);
+        Source {
+            covered,
+            covered_value: encoding.earn(value, weight),
+            cells: &row[start..][..size],
+            weight,
+        }
+    }
+}
+
+impl<N: Node, C: Encoding> Plan<N, C> {
     /// Write the layer after `earlier` into `layer`, which is empty.
     pub(crate) fn fill_layer(&self, earlier: &[Vec<C::Cell>], layer: &mut Vec<C::Cell>) {
         match &*self.moves {
@@ -270,20 +321,39 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         S: Iterator<Item = Packed<C::Weight>>,
         P: Iterator<Item = [Packed<C::Weight>; 2]>,
     {
-        layer.resize(self.rows.nodes.len() * self.columns, self.nothing());
+        let t = earlier.len();
+        let to = self.strips[t];
+        let layers = earlier.iter().zip(&*self.strips).enumerate();
+        let earlier: Vec<_> = layers
+            .map(|(left, (cells, &from))| {
+                let can_end = match self.complete {
+                    Complete::WithLeftovers => true,
+                    Complete::Exactly => left == 0,
+                    // Every cell already allows a walk to end.
+                    Complete::Whenever => false,
+                };
+                Earlier::new(self.cells, cells, [from, to], can_end)
+            })
+            .collect();
+        // `None` if the move needs more budget.
+        let source = |m: Packed<C::Weight>| {
+            (usize::from(m.needs) <= t)
+                .then(|| earlier[t - usize::from(m.cost)].source(self.cells, m))
+        };
+        layer.resize(self.rows.nodes.len() * to.width(), self.nothing());
         layer
-            .par_chunks_exact_mut(self.columns)
+            .par_chunks_exact_mut(to.width())
             .enumerate()
-            .with_min_len(LEAST_CELLS.div_ceil(self.columns))
+            .with_min_len(LEAST_CELLS.div_ceil(to.width()))
             .for_each(|(row, cells)| {
                 let (singles, pairs) = moves(row);
                 for m in singles {
-                    if let Some(source) = self.source(earlier, m) {
+                    if let Some(source) = source(m) {
                         source.raise(self.cells, cells);
                     }
                 }
                 for [a, b] in pairs {
-                    if let (Some(a), Some(b)) = (self.source(earlier, a), self.source(earlier, b)) {
+                    if let (Some(a), Some(b)) = (source(a), source(b)) {
                         a.raise_to_worse(&b, self.cells, cells);
                     }
                 }

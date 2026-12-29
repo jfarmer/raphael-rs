@@ -2,11 +2,8 @@
 use crate::{
     BuildError, Cost, Cover, Graph, NoWalk, Node, Outcomes, Position, Refusal, Scratch,
     graph::{EdgeId, NodeId},
+    most_cover::{self, Merged},
     stages::read_edges,
-};
-use dp_tables::{
-    memory::MemoryBudget,
-    reach::{self, Merged},
 };
 use std::num::TryFromIntError;
 
@@ -59,11 +56,11 @@ impl<N: Node, E> Graph<N, E> {
             let needs = i64::from(cost.needs) + before;
             // No walk has the budget for a move that is left out here.
             (needs <= highest).then(|| {
-                Ok(reach::Move {
+                Ok(most_cover::Move {
                     child: dp_tables::NodeId(to.0 as usize),
-                    gain: cover.demand.clamp(0, u16::MAX.into()) as u16,
-                    delay: u16::try_from(i64::from(cost.spends) + before - after)?,
-                    start: u16::try_from(needs)?,
+                    cover: cover.demand.clamp(0, u16::MAX.into()) as u16,
+                    cost: u16::try_from(i64::from(cost.spends) + before - after)?,
+                    needs: u16::try_from(needs)?,
                 })
             })
         };
@@ -83,8 +80,7 @@ impl<N: Node, E> Graph<N, E> {
         let merged = Merged::new(rows);
         let demand = from.demand.max(0) as usize;
         let highest = usize::try_from(highest).map_err(|_| Refusal::TooLarge)?;
-        let bytes = MemoryBudget(scratch.bytes);
-        Ok(if merged.reaches(demand, highest, bytes, scratch.stop)? {
+        Ok(if merged.reaches(demand, highest, scratch)? {
             MayHaveWalk::Yes
         } else {
             MayHaveWalk::No(NoWalk(()))

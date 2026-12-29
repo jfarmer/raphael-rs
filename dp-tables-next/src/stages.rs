@@ -1,13 +1,15 @@
 //! From a graph to a plan. Each stage fixes one part of a move, so a solver that tries several
 //! values of a later part does the earlier work once.
 use crate::{
-    BuildError, Encoding, Graph, Node, Refusal,
+    BuildError, Encoding, Graph, NoWalk, Node, Refusal,
     fill::{MoveList, Moves},
-    graph::{EdgeId, KnownNode, NodeId, Outcomes},
+    graph::{EdgeId, KnownNode, Map, NodeId, Outcomes},
+    layout::Strip,
+    most_cover::{self, Merged, Reach},
     table::{NodeLayers, Place, Plan, Rows, updates},
 };
 use dp_tables::{AtomicFlag, memory::vec_bytes};
-use std::{collections::BinaryHeap, hash::Hash, sync::Arc};
+use std::{cmp::Reverse, collections::BinaryHeap, hash::Hash, sync::Arc};
 
 /// What a move takes from the budget.
 #[derive(Clone, Copy, Debug)]
@@ -154,6 +156,7 @@ impl<N: Node, E> Graph<N, E> {
                 count: usize::from(last) + 1,
                 shift: shift as usize,
             },
+            reach_groups: (0..self.nodes.len() as u32).map(NodeId).collect(),
         })
     }
 }
@@ -247,6 +250,8 @@ pub struct Costed<N, E> {
     /// The layers of each node, or `None` if no walk in the scope reaches it.
     node_layers: Vec<Option<NodeLayers>>,
     layers: Layers,
+    /// The first node of the group of each node, see `reach_group`.
+    reach_groups: Vec<NodeId>,
 }
 
 impl<N: Node, E> Costed<N, E> {
@@ -261,8 +266,17 @@ impl<N: Node, E> Costed<N, E> {
     /// each budget needs. A group whose nodes cover different amounts makes the table wider than
     /// necessary. The crate never puts nodes with different shifts in one group.
     #[must_use]
-    pub fn reach_group<G: Eq + Hash>(self, _group: impl Fn(&N) -> G) -> Self {
-        self
+    pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
+        let mut first = Map::default();
+        let nodes = (0..).map(NodeId).zip(&self.graph.nodes);
+        let groups = nodes.zip(&self.node_layers).map(|((id, node), layers)| {
+            let shift = layers.map(|layers| layers.shift);
+            *first.entry((group(node), shift)).or_insert(id)
+        });
+        Self {
+            reach_groups: groups.collect(),
+            ..self
+        }
     }
 
     /// Fix the most demand of a table. A move that covers more counts as covering `demand`.
@@ -273,10 +287,46 @@ impl<N: Node, E> Costed<N, E> {
     pub fn covers(
         &self,
         demand: u16,
-        _scratch: &Scratch<'_>,
+        scratch: &Scratch<'_>,
         cover: impl Fn(&E) -> Cover,
     ) -> Result<Shape<N, E>, BuildError> {
-        Ok(self.shape(demand, cover))
+        let shape = self.shape(demand, cover);
+        // With `Complete::Whenever`, no position is without a complete walk.
+        match (self.scope, self.complete) {
+            (Scope::Everything(_), _) | (_, Complete::Whenever) => Ok(shape),
+            (Scope::FromRoot(_), _) => Ok(Shape {
+                strips: self.strips(&shape, scratch)?,
+                ..shape
+            }),
+        }
+    }
+
+    /// The demands of each layer that a walk from the root needs.
+    fn strips(&self, shape: &Shape<N, E>, scratch: &Scratch<'_>) -> Result<Vec<Strip>, BuildError> {
+        // Every node still has a row of its own.
+        let nodes = &shape.rows.nodes;
+        let mut rows: Vec<_> = (0..nodes.len()).collect();
+        // The root is the only node with the last layer, so it stays first. `Merged::new` needs fewer
+        // rounds if most moves lead to later rows.
+        rows.sort_by_key(|&row| Reverse(shape.rows.last[row]));
+        let moves = |row: usize| {
+            let moves = shape.moves_of(nodes[row], |_| ()).into_iter();
+            let packed = moves.flat_map(|m| m.as_slice().to_vec());
+            packed.map(|(packed, _)| most_cover::Move {
+                child: dp_tables::NodeId(packed.child.row() as usize),
+                cover: packed.cover,
+                cost: packed.cost,
+                needs: packed.needs,
+            })
+        };
+        let merged = Merged::new(rows.iter().map(|&row| {
+            let NodeId(node) = nodes[row];
+            let group = self.reach_groups[node as usize];
+            (dp_tables::NodeId(row), group, moves(row))
+        }));
+        let reach = Reach::new(&merged, self.layers.count - 1, scratch)?;
+        let strips = reach.strips(shape.demand.into());
+        strips.ok_or(BuildError::NoWalk(NoWalk(())))
     }
 
     /// A table without a demand. A walk can end with every move.
@@ -294,6 +344,7 @@ impl<N: Node, E> Costed<N, E> {
             complete: self.complete,
             limits: Arc::new(self.costs.iter().copied().zip(covers).collect()),
             layers: self.layers,
+            strips: vec![Strip::up_to(demand.into()); self.layers.count],
             demand,
             owners,
             shared_moves: None,
@@ -309,6 +360,9 @@ pub struct Shape<N, E> {
     /// The cost and the cover of each edge. The shapes that `stand_in` returns use the same ones.
     limits: Arc<Vec<(Cost, Cover)>>,
     layers: Layers,
+    /// The demands that each layer needs. A position with less than these is not needed, and one with
+    /// more has no walk.
+    strips: Vec<Strip>,
     /// The demand of the root.
     demand: u16,
     /// The node whose row each node reads.
@@ -353,7 +407,7 @@ impl<N: Node, E> Shape<N, E> {
     /// has the moves of all its tables. `Table::shared_bytes` is a part of it.
     pub fn bytes(&self) -> usize {
         let moves = self.shared_moves.as_ref().map_or(0, |moves| moves.bytes());
-        vec_bytes(&self.owners) + self.rows.bytes() + moves
+        vec_bytes(&self.owners) + self.rows.bytes() + vec_bytes(&self.strips) + moves
     }
 
     /// The memory of the costs and the covers. All shapes that `stand_in` and `merge_equal` make from
@@ -379,13 +433,14 @@ impl<N: Node, E> Shape<N, E> {
     /// The cell updates that fill a table up to `budget`, as in `Estimate::updates`.
     pub fn update_count(&self, budget: u16) -> u64 {
         let filled = self.layers.up_to(budget).min(self.layers.count);
-        updates(filled, self.columns(), self.move_count())
+        updates(&self.strips[..filled], self.move_count())
     }
 
     /// The most cells that a table has for one amount of budget. A solver uses this to decide how many
     /// tables it wants.
     pub fn cells_per_budget(&self) -> usize {
-        self.rows.nodes.len() * self.columns()
+        let widest = self.strips.iter().map(|strip| strip.width()).max();
+        self.rows.nodes.len() * widest.expect("a table has a layer")
     }
 
     /// Nodes share a row if their moves have equal edges, costs and covers and lead to nodes that
@@ -449,6 +504,7 @@ impl<N: Node, E> Shape<N, E> {
             complete: self.complete,
             limits: Arc::clone(&self.limits),
             layers: self.layers,
+            strips: self.strips.clone(),
             demand: self.demand,
             owners,
             shared_moves: None,
@@ -505,12 +561,9 @@ impl<N: Node, E> Shape<N, E> {
             moves: Arc::new(moves),
             rows: Arc::clone(&self.rows),
             layers: self.layers,
-            columns: self.columns(),
+            strips: self.strips.clone(),
+            most_demand: self.demand.into(),
         })
-    }
-
-    fn columns(&self) -> usize {
-        usize::from(self.demand) + 1
     }
 
     /// The moves of a node that the last layer of its row has the budget for.

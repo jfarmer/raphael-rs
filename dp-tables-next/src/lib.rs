@@ -12,6 +12,8 @@
 mod cells;
 mod fill;
 mod graph;
+mod layout;
+mod most_cover;
 #[cfg(test)]
 mod plain;
 mod reach;
@@ -25,8 +27,6 @@ pub use graph::{Graph, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk
 pub use reach::MayHaveWalk;
 pub use stages::{Complete, Cost, Costed, Cover, End, MoveStorage, Scope, Scratch, Shape};
 pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};
-
-use dp_tables::reach::ReachError;
 
 /// One number for each of eight positions.
 pub type X8 = [i32; 8];
@@ -64,16 +64,6 @@ pub enum Refusal {
 impl From<Interrupted> for BuildError {
     fn from(Interrupted: Interrupted) -> Self {
         Self::Interrupted
-    }
-}
-
-impl From<ReachError> for BuildError {
-    fn from(error: ReachError) -> Self {
-        match error {
-            ReachError::Interrupted => Self::Interrupted,
-            ReachError::TooLarge => Self::Refused(Refusal::TooLarge),
-            ReachError::OutOfMemory => Self::Refused(Refusal::OutOfMemory),
-        }
     }
 }
 

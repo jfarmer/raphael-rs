@@ -15,7 +15,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         };
         let row = |row| {
             let moves: Vec<_> = self.moves.with_edges(row).collect();
-            (0..self.columns)
+            (0..=self.most_demand)
                 .map(|demand| cell(&moves, demand))
                 .collect()
         };
@@ -24,9 +24,34 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 
     /// A table with every bound of the plan.
     pub(crate) fn fill_plain(&self) -> PlainTable<'_, N, C> {
+        self.fill_with(|_, _| None)
+    }
+
+    /// `fill_plain`, but the demands that the plan leaves out have the value that the engine reads for
+    /// them.
+    pub(crate) fn fill_clipped(&self) -> PlainTable<'_, N, C> {
+        self.fill_with(|layer, demand| {
+            let strip = self.strips[layer];
+            if demand < strip.lo() {
+                Some(self.cells.most())
+            } else {
+                (demand >= strip.lo() + strip.width()).then(|| self.cells.no_walk())
+            }
+        })
+    }
+
+    /// `replaced` gets a layer and a demand, and can return another value for all of their cells.
+    fn fill_with(
+        &self,
+        replaced: impl Fn(usize, usize) -> Option<C::Cell>,
+    ) -> PlainTable<'_, N, C> {
         let mut layers = Vec::new();
-        for _ in 0..self.layers.count {
-            layers.push(self.next_layer(&layers));
+        for t in 0..self.layers.count {
+            let mut layer = self.next_layer(&layers);
+            for (demand, cell) in layer.iter_mut().flat_map(|row| row.iter_mut().enumerate()) {
+                *cell = replaced(t, demand).unwrap_or(*cell);
+            }
+            layers.push(layer);
         }
         PlainTable { plan: self, layers }
     }
@@ -54,7 +79,7 @@ impl<N: Node, C: Encoding> PlainTable<'_, N, C> {
         let Some(layer) = place.layers.layer(budget as usize) else {
             return Bound::Unknown;
         };
-        let demand = demand.clamp(0, self.plan.columns as i32 - 1) as usize;
+        let demand = demand.clamp(0, self.plan.most_demand as i32) as usize;
         let score = self
             .plan
             .cells

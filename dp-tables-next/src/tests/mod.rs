@@ -164,7 +164,14 @@ fn matches_brute_force() {
 fn matches_brute_force_with_refunds() {
     let stop = AtomicFlag::new();
     let mut rng = StdRng::seed_from_u64(7);
-    let [mut refused, mut read, mut unread, mut unknown, mut shifted] = [0; 5];
+    let [
+        mut refused,
+        mut no_walk,
+        mut read,
+        mut unread,
+        mut unknown,
+        mut shifted,
+    ] = [0; 6];
     for _ in 0..1_000 {
         let problem = Problem::random(&mut rng, -1);
         let graph = problem.graph();
@@ -192,7 +199,21 @@ fn matches_brute_force_with_refunds() {
                         continue;
                     }
                     let costed = costed.unwrap();
-                    let shape = costed.covers(TARGET, &scratch(&stop), Edge::cover).unwrap();
+                    let shape = match costed.covers(TARGET, &scratch(&stop), Edge::cover) {
+                        Ok(shape) => shape,
+                        Err(error) => {
+                            assert_eq!(error, BuildError::NoWalk(NoWalk(())));
+                            let question = Question {
+                                complete,
+                                budget: budget.into(),
+                                demand: TARGET.into(),
+                                score: 0,
+                            };
+                            assert!(from_root && problem.best(0, question).is_none());
+                            no_walk += 1;
+                            continue;
+                        }
+                    };
                     let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
                     let table = plan.reserve().unwrap().fill(&stop).unwrap();
                     let mut in_scope = HashSet::new();
@@ -240,11 +261,10 @@ fn matches_brute_force_with_refunds() {
             }
         }
     }
-    println!(
-        "{refused} refused, {read} read, {unread} not read, {unknown} unknown, {shifted} shifted"
-    );
+    println!("{refused} refused, {no_walk} without a walk, {read} read");
+    println!("{unread} not read, {unknown} unknown, {shifted} shifted");
     assert!(
-        [refused, read, unread, unknown, shifted]
+        [refused, no_walk, read, unread, unknown, shifted]
             .iter()
             .all(|&count| count > 1_000)
     );
@@ -278,64 +298,117 @@ fn cheap_cycle_is_refused() {
     }
 }
 
-/// The bounds of `Reserved::fill` and `Plan::fill_plain` must be equal.
+/// The bounds of `Reserved::fill` and `Plan::fill_plain` must be equal for every position that a walk
+/// in the scope reads. The bounds of the others can depend on demands that the table leaves out, and
+/// must be those of `Plan::fill_clipped`.
 #[test]
 fn fill_matches_plain_fill() {
-    fn compare<C: Encoding<Score: PartialEq + Debug>>(plan: &Plan<usize, C>, nodes: &[usize]) {
+    /// `in_scope` has the positions that a walk in the scope reads, or `None` if it reads all. Return
+    /// the number of positions that the table leaves out, and of the others with a higher bound.
+    fn compare<C: Encoding<Score: PartialEq + Debug>>(
+        plan: &Plan<usize, C>,
+        nodes: &[usize],
+        in_scope: Option<&HashSet<(usize, i32, i32)>>,
+        is_at_least: impl Fn(C::Score, C::Score) -> bool,
+    ) -> [usize; 2] {
         let table = plan.reserve().unwrap().fill(&AtomicFlag::new()).unwrap();
-        let plain = plan.fill_plain();
+        let [plain, clipped] = [plan.fill_plain(), plan.fill_clipped()];
+        let [mut left_out, mut higher] = [0; 2];
         for &node in nodes {
             for budget in -1..=i32::from(BUDGET) + 1 {
-                for demand in -1..=plan.columns as i32 {
+                for demand in -1..=plan.most_demand as i32 + 1 {
                     let position = at(node, budget, demand);
-                    assert_eq!(table.bound(position), plain.bound(position), "{position:?}");
+                    let [bound, exact] = [table.bound(position), plain.bound(position)];
+                    if bound == exact {
+                        continue;
+                    }
+                    let is_read =
+                        in_scope.is_none_or(|read| read.contains(&(node, budget, demand)));
+                    assert!(!is_read, "{position:?} {bound:?} {exact:?}");
+                    if bound == Bound::Unknown {
+                        left_out += 1;
+                        continue;
+                    }
+                    assert_eq!(bound, clipped.bound(position), "{position:?}");
+                    match (bound, exact) {
+                        (Bound::AtMost(_), Bound::NoWalk) => {}
+                        (Bound::AtMost(bound), Bound::AtMost(exact)) => {
+                            assert!(is_at_least(bound, exact), "{position:?}");
+                        }
+                        _ => panic!("{position:?} {bound:?} {exact:?}"),
+                    }
+                    higher += 1;
                 }
             }
         }
+        [left_out, higher]
     }
     let stop = AtomicFlag::new();
     let mut rng = StdRng::seed_from_u64(5);
-    let mut compared = 0;
-    let all = Scope::Everything(BUDGET);
-    for (least_cost, scope) in [
-        (1, all),
-        (1, Scope::FromRoot(BUDGET)),
-        (-1, all),
-        (-1, Scope::FromRoot(BUDGET)),
-    ] {
-        for _ in 0..1_000 {
-            let graph = Problem::random(&mut rng, least_cost).graph();
-            for complete in COMPLETES {
-                let costed = graph.costs(scope, complete, |_, edge, _| edge.cost());
-                let costed = match costed {
-                    Ok(costed) => costed,
-                    Err(error) => {
-                        assert!(least_cost < 1, "{error:?}");
-                        continue;
+    let [mut compared, mut left_out, mut higher] = [0; 3];
+    for least_cost in [1, -1] {
+        for scope in [Scope::Everything(BUDGET), Scope::FromRoot(BUDGET)] {
+            for _ in 0..1_000 {
+                let problem = Problem::random(&mut rng, least_cost);
+                if problem.has_cheap_cycle(0, 1, 0, &mut Vec::new()) {
+                    continue;
+                }
+                // Rows with several blocks and a rest.
+                let mut wide = Problem(problem.0.clone());
+                for outcomes in wide.0.iter_mut().flatten() {
+                    *outcomes = outcomes.map(|edge| Edge {
+                        covers: 5 * edge.covers,
+                        ..edge
+                    });
+                }
+                for (problem, target) in [
+                    (&problem, Some(TARGET - 1)),
+                    (&wide, Some(5 * TARGET - 1)),
+                    (&wide, Some(8 * TARGET)),
+                    (&problem, None),
+                ] {
+                    let graph = problem.graph();
+                    let mut read = HashSet::new();
+                    let in_scope = matches!(scope, Scope::FromRoot(_)).then(|| {
+                        let demand = target.unwrap_or(0).into();
+                        problem.read_positions(0, BUDGET.into(), demand, &mut read);
+                        &read
+                    });
+                    for complete in COMPLETES {
+                        let costed = graph.costs(scope, complete, |_, edge, _| edge.cost());
+                        let costed = match costed {
+                            Ok(costed) => costed,
+                            Err(error) => {
+                                let expected = Refusal::RefundWithExactBudget.into();
+                                assert_eq!((least_cost, error), (-1, expected));
+                                continue;
+                            }
+                        };
+                        let shape = match target {
+                            Some(target) => costed.covers(target, &scratch(&stop), Edge::cover),
+                            None => Ok(costed.without_demand()),
+                        };
+                        let Ok(shape) = shape else {
+                            assert!(matches!(scope, Scope::FromRoot(_)));
+                            assert_eq!(shape.err(), Some(BuildError::NoWalk(NoWalk(()))));
+                            continue;
+                        };
+                        let points = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+                        let counts = compare(&points, &graph.nodes, in_scope, |a, b| a >= b);
+                        left_out += counts[0];
+                        higher += counts[1];
+                        let four = shape.earns(FourPoints, |edge| edge.scores).unwrap();
+                        compare(&four, &graph.nodes, in_scope, |a, b| {
+                            a.iter().zip(b).all(|(&a, b)| a >= b)
+                        });
+                        compared += 1;
                     }
-                };
-                let shapes = [
-                    costed.covers(TARGET - 1, &scratch(&stop), Edge::cover),
-                    // Rows with several blocks and a rest.
-                    costed.covers(5 * TARGET - 1, &scratch(&stop), |edge| {
-                        let covers = 5 * edge.covers;
-                        Edge { covers, ..*edge }.cover()
-                    }),
-                    Ok(costed.without_demand()),
-                ];
-                for shape in shapes {
-                    let shape = shape.unwrap();
-                    let points = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-                    compare(&points, &graph.nodes);
-                    let four = shape.earns(FourPoints, |edge| edge.scores).unwrap();
-                    compare(&four, &graph.nodes);
-                    compared += 1;
                 }
             }
         }
     }
-    println!("{compared} shapes");
-    assert!(compared > 20_000);
+    println!("{compared} shapes, {left_out} positions left out, {higher} higher bounds");
+    assert!(compared > 20_000 && left_out > 1_000 && higher > 1_000);
 }
 
 #[test]

@@ -4,10 +4,11 @@ use crate::{
     Refusal, Walk, X8,
     fill::Moves,
     graph::{KnownNode, NodeId, NodeMap, unique_number},
+    layout::Strip,
     stages::{Layers, Move, Packed},
 };
 use dp_tables::{AtomicFlag, memory::vec_bytes};
-use std::{num::NonZeroUsize, sync::Arc};
+use std::{num::NonZeroUsize, ops::Range, sync::Arc};
 
 /// What a table will take, before it has any memory.
 #[derive(Clone, Copy, Debug)]
@@ -129,8 +130,9 @@ impl<N: Node> Rows<N> {
 }
 
 /// See `Estimate::updates`. Layer 0 has none, because every move costs something.
-pub(crate) fn updates(layers: usize, columns: usize, moves: usize) -> u64 {
-    layers.saturating_sub(1) as u64 * columns as u64 * moves as u64
+pub(crate) fn updates(strips: &[Strip], moves: usize) -> u64 {
+    let cells = strips.iter().skip(1).map(|strip| strip.width() as u64);
+    cells.sum::<u64>() * moves as u64
 }
 
 /// A table that is not filled. A plan is cheap to clone, so a solver can keep several.
@@ -140,7 +142,10 @@ pub struct Plan<N, C: Encoding> {
     pub(crate) moves: Arc<Moves<C::Weight>>,
     pub(crate) rows: Arc<Rows<N>>,
     pub(crate) layers: Layers,
-    pub(crate) columns: usize,
+    /// See `Shape::strips`.
+    pub(crate) strips: Vec<Strip>,
+    /// The demand of the root.
+    pub(crate) most_demand: usize,
 }
 
 // `derive` would ask for `N: Clone`.
@@ -152,7 +157,8 @@ impl<N, C: Encoding> Clone for Plan<N, C> {
             moves: Arc::clone(&self.moves),
             rows: Arc::clone(&self.rows),
             layers: self.layers,
-            columns: self.columns,
+            strips: self.strips.clone(),
+            most_demand: self.most_demand,
         }
     }
 }
@@ -182,7 +188,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     /// solver can drop the graph and the other plans.
     pub fn reserve(&self) -> Result<Reserved<N, C>, Refusal> {
         Ok(Reserved {
-            layers: self.empty_layers(self.layers.count)?,
+            layers: self.empty_layers(0..self.layers.count)?,
             plan: self.clone(),
         })
     }
@@ -201,23 +207,24 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         Table {
             cells: self.cells,
             rows: Arc::clone(&self.rows),
-            columns: self.columns,
+            strips: self.strips.clone(),
+            most_demand: self.most_demand,
             values: Vec::new(),
         }
     }
 
-    /// The memory for the cells of `count` layers.
-    fn empty_layers(&self, count: usize) -> Result<Vec<Vec<C::Cell>>, Refusal> {
-        let cells = self.rows.nodes.len().checked_mul(self.columns);
-        let cells = cells.ok_or(Refusal::TooLarge)?;
-        let layer = |_| {
+    /// The memory for the cells of these layers.
+    fn empty_layers(&self, layers: Range<usize>) -> Result<Vec<Vec<C::Cell>>, Refusal> {
+        let layer = |strip: &Strip| {
+            let cells = self.rows.nodes.len().checked_mul(strip.width());
+            let cells = cells.ok_or(Refusal::TooLarge)?;
             let mut layer = Vec::new();
             layer
                 .try_reserve_exact(cells)
                 .map_err(|_| Refusal::OutOfMemory)?;
             Ok(layer)
         };
-        (0..count).map(layer).collect()
+        self.strips[layers].iter().map(layer).collect()
     }
 
     /// The value of a cell to which no move leads.
@@ -300,7 +307,9 @@ impl<N: Node, C: Encoding> Reserved<N, C> {
 pub struct Table<N, C: Encoding> {
     cells: C,
     rows: Arc<Rows<N>>,
-    columns: usize,
+    /// See `Shape::strips`.
+    strips: Vec<Strip>,
+    most_demand: usize,
     /// Each layer has the cells of all rows.
     values: Vec<Vec<C::Cell>>,
 }
@@ -334,11 +343,11 @@ impl<N: Node, C: Encoding> Table<N, C> {
             return Bound::Unknown;
         };
         self.assert_filled(layer, budget);
-        let demand = usize::try_from(demand).unwrap_or(0).min(self.columns - 1);
-        let score = self
-            .cells
-            .score(self.cell(layer, place.index as usize, demand));
-        score.map_or(Bound::NoWalk, Bound::AtMost)
+        let demand = usize::try_from(demand).unwrap_or(0).min(self.most_demand);
+        let Some(cell) = self.cell(layer, place.index as usize, demand) else {
+            return Bound::Unknown;
+        };
+        (self.cells.score(cell)).map_or(Bound::NoWalk, Bound::AtMost)
     }
 
     /// See `NodeMap::find`.
@@ -379,7 +388,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
         debug_assert!(is_same, "the place is from another shape");
         let empty = |above| Bounds {
             cells: self.cells,
-            most_demand: self.columns - 1,
+            most_demand: self.most_demand,
             first: 0,
             row: &[],
             above,
@@ -391,15 +400,19 @@ impl<N: Node, C: Encoding> Table<N, C> {
             return empty(self.cells.most());
         };
         self.assert_filled(layer, budget);
+        let strip = self.strips[layer];
         Bounds {
-            row: &self.values[layer][place.index as usize * self.columns..][..self.columns],
+            first: strip.lo(),
+            row: &self.values[layer][place.index as usize * strip.width()..][..strip.width()],
             ..empty(self.cells.no_walk())
         }
     }
 
     /// The memory that is freed if this table is dropped.
     pub fn own_bytes(&self) -> usize {
-        vec_bytes(&self.values) + self.values.iter().map(vec_bytes).sum::<usize>()
+        vec_bytes(&self.strips)
+            + vec_bytes(&self.values)
+            + self.values.iter().map(vec_bytes).sum::<usize>()
     }
 
     /// The memory that this table shares with the other tables of its `Shape`, without the `NodeMap`,
@@ -409,8 +422,15 @@ impl<N: Node, C: Encoding> Table<N, C> {
         self.rows.bytes()
     }
 
-    fn cell(&self, layer: usize, row: usize, column: usize) -> C::Cell {
-        self.values[layer][row * self.columns + column]
+    /// `None` if the layer leaves out the demand.
+    fn cell(&self, layer: usize, row: usize, demand: usize) -> Option<C::Cell> {
+        let strip = self.strips[layer];
+        let column = demand.checked_sub(strip.lo())?;
+        Some(if column < strip.width() {
+            self.values[layer][row * strip.width() + column]
+        } else {
+            self.cells.no_walk()
+        })
     }
 
     /// Fill one more layer for each one of `layers`, which are empty. After an error, the layers that
@@ -485,8 +505,8 @@ impl<N: Node, C: Encoding> Growing<N, C> {
         let layers = self.plan.layers.up_to(budget);
         let most = self.plan.layers.count;
         assert!(layers <= most, "budget {budget} is above the scope");
-        let missing = layers.saturating_sub(self.table.values.len());
-        let layers = self.plan.empty_layers(missing)?;
+        let filled = self.table.values.len();
+        let layers = self.plan.empty_layers(filled..layers.max(filled))?;
         Ok(self.table.fill(&self.plan, layers, stop)?)
     }
 
@@ -502,17 +522,17 @@ impl<N: Node, C: Encoding> Growing<N, C> {
     /// The updates of the budgets that are filled, as in `Estimate::updates`.
     pub fn update_count(&self) -> u64 {
         let moves = self.plan.moves.count();
-        updates(self.table.values.len(), self.plan.columns, moves)
+        updates(&self.plan.strips[..self.table.values.len()], moves)
     }
 
     /// The number of cells that are filled.
     pub fn filled_cells(&self) -> usize {
-        self.table.values.len() * self.plan.rows.nodes.len() * self.plan.columns
+        self.table.values.iter().map(Vec::len).sum()
     }
 
     /// The memory of the cells and the moves, without the parts that other tables also use.
     pub fn own_bytes(&self) -> usize {
-        self.table.own_bytes() + self.plan.moves.own_bytes()
+        self.table.own_bytes() + self.plan.moves.own_bytes() + vec_bytes(&self.plan.strips)
     }
 
     /// A complete walk that earns the bound of `from`. If ending it is worth as much as going on, it
@@ -524,7 +544,8 @@ impl<N: Node, C: Encoding> Growing<N, C> {
     /// # Panics
     ///
     /// Panics if the bound is unknown, because `NoWalk` is a proof, and if the demand is above the one
-    /// of the root.
+    /// of the root. Panics with `Scope::FromRoot` if the walk reads a demand that the table leaves out.
+    /// No walk from the root does.
     pub fn best_walk(&self, from: Position<N>) -> Result<Walk, NoWalk>
     where
         C: OneScore,
@@ -540,15 +561,21 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             Bound::NoWalk => return Err(NoWalk(())),
             Bound::Unknown => panic!("the table does not have the node with budget {budget}"),
         }
-        let most = plan.columns as i32 - 1;
-        assert!(demand <= most, "the demand is above the one of the root");
+        let most = plan.most_demand;
+        assert!(
+            demand <= most as i32,
+            "the demand is above the one of the root"
+        );
         let place = table.rows.find(&node).expect("the bound is known");
         let mut row = place.index as usize;
         let layer = place.layers.layer(budget as usize);
         let mut layer = layer.expect("the bound is known");
         let mut demand = demand.max(0) as usize;
         let complete = plan.cells.complete();
-        let cell = |layer, row, column| table.cell(layer, row, column);
+        let cell = |layer, row, demand| {
+            let cell = table.cell(layer, row, demand);
+            cell.expect("the table has every demand that the walk reads")
+        };
         let mut walk = Vec::new();
         loop {
             let best = cell(layer, row, demand);
