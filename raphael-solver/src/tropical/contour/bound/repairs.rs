@@ -320,6 +320,12 @@ impl RepairBound {
         })
     }
 
+    pub(in crate::tropical::contour) fn spread(&self) {
+        if let Some(swapped) = &self.swapped {
+            swapped.spread();
+        }
+    }
+
     /// Lower the bounds of `labels`, which are sorted by their effects, and drop those below
     /// `min_upper`.
     pub(in crate::tropical::contour) fn lower_all(&self, labels: &mut Vec<Label>, min_upper: i32) {

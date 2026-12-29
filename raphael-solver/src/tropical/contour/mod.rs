@@ -239,6 +239,7 @@ impl<'a> ContourSolver<'a> {
             eprintln!("SWAP {left:?}");
             log::info!("beam repairs after {labels} labels, at width {width}, waiting {left:?}");
             solver.passes(&mut beam, &mut width, false, stats)?;
+            solver.quality_bound.spread();
         }
         log::info!("beam reads of the pair (setups, states) {:?}", bound::READS);
         if query.stop().is_set() {

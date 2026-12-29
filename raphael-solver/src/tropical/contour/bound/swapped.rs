@@ -44,6 +44,18 @@ pub(super) struct Swapped {
     unit: u32,
     /// The columns of a strip.
     strip: usize,
+    reads: std::sync::Mutex<Vec<Read>>,
+}
+
+/// A state that was compared with the table.
+#[derive(Clone, Copy)]
+struct Read {
+    row: u32,
+    progress: u16,
+    quality: u16,
+    /// The most budget with any set of repairs.
+    budget: [u16; P],
+    excluded: bool,
 }
 
 /// `relax` for a finished craft, which needs no more budget.
@@ -127,6 +139,7 @@ impl Swapped {
             rows,
             unit,
             strip,
+            reads: std::sync::Mutex::default(),
         };
         let start = SimulationState::new(&sim);
         let sets = &this.repairs;
@@ -230,6 +243,150 @@ impl Swapped {
         );
     }
 
+    /// Log how many cells the reads need.
+    pub(super) fn spread(&self) {
+        let reads = self.reads.lock().unwrap();
+        let excluded = reads.iter().filter(|read| read.excluded).count();
+        let n = self.rows.len();
+        let cells = (self.values.len() - n * P * self.strip) as f64;
+        log::info!(
+            "beam spread: {} reads, {excluded} excluded, {:.0} M cells",
+            reads.len(),
+            cells / 1e6
+        );
+        let arcs = self.rows.iter().map(|row| {
+            let singles = row.single.iter().map(Vec::len).sum::<usize>();
+            singles + 2 * row.either.iter().map(Vec::len).sum::<usize>()
+        });
+        let levels = self.values.len() / (n * P * self.strip) - 1;
+        let once = arcs.sum::<usize>() * levels * self.strip * P;
+        log::info!(
+            "beam spread: one full pass is {:.0} M updates",
+            once as f64 / 1e6
+        );
+        for only_excluded in [false, true] {
+            for start in [true, false] {
+                let parts: Vec<_> = (0..P)
+                    .into_par_iter()
+                    .map(|w| self.spread_of(&reads, only_excluded, start, w))
+                    .collect();
+                let share: Vec<_> = (parts.iter())
+                    .map(|part| (part[0] as f64 / cells * P as f64 * 1000.0).round() / 1000.0)
+                    .collect();
+                let sum = |i: usize, planes: &[usize]| {
+                    planes.iter().map(|&w| parts[w][i]).sum::<u64>() as f64 / 1e6
+                };
+                log::info!(
+                    "beam spread: excluded only {only_excluded}, start values {start}: share of the cells {share:?}, {:.0} M updates for 6 and 10, {:.0} M for 8, {:.0} k strips of {:.0} k",
+                    sum(1, &[0, 2]),
+                    sum(1, &[1]),
+                    sum(2, &[0, 2]) * 1e3,
+                    cells / self.strip as f64 / 1e3 * 2.0 / P as f64,
+                );
+            }
+        }
+    }
+
+    /// The touched cells, their updates and the touched strips at one price.
+    fn spread_of(&self, reads: &[Read], only_excluded: bool, start: bool, w: usize) -> [u64; 3] {
+        let (n, strip) = (self.rows.len(), self.strip);
+        let levels = self.values.len() / (n * P * strip);
+        let mut budget = vec![0_u16; levels * n * strip];
+        for read in reads.iter().filter(|read| read.excluded || !only_excluded) {
+            let at = (usize::from(read.progress) * n + read.row as usize) * strip;
+            let cell = &mut budget[at + usize::from(read.quality)];
+            *cell = (*cell).max(read.budget[w]);
+        }
+        // A move costs at least `ratio / 8` of its cost at the price 8/8.
+        let ratio = PRICES[w].min(8) as u32;
+        let slack = |v: u16| {
+            if v == NEVER {
+                NEVER
+            } else {
+                (u32::from(v) * ratio / 8).saturating_sub(1) as u16
+            }
+        };
+        let mut least = vec![0_u16; strip];
+        let mut sent = vec![0_u16; strip];
+        let mut result = [0; 3];
+        for p in (1..levels).rev() {
+            let mut queued: Vec<bool> = (0..n)
+                .map(|r| {
+                    budget[(p * n + r) * strip..][..strip]
+                        .iter()
+                        .any(|&b| b > 0)
+                })
+                .collect();
+            // Parents come after their children in the order of the rows.
+            let mut settled = false;
+            while !settled {
+                settled = true;
+                for r in (0..n).rev() {
+                    if !std::mem::take(&mut queued[r]) {
+                        continue;
+                    }
+                    let at = (p * n + r) * strip;
+                    let row = &self.rows[r];
+                    self.least(p, r, w, start, &slack, &mut least);
+                    for ((sent, &b), &l) in sent.iter_mut().zip(&budget[at..]).zip(&least) {
+                        *sent = if b >= l { b } else { 0 };
+                    }
+                    if sent.iter().all(|&b| b == 0) {
+                        continue;
+                    }
+                    let inside = row.single[1].iter().chain(row.either[1].iter().flatten());
+                    for a in inside {
+                        let to = (p * n + a.row as usize) * strip;
+                        if send(&sent, &mut budget[to..to + strip], a, w) {
+                            queued[a.row as usize] = true;
+                            settled = false;
+                        }
+                    }
+                }
+            }
+            for (r, row) in self.rows.iter().enumerate() {
+                let at = (p * n + r) * strip;
+                self.least(p, r, w, start, &slack, &mut least);
+                let mut touched = 0;
+                for ((sent, &b), &l) in sent.iter_mut().zip(&budget[at..]).zip(&least) {
+                    *sent = if b > 0 && b >= l { b } else { 0 };
+                    touched += u64::from(*sent > 0);
+                }
+                if touched == 0 {
+                    continue;
+                }
+                let arcs = |i: usize| (row.single[i].len() + 2 * row.either[i].len()) as u64;
+                result[0] += touched;
+                result[1] += touched * (arcs(0) + arcs(1));
+                result[2] += 1;
+                for a in row.single[0].iter().chain(row.either[0].iter().flatten()) {
+                    if let Some(q) = p.checked_sub(a.progress.into()).filter(|&q| q > 0) {
+                        let to = (q * n + a.row as usize) * strip;
+                        send(&sent, &mut budget[to..to + strip], a, w);
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// The values that a strip starts with, or its final ones.
+    fn least(
+        &self,
+        p: usize,
+        r: usize,
+        w: usize,
+        start: bool,
+        slack: &impl Fn(u16) -> u16,
+        out: &mut [u16],
+    ) {
+        let plane = if start { 1 } else { w };
+        let at = ((p * self.rows.len() + r) * P + plane) * self.strip;
+        for (out, &v) in out.iter_mut().zip(&self.values[at..]) {
+            *out = if start { slack(v) } else { v };
+        }
+    }
+
     /// Whether a label may still gain enough for a total quality of `min_upper`.
     pub(super) fn may_reach(&self, label: &Label, min_upper: i32) -> bool {
         let s = label.state();
@@ -268,16 +425,51 @@ impl Swapped {
             let credit = self.rows[row as usize].credit;
             let first = (p * self.rows.len() + row as usize) * P * self.strip + q;
             let least: [u16; P] = std::array::from_fn(|w| self.values[first + w * self.strip]);
-            sets.iter().any(|&set| {
+            let excluded = !sets.iter().any(|&set| {
                 (0..P).all(|w| {
                     least[w] != NEVER
                         && budgets[w] + credit + self.budgets[w].gain(set) >= i32::from(least[w])
                 })
-            })
+            });
+            let budget = std::array::from_fn(|w| {
+                let gain = sets
+                    .iter()
+                    .map(|&set| self.budgets[w].gain(set))
+                    .max()
+                    .unwrap();
+                (budgets[w] + credit + gain).max(0) as u16
+            });
+            self.reads.lock().unwrap().push(Read {
+                row,
+                progress: p as u16,
+                quality: q as u16,
+                budget,
+                excluded,
+            });
+            !excluded
         };
         const { assert!(LossLevel::COUNT > 0) };
         WorstCase::split(s.unreliable_quality, nodes.loss_samples).least(possible)
     }
+}
+
+/// Give the child of an arc the budgets that are left. Return whether one of them rises.
+fn send(from: &[u16], to: &mut [u16], a: &Arc, w: usize) -> bool {
+    let shift = usize::from(a.quality).min(from.len() - 1);
+    let mut risen = 0;
+    for (to, from) in to.iter_mut().zip(&from[shift..]) {
+        let left = from.saturating_sub(a.cost[w]);
+        risen |= left & u16::from(left > *to).wrapping_neg();
+        *to = (*to).max(left);
+    }
+    // Less need than the gain leaves none.
+    let left = from[..shift]
+        .iter()
+        .max()
+        .map_or(0, |b| b.saturating_sub(a.cost[w]));
+    risen |= left & u16::from(left > to[0]).wrapping_neg();
+    to[0] = to[0].max(left);
+    risen > 0
 }
 
 /// The largest budget with which a state can arrive at each row, for each progress that it can still

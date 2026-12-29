@@ -152,6 +152,12 @@ impl PooledQualityBound {
         first + self.repairs.as_ref().map_or(0, RepairBound::bytes)
     }
 
+    pub(super) fn spread(&self) {
+        if let Some(repairs) = &self.repairs {
+            repairs.spread();
+        }
+    }
+
     /// See `RepairBound::lower_all`. `labels` are the ones that a pass takes.
     pub(super) fn lower_taken(&self, labels: &mut Vec<super::Label>, min_upper: u16) {
         if let Some(repairs) = self.repairs.as_ref().filter(|_| super::bound::lazy()) {
