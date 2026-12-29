@@ -67,12 +67,9 @@ def solve(port, version, craft, runs):
                     return replies.pop(id)
             return dict(answers=[], seconds=[], bytes=None, threads=None, end="no reply: " + logs[id].read_text(errors="replace")[-600:])
         finally:
-            os.killpg(chrome.pid, signal.SIGTERM)
-            try:
-                chrome.wait(5)
-            except subprocess.TimeoutExpired:
-                os.killpg(chrome.pid, signal.SIGKILL)
-                chrome.wait()
+            # The page has already sent its result. After SIGTERM most machines need 5 s or more.
+            os.killpg(chrome.pid, signal.SIGKILL)
+            chrome.wait()
             shutil.rmtree(profile, ignore_errors=True)
 
 
