@@ -1,0 +1,34 @@
+name: Time the fill with other orders of the rows
+
+on:
+  push:
+    branches: ["experiment/changed-columns"]
+
+permissions:
+  contents: read
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          mkdir -p raphael-solver/examples && cp count-bench/due.rs raphael-solver/examples/
+          cargo build -q --release -p raphael-solver --example due
+          cat count-bench/all/*.txt | sort -u | awk "NR % 11 == 0" | awk "NR % 20 == ${{ matrix.part }}" > part.txt
+          split -l 1 -d -a 3 part.txt one-
+          for round in 0 1; do n=$round; for one in one-*; do for k in 0 1 2 3 4; do o=$(((n+k)%5))
+            RAYON_NUM_THREADS=4 ORDER=$o timeout 60 target/release/examples/due "order$o" "$one" >> "rows-${{ matrix.part }}.txt" || true
+          done; n=$((n+1)); done; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rows-${{ matrix.part }}
+          path: rows-*.txt

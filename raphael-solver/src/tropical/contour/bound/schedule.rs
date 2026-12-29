@@ -288,12 +288,14 @@ impl Graph {
 
     pub(super) fn pack_rows(&self, grid: Grid) -> Option<PackedRows> {
         let index = self.reindex(grid)?;
-        let rows = index.rows()?;
+        let mut rows = index.rows()?;
         let RowIndex {
             budget_schedule: BudgetSchedule { budget, .. },
             places,
             ..
         } = index;
+        let mut places = places;
+        reorder(&mut rows, &mut places);
         Some(PackedRows {
             budget,
             places,
@@ -812,5 +814,77 @@ pub(super) mod tests {
         assert!(!same(effects.with_waste_not(3)));
         assert!(!same(effects.with_heart_and_soul_active(true)));
         assert!(!same(effects.with_combo(Combo::SynthesisBegin)));
+    }
+}
+
+/// Change the order of the rows, see `ORDER` in the experiment.
+fn reorder(rows: &mut Vec<PackedRow>, places: &mut [Option<Place<TableNode>>]) {
+    let mode = std::env::var("ORDER").map_or(0, |mode| mode.parse().unwrap());
+    if mode == 0 {
+        return;
+    }
+    let reads: Vec<Vec<(u16, u32)>> = (rows.par_iter())
+        .map(|row| {
+            let arcs = row.arcs.single.iter().chain(row.arcs.either.iter().flatten());
+            let used = arcs.filter(|arc| u32::from(arc.start) <= row.limit);
+            used.map(|arc| (arc.delay.get(), arc.child.0)).collect()
+        })
+        .collect();
+    let mut longest = vec![0; rows.len()];
+    for &(delay, child) in reads.iter().flatten() {
+        let longest = &mut longest[child as usize];
+        *longest = usize::from(delay).max(*longest);
+    }
+    let full = table::full_layers(&longest);
+    // `order[i]` is the old number of row i, and `place` is the inverse.
+    let mut order: Vec<u32> = (0..rows.len() as u32).collect();
+    let mut place = order.clone();
+    let update = |order: &[u32], place: &mut [u32]| {
+        for (i, &row) in order.iter().enumerate() {
+            place[row as usize] = i as u32;
+        }
+    };
+    if mode == 2 || mode == 4 {
+        for _ in 0..8 {
+            let mean: Vec<f64> = (0..rows.len())
+                .into_par_iter()
+                .map(|row| {
+                    let sum: f64 = (reads[row].iter())
+                        .map(|&(_, child)| f64::from(place[child as usize]))
+                        .sum();
+                    (sum + f64::from(place[row])) / (reads[row].len() + 1) as f64
+                })
+                .collect();
+            order.par_sort_unstable_by(|&a, &b| {
+                let key = |row: u32| longest[row as usize] <= full;
+                (key(a).cmp(&key(b)))
+                    .then(mean[a as usize].total_cmp(&mean[b as usize]))
+                    .then(a.cmp(&b))
+            });
+            update(&order, &mut place);
+        }
+    }
+    for _ in 0..[0, 1, 0, 2, 1][mode] {
+        let keys: Vec<Vec<(u16, u32)>> = (reads.par_iter())
+            .map(|reads| reads.iter().map(|&(d, child)| (d, place[child as usize])).collect())
+            .collect();
+        order.par_sort_unstable_by(|&a, &b| {
+            let key = |row: u32| longest[row as usize] <= full;
+            (key(a).cmp(&key(b)))
+                .then_with(|| keys[a as usize].cmp(&keys[b as usize]))
+                .then(a.cmp(&b))
+        });
+        update(&order, &mut place);
+    }
+    let mut old: Vec<Option<PackedRow>> = std::mem::take(rows).into_iter().map(Some).collect();
+    rows.extend(order.iter().map(|&row| old[row as usize].take().unwrap()));
+    rows.par_iter_mut().for_each(|row| {
+        let arcs = row.arcs.single.iter_mut();
+        for arc in arcs.chain(row.arcs.either.iter_mut().flatten()) {
+            arc.child = TableNode(place[arc.child.0 as usize]);
+        }
+    });
+    for entry in places.iter_mut().flatten() {
+        entry.row = TableNode(place[entry.row.0 as usize]);
     }
 }
