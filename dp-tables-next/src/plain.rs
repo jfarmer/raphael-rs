@@ -48,12 +48,12 @@ impl<N: Node, C: Encoding> PlainTable<'_, N, C> {
         if budget < 0 {
             return Bound::NoWalk;
         }
-        let place = self.plan.rows.of.get(&node);
+        let place = self.plan.rows.find(&node);
         let (Some(place), Some(layer)) = (place, self.layers.get(budget as usize)) else {
             return Bound::Unknown;
         };
         let demand = demand.clamp(0, self.plan.columns as i32 - 1) as usize;
-        let score = self.plan.cells.score(layer[place.index][demand]);
+        let score = self.plan.cells.score(layer[place.index as usize][demand]);
         score.map_or(Bound::NoWalk, Bound::AtMost)
     }
 }

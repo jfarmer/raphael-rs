@@ -21,7 +21,8 @@ mod table;
 mod tests;
 
 pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
-pub use graph::{Graph, Moves, Node, Outcomes, Position, Walk};
+pub use graph::{Graph, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk};
+pub use reach::MayHaveWalk;
 pub use stages::{Complete, Cost, Costed, Cover, End, MoveStorage, Scope, Scratch, Shape};
 pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};
 

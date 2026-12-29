@@ -1,6 +1,6 @@
 //! Whether a position may have a complete walk, without a table.
 use crate::{
-    BuildError, Cost, Cover, Graph, Node, Outcomes, Position, Refusal, Scratch,
+    BuildError, Cost, Cover, Graph, NoWalk, Node, Outcomes, Position, Refusal, Scratch,
     graph::{EdgeId, NodeId},
     stages::read_edges,
 };
@@ -10,9 +10,16 @@ use dp_tables::{
 };
 use std::num::TryFromIntError;
 
+/// The answer of `Graph::may_have_walk`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MayHaveWalk {
+    /// This proves nothing.
+    Yes,
+    No(NoWalk),
+}
+
 impl<N: Node, E> Graph<N, E> {
-    /// Whether `from` may have a complete walk. `false` is a proof that it has none. `true` proves
-    /// nothing.
+    /// Whether `from` may have a complete walk.
     ///
     /// This does not need a table. Unlike `costs`, it allows cycles that cost nothing, but not cycles
     /// that give budget back. It takes both outcomes of a move for moves of their own and lets a walk
@@ -27,13 +34,14 @@ impl<N: Node, E> Graph<N, E> {
         from: Position<N>,
         scratch: &Scratch<'_>,
         read: impl Fn(&N, &E, &N) -> (Cost, Cover),
-    ) -> Result<bool, BuildError> {
-        let NodeId(start) = self.ids[&from.node];
+    ) -> Result<MayHaveWalk, BuildError> {
+        let start = self.find(&from.node).expect("the graph has the node");
+        let NodeId(start) = self.node_map.id(start);
         let start = start as usize;
         let edges = read_edges(self, read);
         let spent = least_spent(self, &edges, start).ok_or(Refusal::CheapCycle)?;
         if from.budget < 0 {
-            return Ok(false);
+            return Ok(MayHaveWalk::No(NoWalk(())));
         }
         // `Merged` does not allow a move that gives budget back. Shift the budget of each node by what
         // a walk to it spends at least. No move gives back more than the difference of two shifts. The
@@ -75,7 +83,12 @@ impl<N: Node, E> Graph<N, E> {
         let merged = Merged::new(rows);
         let demand = from.demand.max(0) as usize;
         let highest = usize::try_from(highest).map_err(|_| Refusal::TooLarge)?;
-        Ok(merged.reaches(demand, highest, MemoryBudget(scratch.bytes), scratch.stop)?)
+        let bytes = MemoryBudget(scratch.bytes);
+        Ok(if merged.reaches(demand, highest, bytes, scratch.stop)? {
+            MayHaveWalk::Yes
+        } else {
+            MayHaveWalk::No(NoWalk(()))
+        })
     }
 }
 

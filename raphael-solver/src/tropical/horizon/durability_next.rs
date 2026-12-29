@@ -6,7 +6,8 @@
 use super::*;
 use crate::tropical::TABLE_BYTES;
 use dp_tables_next::{
-    Bound, BuildError, Complete, Cost, Cover, FourPoints, Graph, Position, Scope, Scratch, Table,
+    Bound, BuildError, Complete, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scope,
+    Scratch, Table,
 };
 use raphael_sim::{Effects, Settings, SpecialQualityState, TricksOfTheTrade};
 use std::sync::Arc;
@@ -38,6 +39,7 @@ impl Node {
 }
 
 /// What an action does to the parts of a craft that are not in a `Node`.
+#[derive(PartialEq)]
 struct Edge {
     steps: u8,
     progress: u16,
@@ -52,7 +54,13 @@ struct CpTerms;
 
 impl CpTerms {
     fn action(edge: &Edge) -> (Cost, Cover) {
-        (Cost::new(edge.cp), Cover::new(edge.progress.into()))
+        // Only an action that adds progress can finish a craft.
+        let end = if edge.progress > 0 {
+            End::Allowed
+        } else {
+            End::Forbidden
+        };
+        (Cost::new(edge.cp), Cover::new(edge.progress.into(), end))
     }
 
     fn craft(settings: &Settings) -> Position<Node> {
@@ -96,13 +104,16 @@ impl StepTerms {
 }
 
 /// The actions of a craft with its full durability. Both questions read this graph.
-pub(super) struct DurabilityGraph(Arc<Graph<Node, Edge>>);
+pub(super) struct DurabilityGraph {
+    settings: CraftSettings,
+    graph: Arc<Graph<Node, Edge>>,
+}
 
 impl DurabilityGraph {
-    pub(super) fn explore(settings: CraftSettings, stop: &AtomicFlag) -> Result<Self, BuildError> {
+    pub(super) fn explore(craft: CraftSettings, stop: &AtomicFlag) -> Result<Self, BuildError> {
         const CP: u16 = 2000;
-        let root = Node::new(SimulationState::new(&settings.simulator_settings));
-        let mut settings = **settings;
+        let root = Node::new(SimulationState::new(&craft.simulator_settings));
+        let mut settings = **craft;
         settings.simulator_settings.max_progress = u16::MAX;
         // The simulator limits CP to `max_cp`, so leave room for the CP that Tricks restores.
         settings.simulator_settings.max_cp = CP + TricksOfTheTrade::CP_RESTORE;
@@ -135,35 +146,35 @@ impl DurabilityGraph {
                 out.to(if is_over { Node::END } else { Node::new(after) }, edge);
             }
         });
-        graph.map(Self)
+        Ok(Self {
+            settings: craft,
+            graph: Arc::new(graph?),
+        })
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.0.bytes()
+        self.graph.bytes() + self.graph.node_map().bytes()
     }
 
-    /// `Excluded` if no macro of any length finishes the craft, at any quality. `settings` must be
-    /// those of `explore`.
+    /// `Excluded` if no macro of any length finishes the craft, at any quality.
     pub(super) fn check_progress(
         &self,
-        settings: CraftSettings,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Verdict, BuildError> {
+        let Self { settings, graph } = self;
         let craft = CpTerms::craft(&settings.simulator_settings);
         let scratch = Scratch {
             bytes: TABLE_BYTES.0,
             stop,
         };
-        let may_finish =
-            (self.0).may_have_walk(craft, &scratch, |_, edge, _| CpTerms::action(edge))?;
+        let answer = graph.may_have_walk(craft, &scratch, |_, edge, _| CpTerms::action(edge))?;
         // `may_have_walk` can stop before it has computed all of these.
-        let values = self.0.node_count() * (usize::from(settings.max_cp()) + 1);
+        let values = graph.node_count() * (usize::from(settings.max_cp()) + 1);
         stats.bound_values = stats.bound_values.saturating_add(values);
-        Ok(if may_finish {
-            Verdict::Unknown
-        } else {
-            Verdict::Excluded
+        Ok(match answer {
+            MayHaveWalk::Yes => Verdict::Unknown,
+            MayHaveWalk::No(_) => Verdict::Excluded,
         })
     }
 }
@@ -177,8 +188,7 @@ pub(super) struct ProgressInSteps {
 
 impl ProgressInSteps {
     pub(super) fn build(
-        DurabilityGraph(graph): &DurabilityGraph,
-        settings: CraftSettings,
+        DurabilityGraph { settings, graph }: &DurabilityGraph,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, BuildError> {
@@ -208,7 +218,8 @@ impl ProgressInSteps {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.table.own_bytes() + self.table.shared_bytes()
+        let table = &self.table;
+        table.own_bytes() + table.shared_bytes() + table.node_map().bytes()
     }
 
     /// One upper bound for each price, or `None` if the table does not cover the state.
@@ -294,14 +305,14 @@ mod tests {
                 (new, old) => panic!("{:?} {:?} {settings:?}", new.err(), old.err()),
             };
             crafts += 1;
-            with_refund += usize::from(graph.0.nodes().any(|(_, moves)| {
+            with_refund += usize::from(graph.graph.nodes().any(|(_, moves)| {
                 let mut edges = moves.map(|outcomes| match outcomes {
                     Outcomes::Single((_, edge)) => edge,
                     Outcomes::Worst(_) => panic!("every action has one outcome"),
                 });
                 edges.any(|edge| edge.cp < 0)
             }));
-            let new = ProgressInSteps::build(&graph, craft, &stop, &mut new_stats).unwrap();
+            let new = ProgressInSteps::build(&graph, &stop, &mut new_stats).unwrap();
             assert_eq!(new_stats.bound_values, old_stats.bound_values);
             for (
                 &Node {
@@ -309,7 +320,7 @@ mod tests {
                     effects,
                 },
                 moves,
-            ) in graph.0.nodes()
+            ) in graph.graph.nodes()
             {
                 nodes += 1;
                 edges += moves.count();
@@ -339,7 +350,11 @@ mod tests {
                 settings.simulator_settings.max_progress = max_progress;
                 let craft = CraftSettings::new(settings).unwrap();
                 let mut stats = Statistics::default();
-                let new = graph.check_progress(craft, &stop, &mut stats).unwrap();
+                let graph = DurabilityGraph {
+                    settings: craft,
+                    graph: Arc::clone(&graph.graph),
+                };
+                let new = graph.check_progress(&stop, &mut stats).unwrap();
                 (craft, new)
             };
             let [mut low, mut high] = [0, u16::MAX];
@@ -378,7 +393,7 @@ mod tests {
         let old = durability::Table::build(HorizonSettings::new(craft), &stop, &mut stats);
         let old = old.unwrap();
         let graph = DurabilityGraph::explore(craft, &stop).unwrap();
-        let new = ProgressInSteps::build(&graph, craft, &stop, &mut stats).unwrap();
+        let new = ProgressInSteps::build(&graph, &stop, &mut stats).unwrap();
         [
             Box::new(move |state, steps| old.upper(state, steps)),
             Box::new(move |state, steps| new.upper(state, steps)),
@@ -392,7 +407,7 @@ mod tests {
         let mut stats = Statistics::default();
         let old = durability::check_progress(craft, &stop, &mut stats).unwrap();
         let graph = DurabilityGraph::explore(craft, &stop).unwrap();
-        let new = graph.check_progress(craft, &stop, &mut stats).unwrap();
+        let new = graph.check_progress(&stop, &mut stats).unwrap();
         [old, new]
     }
 

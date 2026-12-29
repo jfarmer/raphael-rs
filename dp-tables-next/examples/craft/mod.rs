@@ -2,7 +2,7 @@
 //! action that restores durability.
 #![allow(dead_code)]
 use dp_tables::AtomicFlag;
-use dp_tables_next::{BuildError, Graph, X8};
+use dp_tables_next::{BuildError, End, Graph, X8};
 use std::sync::Arc;
 
 /// What a macro has to reach, and what the crafter starts with.
@@ -90,6 +90,17 @@ fn action(cp: i32, durability: i32, progress: i32, quality: i32) -> Action {
     }
 }
 
+impl Action {
+    /// Only an action that adds progress can finish a craft.
+    pub fn end(&self) -> End {
+        if self.progress > 0 {
+            End::Allowed
+        } else {
+            End::Forbidden
+        }
+    }
+}
+
 /// In the solver, `raphael-sim` does this.
 pub fn actions(from: Effects) -> Vec<(Effects, Action)> {
     let next = from.tick();
@@ -128,9 +139,10 @@ pub fn actions(from: Effects) -> Vec<(Effects, Action)> {
 }
 
 pub fn graph(stop: &AtomicFlag) -> Result<Arc<Graph<Effects, Action>>, BuildError> {
-    Graph::explore(Effects::START, 10_000, stop, |effects, out| {
+    let graph = Graph::explore(Effects::START, 10_000, stop, |effects, out| {
         for (next, action) in actions(effects) {
             out.to(next, action);
         }
-    })
+    });
+    graph.map(Arc::new)
 }

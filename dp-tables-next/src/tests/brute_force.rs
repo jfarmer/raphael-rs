@@ -21,11 +21,12 @@ impl Edge {
     }
 
     pub fn cover(&self) -> Cover {
-        Cover::new(self.covers).end(if self.ends {
+        let end = if self.ends {
             End::Allowed
         } else {
             End::Forbidden
-        })
+        };
+        Cover::new(self.covers, end)
     }
 
     fn random(rng: &mut StdRng, nodes: usize, spends: i32) -> Self {
@@ -97,6 +98,10 @@ impl Problem {
     }
 
     pub fn graph(&self) -> Arc<Graph<usize, Edge>> {
+        Arc::new(self.unshared_graph())
+    }
+
+    pub fn unshared_graph(&self) -> Graph<usize, Edge> {
         let graph = Graph::explore(0, self.0.len(), &AtomicFlag::new(), |node, out| {
             for &outcomes in &self.0[node] {
                 match outcomes {

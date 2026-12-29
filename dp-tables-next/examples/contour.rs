@@ -7,8 +7,10 @@ use craft::{
 };
 use dp_tables::AtomicFlag;
 use dp_tables_next::{
-    BuildError, Capped, Complete, Cost, Cover, Place, Refusal, Reserved, Scope, Scratch, Table, X8,
+    BuildError, Capped, Complete, Cost, Cover, Place, Position, Refusal, Reserved, Scope, Scratch,
+    Table, X8,
 };
+use std::num::NonZeroUsize;
 
 const LIMIT: usize = 1 << 30;
 
@@ -68,6 +70,7 @@ struct Fitting {
 fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, BuildError> {
     let scratch = Scratch { bytes: LIMIT, stop };
     let budget = Terms::budget(settings.max_cp, settings.max_durability);
+    let budget = u16::try_from(budget).map_err(|_| Refusal::TooLarge)?;
     let costed = craft::graph(stop)?
         .costs(
             Scope::FromRoot(budget),
@@ -85,9 +88,13 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
         let cells = Capped {
             cap: settings.max_quality,
         };
+        let Ok(demand) = u16::try_from(terms.demand(settings.max_progress)) else {
+            refused.push(Refusal::TooLarge);
+            continue;
+        };
         let plan = costed
-            .covers(terms.demand(settings.max_progress), &scratch, |action| {
-                Cover::new(terms.demand(action.progress))
+            .covers(demand, &scratch, |action| {
+                Cover::new(terms.demand(action.progress), action.end())
             })
             .and_then(|shape| shape.merge_equal().earns(cells, |action| action.quality));
         let plan = match plan {
@@ -98,7 +105,7 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
             }
             Err(error) => return Err(error),
         };
-        for amounts in 1..=3 {
+        for amounts in [1, 2, 3].map(|amounts| NonZeroUsize::new(amounts).expect("not 0")) {
             let plan = plan.clone().share_budgets(amounts);
             if plan.estimate().peak_bytes > LIMIT {
                 refused.push(Refusal::TooLarge);
@@ -127,7 +134,7 @@ impl Contour {
     fn freeze(&self, effects: Effects) -> Frozen<'_> {
         Frozen {
             contour: self,
-            place: self.table.place(&effects),
+            place: (self.table.find(&effects)).and_then(|node| self.table.place(node)),
         }
     }
 }
@@ -146,9 +153,12 @@ impl Frozen<'_> {
             return [most; 8];
         };
         std::array::from_fn(|i| {
-            let budget = Terms::budget(crafts.cp[i], crafts.durability[i]);
-            let demand = terms.demand(SETTINGS.max_progress - crafts.progress[i]);
-            match table.bound_at(place, budget, demand, CANNOT_FINISH) {
+            let position = Position {
+                node: place,
+                budget: Terms::budget(crafts.cp[i], crafts.durability[i]),
+                demand: terms.demand(SETTINGS.max_progress - crafts.progress[i]),
+            };
+            match table.bound_at(position, CANNOT_FINISH) {
                 CANNOT_FINISH => CANNOT_FINISH,
                 more => most.min(crafts.quality[i] + more),
             }

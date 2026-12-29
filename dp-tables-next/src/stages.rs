@@ -1,9 +1,9 @@
 //! From a graph to a plan. Each stage fixes one part of a move, so a solver that tries several
 //! values of a later part does the earlier work once.
 use crate::{
-    Bound, BuildError, Encoding, Graph, NoWalk, Node, Points, Position, Refusal,
+    BuildError, Encoding, Graph, Node, Refusal,
     fill::Moves,
-    graph::{EdgeId, NodeId, Outcomes},
+    graph::{EdgeId, KnownNode, NodeId, Outcomes},
     table::{Place, Plan, Rows, own_rows, updates},
 };
 use dp_tables::AtomicFlag;
@@ -50,23 +50,8 @@ pub struct Cover {
 }
 
 impl Cover {
-    /// A walk can end with the move if the move covers something.
-    pub fn new(demand: i32) -> Self {
-        Self {
-            demand,
-            end: if demand > 0 {
-                End::Allowed
-            } else {
-                End::Forbidden
-            },
-        }
-    }
-
-    /// Set this if the default of `new` is wrong. (e.g., a walk can end with a move that covers
-    /// nothing)
-    #[must_use]
-    pub fn end(self, end: End) -> Self {
-        Self { end, ..self }
+    pub fn new(demand: i32, end: End) -> Self {
+        Self { demand, end }
     }
 }
 
@@ -96,10 +81,10 @@ impl Complete {
 #[derive(Clone, Copy, Debug)]
 pub enum Scope {
     /// Those that a walk from the root with this budget can read.
-    FromRoot(i32),
+    FromRoot(u16),
     /// All nodes with every budget up to this one, for a solver that reads the root with every
     /// budget.
-    Everything(i32),
+    Everything(u16),
 }
 
 /// The limits for work that is thrown away again. This does not limit the table.
@@ -141,7 +126,7 @@ impl<N: Node, E> Graph<N, E> {
             todo!("Scope::FromRoot")
         };
         // `Packed` has a `u16` for a cost. A cost of `u16::MAX` must be more than any budget.
-        if budget >= i32::from(u16::MAX) {
+        if budget == u16::MAX {
             return Err(Refusal::TooLarge.into());
         }
         let costs = read_edges(self, cost);
@@ -155,7 +140,7 @@ impl<N: Node, E> Graph<N, E> {
             graph: Arc::clone(self),
             complete,
             costs: Arc::new(costs),
-            layers: usize::try_from(budget + 1).unwrap_or(0),
+            layers: usize::from(budget) + 1,
         })
     }
 }
@@ -187,46 +172,21 @@ impl<N: Node, E> Costed<N, E> {
 
     /// Fix the most demand of a table. A move that covers more counts as covering `demand`.
     ///
-    /// This returns `BuildError::NoWalk` if it finds a proof that no walk from the root covers
-    /// `demand`.
+    /// With `Scope::FromRoot`, this returns `BuildError::NoWalk` if it finds a proof that no walk from
+    /// the root covers `demand`. With `Scope::Everything` it does not look for one, because the table
+    /// has the root with every budget.
     pub fn covers(
         &self,
-        demand: i32,
-        scratch: &Scratch<'_>,
+        demand: u16,
+        _scratch: &Scratch<'_>,
         cover: impl Fn(&E) -> Cover,
     ) -> Result<Shape<N, E>, BuildError> {
-        // `Packed` has a `u16` for what a move covers.
-        let demand = u16::try_from(demand.max(0)).map_err(|_| Refusal::TooLarge)?;
-        let shape = self.shape(demand, self.graph.edges.iter().map(cover).collect());
-        let cells = shape.layers * shape.rows.count * shape.columns();
-        if cells.saturating_mul(size_of::<i32>()) > scratch.bytes {
-            return Err(Refusal::TooLarge.into());
-        }
-        // Without scores, a cell only says whether a walk covers its demand.
-        let table = shape.earns(Points, |_| 0)?.reserve()?.fill(scratch.stop)?;
-        let node = self.graph.nodes[0];
-        let demand = demand.into();
-        let is_covered = |budget| {
-            let root = Position {
-                node,
-                budget,
-                demand,
-            };
-            table.bound(root) != Bound::NoWalk
-        };
-        if !(0..self.layers as i32).any(is_covered) {
-            return Err(NoWalk(()).into());
-        }
-        Ok(shape)
+        Ok(self.shape(demand, self.graph.edges.iter().map(cover).collect()))
     }
 
     /// A table without a demand. A walk can end with every move.
     pub fn without_demand(&self) -> Shape<N, E> {
-        let covers = self
-            .graph
-            .edges
-            .iter()
-            .map(|_| Cover::new(0).end(End::Allowed));
+        let covers = self.graph.edges.iter().map(|_| Cover::new(0, End::Allowed));
         self.shape(0, covers.collect())
     }
 
@@ -281,8 +241,8 @@ impl<N: Node, E> Shape<N, E> {
 
     /// Where the tables have a node, or `None` if no walk in the scope reaches it. The place is valid
     /// for every table of this shape, so a search can find it once and then read many tables.
-    pub fn place(&self, node: &N) -> Option<Place> {
-        self.rows.of.get(node).copied()
+    pub fn place(&self, node: KnownNode) -> Option<Place> {
+        self.rows.place(node)
     }
 
     /// The number of moves that a fill reads for each amount of budget. A move with two outcomes counts
@@ -294,15 +254,15 @@ impl<N: Node, E> Shape<N, E> {
     }
 
     /// The cell updates that fill a table up to `budget`, as in `Estimate::updates`.
-    pub fn update_count(&self, budget: i32) -> u64 {
-        let filled = usize::try_from(budget.saturating_add(1)).unwrap_or(0);
+    pub fn update_count(&self, budget: u16) -> u64 {
+        let filled = usize::from(budget) + 1;
         updates(filled.min(self.layers), self.columns(), self.move_count())
     }
 
-    /// The most memory that a table needs for one amount of budget. A solver uses this to decide how
-    /// many tables it wants.
-    pub fn bytes_per_budget<C: Encoding>(&self, _cells: C) -> usize {
-        todo!()
+    /// The most cells that a table has for one amount of budget. A solver uses this to decide how many
+    /// tables it wants.
+    pub fn cells_per_budget(&self) -> usize {
+        self.rows.count * self.columns()
     }
 
     /// Nodes share a row if their moves have equal edges, costs and covers and lead to nodes that
@@ -335,9 +295,8 @@ impl<N: Node, E> Shape<N, E> {
     #[must_use]
     pub fn stand_in(&self, stand_in: impl Fn(&N) -> N) -> Self {
         let find = |NodeId(id): NodeId| {
-            let stand_in = stand_in(&self.graph.nodes[id as usize]);
-            let own = NodeId(id);
-            self.graph.ids.get(&stand_in).copied().unwrap_or(own)
+            let stand_in = self.graph.find(&stand_in(&self.graph.nodes[id as usize]));
+            stand_in.map_or(NodeId(id), |node| self.graph.node_map.id(node))
         };
         let owners: Vec<_> = self.owners.iter().map(|&owner| find(owner)).collect();
         for &NodeId(owner) in &owners {
@@ -360,7 +319,7 @@ impl<N: Node, E> Shape<N, E> {
     /// Fix what the moves are worth and how a cell stores it. The plan does not need the graph, which
     /// can be dropped before the table is filled.
     ///
-    /// This drops beaten moves. The others stay in the order in which `Graph::explore` got them, and
+    /// This drops beaten moves. The others stay in the order that they have in the graph, and
     /// the first one of equal moves stays. `Growing::best_walk` depends on this order.
     pub fn earns<C: Encoding>(
         &self,
@@ -417,13 +376,11 @@ impl<N: Node, E> Shape<N, E> {
         let pack = |(NodeId(to), id): (NodeId, EdgeId)| {
             let edge = id.0 as usize;
             let (cost, cover) = (self.costs[edge], self.covers[edge]);
-            let NodeId(owner) = self.owners[to as usize];
-            let row = self.rows.of[&self.graph.nodes[owner as usize]];
             // `costs` accepts only budgets below `u16::MAX`.
             let [spends, needs] =
                 [cost.spends, cost.needs].map(|cost| u16::try_from(cost).unwrap_or(u16::MAX));
             let packed = Packed {
-                child: Child::new(row.index as u32, cover.end == End::Allowed),
+                child: Child::new(self.rows.of[to as usize], cover.end == End::Allowed),
                 cost: spends,
                 needs,
                 cover: cover.demand.clamp(0, self.demand.into()) as u16,

@@ -1,12 +1,16 @@
 //! The example of `dp-tables/README.md`: 5 steps, 8 progress, no buffs.
 use dp_tables::AtomicFlag;
 use dp_tables_next::{
-    Bound, BuildError, Complete, Cost, Cover, Graph, Points, Position, Scope, Scratch,
+    Bound, BuildError, Complete, Cost, Cover, End, Graph, Points, Position, Scope, Scratch,
 };
+use std::sync::Arc;
 
+#[derive(PartialEq)]
 struct Edge {
     progress: i32,
     quality: i32,
+    /// Only work can finish the craft.
+    end: End,
 }
 
 fn main() -> Result<(), BuildError> {
@@ -21,6 +25,7 @@ fn main() -> Result<(), BuildError> {
             Edge {
                 progress: 3,
                 quality: 0,
+                end: End::Allowed,
             },
         ); // work
         out.to(
@@ -28,14 +33,15 @@ fn main() -> Result<(), BuildError> {
             Edge {
                 progress: 0,
                 quality: 10,
+                end: End::Forbidden,
             },
         ); // polish
     })?;
-    let table = graph
+    let table = Arc::new(graph)
         .costs(Scope::Everything(5), Complete::WithLeftovers, |_, _, _| {
             Cost::new(1)
         })?
-        .covers(8, &scratch, |edge| Cover::new(edge.progress))?
+        .covers(8, &scratch, |edge| Cover::new(edge.progress, edge.end))?
         .earns(Points, |edge| edge.quality)?
         .reserve()?
         .fill(&stop)?;

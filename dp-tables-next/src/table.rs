@@ -3,17 +3,11 @@ use crate::{
     BuildError, Complete, Encoding, Graph, Interrupted, NoWalk, Node, OneScore, Outcomes, Position,
     Refusal, Walk, X8,
     fill::Moves,
-    graph::{Map, NodeId},
+    graph::{KnownNode, NodeId, NodeMap, unique_number},
     stages::{Move, Packed},
 };
-use dp_tables::{
-    AtomicFlag,
-    memory::{map_bytes, vec_bytes},
-};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU32, Ordering},
-};
+use dp_tables::{AtomicFlag, memory::vec_bytes};
+use std::{num::NonZeroUsize, sync::Arc};
 
 /// What a table will take, before it has any memory.
 #[derive(Clone, Copy, Debug)]
@@ -31,21 +25,22 @@ pub struct Estimate {
     pub budget_rounding: usize,
 }
 
-/// Where a node is in every table of one `Shape`. Finding the place hashes the node, and reading a
-/// table with it does not.
+/// Where a node is in every table of one `Shape`. Reading a table with it does not hash the node.
 ///
 /// The place of another shape could give a bound that is too low. In a debug build, every lookup checks
 /// the shape.
 #[derive(Clone, Copy, Debug)]
 pub struct Place {
-    pub(crate) index: usize,
+    pub(crate) index: u32,
     /// See `Rows::shape`.
     shape: u32,
 }
 
 /// The rows of a shape. All of its plans and tables use this.
 pub(crate) struct Rows<N> {
-    pub of: Map<N, Place>,
+    pub node_map: Arc<NodeMap<N>>,
+    /// The row that each node reads.
+    pub of: Vec<u32>,
     pub count: usize,
     /// A different number for every shape. Lookups compare it with `Place::shape`.
     shape: u32,
@@ -53,19 +48,29 @@ pub(crate) struct Rows<N> {
 
 impl<N: Node> Rows<N> {
     pub fn new<E>(graph: &Graph<N, E>, owners: &[NodeId]) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let shape = NEXT.fetch_add(1, Ordering::Relaxed);
-        let mut of = Map::default();
-        for node in own_rows(owners) {
-            let index = of.len();
-            of.insert(graph.nodes[node.0 as usize], Place { index, shape });
+        let mut own = vec![0; owners.len()];
+        for (row, NodeId(node)) in (0..).zip(own_rows(owners)) {
+            own[node as usize] = row;
         }
-        let count = of.len();
-        for (node, &NodeId(owner)) in graph.nodes.iter().zip(owners) {
-            let row = of[&graph.nodes[owner as usize]];
-            of.insert(*node, row);
+        let of = owners.iter().map(|&NodeId(owner)| own[owner as usize]);
+        Self {
+            node_map: Arc::clone(&graph.node_map),
+            of: of.collect(),
+            count: own_rows(owners).count(),
+            shape: unique_number(),
         }
-        Self { of, count, shape }
+    }
+
+    pub fn place(&self, node: KnownNode) -> Option<Place> {
+        let NodeId(node) = self.node_map.id(node);
+        let &index = self.of.get(node as usize)?;
+        let shape = self.shape;
+        Some(Place { index, shape })
+    }
+
+    /// `place` for a caller that does not have a `KnownNode`.
+    pub fn find(&self, node: &N) -> Option<Place> {
+        self.place(self.node_map.find(node)?)
     }
 }
 
@@ -108,10 +113,10 @@ impl<N, C: Encoding> Clone for Plan<N, C> {
 
 impl<N: Node, C: Encoding> Plan<N, C> {
     /// Lever, precision. Groups of `amounts` neighbouring amounts of budget store the best of their
-    /// bounds. 0 and 1 both mean that no amounts share cells.
+    /// bounds. With 1, no amounts share cells.
     #[must_use]
-    pub fn share_budgets(self, amounts: usize) -> Self {
-        if amounts > 1 {
+    pub fn share_budgets(self, amounts: NonZeroUsize) -> Self {
+        if amounts > NonZeroUsize::MIN {
             todo!("shared layers")
         }
         self
@@ -279,23 +284,39 @@ impl<N: Node, C: Encoding> Table<N, C> {
             return Bound::NoWalk;
         };
         self.assert_filled(budget);
-        let (Some(place), true) = (self.place(&node), budget < self.layers) else {
+        let (Some(place), true) = (self.rows.find(&node), budget < self.layers) else {
             return Bound::Unknown;
         };
         let demand = usize::try_from(demand).unwrap_or(0).min(self.columns - 1);
-        let score = self.cells.score(self.cell(budget, place.index, demand));
+        let score = self
+            .cells
+            .score(self.cell(budget, place.index as usize, demand));
         score.map_or(Bound::NoWalk, Bound::AtMost)
     }
 
+    /// See `NodeMap::find`.
+    pub fn find(&self, node: &N) -> Option<KnownNode> {
+        self.rows.node_map.find(node)
+    }
+
+    pub fn node_map(&self) -> &NodeMap<N> {
+        &self.rows.node_map
+    }
+
     /// The same as `Shape::place`, for a solver that has dropped the shape.
-    pub fn place(&self, node: &N) -> Option<Place> {
-        self.rows.of.get(node).copied()
+    pub fn place(&self, node: KnownNode) -> Option<Place> {
+        self.rows.place(node)
     }
 
     /// `bound` for the inner loop of a search, as a plain number: `no_walk` if there is no complete
     /// walk, and the score of `Encoding::most` if the bound is unknown.
     #[inline]
-    pub fn bound_at(&self, place: Place, budget: i32, demand: i32, no_walk: C::Score) -> C::Score {
+    pub fn bound_at(&self, position: Position<Place>, no_walk: C::Score) -> C::Score {
+        let Position {
+            node: place,
+            budget,
+            demand,
+        } = position;
         self.bounds(place, budget).bound(demand, no_walk)
     }
 
@@ -324,7 +345,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
             return empty(self.cells.most());
         };
         Bounds {
-            row: &layer[place.index * self.columns..][..self.columns],
+            row: &layer[place.index as usize * self.columns..][..self.columns],
             ..empty(self.cells.no_walk())
         }
     }
@@ -334,10 +355,10 @@ impl<N: Node, C: Encoding> Table<N, C> {
         vec_bytes(&self.values) + self.values.iter().map(vec_bytes).sum::<usize>()
     }
 
-    /// The memory that this table shares with the other tables of its `Shape`. A solver that adds up
-    /// several tables counts it once.
+    /// The memory that this table shares with the other tables of its `Shape`, without the `NodeMap`,
+    /// which the tables of all shapes share. A solver that adds up several tables counts it once.
     pub fn shared_bytes(&self) -> usize {
-        map_bytes(&self.rows.of)
+        vec_bytes(&self.rows.of)
     }
 
     fn cell(&self, layer: usize, row: usize, column: usize) -> C::Cell {
@@ -411,8 +432,8 @@ impl<N: Node, C: Encoding> Growing<N, C> {
     /// # Panics
     ///
     /// Panics if `budget` is above the one in `Scope`.
-    pub fn extend_to(&mut self, budget: i32, stop: &AtomicFlag) -> Result<(), BuildError> {
-        let layers = usize::try_from(budget.saturating_add(1)).unwrap_or(0);
+    pub fn extend_to(&mut self, budget: u16, stop: &AtomicFlag) -> Result<(), BuildError> {
+        let layers = usize::from(budget) + 1;
         let most = self.plan.layers;
         assert!(layers <= most, "budget {budget} is above the scope");
         let missing = layers.saturating_sub(self.table.values.len());
@@ -421,9 +442,8 @@ impl<N: Node, C: Encoding> Growing<N, C> {
     }
 
     /// Free the memory of every budget above `budget`.
-    pub fn shorten_to(&mut self, budget: i32) {
-        let layers = usize::try_from(budget.saturating_add(1)).unwrap_or(0);
-        self.table.values.truncate(layers);
+    pub fn shorten_to(&mut self, budget: u16) {
+        self.table.values.truncate(usize::from(budget) + 1);
     }
 
     pub fn table(&self) -> &Table<N, C> {
@@ -449,8 +469,8 @@ impl<N: Node, C: Encoding> Growing<N, C> {
     /// A complete walk that earns the bound of `from`. If ending it is worth as much as going on, it
     /// ends.
     ///
-    /// If several moves have the best value, the walk takes the first one in the order in which
-    /// `Graph::explore` got them, with all moves of one outcome before those of two.
+    /// If several moves have the best value, the walk takes the first one in the order of the
+    /// graph, with all moves of one outcome before those of two. See `Graph::sort_moves`.
     ///
     /// # Panics
     ///
@@ -473,7 +493,8 @@ impl<N: Node, C: Encoding> Growing<N, C> {
         }
         let most = plan.columns as i32 - 1;
         assert!(demand <= most, "the demand is above the one of the root");
-        let mut row = table.place(&node).expect("the bound is known").index;
+        let place = table.rows.find(&node).expect("the bound is known");
+        let mut row = place.index as usize;
         let mut budget = budget as usize;
         let mut demand = demand.max(0) as usize;
         let complete = plan.cells.complete();

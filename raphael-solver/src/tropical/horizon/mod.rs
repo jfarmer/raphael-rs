@@ -416,7 +416,7 @@ impl<'a> HorizonSolver<'a> {
             let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
             durability_graph = BoundError::optional(DurabilityGraph::explore(settings, stop))?;
             if let Some(graph) = &durability_graph {
-                let verdict = BoundError::optional(graph.check_progress(settings, stop, stats))?;
+                let verdict = BoundError::optional(graph.check_progress(stop, stats))?;
                 if verdict == Some(Verdict::Excluded) {
                     return Err(SolverException::NoSolution);
                 }
@@ -466,8 +466,7 @@ impl<'a> HorizonSolver<'a> {
                     Some(graph) => Ok(graph),
                     None => DurabilityGraph::explore(settings, stop),
                 };
-                let built =
-                    graph.and_then(|graph| ProgressInSteps::build(&graph, settings, stop, stats));
+                let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
                 let built = BoundError::optional(built)?;
                 durability.get_or_init(|| built)
             }

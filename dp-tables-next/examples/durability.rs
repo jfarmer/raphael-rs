@@ -4,7 +4,8 @@ mod craft;
 use craft::{Action, Effects, SETTINGS};
 use dp_tables::AtomicFlag;
 use dp_tables_next::{
-    Bound, BuildError, Complete, Cost, Cover, FourPoints, Graph, Position, Scope, Scratch, Table,
+    Bound, BuildError, Complete, Cost, Cover, FourPoints, Graph, MayHaveWalk, Position, Scope,
+    Scratch, Table,
 };
 use std::sync::Arc;
 
@@ -23,7 +24,7 @@ const START: Node = Node {
 type Durability = Graph<Node, Action>;
 
 fn explore(stop: &AtomicFlag) -> Result<Arc<Durability>, BuildError> {
-    Graph::explore(START, 24_000, stop, |from, out| {
+    let graph = Graph::explore(START, 24_000, stop, |from, out| {
         // A craft without durability is over.
         if from.durability <= 0 {
             return;
@@ -38,11 +39,12 @@ fn explore(stop: &AtomicFlag) -> Result<Arc<Durability>, BuildError> {
             };
             out.to(to, action);
         }
-    })
+    });
+    graph.map(Arc::new)
 }
 
-/// Whether a macro of any length may finish the craft. `false` is a proof that none does.
-fn may_finish(graph: &Durability, stop: &AtomicFlag) -> Result<bool, BuildError> {
+/// Whether a macro of any length may finish the craft.
+fn may_finish(graph: &Durability, stop: &AtomicFlag) -> Result<MayHaveWalk, BuildError> {
     let scratch = Scratch {
         bytes: 1 << 28,
         stop,
@@ -53,7 +55,10 @@ fn may_finish(graph: &Durability, stop: &AtomicFlag) -> Result<bool, BuildError>
         demand: SETTINGS.max_progress,
     };
     graph.may_have_walk(start, &scratch, |_, action, _| {
-        (Cost::new(action.cp), Cover::new(action.progress))
+        (
+            Cost::new(action.cp),
+            Cover::new(action.progress, action.end()),
+        )
     })
 }
 
@@ -66,7 +71,7 @@ impl ProgressInSteps {
 
     fn build(
         graph: &Arc<Durability>,
-        most_steps: i32,
+        most_steps: u16,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
         let table = graph

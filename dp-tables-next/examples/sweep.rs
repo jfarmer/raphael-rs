@@ -7,10 +7,10 @@ use dp_tables::AtomicFlag;
 use dp_tables_next::{
     Bound, BuildError, Capped, Complete, Cost, Cover, Plan, Position, Scope, Scratch, Table,
 };
-use std::time::Instant;
+use std::{num::NonZeroUsize, time::Instant};
 
-const BUDGET: i32 = 400;
-const DEMAND: i32 = 62;
+const BUDGET: u16 = 400;
+const DEMAND: u16 = 62;
 
 fn checksum(table: &Table<Effects, Capped>) -> i64 {
     let cells = (0..=BUDGET).flat_map(|budget| (0..=DEMAND).map(move |demand| (budget, demand)));
@@ -18,8 +18,8 @@ fn checksum(table: &Table<Effects, Capped>) -> i64 {
         .map(|(budget, demand)| {
             match table.bound(Position {
                 node: Effects::START,
-                budget,
-                demand,
+                budget: budget.into(),
+                demand: demand.into(),
             }) {
                 Bound::AtMost(quality) => i64::from(quality),
                 Bound::NoWalk => -1,
@@ -42,7 +42,7 @@ fn main() -> Result<(), BuildError> {
             |_, action, _| Cost::new((action.cp + 2 * action.durability).div_euclid(2)),
         )?
         .covers(DEMAND, &scratch, |action| {
-            Cover::new((action.progress + 107) / 108)
+            Cover::new((action.progress + 107) / 108, action.end())
         })?
         .earns(
             Capped {
@@ -56,7 +56,8 @@ fn main() -> Result<(), BuildError> {
     let precision = [1, 2, 3].map(|amounts| {
         (
             format!("share {amounts}"),
-            base.clone().share_budgets(amounts),
+            base.clone()
+                .share_budgets(NonZeroUsize::new(amounts).expect("not 0")),
         )
     });
     for (name, plan) in speed.into_iter().chain(precision) {

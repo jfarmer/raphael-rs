@@ -5,11 +5,12 @@ mod craft;
 use craft::{Action, Crafts, Effects, OVERDRAW, SETTINGS};
 use dp_tables::AtomicFlag;
 use dp_tables_next::{
-    BuildError, Complete, Cost, Cover, Growing, MoveStorage, Place, Points, Position, Refusal,
-    Scope, Scratch, Shape, X8,
+    BuildError, Complete, Cost, Cover, Graph, Growing, MoveStorage, Place, Points, Position,
+    Refusal, Scope, Scratch, Shape, X8,
 };
+use std::sync::Arc;
 
-const MOST_STEPS: i32 = 60;
+const MOST_STEPS: u16 = 60;
 const MOST_TABLES: usize = 12;
 /// The progress for one unit of demand.
 const PROGRESS_STEP: i32 = 108;
@@ -62,31 +63,34 @@ struct PriceTable {
 }
 
 struct Horizon {
+    graph: Arc<Graph<Effects, Action>>,
     exact: Shape<Effects, Action>,
     free_durability: Shape<Effects, Action>,
     tables: Vec<PriceTable>,
 }
 
 /// `None` if no macro with this number of steps finishes the craft.
-fn build(steps: i32, stop: &AtomicFlag) -> Result<Option<Horizon>, BuildError> {
+fn build(steps: u16, stop: &AtomicFlag) -> Result<Option<Horizon>, BuildError> {
     let scratch = Scratch {
         bytes: 1 << 28,
         stop,
     };
     let graph = craft::graph(stop)?;
+    let most_demand = demand(SETTINGS.max_progress);
     let start = Position {
         node: Effects::START,
-        budget: steps,
-        demand: demand(SETTINGS.max_progress),
+        budget: steps.into(),
+        demand: most_demand,
     };
+    let most_demand = u16::try_from(most_demand).map_err(|_| Refusal::TooLarge)?;
     let exact = graph
         .costs(
             Scope::Everything(MOST_STEPS),
             Complete::Exactly,
             |_, _, _| Cost::new(1),
         )?
-        .covers(start.demand, &scratch, |action| {
-            Cover::new(demand(action.progress))
+        .covers(most_demand, &scratch, |action| {
+            Cover::new(demand(action.progress), action.end())
         })?
         .move_storage(MoveStorage::SharedShape);
     // Waste Not only saves durability. If durability is free, a craft without it is worth as much.
@@ -125,6 +129,7 @@ fn build(steps: i32, stop: &AtomicFlag) -> Result<Option<Horizon>, BuildError> {
         next = better_prices(&cuts);
     }
     Ok(Some(Horizon {
+        graph,
         exact,
         free_durability,
         tables,
@@ -142,10 +147,11 @@ impl Horizon {
     /// The search calls this once for all crafts with the same effects. `None` if the tables say
     /// nothing about them.
     fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
+        let node = self.graph.find(&effects)?;
         Some(Frozen {
             tables: &self.tables,
-            exact: self.exact.place(&effects)?,
-            free_durability: self.free_durability.place(&effects)?,
+            exact: self.exact.place(node)?,
+            free_durability: self.free_durability.place(node)?,
         })
     }
 }
@@ -190,7 +196,10 @@ fn main() -> Result<(), BuildError> {
     };
     let needed = [i32::from(SETTINGS.max_quality); 8];
     if let Some(frozen) = horizon.freeze(Effects::START) {
-        println!("{:?}", frozen.most_quality(&Crafts::START, steps, needed));
+        println!(
+            "{:?}",
+            frozen.most_quality(&Crafts::START, steps.into(), needed)
+        );
     }
     Ok(())
 }
