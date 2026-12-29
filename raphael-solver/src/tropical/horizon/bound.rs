@@ -588,13 +588,15 @@ impl PriceTables {
             .sum()
     }
 
-    /// Filling Contour's table seldom takes fewer cell updates than this. It has a similar graph and
-    /// at least `strip::W` columns in every layer.
+    /// Filling Contour's table seldom takes fewer cell updates than this. It has at least `strip::W`
+    /// columns in every layer. Its graph is similar, but has other nodes for each number of unused
+    /// charges, which `Grid::key` merges.
     fn small_work(&self) -> u64 {
         let rows = self.rows.exact.moves.iter();
         let moves = rows.map(|moves| moves.iter().count()).sum::<usize>();
         let layers = i32::from(self.root.state.cp) / CP_STEP;
-        moves as u64 * strip::W as u64 * layers as u64
+        let charges = self.root.state.effects.stellar_steady_hand_charges();
+        moves as u64 * (u64::from(charges) + 1) * strip::W as u64 * layers as u64
     }
 
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
