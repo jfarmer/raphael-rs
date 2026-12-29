@@ -1144,18 +1144,28 @@ fn assert_same_tables(
 fn bound_next_has_the_same_bounds() {
     let stop = AtomicFlag::new();
     let mut compared = 0;
-    let [mut excluded, mut chosen, mut tables] = [0; 3];
+    let [mut unavailable, mut excluded, mut chosen, mut tables] = [0; 4];
     for (s, axis, next_axis) in random_crafts(3, 25) {
         let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
-        let mut stats = Statistics::default();
+        let [mut old_stats, mut stats] = [Statistics::default(); 2];
+        let old = Bound::build(checked, axis, |_| false, &stop, &mut old_stats);
         let new = bound_next::Bound::build(checked, next_axis, |_| false, &stop, &mut stats);
-        let Ok(new) = new else {
-            continue;
+        let (old, new) = match (old, new) {
+            (Ok(old), Ok(new)) => (old, new),
+            (Err(BoundError::Unavailable), Err(BoundError::Unavailable)) => {
+                unavailable += 1;
+                continue;
+            }
+            (old, new) => panic!("{:?} {:?}", old.is_ok(), new.is_ok()),
         };
+        // `check_cap` also depends on the order of the moves, so one version can miss an exclusion.
         let Ok(mut new) = new else {
             excluded += 1;
             continue;
         };
+        if let Ok(old) = old {
+            assert_eq!(old.layer_size(), new.layer_size());
+        }
         let g = Graph::compile(*checked, axis, &stop).unwrap();
         let rows = TableRows::new(&g);
         let mut compare = |new: &bound_next::Bound| {
@@ -1167,14 +1177,17 @@ fn bound_next_has_the_same_bounds() {
         for steps in [*new.candidate_lengths.start(), 35] {
             let steps = steps.try_into().unwrap();
             let before = stats.bound_values;
-            new.choose_prices(steps, 1 << 32, &stop, &mut stats).ok();
+            new.choose_prices(steps, 1 << 32, &stop, &mut stats)
+                .unwrap();
             if stats.bound_values > before {
                 chosen += 1;
                 compare(&new);
             }
         }
     }
-    println!("{compared} bounds of {tables} tables, {excluded} excluded");
+    println!(
+        "{compared} bounds of {tables} tables, {excluded} excluded, {unavailable} unavailable"
+    );
     println!("{chosen} calls of `choose_prices` filled tables");
     assert!(chosen > 0 && excluded > 0);
 }
