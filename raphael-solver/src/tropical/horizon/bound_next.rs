@@ -182,10 +182,12 @@ const H: Term = Term::variable(3);
 
 impl Edge {
     fn cost(&self) -> Cost {
-        Cost::new(match self {
-            Self::Tick => 1,
-            Self::Action(action) => action.steps.into(),
-        })
+        let (steps, end) = match self {
+            Self::Tick => (1, End::Forbidden),
+            Self::Action(action) => (action.steps.into(), action.end),
+        };
+        // A move that cannot end a walk needs a step after it.
+        Cost::new(steps).needs(steps + i32::from(end == End::Forbidden))
     }
 
     fn cover(&self) -> Cover {
