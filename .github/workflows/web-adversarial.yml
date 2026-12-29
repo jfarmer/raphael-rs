@@ -1,8 +1,8 @@
-name: Slower crafts in Chrome
+name: Adversarial crafts in Chrome
 
 on:
   push:
-    branches: ["bench/slower-415"]
+    branches: ["bench/adversarial-415"]
 
 permissions:
   contents: read
@@ -50,12 +50,12 @@ jobs:
   solve:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 20
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -65,7 +65,7 @@ jobs:
           name: site
           path: web-bench/site
       - name: Solve
-        run: python3 web-bench/slower.py ${{ matrix.part }} results-${{ matrix.part }}.jsonl
+        run: python3 web-bench/adversarial.py ${{ matrix.part }} results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -81,8 +81,8 @@ jobs:
         with:
           pattern: results-*
           merge-multiple: true
-      - run: cat results-*.jsonl > web-slower.jsonl
+      - run: cat results-*.jsonl > web-adversarial.jsonl
       - uses: actions/upload-artifact@v7
         with:
-          name: web-slower
-          path: web-slower.jsonl
+          name: web-adversarial
+          path: web-adversarial.jsonl

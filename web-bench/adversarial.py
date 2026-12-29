@@ -1,7 +1,6 @@
-"""slower.py <part> <output>: solves a quarter of `slower.txt` once with both solvers. The part is 4 * round + quarter.
+"""adversarial.py <part> <output>: solves a sixth of `adversarial_crafts.txt` once with both solvers. The part is 6 * round + sixth.
 
-`slower.txt` has the crafts that took longer with Tropical than with stock in one run of every recipe. The number after
-each craft is the time of both solvers together in that run, in seconds.
+The number after each craft is the expected time of both solvers together, in seconds.
 """
 import http.server, json, os, random, sys, threading
 
@@ -14,8 +13,8 @@ WAIT = 300
 
 
 def main():
-    round, quarter = divmod(int(sys.argv[1]), 4)
-    crafts = [line.split() for line in (bench.HERE / "slower.txt").read_text().splitlines()][quarter::4]
+    round, sixth = divmod(int(sys.argv[1]), 6)
+    crafts = [line.split() for line in (bench.HERE / "adversarial_crafts.txt").read_text().splitlines()][sixth::6]
     random.Random(round).shuffle(crafts)
     short = [craft for craft, seconds in crafts if float(seconds) < SHORT]
     batches = [short[i:i + BATCH] for i in range(0, len(short), BATCH)]
