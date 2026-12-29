@@ -1,24 +1,24 @@
-//! The numbers of bytes are what the allocator counts. This file has only one test, because the
-//! allocator counts for the whole process.
+//! The numbers of bytes are what the allocator counts. It counts each thread separately, because the
+//! test harness and rayon can allocate at any time in other threads.
 use dp_tables::AtomicFlag;
 use dp_tables_next::{Complete, Cost, Cover, End, Graph, MoveStorage, Points, Scope, Scratch};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering::Relaxed},
-};
+use std::cell::Cell;
+use std::sync::Arc;
 
 struct Count;
-static LIVE: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static LIVE: Cell<usize> = const { Cell::new(0) };
+}
 
 unsafe impl GlobalAlloc for Count {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        LIVE.fetch_add(layout.size(), Relaxed);
+        LIVE.set(LIVE.get().wrapping_add(layout.size()));
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Relaxed);
+        LIVE.set(LIVE.get().wrapping_sub(layout.size()));
         unsafe { System.dealloc(at, layout) }
     }
 }
@@ -27,7 +27,7 @@ unsafe impl GlobalAlloc for Count {
 static COUNT: Count = Count;
 
 fn live() -> usize {
-    LIVE.load(Relaxed)
+    LIVE.get()
 }
 
 /// The bytes that `f` allocates and does not free.
@@ -105,13 +105,17 @@ fn uncounted(nodes: u32, storage: MoveStorage) -> [usize; 5] {
 /// What no number counts is the fixed part of each object, which does not depend on the graph.
 #[test]
 fn numbers_match_the_allocator() {
-    for storage in [MoveStorage::Own, MoveStorage::SharedShape] {
-        // The first call also allocates what the threads keep.
-        uncounted(100, storage);
-        let small = uncounted(100, storage);
-        let large = uncounted(20_000, storage);
-        println!("{storage:?}: {small:?}");
-        assert_eq!(small, large);
-        assert!(small.iter().all(|&bytes| bytes < 300), "{small:?}");
-    }
+    // `install` runs everything in the only thread of the pool.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+    pool.unwrap().install(|| {
+        for storage in [MoveStorage::Own, MoveStorage::SharedShape] {
+            // The first call also allocates what the threads keep.
+            uncounted(100, storage);
+            let small = uncounted(100, storage);
+            let large = uncounted(20_000, storage);
+            println!("{storage:?}: {small:?}");
+            assert_eq!(small, large);
+            assert!(small.iter().all(|&bytes| bytes < 300), "{small:?}");
+        }
+    });
 }
