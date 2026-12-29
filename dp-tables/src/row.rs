@@ -194,7 +194,14 @@ pub struct Rows<'a, V> {
 impl<'a, V: Value> Rows<'a, V> {
     /// `cells` has rows with the columns of `from`. `to` must not begin before `from`. Otherwise the
     /// values of a move can be too low. `before` is the value of the columns before `from`.
-    pub fn new(cells: &'a [V], stride: usize, from: Strip, to: Strip, end: Option<V>, before: V) -> Self {
+    pub fn new(
+        cells: &'a [V],
+        stride: usize,
+        from: Strip,
+        to: Strip,
+        end: Option<V>,
+        before: V,
+    ) -> Self {
         let has_first = from.lo() == 0;
         let offset = to.lo() - from.lo();
         Self {
@@ -325,7 +332,7 @@ fn a_move_reads_a_partial_row_a_column_at_a_time() {
             for gain in [0, 1, 7, 8, 20, 60, u16::MAX] {
                 let [from, to] = [(first, 16), (low, 24)]
                     .map(|(first, width)| Strip::covering(first, first + width - 1));
-                let rows = Rows::new(&cells, from, to, Some(MaxPlus(150)), MaxPlus(200));
+                let rows = Rows::new(&cells, 16, from, to, Some(MaxPlus(150)), MaxPlus(200));
                 let end = if gain > 0 {
                     End::Allowed
                 } else {
@@ -369,7 +376,11 @@ pub struct WholeRows<'a, V> {
 
 impl<W: Copy> WholeMove<W> {
     #[inline(always)]
-    pub fn read<'a, V, const N: usize>(&self, layers: &[WholeRows<'a, V>], at: usize) -> &'a [Block<V>; N] {
+    pub fn read<'a, V, const N: usize>(
+        &self,
+        layers: &[WholeRows<'a, V>],
+        at: usize,
+    ) -> &'a [Block<V>; N] {
         let rows = &layers[usize::from(self.delay)];
         let start = self.child as usize * rows.stride + rows.base - usize::from(self.gain) + at * W;
         rows.cells[start..].as_chunks().0.first_chunk().unwrap()

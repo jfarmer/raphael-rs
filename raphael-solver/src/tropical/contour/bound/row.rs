@@ -188,7 +188,8 @@ mod tests {
                     let to = Strip::covering(low, low + start.len() - 1);
                     let source = |first: usize, [gain, quality]: [u16; 2]| {
                         let from = Strip::covering(first, first + cells.len() - 1);
-                        let rows = Rows::new(cells, from, to, Some(finish), Code::TARGET);
+                        let rows =
+                            Rows::new(cells, cells.len(), from, to, Some(finish), Code::TARGET);
                         let end = if gain > 0 {
                             End::Allowed
                         } else {

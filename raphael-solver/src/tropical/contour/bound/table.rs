@@ -29,20 +29,33 @@ pub(super) struct QualityMoves {
 
 impl QualityMoves {
     pub(super) fn new(rows: Vec<PackedRow>, scale: Scale) -> Self {
-        let split = rows.iter().map(|row| {
-            let mut s = Split { whole: [Vec::new(), Vec::new()], starts: [Vec::new(), Vec::new()], edges: Vec::new(), edge_starts: Vec::new() };
-            for &arc in &row.arcs().single {
-                let i = usize::from(arc.quality != 0);
-                let m = dp_tables::row::WholeMove { child: NodeId::from(arc.child).0 as u32, delay: arc.delay.get(), gain: arc.gain, weight: arc.quality };
-                s.whole[i].push(m);
-                s.starts[i].push(arc.start);
-                if arc.gain > 0 {
-                    s.edges.push(m);
-                    s.edge_starts.push(arc.start);
+        let split = rows
+            .iter()
+            .map(|row| {
+                let mut s = Split {
+                    whole: [Vec::new(), Vec::new()],
+                    starts: [Vec::new(), Vec::new()],
+                    edges: Vec::new(),
+                    edge_starts: Vec::new(),
+                };
+                for &arc in &row.arcs().single {
+                    let i = usize::from(arc.quality != 0);
+                    let m = dp_tables::row::WholeMove {
+                        child: NodeId::from(arc.child).0 as u32,
+                        delay: arc.delay.get(),
+                        gain: arc.gain,
+                        weight: arc.quality,
+                    };
+                    s.whole[i].push(m);
+                    s.starts[i].push(arc.start);
+                    if arc.gain > 0 {
+                        s.edges.push(m);
+                        s.edge_starts.push(arc.start);
+                    }
                 }
-            }
-            s
-        }).collect();
+                s
+            })
+            .collect();
         Self {
             split,
             rows,
@@ -86,11 +99,19 @@ impl Rules for QualityMoves {
     }
 
     #[inline]
-    fn whole(&self, NodeId(row): NodeId, t: usize) -> Option<[&[dp_tables::row::WholeMove<u16>]; 2]> {
+    fn whole(
+        &self,
+        NodeId(row): NodeId,
+        t: usize,
+    ) -> Option<[&[dp_tables::row::WholeMove<u16>]; 2]> {
         let s = &self.split[row];
         Some([0, 1].map(|i| {
             let starts = &s.starts[i];
-            let n = if starts.last().is_none_or(|&s| usize::from(s) <= t) { starts.len() } else { starts.partition_point(|&s| usize::from(s) <= t) };
+            let n = if starts.last().is_none_or(|&s| usize::from(s) <= t) {
+                starts.len()
+            } else {
+                starts.partition_point(|&s| usize::from(s) <= t)
+            };
             &s.whole[i][..n]
         }))
     }
@@ -98,7 +119,11 @@ impl Rules for QualityMoves {
     #[inline]
     fn edges(&self, NodeId(row): NodeId, t: usize) -> &[dp_tables::row::WholeMove<u16>] {
         let s = &self.split[row];
-        let n = if s.edge_starts.last().is_none_or(|&s| usize::from(s) <= t) { s.edges.len() } else { s.edge_starts.partition_point(|&s| usize::from(s) <= t) };
+        let n = if s.edge_starts.last().is_none_or(|&s| usize::from(s) <= t) {
+            s.edges.len()
+        } else {
+            s.edge_starts.partition_point(|&s| usize::from(s) <= t)
+        };
         &s.edges[..n]
     }
 
@@ -126,30 +151,7 @@ impl Table {
         stop: &AtomicFlag,
     ) -> Result<Self, (TableError, Box<Plan>)> {
         let Plan { schedule, table } = plan.into_plan();
-        {
-            let l = table.values().layout();
-            let (mut calls, mut arcs, mut narrow) = (0u64, 0u64, 0u64);
-            for r in &table.rules().rows {
-                let n = (r.limit as usize).min(l.layers() - 1);
-                for a in r.arcs().iter() { arcs += 1; calls += (n + 1).saturating_sub(a.start as usize) as u64; if a.gain == 0 { narrow += 1; } }
-            }
-            let mut k = [0u64; 5];
-            for r in &table.rules().rows {
-                let n = (r.limit as usize).min(l.layers() - 1);
-                let c = |start: u16| (n + 1).saturating_sub(start as usize) as u64;
-                for a in &r.arcs().single { k[if a.gain > 0 { 2 } else if a.quality > 0 { 1 } else { 0 }] += c(a.start); }
-                for a in &r.arcs().either { k[3] += c(a[0].start); }
-                k[4] += n as u64;
-            }
-            println!("KINDS one/quality/shift/pair/rows M {:?}", k.map(|x| x as f64 / 1e6));
-            let w: Vec<_> = (0..l.layers()).map(|t| l.needed(t)).collect();
-            println!("FILL calls_M={:.1} cells_M={:.1} rows={} arcs={arcs} gain0={narrow} layers={} mean_w={:.1} max_w={} lo0={} stored_MB={}", calls as f64 / 1e6, table.work() as f64 / 1e6, table.rules().rows.len(), l.layers(), w.iter().map(|s| s.width()).sum::<usize>() as f64 / w.len() as f64, w.iter().map(|s| s.width()).max().unwrap(), w.iter().filter(|s| s.lo() == 0).count(), l.cells() >> 19);
-        }
-        let timer = crate::utils::ScopedTimer::new("C fill");
-        let filled = table.fill(stop);
-        drop(timer);
-        println!("PARTS M fill/first write/store/keep old/resize {:?}", std::mem::take(&mut *dp_tables::table::PARTS.lock().unwrap()).map(|x| x / 1_000_000));
-        match filled {
+        match table.fill(stop) {
             Ok(values) => Ok(Self { schedule, values }),
             Err((error, table)) => Err((
                 error.into(),

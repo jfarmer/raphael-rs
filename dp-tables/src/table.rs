@@ -82,11 +82,19 @@ pub trait Rules: Sync {
 
     fn moves(&self, node: NodeId) -> impl Iterator<Item = MoveOf<Self>>;
 
-    fn whole(&self, _node: NodeId, _t: usize) -> Option<[&[crate::row::WholeMove<<Self::Value as Value>::Weight>]; 2]> {
+    fn whole(
+        &self,
+        _node: NodeId,
+        _t: usize,
+    ) -> Option<[&[crate::row::WholeMove<<Self::Value as Value>::Weight>]; 2]> {
         None
     }
 
-    fn edges(&self, _node: NodeId, _t: usize) -> &[crate::row::WholeMove<<Self::Value as Value>::Weight>] {
+    fn edges(
+        &self,
+        _node: NodeId,
+        _t: usize,
+    ) -> &[crate::row::WholeMove<<Self::Value as Value>::Weight>] {
         &[]
     }
 
@@ -645,15 +653,16 @@ impl<R: Rules> Table<R> {
         }
         let longest_delay: NonZeroUsize = longest_delay.into();
         let mut layout = layout;
-        let gain = (0..layout.rows.len()).flat_map(|n| rules.moves(NodeId(n)).map(|m| usize::from(m.gain))).max();
+        let gain = (0..layout.rows.len())
+            .flat_map(|n| rules.moves(NodeId(n)).map(|m| usize::from(m.gain)))
+            .max();
         let pad = gain.unwrap_or(0).next_multiple_of(crate::strip::W);
         for t in 0..layout.layers.len() {
             layout.layers[t].pad = pad;
             let end = (t + longest_delay.get()).min(layout.layers.len() - 1);
             let mut strip = layout.layers[t].needed;
             for later in &layout.layers[t..=end] {
-                let last = later.needed.lo() + later.needed.width() - 1;
-                strip = strip.union(Strip::covering(strip.lo(), last.max(strip.lo())));
+                strip = strip.union(later.needed);
             }
             layout.layers[t].buffered = strip;
         }
@@ -753,8 +762,9 @@ impl<R: Rules> Table<R> {
                 Some(recent) => {
                     let layout = &self.values.layout;
                     let mut layer = recent.full.free.pop_front().expect("a buffer is free");
-                    let size = layout.rows.len() * (layout.layers[t].pad + layout.layers[t].buffered.width());
-                    part(4, || layer.resize(size, R::LEAST));
+                    let size = layout.rows.len()
+                        * (layout.layers[t].pad + layout.layers[t].buffered.width());
+                    layer.resize(size, R::LEAST);
                     layer
                 }
                 None => {
@@ -766,7 +776,7 @@ impl<R: Rules> Table<R> {
                     layer
                 }
             };
-            let layer = part(0, || self.fill_layer(t, layer));
+            let layer = self.fill_layer(t, layer);
             let values = &mut self.values;
             if let Some(recent) = &mut self.recent {
                 let group = values.layout.layers[t].group;
@@ -774,11 +784,11 @@ impl<R: Rules> Table<R> {
                     let mut cells = next_group();
                     let size = values.layout.groups[group].cells();
                     // Use all threads, because this is the first write to the memory.
-                    part(1, || cells.par_extend(rayon::iter::repeat_n(R::LEAST, size)));
+                    cells.par_extend(rayon::iter::repeat_n(R::LEAST, size));
                     values.groups.push(cells);
                 }
-                part(2, || values.raise(t, &layer));
-                part(3, || recent.push(layer, t, self.window, &values.layout));
+                values.raise(t, &layer);
+                recent.push(layer, t, self.window, &values.layout);
             } else {
                 values.groups.push(layer);
             }
@@ -828,29 +838,35 @@ impl<R: Rules> Table<R> {
         let layers = (0..t).rev().zip(cells).map(|(t, cells)| {
             let from = layout.layers[t];
             let (cells, stride, from) = if self.recent.is_some() {
-                (&cells[from.pad..], from.pad + from.buffered.width(), from.buffered)
+                (
+                    &cells[from.pad..],
+                    from.pad + from.buffered.width(),
+                    from.buffered,
+                )
             } else {
                 (&cells[..], from.needed.width(), from.needed)
             };
-            Rows::new(
-                cells,
-                stride,
-                from,
-                to,
-                self.rules.end(t),
-                R::MOST,
-            )
+            Rows::new(cells, stride, from, to, self.rules.end(t), R::MOST)
         });
         let earlier = Earlier {
             t,
             layers: layers.collect(),
         };
         let Layer { buffered, pad, .. } = layout.layers[t];
-        let (pad, stride) = if self.recent.is_some() { (pad, pad + buffered.width()) } else { (0, to.width()) };
+        let (pad, stride) = if self.recent.is_some() {
+            (pad, pad + buffered.width())
+        } else {
+            (0, to.width())
+        };
         let whole = self.recent.is_some().then(|| {
             let recent = self.recent.as_ref().unwrap();
             // The first one is for a delay of 0, which no move has.
-            let empty = crate::row::WholeRows { cells: &[][..], stride: 0, base: 0, first: 0 };
+            let empty = crate::row::WholeRows {
+                cells: &[][..],
+                stride: 0,
+                base: 0,
+                first: 0,
+            };
             let layers = (0..t).rev().zip(recent.layers()).map(|(t, cells)| {
                 let from = layout.layers[t];
                 crate::row::WholeRows {
@@ -863,53 +879,51 @@ impl<R: Rules> Table<R> {
             std::iter::once(empty).chain(layers).collect::<Vec<_>>()
         });
         let end = self.rules.end(t);
-        (layer
-            .par_chunks_mut(stride)
-            .zip(&layout.rows)
-            .enumerate())
-        .with_min_len(LEAST_CELLS.div_ceil(to.width()))
-        // No move from a needed cell leads to the rows that are left out.
-        .filter(|(_, (_, row))| t <= row.last)
-        .for_each(|(node, (cells, _))| {
-            let node = NodeId(node);
-            cells.fill(R::LEAST);
-            let (front, cells) = cells.split_at_mut(pad);
-            let cells = &mut cells[..to.width()];
-            // With a `for` loop, the compiler does not inline `moves`.
-            if let (Some(whole), Some(moves)) = (&whole, self.rules.whole(node, t)) {
-                crate::row::raise_tiles(cells.as_chunks_mut().0, moves, whole);
-                for m in self.rules.edges(node, t) {
-                    // Column `gain` also gets the value of the pad, because a walk can end there.
-                    let rows = &whole[usize::from(m.delay)];
-                    let gain = usize::from(m.gain);
-                    if rows.first == 0 && gain >= to.lo() && gain - to.lo() < cells.len() {
-                        let value = rows.cells[m.child as usize * rows.stride + rows.base - to.lo() - 1];
-                        cells[gain - to.lo()] += value * m.weight;
+        (layer.par_chunks_mut(stride).zip(&layout.rows).enumerate())
+            .with_min_len(LEAST_CELLS.div_ceil(to.width()))
+            // No move from a needed cell leads to the rows that are left out.
+            .filter(|(_, (_, row))| t <= row.last)
+            .for_each(|(node, (cells, _))| {
+                let node = NodeId(node);
+                cells.fill(R::LEAST);
+                let (front, cells) = cells.split_at_mut(pad);
+                let cells = &mut cells[..to.width()];
+                // With a `for` loop, the compiler does not inline `moves`.
+                if let (Some(whole), Some(moves)) = (&whole, self.rules.whole(node, t)) {
+                    crate::row::raise_tiles(cells.as_chunks_mut().0, moves, whole);
+                    for m in self.rules.edges(node, t) {
+                        // Column `gain` also gets the value of the pad, because a walk can end there.
+                        let rows = &whole[usize::from(m.delay)];
+                        let gain = usize::from(m.gain);
+                        if rows.first == 0 && gain >= to.lo() && gain - to.lo() < cells.len() {
+                            let value = rows.cells
+                                [m.child as usize * rows.stride + rows.base - to.lo() - 1];
+                            cells[gain - to.lo()] += value * m.weight;
+                        }
+                    }
+                } else {
+                    self.rules.moves(node).for_each(|m| {
+                        if let Some(source) = earlier.read(m) {
+                            source.relax(cells);
+                        }
+                    });
+                }
+                for [a, b] in self.rules.pairs(node) {
+                    if let (Some(a), Some(b)) = (earlier.read(a), earlier.read(b)) {
+                        a.relax_worse(b, cells);
                     }
                 }
-            } else {
-                self.rules.moves(node).for_each(|m| {
-                    if let Some(source) = earlier.read(m) {
-                        source.relax(cells);
+                if !front.is_empty() {
+                    let mut value = R::MOST;
+                    if to.lo() == 0 {
+                        value = cells[0];
+                        if let Some(end) = end {
+                            value += end;
+                        }
                     }
-                });
-            }
-            for [a, b] in self.rules.pairs(node) {
-                if let (Some(a), Some(b)) = (earlier.read(a), earlier.read(b)) {
-                    a.relax_worse(b, cells);
+                    front.fill(value);
                 }
-            }
-            if !front.is_empty() {
-                let mut value = R::MOST;
-                if to.lo() == 0 {
-                    value = cells[0];
-                    if let Some(end) = end {
-                        value += end;
-                    }
-                }
-                front.fill(value);
-            }
-        });
+            });
         layer
     }
 
@@ -1241,6 +1255,7 @@ mod tests {
                             needed,
                             group,
                             stored,
+                            ..
                         } = table.values.layout.layers[t];
                         let first = row.index * stored.width() + needed.lo() - stored.lo();
                         for (cell, &value) in best[group][first..].iter_mut().zip(from.cells) {
@@ -1306,13 +1321,3 @@ mod tests {
         values.read(3, values.layout().row(NodeId(0)), 0);
     }
 }
-
-pub static PARTS: std::sync::Mutex<[u64; 5]> = std::sync::Mutex::new([0; 5]);
-fn instr() -> u64 {
-    #[repr(C, align(8))] struct Usage([u64; 64]);
-    unsafe extern "C" { fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut Usage) -> i32; fn getpid() -> i32; }
-    let mut u = Usage([0; 64]);
-    unsafe { proc_pid_rusage(getpid(), 4, &raw mut u); }
-    u.0[2 + 29]
-}
-fn part<T>(i: usize, f: impl FnOnce() -> T) -> T { let a = instr(); let r = f(); PARTS.lock().unwrap()[i] += instr() - a; r }
