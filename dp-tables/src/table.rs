@@ -159,6 +159,7 @@ impl Layout {
             rows[node.0].index = index;
         }
         // Every layer is a group until `share` changes that.
+        let count = strips.len();
         let layers = strips.into_iter().enumerate().map(|(group, needed)| Layer {
             needed,
             group,
@@ -169,7 +170,7 @@ impl Layout {
             layers: layers.collect(),
             stored,
             shared: NonZeroUsize::MIN,
-            groups: Vec::new(),
+            groups: Vec::with_capacity(count),
         };
         layout.share(NonZeroUsize::MIN);
         layout
