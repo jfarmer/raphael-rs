@@ -196,6 +196,9 @@ fn choose<T>(
         refusals.0.push(error.refusal()?);
     }
     for mut plan in plans {
+        if plan.schedule.budget.grid.cp_step == 1 {
+            continue;
+        }
         let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
         for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
             plan.share(layers);
