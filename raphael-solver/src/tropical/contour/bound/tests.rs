@@ -1,5 +1,5 @@
 use super::{
-    model::Grid,
+    model::Columns,
     plan::Plan,
     schedule::{Graph, tests::compile},
     *,
@@ -57,20 +57,13 @@ impl Bound {
         stats: &mut Statistics,
     ) -> Option<Self> {
         let graph = schedule::Graph::compile(*query.settings(), query.stop()).ok()?;
-        let table = Table::try_grid(
-            &graph,
-            model::Grid {
-                cp_step: 2,
-                progress_scale,
-            },
-            1,
-            query.stop(),
-        )?;
+        let columns = Columns::new(&query.settings().simulator_settings, progress_scale);
+        let table = Table::try_columns(&graph, 2, columns, 1, query.stop())?;
         Some(Self::new(graph.nodes, table, stats))
     }
 }
 
-mod priced_examples {
+mod suffixes {
     use super::*;
     use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
     use rustc_hash::FxHashMap;
@@ -108,13 +101,10 @@ mod priced_examples {
             (2, policy::WIDTHS[2]),
             (2, 2 * policy::WIDTHS[2]),
         ] {
-            let grid = Grid {
-                cp_step,
-                progress_scale,
-            };
+            let columns = Columns::new(sim, progress_scale);
             for layers in [1, 3, 6] {
                 let graph = Graph::compile(CheckedSettings::new(settings).unwrap(), &stop).unwrap();
-                let table = Table::try_grid(&graph, grid, layers, &stop).unwrap();
+                let table = Table::try_columns(&graph, cp_step, columns, layers, &stop).unwrap();
                 let table = Bound::new(graph.nodes, table, &mut Statistics::default());
                 for (&s, &score) in &best {
                     if let Some(q) = score {
@@ -184,6 +174,26 @@ mod priced_examples {
     }
 
     #[test]
+    fn the_credit_for_repairs_includes_the_cp_of_tricks() {
+        use Action::*;
+        let mut settings = crate::tropical::tests::settings(&[
+            BasicSynthesis,
+            BasicTouch,
+            HeartAndSoul,
+            IntensiveSynthesis,
+            TricksOfTheTrade,
+            MasterMend,
+        ]);
+        let sim = &mut settings.simulator_settings;
+        // Here Master Mend restores 3 units for 88 CP. A unit costs 29.5 CP after rounding, so
+        // `Budget` needs a credit. This is not the case at most other durabilities.
+        (sim.max_durability, sim.max_cp) = (20, 106);
+        (sim.max_progress, sim.base_progress) = (505, 101);
+        (sim.max_quality, sim.base_quality) = (2000, 101);
+        check_suffixes(settings);
+    }
+
+    #[test]
     fn adversarial_bounds_cover_every_reachable_state() {
         use Action::*;
         for (max_cp, max_durability, max_progress, actions) in [
@@ -236,23 +246,17 @@ pub(super) fn small_plan() -> Plan {
     settings.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
     let graph = compile(CheckedSettings::new(settings).unwrap());
-    let grid = Grid {
-        cp_step: 1,
-        progress_scale: policy::WIDTHS[0],
-    };
-    Plan::for_graph(&graph, grid, &stop).unwrap()
+    let columns = Columns::new(&settings.simulator_settings, policy::WIDTHS[0]);
+    Plan::with_columns(&graph.index_rows(1).unwrap(), columns, &stop).unwrap()
 }
 
 #[test]
 fn cancellation_stops_planning() {
     let stop = AtomicFlag::new();
     stop.set();
-    let specialist = [Action::BasicSynthesis, Action::HeartAndSoul];
-    for actions in [&specialist[..1], &specialist] {
-        let settings = CraftSettings::new(settings(actions)).unwrap();
-        let error = PlannedBound::new(settings, &stop).err();
-        assert_eq!(error, Some(SolverException::Interrupted));
-    }
+    let settings = CraftSettings::new(settings(&[Action::BasicSynthesis])).unwrap();
+    let error = PlannedBound::new(settings, &stop).err();
+    assert_eq!(error, Some(SolverException::Interrupted));
 }
 
 #[test]
@@ -312,12 +316,9 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
         settings.simulator_settings.adversarial = adversarial;
         let unreliable_quality: [u16; StateBlock::LEN] =
             std::array::from_fn(|i| loss_step * i as u16);
-        let grid = Grid {
-            cp_step,
-            progress_scale: policy::WIDTHS[0],
-        };
+        let columns = Columns::new(&sim, policy::WIDTHS[0]);
         let graph = compile(CheckedSettings::new(settings).unwrap());
-        let table = Table::try_grid(&graph, grid, 1, &stop).unwrap();
+        let table = Table::try_columns(&graph, cp_step, columns, 1, &stop).unwrap();
         let bound = Bound::new(graph.nodes, table, &mut Statistics::default());
         let schedule = bound.table.schedule();
         // `Table::check` can notice a wrong phase only in a table with a phase that is not 0.

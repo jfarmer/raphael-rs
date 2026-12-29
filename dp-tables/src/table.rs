@@ -102,7 +102,6 @@ pub struct Row {
 /// The place of a layer in its group.
 #[derive(Clone, Copy, Debug)]
 struct Layer {
-    /// The columns that are needed.
     needed: Strip,
     group: usize,
     /// The columns of the group.
@@ -129,8 +128,8 @@ pub struct Layout {
     layers: Vec<Layer>,
     /// The stored row of each node.
     rows: Vec<Row>,
-    /// The node of each stored row, from the highest last layer to the lowest. The rows that a layer
-    /// needs come first then. Filling is faster in the order of the nodes.
+    /// The node of each stored row, in descending order of `Row::last`, so that the rows that a layer
+    /// needs come first. Filling is faster in the order of the nodes.
     stored: Vec<NodeId>,
     /// The number of layers that share cells. Each cell has the best of their values. Layer 0 shares
     /// with no other layer.
@@ -221,7 +220,6 @@ impl Layout {
         self.layers.len()
     }
 
-    /// The columns that layer `t` needs.
     pub fn needed(&self, t: usize) -> Strip {
         self.layers[t].needed
     }
@@ -287,7 +285,6 @@ impl Layout {
     }
 }
 
-/// What a table has at a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cell<V> {
     Value(V),
@@ -348,7 +345,6 @@ impl<V: Value> Values<V> {
         &self.layout
     }
 
-    /// The number of layers that are filled.
     pub fn count(&self) -> usize {
         self.count
     }
@@ -430,15 +426,26 @@ impl<V: Value> Values<V> {
     }
 }
 
+/// Sort the nodes of a table so that the buffers for filling it take the least memory.
+/// `longest_read` is the longest delay with which a move reads a node. Nodes for which this makes no
+/// difference are in the order of `key`.
+pub fn sort_nodes<N, K: Ord>(
+    nodes: &mut [N],
+    longest_read: impl Fn(&N) -> usize,
+    key: impl Fn(&N) -> K,
+) {
+    let mut reads: Vec<_> = nodes.iter().map(&longest_read).collect();
+    reads.sort_unstable_by_key(|&delay| Reverse(delay));
+    let full = full_layers(&reads);
+    // `Window` keeps the first rows of old layers.
+    nodes.sort_unstable_by_key(|node| (longest_read(node) <= full, key(node)));
+}
+
 /// The number of earlier layers that should keep all rows while a table is filled, so that the
 /// buffers take the least memory. The layers before them keep only the rows that a move with a
-/// longer delay reads. `longest_reads` has the longest delay with which a move reads each row.
-///
-/// `Table` keeps the first rows of a layer. The rows with a longer delay than this number should
-/// therefore come first.
-pub fn full_layers(longest_reads: &[usize]) -> usize {
-    let mut reads = longest_reads.to_vec();
-    reads.sort_unstable_by_key(|&delay| Reverse(delay));
+/// longer delay reads. `reads` has the longest delay with which a move reads each row, in descending
+/// order.
+fn full_layers(reads: &[usize]) -> usize {
     let longest = reads.first().copied().unwrap_or(0);
     let rows = |full: usize| {
         let read_later = reads.partition_point(|&delay| delay > full);
@@ -461,7 +468,7 @@ struct Window {
 
 impl Window {
     /// `reads` has the longest delay with which a move reads each row.
-    fn new(mut reads: Vec<usize>, longest_delay: NonZeroUsize) -> Self {
+    fn new(mut reads: Vec<usize>) -> Self {
         // An old layer keeps all rows before the last one that is read.
         let mut longest = 0;
         for delay in reads.iter_mut().rev() {
@@ -471,7 +478,7 @@ impl Window {
         let full = full_layers(&reads);
         Self {
             full,
-            old: longest_delay.get() - full,
+            old: longest - full,
             old_rows: reads.partition_point(|&delay| delay > full),
         }
     }
@@ -576,8 +583,6 @@ pub struct Table<R: Rules> {
     /// What the next layers read. This is `None` if they can read `values`, which then has the cells
     /// of each layer in the order of the nodes. It is empty if the table is complete.
     recent: Option<Recent<R::Value>>,
-    /// The number of earlier layers that a layer can read.
-    longest_delay: NonZeroUsize,
     window: Window,
 }
 
@@ -607,7 +612,6 @@ impl<R: Rules> Table<R> {
     /// Panics if a move costs more than its `start`, or if a layer that needs a node reads a layer
     /// that does not need the child.
     pub fn new(rules: R, layout: Layout) -> Self {
-        let mut longest_delay = NonZeroU16::MIN;
         let mut reads = vec![0; layout.rows.len()];
         for (node, row) in layout.rows.iter().enumerate() {
             let node = NodeId(node);
@@ -617,14 +621,12 @@ impl<R: Rules> Table<R> {
                 assert!(m.start >= m.delay.get());
                 let is_used = usize::from(m.start) <= row.last;
                 assert!(!is_used || row.last - delay <= layout.rows[m.child.0].last);
-                longest_delay = longest_delay.max(m.delay);
                 if is_used {
                     let longest = &mut reads[m.child.0];
                     *longest = delay.max(*longest);
                 }
             }
         }
-        let longest_delay = longest_delay.into();
         Self {
             rules,
             recent: Self::empty_recent(&layout),
@@ -634,8 +636,7 @@ impl<R: Rules> Table<R> {
                 count: 0,
                 least: R::LEAST,
             },
-            longest_delay,
-            window: Window::new(reads, longest_delay),
+            window: Window::new(reads),
         }
     }
 
@@ -649,7 +650,6 @@ impl<R: Rules> Table<R> {
         self.clear();
     }
 
-    /// Free all layers.
     fn clear(&mut self) {
         self.values.groups = Vec::new();
         self.values.count = 0;
@@ -790,7 +790,7 @@ impl<R: Rules> Table<R> {
         let cells: Vec<_> = match &self.recent {
             Some(recent) => recent.layers().collect(),
             None => (self.values.groups.iter().rev())
-                .take(self.longest_delay.get())
+                .take(self.window.full + self.window.old)
                 .collect(),
         };
         let layers = (0..t).rev().zip(cells).map(|(t, cells)| {
@@ -832,9 +832,8 @@ impl<R: Rules> Table<R> {
         layer
     }
 
-    /// Free all but the first `count` layers. `extend` fills them again. If layers share cells, it
-    /// begins with layer 0 again, because the cells of a group do not tell the values of each of its
-    /// layers.
+    /// Free all but the first `count` layers. `extend` fills them again. It begins with layer 0 again
+    /// if the layers were filled in buffers, because those are gone.
     pub fn shorten_to(&mut self, count: usize) {
         if count >= self.values.count {
             return;
@@ -930,6 +929,7 @@ impl<R: Rules> Table<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::Budget;
     use crate::reach::{Merged, Reach};
     use rand::{Rng, SeedableRng, rngs::StdRng};
     use std::collections::HashSet;
@@ -1075,7 +1075,7 @@ mod tests {
             let nodes = 0..self.items.len();
             let rows = nodes.map(|node| (NodeId(node), node, self.all(node).map(Into::into)));
             let merged = Merged::new(rows);
-            let reach = Reach::new(&merged, h, usize::MAX, &AtomicFlag::new()).unwrap();
+            let reach = Reach::new(&merged, h, Budget(usize::MAX), &AtomicFlag::new()).unwrap();
             let mut last = vec![None; self.items.len()];
             let mut todo = vec![(0, h)];
             while let Some((node, t)) = todo.pop() {
@@ -1206,11 +1206,20 @@ mod tests {
             (vec![0, 0], 0),
             (vec![9, 9, 9], 0),
             // 3 * 3 + 7 rows. With one full layer less it is 3 * 2 + 3 * 8.
-            (vec![2, 9, 2], 2),
+            (vec![9, 2, 2], 2),
             (vec![9, 5, 2, 2, 2, 2], 2),
         ] {
             assert_eq!(full_layers(&reads), expected);
         }
+    }
+
+    #[test]
+    fn nodes_that_long_moves_read_come_first() {
+        let reads = [2, 9, 1, 5, 2, 2];
+        let mut nodes = [5, 4, 3, 2, 1, 0];
+        // Two full layers need the least memory. Within them, only `key` counts.
+        sort_nodes(&mut nodes, |&node| reads[node], |&node| node);
+        assert_eq!(nodes, [1, 3, 0, 2, 4, 5]);
     }
 
     #[test]

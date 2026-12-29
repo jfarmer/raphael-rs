@@ -13,7 +13,8 @@ use raphael_sim::TricksOfTheTrade;
 pub(super) const WIDTHS: [i32; 3] = [300, 625, 1250];
 const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
 // CP per budget layer. Layers of 1 CP give a tighter bound but take twice as
-// long to fill. On 4,411 crafts that fill a table they were 20% slower.
+// long to fill. With them, 4,411 crafts that fill a table took 20% longer to
+// solve.
 pub(super) const CP_STEP: i32 = 2;
 // Most layers in a stored block. A lookup in a block can round the budget up
 // by almost the CP of its layers. Blocks are used when single layers do not
