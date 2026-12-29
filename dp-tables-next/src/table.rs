@@ -6,7 +6,7 @@ use crate::{
     fill::{LEAST_CELLS, Moves},
     graph::{KnownNode, NodeId, NodeMap, unique_number},
     layout::{Layer, Layout, Strip},
-    stages::{Layers, Move, Packed},
+    stages::{Layers, Move, Packed, highest_costs},
 };
 use dp_tables::{AtomicFlag, memory::vec_bytes};
 use rayon::prelude::*;
@@ -307,16 +307,9 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 
     /// Which rows of the earlier layers the buffers have.
     pub(crate) fn window(&self) -> Window {
-        let mut reads = vec![0; self.rows.nodes.len()];
-        for row in 0..reads.len() {
-            for m in self.moves.with_edges(row) {
-                for (packed, _) in m.as_slice() {
-                    let longest: &mut usize = &mut reads[packed.child.row() as usize];
-                    *longest = usize::from(packed.cost).max(*longest);
-                }
-            }
-        }
-        Window::new(reads)
+        let rows = self.rows.nodes.len();
+        let moves = (0..rows).flat_map(|row| self.moves.with_edges(row));
+        Window::new(highest_costs(rows, moves))
     }
 
     /// The memory for the cells of these groups of layers.
@@ -790,7 +783,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
         loop {
             let best = cell(layer, row, demand);
             if plan.complete == Complete::Whenever && best == complete {
-                return Ok(Walk(walk));
+                return Ok(Walk::new(walk, &self.plan.rows.node_map));
             }
             let m = (plan.moves.with_edges(row))
                 .find(|m| plan.value(cell, m, layer, demand) == best)
@@ -809,7 +802,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             let next = cell(layer, row, demand);
             if plan.can_end(packed, layer, demand) && plan.cells.better(next, complete) == complete
             {
-                return Ok(Walk(walk));
+                return Ok(Walk::new(walk, &self.plan.rows.node_map));
             }
         }
     }

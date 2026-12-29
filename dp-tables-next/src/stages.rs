@@ -437,15 +437,9 @@ impl<N: Node, E> Shape<N, E> {
         if let Scope::Everything(_) = self.scope {
             return self;
         }
-        let mut reads = vec![0; self.rows.nodes.len()];
-        for &node in &self.rows.nodes {
-            for m in self.moves_of(node, self.rows.row_layers(node), |_| ()) {
-                for (packed, _) in m.as_slice() {
-                    let longest: &mut usize = &mut reads[packed.child.row() as usize];
-                    *longest = usize::from(packed.cost).max(*longest);
-                }
-            }
-        }
+        let nodes = self.rows.nodes.iter();
+        let moves = nodes.flat_map(|&node| self.moves_of(node, self.rows.row_layers(node), |_| ()));
+        let reads = highest_costs(self.rows.nodes.len(), moves);
         let is_long = long_reads(&reads);
         let mut order: Vec<_> = (0..reads.len()).collect();
         order.sort_by_key(|&row| !is_long(row));
@@ -500,7 +494,8 @@ impl<N: Node, E> Shape<N, E> {
         moves.map(|outcomes| outcomes.as_slice().len()).sum()
     }
 
-    /// The cell updates that fill a table up to `budget`, as in `Estimate::updates`.
+    /// At least the cell updates that fill a table up to `budget`. This includes the moves that `earns`
+    /// drops with `MoveStorage::Own`.
     pub fn update_count(&self, budget: u16) -> u64 {
         let filled = self.layers.up_to(budget).min(self.layers.count);
         let rows = self.rows.nodes.iter().zip(&self.rows.last);
@@ -773,6 +768,18 @@ impl<N: Node, E> Shape<N, E> {
 
 /// What the fill reads about a move, and its edge.
 pub(crate) type Move<W> = Outcomes<(Packed<W>, EdgeId)>;
+
+/// The highest cost of the moves that read each row.
+pub(crate) fn highest_costs<W>(rows: usize, moves: impl Iterator<Item = Move<W>>) -> Vec<usize> {
+    let mut costs = vec![0; rows];
+    for outcomes in moves {
+        for (packed, _) in outcomes.as_slice() {
+            let highest: &mut usize = &mut costs[packed.child.row() as usize];
+            *highest = usize::from(packed.cost).max(*highest);
+        }
+    }
+    costs
+}
 
 fn beats<C: Encoding>(
     a: &Move<C::Weight>,

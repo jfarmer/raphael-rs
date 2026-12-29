@@ -114,12 +114,23 @@ pub struct Position<N> {
 
 /// The moves of a walk, from the first one to the last one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Walk(pub(crate) Vec<EdgeId>);
+pub struct Walk {
+    edges: Vec<EdgeId>,
+    /// See `NodeMap::graph`.
+    graph: u32,
+}
 
 impl Walk {
-    /// `graph` must be the one that the walk is from.
+    pub(crate) fn new<N>(edges: Vec<EdgeId>, node_map: &NodeMap<N>) -> Self {
+        let graph = node_map.graph;
+        Self { edges, graph }
+    }
+
+    /// `graph` must be the one that the walk is from. A debug build checks this.
     pub fn edges<'a, N: Node, E>(&self, graph: &'a Graph<N, E>) -> impl Iterator<Item = &'a E> {
-        self.0.iter().map(|&id| graph.edge(id))
+        let is_same = self.graph == graph.parts.node_map.graph;
+        debug_assert!(is_same, "the walk is from another graph");
+        self.edges.iter().map(|&id| graph.edge(id))
     }
 }
 
