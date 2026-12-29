@@ -225,6 +225,11 @@ pub(super) struct Specialists {
     quick_innovation: bool,
 }
 
+/// Experiment: the prices of both actions, or `None` to count the uses.
+static PRICES: std::sync::LazyLock<[Option<i32>; 2]> = std::sync::LazyLock::new(|| {
+    ["HEART", "INNOVATION"].map(|name| std::env::var(name).unwrap().parse().ok())
+});
+
 impl Specialists {
     pub(super) fn new(sim: &Settings) -> Self {
         let initial = Effects::initial(sim);
@@ -237,16 +242,17 @@ impl Specialists {
     // Add credit for each unused action and charge the same amount on its
     // transition. The extra credit stays nonnegative along every legal suffix.
     fn credit(effects: Effects) -> i32 {
-        policy::HEART_PRICE * i32::from(effects.heart_and_soul_available())
-            + policy::INNOVATION_PRICE * i32::from(effects.quick_innovation_available())
+        let [heart, innovation] = *PRICES;
+        heart.unwrap_or(0) * i32::from(effects.heart_and_soul_available())
+            + innovation.unwrap_or(0) * i32::from(effects.quick_innovation_available())
     }
 
     fn charge(step: Step) -> i32 {
         // Backloaded progress clears Quick Innovation without using it.
         // Only the activating action incurs a charge.
         match step.limited_use() {
-            Some(LimitedUse::HeartAndSoul) => policy::HEART_PRICE,
-            Some(LimitedUse::QuickInnovation) => policy::INNOVATION_PRICE,
+            Some(LimitedUse::HeartAndSoul) => PRICES[0].unwrap_or(0),
+            Some(LimitedUse::QuickInnovation) => PRICES[1].unwrap_or(0),
             _ => 0,
         }
     }
@@ -265,8 +271,12 @@ impl Relaxation for Specialists {
     type Edge = Edge;
 
     fn key(self, mut e: Effects) -> Effects {
-        e.set_heart_and_soul_available(self.heart_and_soul);
-        e.set_quick_innovation_available(self.quick_innovation);
+        if PRICES[0].is_some() {
+            e.set_heart_and_soul_available(self.heart_and_soul);
+        }
+        if PRICES[1].is_some() {
+            e.set_quick_innovation_available(self.quick_innovation);
+        }
         e
     }
 
