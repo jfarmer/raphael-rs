@@ -58,14 +58,16 @@ impl Plan {
             let row = layout.row(row.into());
             Some(Place { potential, row })
         });
-        Self {
+        let plan = Self {
             schedule: Schedule {
                 scale,
                 budget,
                 places: places.collect(),
             },
             table,
-        }
+        };
+        println!("plan {} schedule {}", plan.table.probe(), plan.schedule.bytes());
+        plan
     }
 
     pub(super) fn share(&mut self, layers: NonZeroUsize) {

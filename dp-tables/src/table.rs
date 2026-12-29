@@ -587,6 +587,10 @@ impl<R: Rules> Table<R> {
         if count <= self.values.count {
             return Ok(());
         }
+        if size_of::<R::Value>() == 2 {
+            println!("chosen");
+            std::process::exit(0);
+        }
         let mut groups = self.reserve(count)?.into_iter();
         let mut next_group = || groups.next().expect("each new group has memory");
         for t in self.values.count..count {
@@ -1089,5 +1093,56 @@ mod tests {
         // Layer 1 has the same cells.
         let values = table.values();
         values.read(3, values.layout().row(NodeId(0)), 0);
+    }
+}
+
+impl<R: Rules> Table<R> {
+    /// The memory that the buffers need if old layers keep only the rows that long moves read.
+    pub fn probe(&self) -> String {
+        let layout = &self.values.layout;
+        let rows = layout.rows.len();
+        let longest = self.longest_delay.get();
+        // For each row, the longest delay with which a move reads it.
+        let mut read = vec![0usize; rows];
+        for (node, row) in layout.rows.iter().enumerate() {
+            let node = NodeId(node);
+            let pairs = self.rules.pairs(node).flatten();
+            for m in self.rules.moves(node).chain(pairs) {
+                if usize::from(m.start) <= row.last {
+                    let read = &mut read[m.child.0];
+                    *read = (*read).max(m.delay.get().into());
+                }
+            }
+        }
+        // The number of rows that a layer of age `a` still needs.
+        let needed: Vec<usize> = (0..=longest + 1)
+            .map(|a| read.iter().filter(|&&d| d >= a).count())
+            .collect();
+        let widest = layout.layers.iter().map(|l| l.needed.width()).max().unwrap_or(0);
+        let two = |c: usize| rows * (c + 1) + needed[c + 1] * (longest - c);
+        let three = |c: usize, d: usize| {
+            rows * (c + 1) + needed[c + 1] * (d - c) + needed[d + 1] * (longest - d)
+        };
+        let (best2, cut) = (0..=longest).map(|c| (two(c), c)).min().unwrap();
+        let best3 = (0..=longest)
+            .flat_map(|c| (c..=longest).map(move |d| (c, d)))
+            .map(|(c, d)| three(c, d))
+            .min()
+            .unwrap();
+        let exact = rows + needed[1..=longest].iter().sum::<usize>();
+        let today: usize = (0..=longest).map(|t| layout.buffer_cells(t, longest + 1)).sum();
+        let cells: Vec<usize> = (1..=6)
+            .filter_map(NonZeroUsize::new)
+            .map(|n| {
+                let mut layout = layout.clone();
+                layout.share(n);
+                layout.cells()
+            })
+            .collect();
+        format!(
+            "rows {rows} layers {} longest {longest} widest {widest} today {today} two {} cut {cut} three {} exact {} cells {cells:?} other {}",
+            layout.layers.len(), best2 * widest, best3 * widest, exact * widest,
+            self.rules.bytes() + layout.bytes()
+        )
     }
 }
