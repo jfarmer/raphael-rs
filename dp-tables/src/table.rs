@@ -590,7 +590,7 @@ impl<R: Rules> Table<R> {
         let mut groups = self.reserve(count)?.into_iter();
         let mut next_group = || groups.next().expect("each new group has memory");
         let counts = size_of::<R::Value>() == 2 && count == self.values.layout.layers.len();
-        let mut probe = Probe::default();
+        let mut probe = [0u64; 5];
         for t in self.values.count..count {
             if stop.is_set() {
                 return Err(FillError::Interrupted);
@@ -637,9 +637,10 @@ impl<R: Rules> Table<R> {
             values.count += 1;
         }
         if counts {
-            let n = probe.total;
-            println!("nodes {} layers {} ops {} ops_left {} vectors {} by_vector {} by_range {} by_row {} pair_ops {} pair_ops_left {} pair_vectors {} pair_by_vector {} pair_by_range {} pair_by_row {} copy {} cells {} cells_changed {} rows {} rows_changed {}",
-                self.values.layout.rows.len(), count, n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9], n[10], n[11], n[12], n[13], n[14], n[15], n[16]);
+            let [cells, changed, s16, s32, s64] = probe;
+            let buffers = 2 * (0..=self.longest_delay.get()).map(|t| self.values.layout.buffer_cells(t, self.longest_delay.get() + 1)).sum::<usize>();
+            let other = self.rules.bytes() + self.values.layout.bytes();
+            println!("nodes {} layers {count} cells {cells} changed {changed} starts16 {s16} starts32 {s32} starts64 {s64} buffers {buffers} other {other}", self.values.layout.rows.len());
             std::process::exit(0);
         }
         if count == self.values.layout.layers.len() {
@@ -1103,26 +1104,13 @@ mod tests {
     }
 }
 
-/// Counts how much of a fill is needed if each row starts from its values in the layer before.
-#[derive(Default)]
-struct Probe {
-    /// For each layer, the columns of each node that differ from the layer before.
-    changed: Vec<Vec<u128>>,
-    total: [u64; 17],
-}
-
-/// The columns `from..to`.
-fn span(from: usize, to: usize) -> u128 {
-    let below = |n: usize| if n >= 128 { u128::MAX } else { (1 << n) - 1 };
-    below(to) & !below(from)
-}
-
 impl<R: Rules> Table<R> {
-    fn count_changes(&self, t: usize, layer: &[R::Value], probe: &mut Probe) {
+    /// Count the needed cells of layer `t`, and those that differ from the layer before. `starts` are
+    /// the cells of the first layer of each group of 16, 32 and 64 layers.
+    fn count_changes(&self, t: usize, layer: &[R::Value], probe: &mut [u64; 5]) {
         let layout = &self.values.layout;
         let to = layout.layers[t].needed;
         let (lo, width) = (to.lo(), to.width());
-        assert!(lo + width <= 128, "too many columns");
         let before = t.checked_sub(1).map(|p| {
             let cells = match &self.recent {
                 Some(recent) => &recent.layers[0],
@@ -1130,98 +1118,31 @@ impl<R: Rules> Table<R> {
             };
             (cells, layout.layers[p].needed)
         });
-        // Columns before `lo` read `MOST`, so they change when `lo` grows.
-        let new = |from: Strip| {
-            (span(lo, lo + width) & !span(from.lo(), from.lo() + from.width())) | span(from.lo(), lo)
-        };
-        let changed: Vec<u128> = (0..layout.rows.len())
+        let (cells, changed) = (0..layout.rows.len())
             .into_par_iter()
+            .filter(|&node| t <= layout.rows[node].last)
             .map(|node| {
+                let row = &layer[node * width..][..width];
                 let Some((cells, from)) = before else {
-                    return span(0, lo + width);
+                    return (width as u64, width as u64);
                 };
-                if layout.rows[node].last < t {
-                    return 0;
-                }
-                let mut mask = new(from);
-                for c in lo.max(from.lo())..(lo + width).min(from.lo() + from.width()) {
-                    if layer[node * width + c - lo] != cells[node * from.width() + c - from.lo()] {
-                        mask |= 1 << c;
-                    }
-                }
-                mask
+                let old = &cells[node * from.width()..][..from.width()];
+                let changed = (row.iter().enumerate())
+                    .filter(|(i, value)| {
+                        let c = lo + i;
+                        let same = c >= from.lo() && c - from.lo() < from.width() && old[c - from.lo()] == **value;
+                        !same
+                    })
+                    .count();
+                (width as u64, changed as u64)
             })
-            .collect();
-        probe.changed.push(changed);
-        let Some((_, from)) = before else { return };
-        let changed = &probe.changed;
-        let fresh = new(from) & span(lo, lo + width);
-        // The columns that a move gives a value, and those where the value can be new.
-        let masks = |m: MoveOf<R>| {
-            let (start, d, g) = (usize::from(m.start), usize::from(m.delay.get()), usize::from(m.gain));
-            if start > t {
-                return None;
+            .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        probe[0] += cells;
+        probe[1] += changed;
+        for (i, n) in [16, 32, 64].into_iter().enumerate() {
+            if t % n == 0 {
+                probe[2 + i] += cells;
             }
-            let child = layout.layers[t - d].needed;
-            let all = span(lo, lo + width) & span(0, child.lo() + child.width() + g);
-            if start == t {
-                return Some((all, all));
-            }
-            let moved = changed[t - d][m.child.0];
-            let shifted = if g < 128 { moved << g } else { 0 };
-            let covered = if moved & 1 != 0 { span(0, g + 1) } else { 0 };
-            Some((all, (shifted | covered | fresh) & all))
-        };
-        let vectors = |all: u128, left: u128| {
-            let by_vector = (0..width.div_ceil(8))
-                .filter(|i| left & span(lo + 8 * i, lo + 8 * i + 8) != 0)
-                .count();
-            let range = if left == 0 {
-                0
-            } else {
-                (128 - left.leading_zeros() - left.trailing_zeros()).div_ceil(8)
-            };
-            let whole = u64::from(all.count_ones().div_ceil(8));
-            [
-                1,
-                u64::from(left != 0),
-                whole,
-                by_vector as u64,
-                u64::from(range),
-                if left == 0 { 0 } else { whole },
-            ]
-        };
-        let sum = (0..layout.rows.len())
-            .into_par_iter()
-            .filter(|&node| layout.rows[node].last >= t)
-            .map(|node| {
-                let mut n = [0; 17];
-                for m in self.rules.moves(NodeId(node)) {
-                    if let Some((all, left)) = masks(m) {
-                        for (i, v) in vectors(all, left).into_iter().enumerate() {
-                            n[i] += v;
-                        }
-                    }
-                }
-                for [a, b] in self.rules.pairs(NodeId(node)) {
-                    if let (Some(a), Some(b)) = (masks(a), masks(b)) {
-                        let all = a.0 & b.0;
-                        for (i, v) in vectors(all, (a.1 | b.1) & all).into_iter().enumerate() {
-                            n[6 + i] += v;
-                        }
-                    }
-                }
-                let own = changed[t][node] & span(lo, lo + width);
-                n[12] = width.div_ceil(8) as u64;
-                n[13] = width as u64;
-                n[14] = u64::from(own.count_ones());
-                n[15] = 1;
-                n[16] = u64::from(own != 0);
-                n
-            })
-            .reduce(|| [0; 17], |a, b| std::array::from_fn(|i| a[i] + b[i]));
-        for (total, n) in probe.total.iter_mut().zip(sum) {
-            *total += n;
         }
     }
 }

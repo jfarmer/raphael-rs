@@ -719,7 +719,7 @@ pub(super) mod tests {
         // A repair makes durability cheap enough for a refund to have a negative cost.
         let settings = CheckedSettings::new(settings(&[Action::MasterMend])).unwrap();
         let graph = compile(settings);
-        for cp_step in policy::QUANTA {
+        for cp_step in [1, 2] {
             let grid = Grid {
                 cp_step,
                 progress_scale: policy::WIDTHS[0],

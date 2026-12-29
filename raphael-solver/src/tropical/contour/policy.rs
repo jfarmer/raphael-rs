@@ -1,23 +1,26 @@
 //! Performance choices. They determine work and memory.
 
+use std::num::NonZeroUsize;
+
 use raphael_sim::TricksOfTheTrade;
 
 // The pooled table is the first one that fits in TABLE_BYTES. Widen the
-// progress columns only after trying the larger CP step, blocks of layers
-// and priced specialist actions.
+// progress columns only after trying blocks of layers and priced specialist
+// actions.
 //
 // Widths are in thousandths of base progress. Most actions are a multiple
 // of the first. Rapid Synthesis is a multiple of the other two.
 // If no table fits at these widths then `model::widths` doubles the last one.
 pub(super) const WIDTHS: [i32; 3] = [300, 625, 1250];
 const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
-// CP per budget layer. Try whole CP first.
-pub(super) const QUANTA: [i32; 2] = [1, 2];
-// Largest CP span of a stored block. A lookup in a block can round the
-// budget up by almost this much. Blocks are used when single layers do not
+// CP per budget layer. Layers of 1 CP give a tighter bound but take twice as
+// long to fill. On 4,411 crafts that fill a table they were 20% slower.
+pub(super) const CP_STEP: i32 = 2;
+// Most layers in a stored block. A lookup in a block can round the budget up
+// by almost the CP of its layers. Blocks are used when single layers do not
 // fit, and the smallest block that fits is taken.
-// The limit of 6 was chosen by measuring 35 setups that need blocks.
-pub(super) const BLOCK_CP: i32 = 6;
+// The limit was chosen by measuring 35 setups that need blocks.
+pub(super) const BLOCK_LAYERS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 // Heart and Soul must cost more than the 20 CP Tricks refund.
 // The two prices control how much extra use the relaxation permits.
 // Both were chosen by measurement.

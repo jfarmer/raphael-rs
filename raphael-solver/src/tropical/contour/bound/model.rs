@@ -378,7 +378,7 @@ mod tests {
                 s.simulator_settings = sim;
                 s.simulator_settings.max_progress = u16::MAX;
                 let widths = widths(CheckedSettings::new(s).unwrap()).unwrap();
-                for (cp_step, progress_scale) in policy::QUANTA
+                for (cp_step, progress_scale) in [1, 2]
                     .into_iter()
                     .flat_map(|q| widths.iter().map(move |&w| (q, w)))
                 {

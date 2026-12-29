@@ -1,6 +1,6 @@
 use super::*;
 use crate::SolverSettings;
-use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
+use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::{
     CraftSettings,
     graph::{LossLevel, Node},
@@ -10,13 +10,9 @@ use crate::tropical::{
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
-pub(super) fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Graph {
+pub(super) fn graph(s: SolverSettings, axis: Axis) -> Graph {
     let s = CheckedSettings::new(s).unwrap();
-    let mut g = Graph::compile(s, axis, &AtomicFlag::new()).unwrap();
-    if heart == Heart::Exact && g.split_nodes().is_some() {
-        g.split_heart();
-    }
-    g
+    Graph::compile(s, axis, &AtomicFlag::new()).unwrap()
 }
 
 fn row(table: &PriceTable, k: usize, node: NodeId) -> Vec<MaxPlus<i32>> {
@@ -35,7 +31,7 @@ fn a_tick_covers_repairs_and_active_great_strides() {
     let mut s = settings(&[Action::GreatStrides, Action::MasterMend]);
     // Enough for Master's Mend to restore durability to more than a node starts with.
     s.simulator_settings.max_durability = 1000;
-    let g = graph(s, Axis::Progress, Heart::Priced);
+    let g = graph(s, Axis::Progress);
     // The start, a node without effects and a node with Great Strides.
     let moves: Vec<_> = g.edges.iter().map(|row| row.single.len()).collect();
     assert_eq!(moves, [1, 1, 0]);
@@ -43,11 +39,7 @@ fn a_tick_covers_repairs_and_active_great_strides() {
 
 #[test]
 fn find_ignores_effects_that_neither_bound_distinguishes() {
-    let g = graph(
-        settings(&[Action::GreatStrides]),
-        Axis::Progress,
-        Heart::Priced,
-    );
+    let g = graph(settings(&[Action::GreatStrides]), Axis::Progress);
     let find = |effects| {
         g.nodes.find(Node {
             effects,
@@ -115,11 +107,7 @@ fn continue_after_every_initial_length_is_excluded() {
 
 #[test]
 fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
-    let g = graph(
-        settings(&[Action::BasicSynthesis]),
-        Axis::Progress,
-        Heart::Priced,
-    );
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let price = |cp| Prices {
@@ -216,7 +204,7 @@ fn unread_lengths_are_freed_before_a_table() {
     let mut s = settings(&[]);
     s.simulator_settings.allowed_actions = ActionMask::all();
     let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
-    let g = graph(s, Axis::Quality, Heart::Priced);
+    let g = graph(s, Axis::Quality);
     let (stop, mut stats) = (AtomicFlag::new(), Statistics::default());
     let mut bound = Bound::build(checked, Axis::Quality, &stop, &mut stats)
         .unwrap()
@@ -263,11 +251,7 @@ fn tables_of_every_length_fit_in_the_plan() {
 
 #[test]
 fn a_table_is_refused_if_it_cannot_reach_the_longest_length() {
-    let g = graph(
-        settings(&[Action::BasicSynthesis]),
-        Axis::Progress,
-        Heart::Priced,
-    );
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let table = |tick| {
@@ -298,14 +282,14 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
     let mut adversarial = all;
     adversarial.simulator_settings.adversarial = true;
     // Without Basic Touch, only a state without Waste Not can use a touch.
-    for (s, axis, heart, exact) in [
-        (all, Axis::Progress, Heart::Exact, true),
-        (all, Axis::Quality, Heart::Priced, true),
-        (adversarial, Axis::Quality, Heart::Exact, true),
-        (adversarial, Axis::Progress, Heart::Priced, true),
-        (prudent, Axis::Progress, Heart::Priced, false),
+    for (s, axis, exact) in [
+        (all, Axis::Progress, true),
+        (all, Axis::Quality, true),
+        (adversarial, Axis::Quality, true),
+        (adversarial, Axis::Progress, true),
+        (prudent, Axis::Progress, false),
     ] {
-        let g = graph(s, axis, heart);
+        let g = graph(s, axis);
         let root = SimulationState::new(&s.simulator_settings);
         let priced = Prices {
             cp: 100,
@@ -393,7 +377,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             .eq([path, Term::new(100, [-36, -2, 0, 0])])
     );
     let settings = settings(&[Action::BasicSynthesis, Action::TrainedPerfection]);
-    let g = graph(settings, Axis::Progress, Heart::Priced);
+    let g = graph(settings, Axis::Progress);
     let mut state = SimulationState::new(&settings.simulator_settings);
     state.effects.set_manipulation(3);
     for tick in [5, 12, 20] {
@@ -427,7 +411,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
 #[test]
 fn credit_counts_only_effects_that_the_state_has() {
     let settings = settings(&[Action::BasicSynthesis]);
-    let g = graph(settings, Axis::Progress, Heart::Priced);
+    let g = graph(settings, Axis::Progress);
     let price = Prices {
         dur: 3,
         heart: 7,
@@ -471,12 +455,12 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
     {
         s.simulator_settings.adversarial = adversarial;
         let root = SimulationState::new(&s.simulator_settings);
-        let g = graph(s, Axis::Progress, Heart::Priced);
+        let g = graph(s, Axis::Progress);
         assert_eq!(
             g.edges.iter().any(|row| !row.either.is_empty()),
             adversarial
         );
-        let x = PriceDomain::new(&s.simulator_settings, Heart::Priced)
+        let x = PriceDomain::new(&s.simulator_settings)
             .unwrap()
             .prices(solution([cp, 4000, 0, 0], UNIT))
             .unwrap();
@@ -514,7 +498,7 @@ fn solution(prices: [i64; 4], denominator: i32) -> Solution<4> {
 fn prices_keep_the_largest_credit() {
     let mut s = settings(&[]);
     s.simulator_settings.max_cp = 15_000;
-    let domain = PriceDomain::new(&s.simulator_settings, Heart::Priced).unwrap();
+    let domain = PriceDomain::new(&s.simulator_settings).unwrap();
     let largest = i64::from(LARGEST_CREDIT) / 15_000;
     assert!(domain.prices(solution([largest, 0, 0, 0], UNIT)).is_some());
     assert!(
@@ -527,7 +511,7 @@ fn prices_keep_the_largest_credit() {
 #[test]
 fn kink_between_opposite_marginal_costs() {
     let s = settings(&[]);
-    let domain = PriceDomain::new(&s.simulator_settings, Heart::Priced).unwrap();
+    let domain = PriceDomain::new(&s.simulator_settings).unwrap();
     let lower = domain
         .lower(&[Term::new(100, [-2, 0, 0, 0]), Term::new(80, [1, 0, 0, 0])])
         .unwrap();
@@ -537,8 +521,8 @@ fn kink_between_opposite_marginal_costs() {
 
 #[test]
 fn kink_between_reuse_and_the_unused_credit() {
-    let s = settings(&[]);
-    let domain = PriceDomain::new(&s.simulator_settings, Heart::Priced).unwrap();
+    let s = settings(&[Action::HeartAndSoul]);
+    let domain = PriceDomain::new(&s.simulator_settings).unwrap();
     // One walk uses Heart and Soul three times, and one never does.
     let lower = domain
         .lower(&[Term::new(100, [0, 0, 0, -2]), Term::new(40, [0, 0, 0, 1])])
@@ -557,122 +541,6 @@ fn a_graph_with_too_many_columns_is_declined() {
         let g = Graph::compile(s, Axis::Quality, &AtomicFlag::new());
         assert_eq!(g.is_err(), declined, "{base_quality}");
     }
-}
-
-#[test]
-fn split_heart_needs_few_nodes_and_room_for_four_prices() {
-    let layers = 4 * (usize::from(DEFAULT_HORIZON) + 1);
-    let widest = TABLE_BYTES / size_of::<i32>() / layers / 7_520;
-    for (nodes, width, split) in [
-        (24_000, 4, true),
-        (24_002, 4, false),
-        (7_520, widest, true),
-        (7_520, widest + 1, false),
-    ] {
-        let plan = PricePlan::for_split(nodes, Strip::first(width));
-        assert_eq!(plan.is_some(), split, "{nodes} {width}");
-    }
-}
-
-#[test]
-fn split_heart_matches_a_graph_that_records_the_use() {
-    let heart = ActionMask::regular().add(Action::HeartAndSoul);
-    let both = heart.add(Action::QuickInnovation);
-    for (case, allowed_actions, charges, adversarial, backload) in [
-        ("normal", heart, 0, false, false),
-        ("adversarial", heart, 0, true, false),
-        ("backload", both, 0, false, true),
-        ("all", both, 1, true, true),
-    ] {
-        for axis in [Axis::Progress, Axis::Quality] {
-            let mut s = settings(&[]);
-            let sim = &mut s.simulator_settings;
-            sim.allowed_actions = allowed_actions;
-            sim.stellar_steady_hand_charges = charges;
-            sim.adversarial = adversarial;
-            sim.backload_progress = backload;
-            let mut grid = Grid::new(sim, axis);
-            grid.heart = Heart::Exact;
-            let checked = CheckedSettings::new(s).unwrap();
-            let expected = Graph::build(grid, checked, usize::MAX, &AtomicFlag::new()).unwrap();
-            let g = graph(s, axis, Heart::Exact);
-            // `g` can have more nodes than `expected`, but no path from the start leads to them.
-            let nodes = expected.nodes.by_id();
-            assert_eq!(g.nodes.by_id()[0], nodes[0]);
-            let ids: Vec<_> = nodes
-                .iter()
-                .map(|&node| {
-                    g.nodes
-                        .find(node)
-                        .unwrap_or_else(|| panic!("{case} {axis:?} {node:?}"))
-                })
-                .collect();
-            let same = |e: &Edge| Edge {
-                to: Move {
-                    child: ids[e.to.child.0],
-                    ..e.to
-                },
-                ..*e
-            };
-            for (id, row) in expected.edges.iter().enumerate() {
-                let NodeId(other) = ids[id];
-                let context = || format!("{case} {axis:?} {:?}", nodes[id]);
-                assert_eq!(g.tick[other], ids[expected.tick[id].0], "{}", context());
-                let row = row.map(same);
-                let split = &g.edges[other];
-                for e in &row.single {
-                    assert!(split.single.contains(e), "missing {e:?}, {}", context());
-                }
-                for e in &split.single {
-                    assert!(row.single.contains(e), "wrong {e:?}, {}", context());
-                }
-                for pair in &row.either {
-                    assert!(
-                        split.either.contains(pair),
-                        "missing {pair:?}, {}",
-                        context()
-                    );
-                }
-                for pair in &split.either {
-                    assert!(row.either.contains(pair), "wrong {pair:?}, {}", context());
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn exact_states_allow_one_heart_and_soul() {
-    use Action::*;
-    let s = settings(&[BasicSynthesis, HeartAndSoul, PreciseTouch]);
-    let g = graph(s, Axis::Progress, Heart::Exact);
-    let table = PriceTable::build(
-        &TableRows::new(&g),
-        5,
-        Prices::default(),
-        &AtomicFlag::new(),
-    )
-    .unwrap();
-    let start = SimulationState::new(&s.simulator_settings);
-    let after = [HeartAndSoul, PreciseTouch]
-        .into_iter()
-        .fold(start, |state, action| {
-            use_action_combo(&s, state, ActionCombo::Single(action)).unwrap()
-        });
-    let find = |state: SimulationState| {
-        g.nodes
-            .find(
-                WorstCase::split(state.unreliable_quality, LossSamples::NONE_AND_ANY).as_slice()[0]
-                    .node(state.effects),
-            )
-            .unwrap()
-    };
-    let (unused, used) = (find(start), find(after));
-    let reward = |NodeId(id), k: usize| row(&table, k, NodeId(id))[0].0;
-    assert_eq!(reward(used, 5), 0);
-    assert!(reward(unused, 3) > 0);
-    // Resources are free here, and five steps have room for a second use.
-    assert_eq!(reward(unused, 5), reward(unused, 3));
 }
 
 // For each reachable prefix and exact suffix length, maximize raw quality by
@@ -738,7 +606,7 @@ impl Check<'_> {
 fn a_touch_has_the_outcomes_of_both_conditions() {
     let mut s = settings(&[Action::BasicTouch, Action::Innovation, Action::GreatStrides]);
     s.simulator_settings.adversarial = true;
-    let g = graph(s, Axis::Progress, Heart::Priced);
+    let g = graph(s, Axis::Progress);
     s.simulator_settings.adversarial = false;
     let mut checked = 0;
     for (&node, row) in g.nodes.by_id().iter().zip(&g.edges) {
@@ -846,18 +714,13 @@ fn no_price_excludes_a_real_suffix() {
         s.simulator_settings.max_durability = d;
         s.simulator_settings.max_progress = if d == 5 { 181 } else { 350 };
         s.simulator_settings.backload_progress = backload;
-        for ((axis, heart), adversarial) in [
-            (Axis::Progress, Heart::Priced),
-            (Axis::Progress, Heart::Exact),
-            (Axis::Quality, Heart::Priced),
-            (Axis::Quality, Heart::Exact),
-        ]
-        .into_iter()
-        .flat_map(|case| [false, true].map(|a| (case, a)))
+        for (axis, adversarial) in [Axis::Progress, Axis::Quality]
+            .into_iter()
+            .flat_map(|axis| [false, true].map(|a| (axis, a)))
         {
             s.simulator_settings.adversarial = adversarial;
-            let g = graph(s, axis, heart);
-            let domain = PriceDomain::new(&s.simulator_settings, heart).unwrap();
+            let g = graph(s, axis);
+            let domain = PriceDomain::new(&s.simulator_settings).unwrap();
             let prices = [
                 [0, 0, 0, 0],
                 [0, 70, 0, 0],
@@ -908,7 +771,6 @@ fn projection_matches_integer_division() {
     }
 }
 
-// `Bound::build` only gives Heart and Soul a price for large crafts.
 #[test]
 fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
     let mut rng = StdRng::seed_from_u64(0);
@@ -925,8 +787,8 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         s.simulator_settings.adversarial = adversarial;
         let sim = s.simulator_settings;
         let checked = CheckedSettings::new(s).unwrap();
-        let g = graph(s, axis, Heart::Priced);
-        let domain = PriceDomain::new(&sim, Heart::Priced).unwrap();
+        let g = graph(s, axis);
+        let domain = PriceDomain::new(&sim).unwrap();
         let tables = [[0, 60, 20, 90], [5, 0, 10, 0], [1, 5, 10, 50]].map(|x| {
             let price = domain.prices(solution(x, 1)).unwrap();
             PriceTable::build(&TableRows::new(&g), 8, price, &AtomicFlag::new()).unwrap()
