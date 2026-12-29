@@ -78,7 +78,6 @@ pub(super) struct Budget {
     den: i32,
     pub(super) grid: Grid,
     base: i32,
-    pub(super) specialists: Specialists,
     credit: Credit,
 }
 
@@ -124,7 +123,7 @@ impl Credit {
 }
 
 impl Budget {
-    pub(super) fn new(sim: &Settings, grid: Grid, specialists: Specialists) -> Self {
+    pub(super) fn new(sim: &Settings, grid: Grid) -> Self {
         let repairs = Repair::options(sim);
         let mut best = Repair { cp: 100, units: 1 };
         for r in repairs {
@@ -142,7 +141,6 @@ impl Budget {
             credit,
             grid,
             base: i32::from(sim.base_progress),
-            specialists,
         }
     }
     // With m scaled units per cell, store floor((C + phi_i) / m).
@@ -182,7 +180,7 @@ impl Budget {
             // the simulator can reach.
             heart_cp: i32::from(TricksOfTheTrade::CP_RESTORE)
                 * i32::from(effects.heart_and_soul_available() || effects.heart_and_soul_active()),
-            scaled: self.specialists.credit(effects) * self.den + units * self.num + phase,
+            scaled: Specialists::credit(effects) * self.den + units * self.num + phase,
         }
     }
 
@@ -208,42 +206,31 @@ pub(super) struct Account {
     scaled: i32,
 }
 
+/// The specialist actions of the craft. The table charges a price for each use instead of counting
+/// the uses, so its nodes do not tell whether an action is still available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Specialists {
-    Exact,
-    Priced {
-        heart_and_soul: bool,
-        quick_innovation: bool,
-    },
+pub(super) struct Specialists {
+    heart_and_soul: bool,
+    quick_innovation: bool,
 }
 
 impl Specialists {
-    pub(super) fn priced(sim: &Settings) -> Option<Self> {
+    pub(super) fn new(sim: &Settings) -> Self {
         let initial = Effects::initial(sim);
-        let heart_and_soul = initial.heart_and_soul_available();
-        let quick_innovation = initial.quick_innovation_available();
-        (heart_and_soul || quick_innovation).then_some(Self::Priced {
-            heart_and_soul,
-            quick_innovation,
-        })
+        Self {
+            heart_and_soul: initial.heart_and_soul_available(),
+            quick_innovation: initial.quick_innovation_available(),
+        }
     }
 
     // Add credit for each unused action and charge the same amount on its
     // transition. The extra credit stays nonnegative along every legal suffix.
-    fn credit(self, effects: Effects) -> i32 {
-        match self {
-            Self::Exact => 0,
-            Self::Priced { .. } => {
-                policy::HEART_PRICE * i32::from(effects.heart_and_soul_available())
-                    + policy::INNOVATION_PRICE * i32::from(effects.quick_innovation_available())
-            }
-        }
+    fn credit(effects: Effects) -> i32 {
+        policy::HEART_PRICE * i32::from(effects.heart_and_soul_available())
+            + policy::INNOVATION_PRICE * i32::from(effects.quick_innovation_available())
     }
 
-    fn charge(self, step: Step) -> i32 {
-        if self == Self::Exact {
-            return 0;
-        }
+    fn charge(step: Step) -> i32 {
         // Backloaded progress clears Quick Innovation without using it.
         // Only the activating action incurs a charge.
         match step.limited_use() {
@@ -267,21 +254,15 @@ impl Relaxation for Specialists {
     type Edge = Edge;
 
     fn key(self, mut e: Effects) -> Effects {
-        if let Self::Priced {
-            heart_and_soul,
-            quick_innovation,
-        } = self
-        {
-            e.set_heart_and_soul_available(heart_and_soul);
-            e.set_quick_innovation_available(quick_innovation);
-        }
+        e.set_heart_and_soul_available(self.heart_and_soul);
+        e.set_quick_innovation_available(self.quick_innovation);
         e
     }
 
     fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Edge {
         Edge {
             child: outcome.child,
-            cp: step.cp + self.charge(step),
+            cp: step.cp + Self::charge(step),
             progress: step.progress,
             dur: step.dur,
             quality: i32::from(outcome.quality),
@@ -312,7 +293,6 @@ mod tests {
                 },
                 base: 100,
                 credit: Credit::NONE,
-                specialists: Specialists::Exact,
             };
             let m = step * b.den;
             for i in 0..m {
@@ -386,57 +366,54 @@ mod tests {
                         cp_step,
                         progress_scale,
                     };
-                    let specialists = Specialists::priced(&sim).unwrap_or(Specialists::Exact);
-                    for specialists in [Specialists::Exact, specialists] {
-                        let budget = Budget::new(&sim, grid, specialists);
-                        for _ in 0..1000 {
-                            let effects = Effects::new()
-                                .with_inner_quiet(rng.random_range(0..=10))
-                                .with_manipulation(rng.random_range(0..=8))
-                                .with_trained_perfection_available(rng.random())
-                                .with_heart_and_soul_available(rng.random())
-                                .with_heart_and_soul_active(rng.random())
-                                .with_quick_innovation_available(rng.random());
-                            let state = SimulationState {
-                                cp: rng.random_range(0..=2000),
-                                durability: rng.random_range(0..=max_durability),
-                                effects,
-                                ..SimulationState::new(&sim)
-                            };
-                            let phase = budget.phase(effects);
-                            let offset = rng.random_range(0..100);
-                            let perfection = 4 * i32::from(effects.trained_perfection_available());
-                            let units = i32::from(state.durability.div_ceil(5) + 1)
-                                + i32::from(effects.manipulation())
-                                + perfection;
-                            let cp = i32::from(state.cp);
-                            let heart = effects.heart_and_soul_available()
-                                || effects.heart_and_soul_active();
-                            let all = cp + 20 * i32::from(heart);
-                            let expected = budget.cost(
-                                cp + specialists.credit(effects),
-                                units,
-                                all * budget.credit.extra / budget.credit.refund + phase,
-                            );
-                            let potential = Potential { phase, offset };
-                            let layer = budget.state(state, potential);
-                            assert_eq!(layer, expected + offset, "{state:?}");
-                            let least = SimulationState {
-                                cp: 0,
-                                durability: 1,
-                                effects: Effects::new().with_inner_quiet(effects.inner_quiet()),
-                                ..state
-                            };
-                            assert_eq!(
-                                budget.state(least, potential),
-                                budget.min_live_cost(phase) + offset
-                            );
-                        }
-                        let column = u32::from(sim.base_progress) * progress_scale as u32;
-                        for progress in 0..=u16::MAX {
-                            let expected = (u32::from(progress) * 1000).div_ceil(column);
-                            assert_eq!(budget.demand(i32::from(progress)), expected as i32);
-                        }
+                    let budget = Budget::new(&sim, grid);
+                    for _ in 0..1000 {
+                        let effects = Effects::new()
+                            .with_inner_quiet(rng.random_range(0..=10))
+                            .with_manipulation(rng.random_range(0..=8))
+                            .with_trained_perfection_available(rng.random())
+                            .with_heart_and_soul_available(rng.random())
+                            .with_heart_and_soul_active(rng.random())
+                            .with_quick_innovation_available(rng.random());
+                        let state = SimulationState {
+                            cp: rng.random_range(0..=2000),
+                            durability: rng.random_range(0..=max_durability),
+                            effects,
+                            ..SimulationState::new(&sim)
+                        };
+                        let phase = budget.phase(effects);
+                        let offset = rng.random_range(0..100);
+                        let perfection = 4 * i32::from(effects.trained_perfection_available());
+                        let units = i32::from(state.durability.div_ceil(5) + 1)
+                            + i32::from(effects.manipulation())
+                            + perfection;
+                        let cp = i32::from(state.cp);
+                        let heart =
+                            effects.heart_and_soul_available() || effects.heart_and_soul_active();
+                        let all = cp + 20 * i32::from(heart);
+                        let expected = budget.cost(
+                            cp + Specialists::credit(effects),
+                            units,
+                            all * budget.credit.extra / budget.credit.refund + phase,
+                        );
+                        let potential = Potential { phase, offset };
+                        let layer = budget.state(state, potential);
+                        assert_eq!(layer, expected + offset, "{state:?}");
+                        let least = SimulationState {
+                            cp: 0,
+                            durability: 1,
+                            effects: Effects::new().with_inner_quiet(effects.inner_quiet()),
+                            ..state
+                        };
+                        assert_eq!(
+                            budget.state(least, potential),
+                            budget.min_live_cost(phase) + offset
+                        );
+                    }
+                    let column = u32::from(sim.base_progress) * progress_scale as u32;
+                    for progress in 0..=u16::MAX {
+                        let expected = (u32::from(progress) * 1000).div_ceil(column);
+                        assert_eq!(budget.demand(i32::from(progress)), expected as i32);
                     }
                 }
             }

@@ -1,5 +1,5 @@
 use super::{
-    model::{ColumnWidth, Grid, Specialists, widths},
+    model::{ColumnWidth, Grid, widths},
     reach,
     refusal::{Refusal, Refusals, TableError},
     row::Scale,
@@ -131,32 +131,6 @@ pub(super) struct Selection<T> {
     pub(super) refusals: Refusals,
 }
 
-/// The most nodes with which the smallest table of the exact graph is likely to fit.
-/// `priced` prices the specialist actions. Both graphs need nearly the same number of cells for
-/// each node (within 6% in measurements).
-fn exact_node_limit(
-    priced: &Graph,
-    progress_scale: i32,
-    stop: &AtomicFlag,
-) -> Result<usize, SolverException> {
-    let grid = Grid {
-        cp_step: policy::CP_STEP,
-        progress_scale,
-    };
-    let mut plan = match Plan::for_graph(priced, grid, stop) {
-        Ok(plan) => plan,
-        Err(error) => {
-            return Ok(match error.refusal()? {
-                Refusal::TableTooLarge => 0,
-                _ => policy::GRAPH_LIMIT,
-            });
-        }
-    };
-    plan.share(policy::BLOCK_LAYERS);
-    let nodes = TABLE_BYTES as u64 * priced.nodes.by_id().len() as u64 / plan.bytes() as u64;
-    Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
-}
-
 // Try single layers before blocks. Return the first plan that `accept` takes.
 // `refusals` gets the reason for each table that is refused.
 fn choose<T>(
@@ -195,47 +169,25 @@ fn choose<T>(
     Ok(None)
 }
 
-/// Try the plans of each graph in order, until `accept` takes one.
+/// Try the plans in order, until `accept` takes one.
 pub(super) fn select<T>(
     settings: CraftSettings,
     stop: &AtomicFlag,
     accept: impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
 ) -> Result<Selection<T>, SolverException> {
-    let priced = Specialists::priced(&settings.simulator_settings)
-        .map(|priced| Graph::compile(*settings, stop, priced, policy::GRAPH_LIMIT));
-    let all_widths = widths(*settings)?;
-    let (exact_widths, node_limit) = match &priced {
-        // In measurements, wider columns cost more labels than pricing did.
-        Some(Ok(graph)) => (
-            &policy::WIDTHS[..1],
-            exact_node_limit(graph, policy::WIDTHS[0], stop)?,
-        ),
-        Some(Err(error)) => {
-            error.refusal()?;
-            (&all_widths[..], policy::GRAPH_LIMIT)
-        }
-        None => (&all_widths[..], policy::GRAPH_LIMIT),
-    };
-    let exact = Graph::compile(*settings, stop, Specialists::Exact, node_limit);
-    let choices = [(Some(exact), exact_widths), (priced, &all_widths[..])];
     let mut refusals = Refusals::default();
-    for (graph, widths) in choices {
-        let graph = match graph {
-            Some(Ok(graph)) => graph,
-            Some(Err(error)) => {
-                refusals.0.push(error.refusal()?);
-                continue;
-            }
-            None => continue,
-        };
-        for &width in widths {
-            if let Some(accepted) = choose(&graph, width, stop, &mut refusals, &accept)? {
-                return Ok(Selection {
-                    accepted: Some((graph.nodes, accepted)),
-                    refusals,
-                });
+    match Graph::compile(*settings, stop) {
+        Ok(graph) => {
+            for width in widths(*settings)? {
+                if let Some(accepted) = choose(&graph, width, stop, &mut refusals, &accept)? {
+                    return Ok(Selection {
+                        accepted: Some((graph.nodes, accepted)),
+                        refusals,
+                    });
+                }
             }
         }
+        Err(error) => refusals.0.push(error.refusal()?),
     }
     Ok(Selection {
         accepted: None,
@@ -249,39 +201,8 @@ mod tests {
     use super::*;
     use crate::tropical::{CheckedSettings, Statistics, tests::settings};
     use dp_tables::strip::W;
-    use raphael_sim::{Action, ActionMask};
+    use raphael_sim::Action;
     use std::cell::RefCell;
-
-    #[test]
-    fn price_specialists_only_when_the_exact_table_does_not_fit() {
-        let stop = AtomicFlag::new();
-        let mut settings = settings(&[]);
-        let sim = &mut settings.simulator_settings;
-        sim.max_cp = 600;
-        sim.max_quality = 20000;
-        sim.base_progress = 250;
-        sim.base_quality = 250;
-        sim.allowed_actions = ActionMask::regular().add(Action::HeartAndSoul);
-        let priced = Specialists::priced(sim).unwrap();
-        sim.stellar_steady_hand_charges = 3;
-        for (max_progress, expected) in [(2500, Specialists::Exact), (16000, priced)] {
-            settings.simulator_settings.max_progress = max_progress;
-            let settings = CraftSettings::new(settings).unwrap();
-            let planned = PlannedBound::new(settings, &stop).unwrap();
-            let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
-            let bound = bound.table().unwrap();
-            assert_eq!(bound.nodes.relaxation, expected);
-            assert!(bound.table.values().layout().shared() > NonZeroUsize::MIN);
-
-            let compile =
-                |specialists, node_limit| Graph::compile(*settings, &stop, specialists, node_limit);
-            let graph = compile(priced, policy::GRAPH_LIMIT).unwrap();
-            let limit = exact_node_limit(&graph, policy::WIDTHS[0], &stop).unwrap();
-            assert!(compile(Specialists::Exact, policy::GRAPH_LIMIT).is_ok());
-            let fits = compile(Specialists::Exact, limit).is_ok();
-            assert_eq!(fits, expected == Specialists::Exact);
-        }
-    }
 
     /// A plan with `width` columns in every layer.
     fn plan_with_width(settings: CheckedSettings, width: usize) -> Plan {
@@ -310,18 +231,10 @@ mod tests {
 
     #[test]
     fn tables_are_tried_from_the_tightest_until_one_is_accepted() {
-        use Specialists::Exact;
-        let actions = [Action::BasicSynthesis, Action::HeartAndSoul];
-        let priced = Specialists::priced(&settings(&actions).simulator_settings).unwrap();
-        let only_exact = vec![(Exact, 300), (Exact, 625), (Exact, 1250), (Exact, 2500)];
-        let both = vec![
-            (Exact, 300),
-            (priced, 300),
-            (priced, 625),
-            (priced, 1250),
-            (priced, 2500),
-        ];
-        for (actions, widths) in [(&actions[..1], only_exact), (&actions, both)] {
+        for actions in [
+            &[Action::BasicSynthesis][..],
+            &[Action::BasicSynthesis, Action::HeartAndSoul],
+        ] {
             let mut settings = settings(actions);
             let sim = &mut settings.simulator_settings;
             // At a width of 1250 the progress needs 12 columns, so one wider table is tried. The
@@ -333,18 +246,17 @@ mod tests {
                 &AtomicFlag::new(),
                 |plan| {
                     let plan = plan.into_plan();
-                    let budget = plan.schedule.budget;
+                    let grid = plan.schedule.budget.grid;
                     let layers = plan.table.values().layout().shared().get();
-                    let table = (budget.specialists, budget.grid.progress_scale, layers);
-                    tried.borrow_mut().push(table);
+                    tried.borrow_mut().push((grid.progress_scale, layers));
                     Err::<(), _>((Refusal::OutOfMemory.into(), Box::new(plan)))
                 },
             )
             .unwrap();
             let mut expected = Vec::new();
-            for (specialists, width) in widths {
+            for width in [300, 625, 1250, 2500] {
                 for layers in [1, 2, 3] {
-                    expected.push((specialists, width, layers));
+                    expected.push((width, layers));
                 }
             }
             let refusals = vec![Refusal::OutOfMemory; expected.len()];

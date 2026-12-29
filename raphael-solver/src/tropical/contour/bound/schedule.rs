@@ -181,14 +181,13 @@ impl Graph {
     pub(super) fn compile(
         settings: CheckedSettings,
         stop: &AtomicFlag,
-        specialists: Specialists,
-        node_limit: usize,
     ) -> Result<Self, TableError> {
+        let specialists = Specialists::new(&settings.simulator_settings);
         let graph::Graph {
             mut nodes,
             mut edges,
             tick,
-        } = graph::Graph::build(specialists, settings, node_limit, stop)?;
+        } = graph::Graph::build(specialists, settings, policy::GRAPH_LIMIT, stop)?;
         for (i, (row, child)) in edges.iter_mut().zip(tick).enumerate() {
             if child != NodeId(i) {
                 row.single.push(Edge {
@@ -240,7 +239,7 @@ impl Graph {
     /// The schedule and the limits of its nodes.
     fn budget_schedule(&self, grid: Grid) -> Option<(BudgetSchedule, Limits)> {
         let sim = &self.nodes.settings.simulator_settings;
-        let budget = Budget::new(sim, grid, self.nodes.relaxation);
+        let budget = Budget::new(sim, grid);
         let phase = self.phases(budget);
         let costs = self.edge_costs(budget, &phase)?;
         let offset = costs.offsets()?;
@@ -611,7 +610,7 @@ pub(super) mod tests {
             progress_scale: policy::WIDTHS[0],
         };
         let schedule = BudgetSchedule {
-            budget: Budget::new(&sim, grid, Specialists::Exact),
+            budget: Budget::new(&sim, grid),
             phase: vec![0; nodes.len()],
             offset: vec![0; nodes.len()],
             root_budget: 0,
@@ -636,7 +635,7 @@ pub(super) mod tests {
 
     pub(in super::super) fn compile(settings: CheckedSettings) -> Graph {
         let stop = AtomicFlag::new();
-        Graph::compile(settings, &stop, Specialists::Exact, policy::GRAPH_LIMIT).unwrap()
+        Graph::compile(settings, &stop).unwrap()
     }
 
     /// Touches with losses at every level.
@@ -675,7 +674,7 @@ pub(super) mod tests {
         for (actions, merges) in [(&TOUCHES[..], true), (&[Action::BasicTouch], false)] {
             let settings = adversarial(actions);
             let graph::Graph { nodes, edges, tick } = graph::Graph::build(
-                Specialists::Exact,
+                Specialists::new(&settings.simulator_settings),
                 settings,
                 policy::GRAPH_LIMIT,
                 &AtomicFlag::new(),
@@ -743,7 +742,7 @@ pub(super) mod tests {
                 cp_step,
                 progress_scale: policy::WIDTHS[0],
             };
-            let budget = Budget::new(&settings.simulator_settings, grid, Specialists::Exact);
+            let budget = Budget::new(&settings.simulator_settings, grid);
             for phase in [[0, 0], [0, 1], [1, 0]] {
                 for (cp, dur) in [(-20, 1), (0, 1), (0, 4), (7, 2), (18, 0), (24, 4)] {
                     let edge = Edge {
