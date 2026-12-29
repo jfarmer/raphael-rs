@@ -285,13 +285,6 @@ impl Layout {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cell<V> {
-    Value(V),
-    /// The layout leaves this cell out, because no walk from the root needs it.
-    Unneeded,
-}
-
 /// The cells of a node in one layer.
 #[derive(Clone, Copy, Debug)]
 pub struct Cells<'a, V> {
@@ -301,14 +294,16 @@ pub struct Cells<'a, V> {
     cells: &'a [V],
     /// The value if no walk covers the columns.
     least: V,
+    /// The value of the columns that the layer leaves out.
+    most: V,
 }
 
 impl<V: Copy> Cells<'_, V> {
     #[inline]
-    pub fn at(&self, column: usize) -> Cell<V> {
+    pub fn at(&self, column: usize) -> V {
         match column.checked_sub(self.first) {
-            Some(i) => Cell::Value(self.cells.get(i).copied().unwrap_or(self.least)),
-            None => Cell::Unneeded,
+            Some(i) => self.cells.get(i).copied().unwrap_or(self.least),
+            None => self.most,
         }
     }
 }
@@ -338,6 +333,8 @@ pub struct Values<V> {
     count: usize,
     /// `Rules::LEAST`.
     least: V,
+    /// `Rules::MOST`.
+    most: V,
 }
 
 impl<V: Value> Values<V> {
@@ -378,14 +375,22 @@ impl<V: Value> Values<V> {
             first: needed.lo(),
             cells: &self.groups[group][first..][..needed.width()],
             least: self.least,
+            most: self.most,
         })
     }
 
-    /// The cell of `row` in layer `t` for `column`. See `cells`.
+    /// The value of `row` in layer `t` for `column`. See `cells`. This is `Rules::MOST` if the layout
+    /// leaves the cell out, because no walk from the root needs it.
     #[inline]
-    pub fn read(&self, t: usize, row: Row, column: usize) -> Cell<V> {
+    pub fn read(&self, t: usize, row: Row, column: usize) -> V {
+        self.needed(t, row, column).unwrap_or(self.most)
+    }
+
+    /// The value of a cell, or `None` if the layout leaves it out.
+    #[inline]
+    fn needed(&self, t: usize, row: Row, column: usize) -> Option<V> {
         if t > row.last {
-            return Cell::Unneeded;
+            return None;
         }
         assert!(t < self.count);
         let Layer {
@@ -395,12 +400,12 @@ impl<V: Value> Values<V> {
         } = self.layout.layers[t];
         // Another layer of the group can store a value outside `needed` that is too low for this one.
         if column < needed.lo() {
-            return Cell::Unneeded;
+            return None;
         }
         if column - needed.lo() >= needed.width() {
-            return Cell::Value(self.least);
+            return Some(self.least);
         }
-        Cell::Value(self.groups[group][row.index * stored.width() + column - stored.lo()])
+        Some(self.groups[group][row.index * stored.width() + column - stored.lo()])
     }
 }
 
@@ -635,6 +640,7 @@ impl<R: Rules> Table<R> {
                 groups: Vec::new(),
                 count: 0,
                 least: R::LEAST,
+                most: R::MOST,
             },
             window: Window::new(reads),
         }
@@ -859,14 +865,11 @@ impl<R: Rules> Table<R> {
             return None;
         }
         let layer = t - usize::from(m.delay.get());
-        let next = match self.values.read(
+        let next = self.values.needed(
             layer,
             self.values.layout.row(m.child),
             column.saturating_sub(m.gain.into()),
-        ) {
-            Cell::Value(value) => Some(value),
-            Cell::Unneeded => None,
-        };
+        );
         let end = if m.end == End::Allowed && usize::from(m.gain) >= column {
             self.rules.end(layer)
         } else {
@@ -894,7 +897,7 @@ impl<R: Rules> Table<R> {
         let mut node = layout.stored[row.index];
         let mut walk = Vec::new();
         loop {
-            let Cell::Value(best) = self.values.read(t, layout.row(node), column) else {
+            let Some(best) = self.values.needed(t, layout.row(node), column) else {
                 panic!("the table does not have layer {t} column {column}");
             };
             let moves = (self.rules.moves(node).enumerate())
@@ -1172,8 +1175,8 @@ mod tests {
                     for c in 0..=TARGET {
                         let best = bag.best(&mut memo, t, node, c).max(NONE);
                         let is_reached = reached.contains(&(t, node, c));
-                        match table.values().read(t, layout.row(NodeId(node)), c) {
-                            Cell::Value(MaxPlus(value)) => {
+                        match table.values().needed(t, layout.row(NodeId(node)), c) {
+                            Some(MaxPlus(value)) => {
                                 let value = value.max(NONE);
                                 assert!(value >= best);
                                 assert!(value == best || !(exact && is_reached));
@@ -1184,7 +1187,7 @@ mod tests {
                                     walks += 1;
                                 }
                             }
-                            Cell::Unneeded => {
+                            None => {
                                 assert!(!is_reached);
                                 left_out += 1;
                             }

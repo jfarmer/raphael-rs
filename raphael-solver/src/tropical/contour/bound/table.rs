@@ -9,7 +9,7 @@ use crate::tropical::{Statistics, graph::Moves};
 use dp_tables::{
     NodeId,
     memory::vec_bytes,
-    table::{Cell, End, Move, MoveOf, Row, Rules, Values},
+    table::{End, Move, MoveOf, Row, Rules, Values},
 };
 
 /// The arcs of each row of a table. The weight of a move is the quality that it adds.
@@ -112,15 +112,12 @@ impl Table {
     }
 
     /// The quality that a state has earned and can still add with the budget of layer `t`. `demand`
-    /// is the progress that it needs. This is the target if `demand` is below the columns of the
-    /// layer. Return `None` if the state cannot finish.
+    /// is the progress that it needs. Return `None` if the state cannot finish.
     #[inline]
     pub(super) fn upper(&self, t: usize, row: Row, demand: usize, earned: u32) -> Option<u32> {
         let scale = self.schedule.scale;
-        match self.values.read(t, row, demand) {
-            Cell::Value(code) => Some(earned + scale.quality(code)?),
-            Cell::Unneeded => Some(u32::from(scale.target)),
-        }
+        let code = self.values.read(t, row, demand);
+        Some(earned + scale.quality(code)?)
     }
 }
 
@@ -166,10 +163,7 @@ mod tests {
                     self.values.cells(t, row)?;
                     let strip = layout.needed(t);
                     let columns = strip.lo()..strip.lo() + strip.width();
-                    let cells = columns.map(|column| match self.values.read(t, row, column) {
-                        Cell::Value(code) => code,
-                        Cell::Unneeded => unreachable!("the strip has the column"),
-                    });
+                    let cells = columns.map(|column| self.values.read(t, row, column));
                     Some((t, row, cells.collect()))
                 })
             })
@@ -188,9 +182,7 @@ mod tests {
             assert!(g.nodes.by_id() == nodes.by_id());
             let check = |t: usize, i: usize, p: usize| {
                 let Place { potential, row } = schedule.places[i].unwrap();
-                let Cell::Value(cell) = values.read(t, row, p) else {
-                    unreachable!("the layer needs the row");
-                };
+                let cell = values.read(t, row, p);
                 let Potential { phase, offset } = potential;
                 let y = t as i32 - offset;
                 let mut best = Code::CANNOT_FINISH;
@@ -206,15 +198,11 @@ mod tests {
                         let next = (y - cost + place.potential.offset) as usize;
                         assert!(next < t && values.cells(next, place.row).is_some());
                         let r = schedule.columns.demand(e.progress) as usize;
-                        match values.read(next, place.row, p.saturating_sub(r)) {
-                            Cell::Value(mut child) => {
-                                if p <= r && e.progress > 0 {
-                                    child += finish;
-                                }
-                                child * e.quality as u16
-                            }
-                            Cell::Unneeded => Code::TARGET,
+                        let mut child = values.read(next, place.row, p.saturating_sub(r));
+                        if p <= r && e.progress > 0 {
+                            child += finish;
                         }
+                        child * e.quality as u16
                     };
                     for e in &g.edges()[i].single {
                         best += value(e);

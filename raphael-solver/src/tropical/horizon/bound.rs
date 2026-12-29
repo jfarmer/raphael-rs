@@ -27,7 +27,7 @@ use classes::{CapCheck, Classes};
 use dp_tables::{
     memory::{SearchMemory, vec_bytes},
     strip::Strip,
-    table::{Cell, Cells, Choice, End, FillError, Layout, Move, MoveOf, Row, Rules, Table},
+    table::{Cells, Choice, End, FillError, Layout, Move, MoveOf, Row, Rules, Table},
 };
 use raphael_sim::*;
 use std::{
@@ -801,15 +801,6 @@ impl Rules for PricedMoves {
     }
 }
 
-/// The value in a column of a row of `PriceTable`.
-#[inline]
-fn value(row: Cells<'_, MaxPlus<i32>>, column: usize) -> MaxPlus<i32> {
-    match row.at(column) {
-        Cell::Value(value) => value,
-        Cell::Unneeded => unreachable!("the table has every column"),
-    }
-}
-
 struct PriceTable {
     price: Prices,
     /// `Prices::perfection` for each `perfection_index`.
@@ -895,7 +886,7 @@ impl PriceTable {
 
     fn upper(&self, s: SimulationState, k: usize, node: NodeId, p: usize) -> i32 {
         debug_assert!(self.table.values().layout().needed(k).contains(p));
-        let v = value(self.row(k, node), p);
+        let v = self.row(k, node).at(p);
         if v.0 < NEG / 2 {
             return NEG;
         }
@@ -1287,7 +1278,7 @@ impl FrozenBound for Frozen<'_> {
             let mut excess = i32x8::MAX;
             for table in bound.prices.newest_first() {
                 let row = table.row(k, node);
-                let values = i32x8::new(demand.map(|demand| value(row, demand as usize).0));
+                let values = i32x8::new(demand.map(|demand| row.at(demand as usize).0));
                 let MaxPlus(upper) = MaxPlus(values) * table.credit(resources, self.effects, k);
                 excess = excess.min(upper - target);
                 if excess.simd_lt(i32x8::ZERO).all() {

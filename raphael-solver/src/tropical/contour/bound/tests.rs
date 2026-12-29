@@ -388,7 +388,7 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
                     assert!(
                         normal
                             .filter(|(_, unreliable)| *unreliable == 0)
-                            .all(|(upper, _)| *upper == i32::from(target))
+                            .all(|(upper, _)| *upper >= i32::from(target))
                     );
                     above += 1;
                 } else {
