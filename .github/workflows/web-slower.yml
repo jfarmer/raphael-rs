@@ -1,15 +1,15 @@
-name: Slower crafts in Chrome
+name: First tables in Chrome
 
 on:
   push:
-    branches: ["bench/slower-415"]
+    branches: ["bench/first-tables"]
 
 permissions:
   contents: read
 
 env:
-  STOCK: fc7b3d4254e53e68e92e46e046f34c7bc6de757e
-  TROPICAL: e94b73928f196bb971690a43ee28e002596d1584
+  OLD: e94b73928f196bb971690a43ee28e002596d1584
+  NEW: bd13e6eec9da7bc2c4bf9f56f84ec5913f2daaa0
   WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
   WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
   BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
@@ -37,10 +37,13 @@ jobs:
       - name: Build both versions
         run: |
           rustup toolchain install
-          git worktree add web-bench/source "$STOCK"
-          web-bench/build.sh stock
-          git -C web-bench/source checkout "$TROPICAL"
+          git worktree add web-bench/source "$OLD"
           web-bench/build.sh tropical
+          mv web-bench/site/tropical web-bench/site/old
+          cp -r web-bench/site/old web-bench/site/again
+          git -C web-bench/source checkout "$NEW"
+          web-bench/build.sh tropical
+          mv web-bench/site/tropical web-bench/site/new
       - uses: actions/upload-artifact@v7
         with:
           name: site
@@ -65,7 +68,7 @@ jobs:
           name: site
           path: web-bench/site
       - name: Solve
-        run: python3 web-bench/slower.py ${{ matrix.part }} results-${{ matrix.part }}.jsonl
+        run: python3 web-bench/first_tables.py ${{ matrix.part }} results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
