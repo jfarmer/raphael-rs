@@ -179,23 +179,18 @@ pub(super) fn select<T>(
             });
         }
     };
-    let accepted = match graph.index_rows(policy::CP_STEP) {
-        Some(index) => {
-            let mut accepted = None;
-            for width in widths(*settings)? {
-                let columns = Columns::new(&settings.simulator_settings, width);
-                accepted = choose(&index, columns, stop, &mut refusals, &accept)?;
-                if accepted.is_some() {
-                    break;
-                }
+    let mut accepted = None;
+    if let Some(index) = graph.index_rows(policy::CP_STEP) {
+        for width in widths(*settings)? {
+            let columns = Columns::new(&settings.simulator_settings, width);
+            accepted = choose(&index, columns, stop, &mut refusals, &accept)?;
+            if accepted.is_some() {
+                break;
             }
-            accepted
         }
-        None => {
-            refusals.0.push(Refusal::Unrepresentable);
-            None
-        }
-    };
+    } else {
+        refusals.0.push(Refusal::Unrepresentable);
+    }
     Ok(Selection {
         accepted: accepted.map(|accepted| (graph.nodes, accepted)),
         refusals,

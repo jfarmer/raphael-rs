@@ -301,10 +301,9 @@ pub struct Cells<'a, V> {
 impl<V: Copy> Cells<'_, V> {
     #[inline]
     pub fn at(&self, column: usize) -> V {
-        match column.checked_sub(self.first) {
-            Some(i) => self.cells.get(i).copied().unwrap_or(self.least),
-            None => self.most,
-        }
+        column.checked_sub(self.first).map_or(self.most, |i| {
+            self.cells.get(i).copied().unwrap_or(self.least)
+        })
     }
 }
 
