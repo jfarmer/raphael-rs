@@ -35,7 +35,8 @@ pub trait Encoding: Copy + Send + Sync {
     fn score(self, cell: Self::Cell) -> Option<Self::Score>;
 
     /// Raise each cell of `row` to the value next to it in `from` plus `weight`. This is the hot
-    /// loop of the fill. An encoding can replace it with vector instructions.
+    /// loop of the fill. An encoding can replace it with vector instructions. Both slices must have
+    /// the same length.
     #[inline]
     fn raise(self, row: &mut [Self::Cell], from: &[Self::Cell], weight: Self::Weight) {
         let raise = |row: &mut [Self::Cell], from: &[Self::Cell]| {
