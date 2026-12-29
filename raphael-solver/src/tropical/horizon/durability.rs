@@ -8,7 +8,7 @@ use dp_tables::{
     memory::{map_bytes, vec_bytes},
     reach::{self, Merged},
     strip::Strip,
-    table::{self, Cell, End, Layout, Move, MoveOf, Rules, Values},
+    table::{self, End, Layout, Move, MoveOf, Rules, Values},
 };
 use raphael_sim::{Effects, SpecialQualityState, TricksOfTheTrade};
 use rustc_hash::FxHashMap;
@@ -241,9 +241,7 @@ impl Table {
         let &node = self.index.get(&key(s))?;
         let cp = i32x4::splat(i32::from(s.cp));
         let row = self.values.layout().row(node);
-        let Cell::Value(MaxPlus(value)) = self.values.read(k, row, 0) else {
-            unreachable!("the table has every cell");
-        };
+        let MaxPlus(value) = self.values.read(k, row, 0);
         Some((value + self.price * cp).to_array())
     }
 

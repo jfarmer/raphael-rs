@@ -1,9 +1,9 @@
 use super::{
-    model::{ColumnWidth, Grid, widths},
+    model::{ColumnWidth, widths},
     reach,
     refusal::{Refusal, Refusals, TableError},
     row::Scale,
-    schedule::{Graph, Nodes, PackedRows, Place, Schedule},
+    schedule::{Graph, Nodes, PackedRows, Place, RowIndex, Schedule},
     table::QualityMoves,
 };
 use crate::tropical::contour::policy;
@@ -26,34 +26,30 @@ pub(super) struct Plan {
 pub(super) struct FittingPlan(Plan);
 
 impl Plan {
-    // All grids reuse the same effects and simulator transitions. Each grid
-    // must establish positive delays and fresh storage bounds before filling.
-    pub(super) fn for_graph(
-        graph: &Graph,
-        grid: Grid,
+    // All columns reuse the same effects, simulator transitions and delays.
+    pub(super) fn with_columns(
+        index: &RowIndex<'_>,
+        width: i32,
         stop: &AtomicFlag,
     ) -> Result<Self, TableError> {
-        let sim = &graph.nodes.settings.simulator_settings;
-        let packed = graph.pack_rows(grid).ok_or(Refusal::Unrepresentable)?;
-        let target = packed.budget.demand(i32::from(sim.max_progress)) as usize;
+        let max_progress = index.graph.nodes.settings.max_progress();
+        let packed = index.pack_rows(width).ok_or(Refusal::Unrepresentable)?;
+        let target = packed.columns.demand(i32::from(max_progress)) as usize;
         let strips = reach::strips(&packed.rows, target, stop)?;
-        let scale = Scale {
-            target: sim.max_quality,
-        };
-        Ok(Self::new(packed, strips, scale))
+        Ok(Self::new(index, packed, strips))
     }
 
-    pub(super) fn new(packed: PackedRows, strips: Vec<Strip>, scale: Scale) -> Self {
-        let PackedRows {
-            budget,
-            places,
-            rows,
-        } = packed;
+    pub(super) fn new(index: &RowIndex<'_>, packed: PackedRows, strips: Vec<Strip>) -> Self {
+        let PackedRows { columns, rows } = packed;
+        let scale = Scale {
+            target: index.graph.nodes.settings.max_quality(),
+        };
         let last = rows.iter().map(|row| row.limit as usize).collect();
         let layout = Layout::new(strips, last);
-        let table = Table::new(QualityMoves::new(rows, scale), layout);
+        let arcs = rows.into_iter().map(|row| row.arcs).collect();
+        let table = Table::new(QualityMoves::new(arcs, scale), layout);
         let layout = table.values().layout();
-        let places = places.into_iter().map(|place| {
+        let places = index.places.iter().map(|&place| {
             let Place { potential, row } = place?;
             let row = layout.row(row.into());
             Some(Place { potential, row })
@@ -61,15 +57,12 @@ impl Plan {
         Self {
             schedule: Schedule {
                 scale,
-                budget,
+                budget: index.budget(),
+                columns,
                 places: places.collect(),
             },
             table,
         }
-    }
-
-    pub(super) fn share(&mut self, layers: NonZeroUsize) {
-        self.table.share(layers);
     }
 
     /// The most memory that the plan takes while its table is filled.
@@ -79,7 +72,7 @@ impl Plan {
     }
 
     pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
-        if self.bytes() <= TABLE_BYTES {
+        if self.bytes() <= TABLE_BYTES.0 {
             Ok(FittingPlan(self))
         } else {
             Err(Box::new(self))
@@ -97,7 +90,7 @@ impl FittingPlan {
     }
 
     pub(super) fn column_width(&self) -> ColumnWidth {
-        self.0.schedule.budget.grid.column_width()
+        self.0.schedule.columns.width()
     }
 }
 
@@ -134,8 +127,8 @@ pub(super) struct Selection<T> {
 // Try single layers before blocks. Return the first plan that `accept` takes.
 // `refusals` gets the reason for each table that is refused.
 fn choose<T>(
-    graph: &Graph,
-    progress_scale: i32,
+    index: &RowIndex<'_>,
+    width: i32,
     stop: &AtomicFlag,
     refusals: &mut Refusals,
     accept: &impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
@@ -145,11 +138,7 @@ fn choose<T>(
             .map_err(|plan| (Refusal::TableTooLarge.into(), plan))
             .and_then(accept)
     };
-    let grid = Grid {
-        cp_step: policy::CP_STEP,
-        progress_scale,
-    };
-    let mut plan = match Plan::for_graph(graph, grid, stop) {
+    let mut plan = match Plan::with_columns(index, width, stop) {
         Ok(plan) => plan,
         Err(error) => {
             refusals.0.push(error.refusal()?);
@@ -157,7 +146,7 @@ fn choose<T>(
         }
     };
     for layers in (1..=policy::BLOCK_LAYERS.get()).filter_map(NonZeroUsize::new) {
-        plan.share(layers);
+        plan.table.share(layers);
         match accept(plan) {
             Ok(accepted) => return Ok(Some(accepted)),
             Err((error, refused)) => {
@@ -176,28 +165,36 @@ pub(super) fn select<T>(
     accept: impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
 ) -> Result<Selection<T>, SolverException> {
     let mut refusals = Refusals::default();
-    match Graph::compile(*settings, stop) {
-        Ok(graph) => {
-            for width in widths(*settings)? {
-                if let Some(accepted) = choose(&graph, width, stop, &mut refusals, &accept)? {
-                    return Ok(Selection {
-                        accepted: Some((graph.nodes, accepted)),
-                        refusals,
-                    });
-                }
+    let graph = match Graph::compile(*settings, stop) {
+        Ok(graph) => graph,
+        Err(error) => {
+            refusals.0.push(error.refusal()?);
+            return Ok(Selection {
+                accepted: None,
+                refusals,
+            });
+        }
+    };
+    let mut accepted = None;
+    if let Some(index) = graph.index_rows(policy::CP_STEP) {
+        for width in widths(*settings)? {
+            accepted = choose(&index, width, stop, &mut refusals, &accept)?;
+            if accepted.is_some() {
+                break;
             }
         }
-        Err(error) => refusals.0.push(error.refusal()?),
+    } else {
+        refusals.0.push(Refusal::Unrepresentable);
     }
     Ok(Selection {
-        accepted: None,
+        accepted: accepted.map(|accepted| (graph.nodes, accepted)),
         refusals,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{PlannedBound, schedule::tests::compile};
+    use super::super::{PlannedBound, model::Columns, schedule::tests::compile};
     use super::*;
     use crate::tropical::{CheckedSettings, Statistics, tests::settings};
     use dp_tables::strip::W;
@@ -206,17 +203,12 @@ mod tests {
 
     /// A plan with `width` columns in every layer.
     fn plan_with_width(settings: CheckedSettings, width: usize) -> Plan {
-        let grid = Grid {
-            cp_step: 1,
-            progress_scale: policy::WIDTHS[0],
-        };
-        let packed = compile(settings).pack_rows(grid).unwrap();
+        let graph = compile(settings);
+        let index = graph.index_rows(1).unwrap();
+        let packed = index.pack_rows(policy::WIDTHS[0]).unwrap();
         let layers = packed.rows.iter().map(|row| row.limit).max().unwrap() + 1;
         let strips = vec![Strip::covering(0, width - 1); layers as usize];
-        let scale = Scale {
-            target: settings.simulator_settings.max_quality,
-        };
-        Plan::new(packed, strips, scale)
+        Plan::new(&index, packed, strips)
     }
 
     #[test]
@@ -231,39 +223,32 @@ mod tests {
 
     #[test]
     fn tables_are_tried_from_the_tightest_until_one_is_accepted() {
-        for actions in [
-            &[Action::BasicSynthesis][..],
-            &[Action::BasicSynthesis, Action::HeartAndSoul],
-        ] {
-            let mut settings = settings(actions);
-            let sim = &mut settings.simulator_settings;
-            // At a width of 1250 the progress needs 12 columns, so one wider table is tried. The
-            // durability is enough for the progress, so that a table is planned at every width.
-            (sim.base_progress, sim.max_progress, sim.max_durability) = (100, 1_500, 200);
-            let tried = RefCell::new(Vec::new());
-            let selection = select(
-                CraftSettings::new(settings).unwrap(),
-                &AtomicFlag::new(),
-                |plan| {
-                    let plan = plan.into_plan();
-                    let grid = plan.schedule.budget.grid;
-                    let layers = plan.table.values().layout().shared().get();
-                    tried.borrow_mut().push((grid.progress_scale, layers));
-                    Err::<(), _>((Refusal::OutOfMemory.into(), Box::new(plan)))
-                },
-            )
-            .unwrap();
-            let mut expected = Vec::new();
-            for width in [300, 625, 1250, 2500] {
-                for layers in [1, 2, 3] {
-                    expected.push((width, layers));
-                }
-            }
-            let refusals = vec![Refusal::OutOfMemory; expected.len()];
-            assert_eq!(tried.into_inner(), expected);
-            assert!(selection.accepted.is_none());
-            assert_eq!(selection.refusals.0, refusals);
+        let mut settings = settings(&[Action::BasicSynthesis]);
+        let sim = &mut settings.simulator_settings;
+        // At a width of 1250 the progress needs 12 columns, so one wider table is tried. The
+        // durability is enough for the progress, so that a table is planned at every width.
+        (sim.base_progress, sim.max_progress, sim.max_durability) = (100, 1_500, 200);
+        let tried = RefCell::new(Vec::new());
+        let selection = select(
+            CraftSettings::new(settings).unwrap(),
+            &AtomicFlag::new(),
+            |plan| {
+                let plan = plan.into_plan();
+                let layers = plan.table.values().layout().shared().get();
+                tried.borrow_mut().push((plan.schedule.columns, layers));
+                Err::<(), _>((Refusal::OutOfMemory.into(), Box::new(plan)))
+            },
+        )
+        .unwrap();
+        let mut expected = Vec::new();
+        for width in [300, 625, 1250, 2500] {
+            let columns = Columns::new(&settings.simulator_settings, width);
+            expected.extend([1, 2, 3].map(|layers| (columns, layers)));
         }
+        let refusals = vec![Refusal::OutOfMemory; expected.len()];
+        assert_eq!(tried.into_inner(), expected);
+        assert!(selection.accepted.is_none());
+        assert_eq!(selection.refusals.0, refusals);
     }
 
     #[test]

@@ -65,7 +65,7 @@ impl From<ReachError> for TableError {
     }
 }
 
-/// The reason for each graph and table that was refused before the accepted one.
+/// Why the graph was refused, or why each table before the accepted one was.
 #[derive(Debug, Default)]
 pub(in crate::tropical::contour) struct Refusals(pub(super) Vec<Refusal>);
 

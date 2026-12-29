@@ -85,7 +85,7 @@ impl PlannedBound {
         };
         error.refusal()?;
         // There was not enough memory for this table. Fill the first one for which there is. This
-        // compiles the graphs again.
+        // compiles the graph again.
         drop(nodes);
         let Selection { accepted, refusals } =
             select(self.settings, stop, |plan| Table::build(plan, stop))?;
@@ -176,12 +176,14 @@ impl Bound {
     #[inline]
     fn upper_at(&self, place: Place, s: SimulationState, earned: u32) -> Option<u32> {
         let nodes = &self.nodes;
-        let budget = self.table.schedule().budget;
+        let Schedule {
+            budget, columns, ..
+        } = self.table.schedule();
         let t = budget.state(s, place.potential) as usize;
         let need = i32::from(nodes.settings.max_progress())
             - i32::from(s.progress)
             - i32::from(nodes.muscle_memory(s.effects));
-        let demand = budget.demand(need) as usize;
+        let demand = columns.demand(need) as usize;
         self.table.upper(t, place.row, demand, earned)
     }
 }
@@ -193,9 +195,14 @@ impl FrozenBound for Frozen<'_> {
     #[inline]
     fn upper(&self, states: States) -> i32x8 {
         let table = &self.bound.table;
-        let Schedule { budget, scale, .. } = table.schedule();
+        let Schedule {
+            budget,
+            columns,
+            scale,
+            ..
+        } = table.schedule();
         let target = i32::from(scale.target);
-        let demand = budget.demand(i32x8::splat(self.progress_needed) - states.progress);
+        let demand = columns.demand(i32x8::splat(self.progress_needed) - states.progress);
         let demand = demand.to_array();
         let layer = budget.layer(states.cp.at_least(0), states.durability, self.account);
         let quality = states.quality.to_array();

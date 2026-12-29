@@ -9,13 +9,15 @@ use raphael_sim::*;
 use std::collections::TryReserveError;
 use tropical_algebra::number::Number;
 
-#[derive(Clone, Copy)]
-pub(super) struct Grid {
-    pub(super) cp_step: i32,
-    pub(super) progress_scale: i32,
+/// The progress columns of a table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Columns {
+    base_progress: i32,
+    /// The width of a column in thousandths of the base progress.
+    scale: i32,
 }
 
-/// The values of `Grid::progress_scale` to try. After `policy::WIDTHS`, each one is twice as large
+/// The values of `Columns::scale` to try. After `policy::WIDTHS`, each one is twice as large
 /// as the one before. With the last one, the demand of `max_progress` is below `W`. A strip has at
 /// least `W` columns, so wider columns would not make the table smaller.
 ///
@@ -50,14 +52,29 @@ pub(in crate::tropical) enum ColumnWidth {
     Wide,
 }
 
-impl Grid {
-    pub(super) fn column_width(self) -> ColumnWidth {
+impl Columns {
+    pub(super) fn new(sim: &Settings, scale: i32) -> Self {
+        assert!(scale > 0);
+        Self {
+            base_progress: i32::from(sim.base_progress),
+            scale,
+        }
+    }
+
+    pub(super) fn width(self) -> ColumnWidth {
         let [.., widest] = policy::WIDTHS;
-        if self.progress_scale <= widest {
+        if self.scale <= widest {
             ColumnWidth::Narrow
         } else {
             ColumnWidth::Wide
         }
+    }
+
+    /// The columns that cover the progress `p`.
+    #[inline]
+    pub(super) fn demand<N: Number>(self, p: N) -> N {
+        let column = self.base_progress * self.scale;
+        (p.at_least(0) * 1000 + (column - 1)).quotient(column)
     }
 }
 
@@ -76,8 +93,8 @@ pub(super) struct Budget {
     // each real path and can only raise the progress of a final Groundwork.
     num: i32,
     den: i32,
-    pub(super) grid: Grid,
-    base: i32,
+    /// The CP of a layer.
+    cp_step: i32,
     credit: Credit,
 }
 
@@ -123,14 +140,14 @@ impl Credit {
 }
 
 impl Budget {
-    pub(super) fn new(sim: &Settings, grid: Grid) -> Self {
+    pub(super) fn new(sim: &Settings, cp_step: i32) -> Self {
         let repairs = Repair::options(sim);
         let mut best = Repair { cp: 100, units: 1 };
         for r in repairs {
             best = best.cheaper(r);
         }
         let (num, den) = policy::price(best.cp, best.units);
-        assert!(num >= 0 && den > 0 && grid.cp_step > 0 && grid.progress_scale > 0);
+        assert!(num >= 0 && den > 0 && cp_step > 0);
         let mut credit = Credit::NONE;
         for r in repairs {
             credit = credit.cover(r, num, den);
@@ -139,8 +156,7 @@ impl Budget {
             num,
             den,
             credit,
-            grid,
-            base: i32::from(sim.base_progress),
+            cp_step,
         }
     }
     // With m scaled units per cell, store floor((C + phi_i) / m).
@@ -149,7 +165,7 @@ impl Budget {
     // also for signed refunds. Nonnegative phases cover a terminal
     // step that spends the last unit. An integer offset is added later.
     pub(super) fn cost(self, cp: i32, d: i32, shift: i32) -> i32 {
-        (cp * self.den + d * self.num + shift).div_euclid(self.grid.cp_step * self.den)
+        (cp * self.den + d * self.num + shift).div_euclid(self.cp_step * self.den)
     }
     /// The least layer of a state with positive durability, before the offset. The durability is at
     /// least one unit, and `account` adds one for a final step that overdraws.
@@ -157,12 +173,7 @@ impl Budget {
         self.cost(0, 2, phase)
     }
     pub(super) fn phase(self, effects: Effects) -> i32 {
-        policy::phase(self.num, effects.inner_quiet()).rem_euclid(self.grid.cp_step * self.den)
-    }
-    #[inline]
-    pub(super) fn demand<N: Number>(self, p: N) -> N {
-        let column = self.base * self.grid.progress_scale;
-        (p.at_least(0) * 1000 + (column - 1)).quotient(column)
+        policy::phase(self.num, effects.inner_quiet()).rem_euclid(self.cp_step * self.den)
     }
 
     /// The part of `state` that does not depend on CP or durability, without the offset.
@@ -190,7 +201,7 @@ impl Budget {
         let extra = ((cp + account.heart_cp) * extra).quotient(refund);
         let scaled =
             cp * self.den + durability_units(durability) * self.num + extra + account.scaled;
-        scaled.quotient(self.grid.cp_step * self.den)
+        scaled.quotient(self.cp_step * self.den)
     }
 
     #[inline]
@@ -287,11 +298,7 @@ mod tests {
             let b = Budget {
                 num: 17,
                 den: 2,
-                grid: Grid {
-                    cp_step: step,
-                    progress_scale: 300,
-                },
-                base: 100,
+                cp_step: step,
                 credit: Credit::NONE,
             };
             let m = step * b.den;
@@ -327,13 +334,10 @@ mod tests {
                 for (before, &width) in widths[first.len() - 1..].iter().zip(wider) {
                     assert!(width == 2 * before && columns(*before) >= W as u64);
                 }
-                for &progress_scale in &widths {
-                    let grid = Grid {
-                        cp_step: 1,
-                        progress_scale,
-                    };
-                    let narrow = grid.column_width() == ColumnWidth::Narrow;
-                    assert_eq!(narrow, first.contains(&progress_scale));
+                for scale in &widths {
+                    let columns = Columns::new(&s.simulator_settings, *scale);
+                    let narrow = columns.width() == ColumnWidth::Narrow;
+                    assert_eq!(narrow, first.contains(scale));
                 }
             }
         }
@@ -362,11 +366,8 @@ mod tests {
                     .into_iter()
                     .flat_map(|q| widths.iter().map(move |&w| (q, w)))
                 {
-                    let grid = Grid {
-                        cp_step,
-                        progress_scale,
-                    };
-                    let budget = Budget::new(&sim, grid);
+                    let budget = Budget::new(&sim, cp_step);
+                    let columns = Columns::new(&sim, progress_scale);
                     for _ in 0..1000 {
                         let effects = Effects::new()
                             .with_inner_quiet(rng.random_range(0..=10))
@@ -413,7 +414,7 @@ mod tests {
                     let column = u32::from(sim.base_progress) * progress_scale as u32;
                     for progress in 0..=u16::MAX {
                         let expected = (u32::from(progress) * 1000).div_ceil(column);
-                        assert_eq!(budget.demand(i32::from(progress)), expected as i32);
+                        assert_eq!(columns.demand(i32::from(progress)), expected as i32);
                     }
                 }
             }
