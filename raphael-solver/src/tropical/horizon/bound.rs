@@ -14,6 +14,7 @@ use super::{
 use crate::tropical::{
     TABLE_BYTES,
     bound_table::{BoundTable, Finished, FrozenBound},
+    contour::CP_STEP,
     graph::{
         self, BoundError, LossLevel, LossSamples, Moves, Node, NodeId, Nodes, Outcome, Relaxation,
         Step, WorstCase,
@@ -588,15 +589,12 @@ impl PriceTables {
     }
 
     /// Filling Contour's table seldom takes fewer cell updates than this. It has a similar graph and
-    /// at least `strip::W` columns, usually for each CP.
+    /// at least `strip::W` columns in every layer.
     fn small_work(&self) -> u64 {
-        let moves = self
-            .rows
-            .exact
-            .moves
-            .iter()
-            .map(|moves| moves.iter().count());
-        moves.sum::<usize>() as u64 * strip::W as u64 * u64::from(self.root.state.cp)
+        let rows = self.rows.exact.moves.iter();
+        let moves = rows.map(|moves| moves.iter().count()).sum::<usize>();
+        let layers = i32::from(self.root.state.cp) / CP_STEP;
+        moves as u64 * strip::W as u64 * layers as u64
     }
 
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {

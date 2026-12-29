@@ -319,7 +319,7 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
     // Adversarial mode without and with possible losses. The losses are at all levels and between
     // them.
     let modes = [(false, 0), (true, 0), (true, sim.base_quality)];
-    let modes = policy::QUANTA.map(|cp_step| modes.map(|mode| (cp_step, mode)));
+    let modes = [1, 2].map(|cp_step| modes.map(|mode| (cp_step, mode)));
     let mut lowered_by_poor = 0;
     for (cp_step, (adversarial, loss_step)) in modes.into_iter().flatten() {
         settings.simulator_settings.adversarial = adversarial;

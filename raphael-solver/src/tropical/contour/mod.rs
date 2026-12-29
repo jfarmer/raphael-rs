@@ -38,6 +38,7 @@ use crate::{
 };
 use beam::Beam;
 pub(super) use bound::{ColumnWidth, PlannedBound};
+pub(super) use policy::CP_STEP;
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
