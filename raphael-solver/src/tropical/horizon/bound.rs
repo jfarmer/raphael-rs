@@ -1038,7 +1038,7 @@ impl Bound {
         let mut g = Graph::compile(*settings, axis, stop)?;
         let columns = g.nodes.relaxation.columns;
         let split = |nodes| PricePlan::for_split(nodes, columns);
-        let plan = if let Some(plan) = g.split_nodes().and_then(split) {
+        let plan = if let Some(plan) = g.split_nodes().and_then(split).filter(|_| false) {
             g.split_heart();
             plan
         } else {
