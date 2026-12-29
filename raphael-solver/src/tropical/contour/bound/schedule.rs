@@ -6,11 +6,10 @@ use super::{
 use crate::AtomicFlag;
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
-use crate::tropical::graph::{self, LossLevel, Moves, Node, NodeId, Outcomes};
-use dp_tables::table;
+use crate::tropical::graph::{self, LossLevel, Moves, NodeId, Outcomes};
+use dp_tables::{memory::vec_bytes, table};
 use raphael_sim::{Effects, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
 use std::num::NonZeroU16;
 use tropical_algebra::{
     Monomial,
@@ -286,27 +285,13 @@ impl Graph {
         let rows = index.rows()?;
         let RowIndex {
             budget_schedule: BudgetSchedule { budget, .. },
-            filled,
             places,
             ..
         } = index;
-        let mut counted_limits = Vec::new();
-        let mut with_loss = FxHashMap::default();
-        for (&NodeId(i), row) in filled.iter().zip(&rows) {
-            let Node { effects, loss } = self.nodes.by_id()[i];
-            if loss == LossLevel::NONE {
-                counted_limits.push(row.limit);
-            } else {
-                let limit = with_loss.entry(effects).or_insert(0);
-                *limit = row.limit.max(*limit);
-            }
-        }
-        counted_limits.extend(with_loss.into_values());
         Some(PackedRows {
             budget,
             places,
             rows,
-            counted_limits,
         })
     }
 
@@ -409,10 +394,6 @@ pub(super) struct PackedRows {
     pub(super) places: Vec<Option<Place<TableNode>>>,
     /// Indexed by `TableNode`.
     pub(super) rows: Vec<PackedRow>,
-    /// The limits of the rows that count for the choice of the grid. The rows with a possible loss
-    /// count as one row for the same effects. Otherwise more loss levels would lead to a coarser
-    /// grid. In measurements that cost more labels than the levels saved.
-    pub(super) counted_limits: Vec<u32>,
 }
 
 // Only active effects have a row. Keep its address and the corresponding
@@ -428,6 +409,13 @@ pub(super) struct Schedule {
     pub(super) budget: Budget,
     /// Indexed by the `NodeId` of the graph.
     pub(super) places: Vec<Option<Place>>,
+}
+
+impl Schedule {
+    /// The memory that the schedule has allocated.
+    pub(super) fn bytes(&self) -> usize {
+        vec_bytes(&self.places)
+    }
 }
 
 struct BudgetSchedule {
@@ -707,29 +695,6 @@ pub(super) mod tests {
         let merged = |first: [usize; 3]| merged_moves(&moves, &first.map(NodeId)).next();
         assert_eq!(merged([0, 1, 2]), Some(Outcomes::Either(pair)));
         assert_eq!(merged([0, 1, 1]), Some(Outcomes::Single(edge(1, 10))));
-    }
-
-    #[test]
-    fn rows_that_differ_in_a_possible_loss_count_once() {
-        let settings = adversarial(&[&TOUCHES[..], &[Action::BasicSynthesis]].concat());
-        let graph = compile(settings);
-        let grid = Grid {
-            cp_step: 1,
-            progress_scale: policy::WIDTHS[0],
-        };
-        let packed = graph.pack_rows(grid).unwrap();
-        let mut counted = std::collections::BTreeMap::new();
-        for (node, place) in graph.nodes.by_id().iter().zip(packed.places) {
-            if let Some(place) = place {
-                let key = (node.effects.into_bits(), node.loss == LossLevel::NONE);
-                let limit = counted.entry(key).or_insert(0);
-                *limit = packed.rows[NodeId::from(place.row).0].limit.max(*limit);
-            }
-        }
-        let mut limits = [counted.into_values().collect(), packed.counted_limits];
-        limits.iter_mut().for_each(|limits| limits.sort_unstable());
-        assert_eq!(limits[0], limits[1]);
-        assert!(limits[0].len() < packed.rows.len());
     }
 
     #[test]

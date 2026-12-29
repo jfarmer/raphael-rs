@@ -8,6 +8,7 @@ use crate::AtomicFlag;
 use crate::tropical::Statistics;
 use dp_tables::{
     NodeId,
+    memory::vec_bytes,
     table::{Cell, End, Move, MoveOf, Row, Rules, Values},
 };
 
@@ -66,6 +67,11 @@ impl Rules for QualityMoves {
         let either = self.rows[row].arcs().either.iter();
         either.map(|pair| pair.map(Move::from))
     }
+
+    fn bytes(&self) -> usize {
+        let arcs = self.rows.iter().map(|row| row.arcs().bytes());
+        vec_bytes(&self.rows) + arcs.sum::<usize>()
+    }
 }
 
 /// A filled table and what lookups need to find its cells.
@@ -79,11 +85,7 @@ impl Table {
         plan: FittingPlan,
         stop: &AtomicFlag,
     ) -> Result<Self, (TableError, Box<Plan>)> {
-        let Plan {
-            schedule,
-            table,
-            counted_limits,
-        } = plan.into_plan();
+        let Plan { schedule, table } = plan.into_plan();
         match table.fill(stop) {
             Ok(values) => Ok(Self { schedule, values }),
             Err((error, table)) => Err((
@@ -91,14 +93,13 @@ impl Table {
                 Box::new(Plan {
                     schedule,
                     table: *table,
-                    counted_limits,
                 }),
             )),
         }
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.values.bytes()
+        self.schedule.bytes() + self.values.bytes()
     }
 
     pub(super) fn count(&self, stats: &mut Statistics) {

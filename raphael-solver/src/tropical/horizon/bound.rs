@@ -25,7 +25,7 @@ use crate::{AtomicFlag, SolverException};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::{
-    memory::SearchMemory,
+    memory::{SearchMemory, vec_bytes},
     strip::Strip,
     table::{Cell, Cells, Choice, End, FillError, Layout, Move, MoveOf, Row, Rules, Table},
 };
@@ -461,7 +461,7 @@ impl PricePlan {
     /// The plan for tables in which no nodes share a row.
     fn for_nodes(nodes: usize, columns: Strip) -> Option<Self> {
         let length = Layout::everything(nodes, columns, 1);
-        Self::new(MAXIMUM_TABLE_BYTES / length.bytes::<MaxPlus<i32>>())
+        Self::new(MAXIMUM_TABLE_BYTES / length.cell_bytes::<MaxPlus<i32>>())
     }
 
     // The best three prices are where up to four cuts meet, and each table
@@ -656,7 +656,8 @@ impl PriceTables {
     }
 
     fn bytes(&self) -> usize {
-        self.tables.iter().map(|t| t.table.values().bytes()).sum()
+        let tables = self.tables.iter().map(|table| table.table.bytes());
+        self.rows.exact.bytes() + self.rows.free_durability.bytes() + tables.sum::<usize>()
     }
 
     /// Free the lengths above `end`. `extend_to` fills them again.
@@ -761,6 +762,11 @@ impl Rows {
             layout,
         }
     }
+
+    fn bytes(&self) -> usize {
+        let moves = self.moves.iter().map(Moves::bytes).sum::<usize>();
+        self.layout.bytes() + vec_bytes(&self.of) + vec_bytes(&self.moves) + moves
+    }
 }
 
 /// The rows of all price tables.
@@ -841,6 +847,11 @@ impl Rules for PricedMoves {
         let weights = self.weights[row].either.iter();
         let pairs = self.rows.moves[row].either.iter().zip(weights);
         pairs.map(|([a, b], &[x, y])| [a.with_weight(x), b.with_weight(y)])
+    }
+
+    /// All tables share `rows`, so `PriceTables::bytes` counts it.
+    fn bytes(&self) -> usize {
+        vec_bytes(&self.weights) + self.weights.iter().map(Moves::bytes).sum::<usize>()
     }
 }
 
@@ -994,7 +1005,7 @@ pub(super) struct Bound {
 
 impl SearchMemory for Bound {
     fn bytes(&self) -> usize {
-        self.prices.bytes()
+        self.nodes.bytes() + self.prices.bytes()
     }
 
     fn free_least_useful(&mut self) -> Option<()> {

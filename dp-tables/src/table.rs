@@ -3,7 +3,7 @@
 pub use crate::row::End;
 use crate::{
     AtomicFlag, NodeId,
-    memory::OutOfMemory,
+    memory::{OutOfMemory, vec_bytes},
     row::{Rows, Source, Value},
     strip::Strip,
 };
@@ -86,6 +86,9 @@ pub trait Rules: Sync {
     fn pairs(&self, _node: NodeId) -> impl Iterator<Item = [MoveOf<Self>; 2]> {
         std::iter::empty()
     }
+
+    /// The memory that the rules have allocated, without parts that they share.
+    fn bytes(&self) -> usize;
 }
 
 /// The stored row of a node.
@@ -239,23 +242,21 @@ impl Layout {
         cells.fold(0, usize::saturating_add)
     }
 
-    /// `cells` if the nodes had the highest layers `last`.
-    pub fn cells_for(&self, mut last: Vec<usize>) -> usize {
-        last.sort_unstable_by_key(|&last| Reverse(last));
-        let mut cells = 0usize;
-        let mut layers = self.layers.iter().enumerate();
-        for (i, &group) in self.groups.iter().enumerate() {
-            let first = layers.find(|(_, layer)| layer.group == i);
-            let (t, _) = first.expect("a group has a layer");
-            let rows = last.partition_point(|&last| last >= t);
-            cells = cells.saturating_add(Group { rows, ..group }.cells());
-        }
-        cells
+    /// The memory of the stored cells, or `usize::MAX` if it is larger.
+    pub fn cell_bytes<V>(&self) -> usize {
+        self.cells().saturating_mul(size_of::<V>())
     }
 
-    /// The memory of the stored cells, or `usize::MAX` if it is larger.
-    pub fn bytes<V>(&self) -> usize {
-        self.cells().saturating_mul(size_of::<V>())
+    /// The memory of the layout itself, without the cells.
+    pub fn bytes(&self) -> usize {
+        let Self {
+            layers,
+            rows,
+            stored,
+            shared: _,
+            groups,
+        } = self;
+        vec_bytes(layers) + vec_bytes(rows) + vec_bytes(stored) + vec_bytes(groups)
     }
 
     /// The cells of each row in the first `count` layers times its moves, added up over all rows.
@@ -351,9 +352,10 @@ impl<V: Value> Values<V> {
         self.count
     }
 
-    /// The memory of the cells that are filled.
+    /// The memory of the cells that are filled and of the layout.
     pub fn bytes(&self) -> usize {
-        self.groups.iter().map(Vec::len).sum::<usize>() * size_of::<V>()
+        let cells = self.groups.iter().map(vec_bytes).sum::<usize>();
+        self.layout.bytes() + vec_bytes(&self.groups) + cells
     }
 
     /// Upper bounds for the values of the walks from `row` that can spend `t`. They are exact for the
@@ -444,6 +446,12 @@ impl<V> Default for Recent<V> {
     }
 }
 
+impl<V> Recent<V> {
+    fn bytes(&self) -> usize {
+        self.layers.iter().chain(&self.free).map(vec_bytes).sum()
+    }
+}
+
 /// Fills the layers from the rules of a problem.
 pub struct Table<R: Rules> {
     rules: R,
@@ -523,9 +531,15 @@ impl<R: Rules> Table<R> {
         self.recent = Self::empty_recent(&self.values.layout);
     }
 
+    /// The memory of the table now. This includes the rules.
+    pub fn bytes(&self) -> usize {
+        let recent = self.recent.as_ref().map_or(0, Recent::bytes);
+        self.rules.bytes() + self.values.bytes() + recent
+    }
+
     /// The cells that filling all layers needs in addition to the stored cells, or `usize::MAX` if
     /// the number is larger.
-    pub fn buffer_cells(&self) -> usize {
+    fn buffer_cells(&self) -> usize {
         let buffers = match self.recent {
             Some(_) => self.longest_delay.get() + 1,
             None => 0,
@@ -534,11 +548,14 @@ impl<R: Rules> Table<R> {
         cells.fold(0, usize::saturating_add)
     }
 
-    /// The memory that filling all layers needs, or `usize::MAX` if it is larger.
-    pub fn bytes(&self) -> usize {
-        let cells = self.values.layout.cells();
-        let cells = cells.saturating_add(self.buffer_cells());
-        cells.saturating_mul(size_of::<R::Value>())
+    /// The most memory that the table has while all layers are filled, or `usize::MAX` if it is
+    /// larger.
+    pub fn bytes_to_fill(&self) -> usize {
+        let layout = &self.values.layout;
+        let groups = layout.groups.len() * size_of::<Vec<R::Value>>();
+        let cells = layout.cells().saturating_add(self.buffer_cells());
+        let cells = cells.saturating_mul(size_of::<R::Value>());
+        cells.saturating_add(self.rules.bytes() + layout.bytes() + groups)
     }
 
     /// `Layout::work` for all layers.
@@ -634,7 +651,7 @@ impl<R: Rules> Table<R> {
         }
         let last = layout.layers[count - 1].group;
         let new = &layout.groups[groups.len()..=last];
-        groups.try_reserve(new.len())?;
+        groups.try_reserve_exact(new.len())?;
         let cells = new.iter().map(|group| {
             // Native programs get zeroed memory from the operating system. In WebAssembly the
             // allocator writes the zeros. Writing all layers here would move the first ones out of
@@ -828,6 +845,12 @@ mod tests {
         fn pairs(&self, NodeId(node): NodeId) -> impl Iterator<Item = [Move<Value>; 2]> {
             self.pairs[node].iter().copied()
         }
+
+        fn bytes(&self) -> usize {
+            let items = self.items.iter().map(vec_bytes).sum::<usize>();
+            let pairs = self.pairs.iter().map(vec_bytes).sum::<usize>();
+            vec_bytes(&self.items) + items + vec_bytes(&self.pairs) + pairs
+        }
     }
 
     impl Bag {
@@ -985,17 +1008,15 @@ mod tests {
                 let exact = shared == 1;
                 let mut table = Table::new(bag.clone(), layout);
                 table.share(shared.try_into().unwrap());
-                let bytes = table.bytes();
+                let most = table.bytes_to_fill();
                 // Filling in parts, and filling again after layers were freed, gives the same cells.
                 for count in [4, 12, H, H + 1] {
                     table.extend(count, &never).unwrap();
-                    let recent = table.recent.iter();
-                    let buffers =
-                        recent.flat_map(|recent| recent.layers.iter().chain(&recent.free));
-                    let vecs = table.values.groups.iter().chain(buffers);
-                    let used = vecs.map(Vec::capacity).sum::<usize>();
-                    assert!(used * size_of::<Value>() <= bytes);
+                    assert!(table.bytes() <= most);
                 }
+                // A complete table has everything but the buffers.
+                let buffers = table.buffer_cells() * size_of::<Value>();
+                assert_eq!(table.bytes(), most - buffers);
                 let once = table.values.groups.clone();
                 for count in [usize::MAX, 8, 0] {
                     table.shorten_to(count);
@@ -1005,8 +1026,6 @@ mod tests {
                 let cells: usize = table.values.groups.iter().map(Vec::len).sum();
                 let layout = table.values().layout();
                 assert_eq!(cells, layout.cells());
-                let last = layout.rows.iter().map(|row| row.last).collect();
-                assert_eq!(cells, layout.cells_for(last));
                 // A shared cell has the best value of its layers.
                 if !exact && let Some(separate) = &separate {
                     let mut best = table.values.groups.clone();

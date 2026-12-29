@@ -1,5 +1,5 @@
 //! A limit on the memory of a search. The search frees memory to stay within it.
-use std::collections::TryReserveError;
+use std::collections::{HashMap, TryReserveError};
 
 /// The tables and labels of a search. Each search decides which part it can do without.
 pub trait SearchMemory {
@@ -19,6 +19,17 @@ impl From<TryReserveError> for OutOfMemory {
     fn from(_: TryReserveError) -> Self {
         Self
     }
+}
+
+/// The memory that `items` has allocated for its items, without what the items allocate.
+pub fn vec_bytes<T>(items: &Vec<T>) -> usize {
+    items.capacity() * size_of::<T>()
+}
+
+/// At least the memory that `map` has allocated for its entries, without what the entries allocate.
+pub fn map_bytes<K, V, S>(map: &HashMap<K, V, S>) -> usize {
+    // The map keeps an eighth of its places free, and has one more byte for each place.
+    map.capacity().div_ceil(7) * 8 * (size_of::<(K, V)>() + 1)
 }
 
 /// The most memory that a search can use, in bytes.

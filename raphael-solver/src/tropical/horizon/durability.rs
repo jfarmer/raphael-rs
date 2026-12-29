@@ -4,6 +4,7 @@
 //! A clipped refund only decreases the CP available on a real path.
 use super::*;
 use dp_tables::{
+    memory::{map_bytes, vec_bytes},
     reach::{self, Merged},
     strip::Strip,
     table::{self, Cell, End, Layout, Move, MoveOf, Rules, Values},
@@ -182,6 +183,10 @@ impl Rules for StepMoves {
         None
     }
 
+    fn bytes(&self) -> usize {
+        vec_bytes(&self.rows) + self.rows.iter().map(vec_bytes).sum::<usize>()
+    }
+
     fn moves(&self, NodeId(id): NodeId) -> impl Iterator<Item = MoveOf<Self>> {
         self.rows[id].iter().map(|e| {
             let value = i32x4::splat(i32::from(e.gain)) - self.price * i32x4::splat(e.cp);
@@ -223,7 +228,7 @@ impl Table {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.values.bytes()
+        map_bytes(&self.index) + self.values.bytes()
     }
 
     /// One upper bound for each price, or `None` if the table does not cover the state.

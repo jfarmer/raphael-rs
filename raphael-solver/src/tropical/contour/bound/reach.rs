@@ -1,5 +1,5 @@
 //! The columns that each layer of the table needs.
-use super::{refusal::TableError, row::Code, schedule::PackedRow};
+use super::{refusal::TableError, schedule::PackedRow};
 use crate::AtomicFlag;
 use crate::tropical::contour::policy;
 use dp_tables::{
@@ -21,7 +21,7 @@ fn reach(rows: &[PackedRow], stop: &AtomicFlag) -> Result<Reach, ReachError> {
         (node, row.group, moves)
     }));
     let h = rows[nodes[0].0].limit as usize;
-    Reach::new(&merged, h, policy::TABLE_CELLS * size_of::<Code>(), stop)
+    Reach::new(&merged, h, policy::TABLE_BYTES, stop)
 }
 
 /// The columns of each layer, or `NoSolution` if `Reach::strips` has none.

@@ -20,13 +20,9 @@ pub(super) struct Plan {
     pub(super) schedule: Schedule,
     /// No layer is filled.
     pub(super) table: Table<QualityMoves>,
-    /// See `PackedRows::counted_limits`.
-    pub(super) counted_limits: Vec<usize>,
 }
 
-/// A plan whose table and buffers have at most `TABLE_CELLS` cells, without the rows that
-/// `PackedRows::counted_limits` leaves out. Filling the table takes at most `TABLE_BYTES` bytes.
-/// Only `Plan::fitting` creates one.
+/// A plan that takes at most `TABLE_BYTES` bytes. Only `Plan::fitting` creates one.
 pub(super) struct FittingPlan(Plan);
 
 impl Plan {
@@ -52,7 +48,6 @@ impl Plan {
             budget,
             places,
             rows,
-            counted_limits,
         } = packed;
         let last = rows.iter().map(|row| row.limit as usize).collect();
         let layout = Layout::new(strips, last);
@@ -69,7 +64,6 @@ impl Plan {
                 budget,
                 places: places.collect(),
             },
-            counted_limits: counted_limits.into_iter().map(|l| l as usize).collect(),
             table,
         }
     }
@@ -78,17 +72,14 @@ impl Plan {
         self.table.share(layers);
     }
 
-    /// The cells that filling the table needs, without the stored rows that
-    /// `PackedRows::counted_limits` leaves out. They decide the grid.
-    fn counted_cells(&self) -> usize {
-        let stored = self.table.values().layout();
-        let stored = stored.cells_for(self.counted_limits.clone());
-        stored.saturating_add(self.table.buffer_cells())
+    /// The most memory that the plan takes while its table is filled.
+    pub(super) fn bytes(&self) -> usize {
+        let table = self.table.bytes_to_fill();
+        table.saturating_add(self.schedule.bytes())
     }
 
     pub(super) fn fitting(self) -> Result<FittingPlan, Box<Self>> {
-        if self.counted_cells() <= policy::TABLE_CELLS && self.table.bytes() <= policy::TABLE_BYTES
-        {
+        if self.bytes() <= policy::TABLE_BYTES {
             Ok(FittingPlan(self))
         } else {
             Err(Box::new(self))
@@ -102,7 +93,7 @@ impl FittingPlan {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.0.table.bytes()
+        self.0.bytes()
     }
 
     pub(super) fn column_width(&self) -> ColumnWidth {
@@ -164,8 +155,8 @@ fn exact_node_limit(
     };
     let layers = NonZeroUsize::new((policy::BLOCK_CP / cp_step) as usize);
     plan.share(layers.expect("the largest block has a layer"));
-    let nodes = policy::TABLE_CELLS as u64 * priced.nodes.by_id().len() as u64
-        / plan.counted_cells().max(1) as u64;
+    let nodes =
+        policy::TABLE_BYTES as u64 * priced.nodes.by_id().len() as u64 / plan.bytes() as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
 
@@ -271,10 +262,7 @@ pub(super) fn select<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        PlannedBound,
-        schedule::tests::{TOUCHES, adversarial, compile},
-    };
+    use super::super::{PlannedBound, schedule::tests::compile};
     use super::*;
     use crate::tropical::{CheckedSettings, Statistics, tests::settings};
     use dp_tables::strip::W;
@@ -312,43 +300,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_size_counts_the_rows_with_a_possible_loss_once() {
-        let settings = adversarial(&[&TOUCHES[..], &[Action::BasicSynthesis]].concat());
-        let grid = Grid {
-            cp_step: 1,
-            progress_scale: policy::WIDTHS[0],
-        };
-        let graph = compile(settings);
-        let mut plan = Plan::for_graph(&graph, grid, &AtomicFlag::new()).unwrap();
-        let limits = graph.pack_rows(grid).unwrap().counted_limits;
-        let layout = plan.table.values().layout();
-        let strips: Vec<_> = (0..layout.layers()).map(|t| layout.needed(t)).collect();
-        let rows = |t| limits.iter().filter(|&&limit| limit as usize >= t).count();
-        let cells: usize = (strips.iter().enumerate())
-            .map(|(t, strip)| rows(t) * strip.width())
-            .sum();
-        assert_eq!(plan.counted_cells(), cells + plan.table.buffer_cells());
-        assert!(cells < layout.cells());
-
-        plan.share(3.try_into().unwrap());
-        let mut cells = rows(0) * strips[0].width();
-        for (group, strips) in strips[1..].chunks(3).enumerate() {
-            let strip = strips.iter().copied().reduce(Strip::union).unwrap();
-            cells += rows(3 * group + 1) * strip.width();
-        }
-        assert_eq!(plan.counted_cells(), cells + plan.table.buffer_cells());
-    }
-
-    /// A plan with `width` columns in every layer, in which no row counts for the choice of the
-    /// grid.
+    /// A plan with `width` columns in every layer.
     fn plan_with_width(settings: CheckedSettings, width: usize) -> Plan {
         let grid = Grid {
             cp_step: 1,
             progress_scale: policy::WIDTHS[0],
         };
-        let mut packed = compile(settings).pack_rows(grid).unwrap();
-        packed.counted_limits.clear();
+        let packed = compile(settings).pack_rows(grid).unwrap();
         let layers = packed.rows.iter().map(|row| row.limit).max().unwrap() + 1;
         let strips = vec![Strip::covering(0, width - 1); layers as usize];
         let scale = Scale {
@@ -363,16 +321,7 @@ mod tests {
         let settings = CheckedSettings::new(settings).unwrap();
         for (width, fits) in [(W, true), (1 << 30, false), (1 << (usize::BITS - 1), false)] {
             let plan = plan_with_width(settings, width);
-            assert_eq!(plan.table.bytes() <= policy::TABLE_BYTES, fits);
             assert_eq!(plan.fitting().is_ok(), fits, "{width}");
-        }
-        for (more, fits) in [(0, true), (1, false)] {
-            let width = 1 << 14;
-            let mut plan = plan_with_width(settings, width);
-            let layers = plan.table.values().layout().layers();
-            let most = (policy::TABLE_CELLS - plan.table.buffer_cells()) / (layers * width);
-            plan.counted_limits = vec![layers - 1; most + more];
-            assert_eq!(plan.fitting().is_ok(), fits, "{more}");
         }
     }
 
