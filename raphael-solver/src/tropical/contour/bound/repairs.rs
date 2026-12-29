@@ -11,14 +11,38 @@ use super::{
     schedule::{Place, Schedule},
     table::{Lookup, Table},
 };
-use crate::tropical::contour::policy;
+use crate::tropical::contour::{Label, policy};
 use crate::tropical::graph::{LossLevel, NodeId, WorstCase};
+use crate::tropical::layer::PendingLabel;
 use crate::tropical::repair::{Repair, whole_repairs};
 use crate::tropical::state_block::States;
 use crate::tropical::{CraftSettings, Statistics};
 use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
+use rayon::prelude::*;
 use wide::{CmpLt, i32x8};
+
+/// For the experiment: a setting from the environment of the process or of the build.
+pub(in crate::tropical) fn setting(name: &str, built: Option<&str>, default: i32) -> i32 {
+    (std::env::var(name).ok().as_deref().or(built)).map_or(default, |value| value.parse().unwrap())
+}
+
+/// Whether the pair is read when a label is taken and not when it is generated.
+pub(in crate::tropical) fn lazy() -> bool {
+    static LAZY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LAZY.get_or_init(|| setting("LAZY", option_env!("LAZY"), 1) == 1)
+}
+
+const COUNT: bool = option_env!("COUNT").is_some();
+/// The setups and the states that were compared with the pair.
+pub(in crate::tropical) static READS: [std::sync::atomic::AtomicUsize; 2] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
+
+fn count(index: usize, n: usize) {
+    if COUNT {
+        READS[index].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// The list of sets for each CP would be long above this. No real crafter has more than 800 CP.
 const MAX_CP: u16 = 1500;
@@ -233,6 +257,7 @@ impl RepairBound {
         &self,
         effects: Effects,
     ) -> Option<FrozenRepairs<'_>> {
+        count(0, 1);
         // The graph depends only on the settings and the relaxation, so equal relaxations give equal
         // nodes.
         let low = self.low.nodes.find_levels(effects);
@@ -249,6 +274,32 @@ impl RepairBound {
             heart_cp: i32::from(TricksOfTheTrade::CP_RESTORE) * i32::from(heart),
             max_progress: self.low.nodes.settings.max_progress().into(),
         })
+    }
+
+    /// Lower the bounds of `labels`, which are sorted by their effects, and drop those below
+    /// `min_upper`.
+    pub(in crate::tropical::contour) fn lower_all(&self, labels: &mut Vec<Label>, min_upper: i32) {
+        labels.par_chunks_mut(1024).for_each(|labels| {
+            for run in labels.chunk_by_mut(|a, b| a.effects() == b.effects()) {
+                let Some(frozen) = self.freeze(run[0].effects()) else {
+                    continue;
+                };
+                for block in run.chunks_mut(8) {
+                    let mut uppers = [-1; 8];
+                    for (upper, label) in uppers.iter_mut().zip(&*block) {
+                        *upper = label.upper.into();
+                    }
+                    let states = States::new(block.iter().map(PendingLabel::state));
+                    let lowered = frozen
+                        .lower(states, i32x8::new(uppers), min_upper)
+                        .to_array();
+                    for (label, upper) in block.iter_mut().zip(lowered) {
+                        label.upper = upper.max(0) as u16;
+                    }
+                }
+            }
+        });
+        labels.retain(|label| i32::from(label.upper) >= min_upper);
     }
 
     /// Return `None` if the state cannot finish or if its bound is below `min_upper`.
@@ -308,6 +359,10 @@ impl FrozenRepairs<'_> {
         .map(i32x8::to_array);
         let samples = low.bound.nodes.loss_samples;
         let uppers = uppers.to_array();
+        count(
+            1,
+            uppers.iter().filter(|&&upper| upper >= min_upper).count(),
+        );
         i32x8::new(std::array::from_fn(|i| {
             // The caller does not use the values of the states that cannot pay or are finished.
             if uppers[i] < min_upper || cp[i] < 0 || progress[i] >= self.max_progress {

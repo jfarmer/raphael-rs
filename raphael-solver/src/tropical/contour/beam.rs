@@ -162,7 +162,10 @@ impl Beam {
         let _ = solver.query.make_room(copies, self);
         let queued = self.pending.advance();
         let expansion = Expansion::new(solver, queued.depth(), cut);
-        let sources = (self.layers).advance(queued, width, cut, solver.quality_bound.ceiling())?;
+        let bound = solver.quality_bound;
+        let sources = (self.layers).advance(queued, width, cut, bound.ceiling(), |labels| {
+            bound.lower_taken(labels, cut.threshold());
+        })?;
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         let recorded = self

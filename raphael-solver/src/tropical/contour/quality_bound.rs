@@ -152,6 +152,13 @@ impl PooledQualityBound {
         first + self.repairs.as_ref().map_or(0, RepairBound::bytes)
     }
 
+    /// See `RepairBound::lower_all`. `labels` are the ones that a pass takes.
+    pub(super) fn lower_taken(&self, labels: &mut Vec<super::Label>, min_upper: u16) {
+        if let Some(repairs) = self.repairs.as_ref().filter(|_| super::bound::lazy()) {
+            repairs.lower_all(labels, min_upper.into());
+        }
+    }
+
     pub(super) fn ceiling(&self) -> Ceiling {
         self.ceiling
     }
@@ -170,7 +177,7 @@ impl PooledQualityBound {
             BuiltBound::SearchWithoutTable => u32::from(self.ceiling.target),
         };
         match &self.repairs {
-            Some(repairs) if first >= min_upper.into() => {
+            Some(repairs) if first >= min_upper.into() && !super::bound::lazy() => {
                 Some(first.min(repairs.upper(state, min_upper.into())?))
             }
             _ => Some(first),
@@ -217,6 +224,7 @@ impl<'a> BoundTable for &'a PooledQualityBound {
                 let repairs = self
                     .repairs
                     .as_ref()
+                    .filter(|_| !super::bound::lazy())
                     .and_then(|repairs| repairs.freeze(effects));
                 Some(match repairs {
                     Some(repairs) => FrozenQuality::Repairs(first, repairs),

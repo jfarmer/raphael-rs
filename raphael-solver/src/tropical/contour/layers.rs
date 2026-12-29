@@ -318,13 +318,16 @@ impl Layers {
         width: NonZeroUsize,
         cut: Cut,
         ceiling: Ceiling,
+        lower: impl FnOnce(&mut Vec<Label>),
     ) -> Result<Arc<SortedLabels>, TryReserveError> {
         let depth = queued.depth();
         let row = usize::from(depth);
         grow(&mut self.waiting, row)?;
         let waiting = std::mem::take(&mut self.waiting[row]);
         let sources = into_sources(queued, waiting, cut, ceiling, &self.expanded)?;
-        let (sources, waiting) = sources.split(width)?;
+        let (mut sources, waiting) = sources.split(width)?;
+        lower(&mut sources.0);
+        sources.0.retain(|label| cut.eligible(label.upper, depth));
         self.waiting[row] = waiting;
         // A later pass finds new labels of this depth only if labels of a shorter length wait. Only
         // new labels are compared with the rows before this depth.
@@ -770,6 +773,7 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
                 width,
                 Cut::new(None, 0, 100),
                 ceiling,
+                |_| {},
             )
             .unwrap();
         let labels: Vec<_> = (sources.as_slice().iter())

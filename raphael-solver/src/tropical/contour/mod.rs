@@ -195,12 +195,7 @@ fn order_labels(v: &mut [Label]) {
 
 /// For the experiment: the share of the cost of the added tables that the search has to reach first.
 fn percent() -> u64 {
-    match option_env!("PERCENT") {
-        Some("0") => 0,
-        Some("20") => 20,
-        Some("50") => 50,
-        _ => 100,
-    }
+    bound::setting("PERCENT", option_env!("PERCENT"), 100) as u64
 }
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
@@ -245,6 +240,7 @@ impl<'a> ContourSolver<'a> {
             log::info!("beam repairs after {labels} labels, at width {width}, waiting {left:?}");
             solver.passes(&mut beam, &mut width, false, stats)?;
         }
+        log::info!("beam reads of the pair (setups, states) {:?}", bound::READS);
         if query.stop().is_set() {
             return Err(SolverException::Interrupted);
         }

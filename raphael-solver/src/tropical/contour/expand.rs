@@ -34,6 +34,10 @@ impl Cut {
         )
     }
 
+    pub fn threshold(self) -> u16 {
+        self.threshold
+    }
+
     pub fn eligible(self, upper: u16, depth: u16) -> bool {
         upper >= self.threshold && (upper > self.threshold || depth < self.best_steps)
     }

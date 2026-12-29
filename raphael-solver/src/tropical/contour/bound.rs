@@ -22,7 +22,7 @@ use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
 pub(super) use repairs::RepairBound;
-pub(in crate::tropical) use repairs::{FrozenRepairs, PlannedRepairs};
+pub(in crate::tropical) use repairs::{FrozenRepairs, PlannedRepairs, READS, lazy, setting};
 use schedule::{Nodes, Place, Schedule};
 use table::{Lookup, Table};
 use tropical_algebra::number::Number;

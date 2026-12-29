@@ -144,6 +144,8 @@ impl Budget {
         let mut credit = Credit::NONE;
         match price {
             Price::Cheapest => {
+                // For the experiment: today's table at another price.
+                num = num * super::repairs::setting("FIRST", option_env!("FIRST"), 8) / 8;
                 for r in repairs {
                     credit = credit.cover(r, num, den);
                 }
