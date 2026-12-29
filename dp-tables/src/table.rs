@@ -273,11 +273,12 @@ impl Layout {
             .sum()
     }
 
-    /// The number of cells of a buffer that holds layer `t` and then every `count`th layer after it.
-    fn buffer_cells(&self, t: usize, count: usize) -> usize {
+    /// The number of cells of a buffer that holds `rows` rows of layer `t` and then of every
+    /// `count`th layer after it.
+    fn buffer_cells(&self, rows: usize, t: usize, count: usize) -> usize {
         let layers = self.layers.iter().skip(t).step_by(count);
         let widest = layers.map(|layer| layer.needed.width()).max();
-        self.rows.len().saturating_mul(widest.unwrap_or(0))
+        rows.saturating_mul(widest.unwrap_or(0))
     }
 
     /// Whether the stored cells are those of each layer, in the order in which they are filled.
@@ -429,15 +430,73 @@ impl<V: Value> Values<V> {
     }
 }
 
-/// The last layers that were filled, as they are before layers share cells.
-struct Recent<V> {
+/// The number of earlier layers that should keep all rows while a table is filled, so that the
+/// buffers take the least memory. The layers before them keep only the rows that a move with a
+/// longer delay reads. `longest_reads` has the longest delay with which a move reads each row.
+///
+/// `Table` keeps the first rows of a layer. The rows with a longer delay than this number should
+/// therefore come first.
+pub fn full_layers(longest_reads: &[usize]) -> usize {
+    let mut reads = longest_reads.to_vec();
+    reads.sort_unstable_by_key(|&delay| Reverse(delay));
+    let longest = reads.first().copied().unwrap_or(0);
+    let rows = |full: usize| {
+        let read_later = reads.partition_point(|&delay| delay > full);
+        // One more buffer has the layer that is being filled.
+        reads.len() as u64 * (full as u64 + 1) + read_later as u64 * (longest - full) as u64
+    };
+    (0..=longest).min_by_key(|&full| rows(full)).unwrap_or(0)
+}
+
+/// Which rows of the earlier layers the fill keeps.
+#[derive(Clone, Copy, Debug)]
+struct Window {
+    /// The number of earlier layers with all rows.
+    full: usize,
+    /// The number of layers before them that a move can read.
+    old: usize,
+    /// The number of rows of these old layers. Later rows are only read from the full layers.
+    old_rows: usize,
+}
+
+impl Window {
+    /// `reads` has the longest delay with which a move reads each row.
+    fn new(mut reads: Vec<usize>, longest_delay: NonZeroUsize) -> Self {
+        // An old layer keeps all rows before the last one that is read.
+        let mut longest = 0;
+        for delay in reads.iter_mut().rev() {
+            longest = longest.max(*delay);
+            *delay = longest;
+        }
+        let full = full_layers(&reads);
+        Self {
+            full,
+            old: longest_delay.get() - full,
+            old_rows: reads.partition_point(|&delay| delay > full),
+        }
+    }
+
+    /// The number of cells of each buffer for the full layers, and then of each one for the old
+    /// layers.
+    fn buffers(self, layout: &Layout) -> [impl Iterator<Item = usize>; 2] {
+        // One more buffer has the layer that is being filled.
+        let rings = [
+            (layout.rows.len(), self.full + 1),
+            (self.old_rows, self.old),
+        ];
+        rings.map(|(rows, count)| (0..count).map(move |t| layout.buffer_cells(rows, t, count)))
+    }
+}
+
+/// Buffers that layers use in turn.
+struct Ring<V> {
     /// The newest one first.
     layers: VecDeque<Vec<V>>,
-    /// The memory for the next layers. Layers use the buffers in turn.
+    /// The memory for the next layers.
     free: VecDeque<Vec<V>>,
 }
 
-impl<V> Default for Recent<V> {
+impl<V> Default for Ring<V> {
     fn default() -> Self {
         Self {
             layers: VecDeque::new(),
@@ -446,9 +505,67 @@ impl<V> Default for Recent<V> {
     }
 }
 
-impl<V> Recent<V> {
+impl<V> Ring<V> {
     fn bytes(&self) -> usize {
         self.layers.iter().chain(&self.free).map(vec_bytes).sum()
+    }
+
+    /// Allocate the buffers that are missing. `cells` has the number of cells of each buffer.
+    fn reserve(&mut self, cells: impl Iterator<Item = usize>) -> Result<(), OutOfMemory> {
+        for cells in cells.skip(self.layers.len() + self.free.len()) {
+            let mut buffer = Vec::new();
+            buffer.try_reserve_exact(cells)?;
+            self.free.push_back(buffer);
+        }
+        Ok(())
+    }
+}
+
+/// The last layers that were filled, as they are before layers share cells.
+struct Recent<V> {
+    /// These have all rows.
+    full: Ring<V>,
+    /// The layers before `full`, with the first rows.
+    old: Ring<V>,
+}
+
+impl<V> Default for Recent<V> {
+    fn default() -> Self {
+        Self {
+            full: Ring::default(),
+            old: Ring::default(),
+        }
+    }
+}
+
+impl<V: Value> Recent<V> {
+    fn bytes(&self) -> usize {
+        self.full.bytes() + self.old.bytes()
+    }
+
+    /// The newest one first.
+    fn layers(&self) -> impl Iterator<Item = &Vec<V>> {
+        self.full.layers.iter().chain(&self.old.layers)
+    }
+
+    /// Add layer `t`, and drop what no later layer can read.
+    fn push(&mut self, layer: Vec<V>, t: usize, window: Window, layout: &Layout) {
+        let Self { full, old } = self;
+        full.layers.push_front(layer);
+        if full.layers.len() <= window.full {
+            return;
+        }
+        let layer = full.layers.pop_back().expect("a layer was added");
+        if old.layers.len() == window.old {
+            old.free.extend(old.layers.pop_back());
+        }
+        if let Some(mut rows) = old.free.pop_front() {
+            let width = layout.layers[t - window.full].needed.width();
+            rows.clear();
+            rows.par_extend(&layer[..window.old_rows * width]);
+            old.layers.push_front(rows);
+        }
+        full.free.push_back(layer);
     }
 }
 
@@ -461,6 +578,7 @@ pub struct Table<R: Rules> {
     recent: Option<Recent<R::Value>>,
     /// The number of earlier layers that a layer can read.
     longest_delay: NonZeroUsize,
+    window: Window,
 }
 
 /// The layers before layer `t`.
@@ -490,6 +608,7 @@ impl<R: Rules> Table<R> {
     /// that does not need the child.
     pub fn new(rules: R, layout: Layout) -> Self {
         let mut longest_delay = NonZeroU16::MIN;
+        let mut reads = vec![0; layout.rows.len()];
         for (node, row) in layout.rows.iter().enumerate() {
             let node = NodeId(node);
             let pairs = rules.pairs(node).flatten();
@@ -499,8 +618,13 @@ impl<R: Rules> Table<R> {
                 let is_used = usize::from(m.start) <= row.last;
                 assert!(!is_used || row.last - delay <= layout.rows[m.child.0].last);
                 longest_delay = longest_delay.max(m.delay);
+                if is_used {
+                    let longest = &mut reads[m.child.0];
+                    *longest = delay.max(*longest);
+                }
             }
         }
+        let longest_delay = longest_delay.into();
         Self {
             rules,
             recent: Self::empty_recent(&layout),
@@ -510,7 +634,8 @@ impl<R: Rules> Table<R> {
                 count: 0,
                 least: R::LEAST,
             },
-            longest_delay: longest_delay.into(),
+            longest_delay,
+            window: Window::new(reads, longest_delay),
         }
     }
 
@@ -540,12 +665,11 @@ impl<R: Rules> Table<R> {
     /// The cells that filling all layers needs in addition to the stored cells, or `usize::MAX` if
     /// the number is larger.
     fn buffer_cells(&self) -> usize {
-        let buffers = match self.recent {
-            Some(_) => self.longest_delay.get() + 1,
-            None => 0,
-        };
-        let cells = (0..buffers).map(|t| self.values.layout.buffer_cells(t, buffers));
-        cells.fold(0, usize::saturating_add)
+        if self.recent.is_none() {
+            return 0;
+        }
+        let buffers = self.window.buffers(&self.values.layout);
+        (buffers.into_iter().flatten()).fold(0, usize::saturating_add)
     }
 
     /// The most memory that the table has while all layers are filled, or `usize::MAX` if it is
@@ -596,7 +720,7 @@ impl<R: Rules> Table<R> {
             let layer = match &mut self.recent {
                 Some(recent) => {
                     let layout = &self.values.layout;
-                    let mut layer = recent.free.pop_front().expect("a buffer is free");
+                    let mut layer = recent.full.free.pop_front().expect("a buffer is free");
                     let size = layout.rows.len() * layout.layers[t].needed.width();
                     layer.resize(size, R::LEAST);
                     layer
@@ -622,10 +746,7 @@ impl<R: Rules> Table<R> {
                     values.groups.push(cells);
                 }
                 values.raise(t, &layer);
-                recent.layers.push_front(layer);
-                if recent.layers.len() > self.longest_delay.get() {
-                    recent.free.extend(recent.layers.pop_back());
-                }
+                recent.push(layer, t, self.window, &values.layout);
             } else {
                 values.groups.push(layer);
             }
@@ -641,13 +762,10 @@ impl<R: Rules> Table<R> {
     /// layer is filled, so that a table for which there is no memory fails at once.
     fn reserve(&mut self, count: usize) -> Result<Vec<Vec<R::Value>>, OutOfMemory> {
         let Values { layout, groups, .. } = &mut self.values;
-        if let Some(Recent { layers, free }) = &mut self.recent {
-            let buffers = self.longest_delay.get() + 1;
-            for t in layers.len() + free.len()..buffers {
-                let mut buffer = Vec::new();
-                buffer.try_reserve_exact(layout.buffer_cells(t, buffers))?;
-                free.push_back(buffer);
-            }
+        if let Some(Recent { full, old }) = &mut self.recent {
+            let [full_cells, old_cells] = self.window.buffers(layout);
+            full.reserve(full_cells)?;
+            old.reserve(old_cells)?;
         }
         let last = layout.layers[count - 1].group;
         let new = &layout.groups[groups.len()..=last];
@@ -669,12 +787,13 @@ impl<R: Rules> Table<R> {
     fn fill_layer(&self, t: usize, mut layer: Vec<R::Value>) -> Vec<R::Value> {
         let layout = &self.values.layout;
         let to = layout.layers[t].needed;
-        let layers = (0..t).rev().take(self.longest_delay.get()).enumerate();
-        let layers = layers.map(|(i, t)| {
-            let cells = match &self.recent {
-                Some(recent) => &recent.layers[i],
-                None => &self.values.groups[t],
-            };
+        let cells: Vec<_> = match &self.recent {
+            Some(recent) => recent.layers().collect(),
+            None => (self.values.groups.iter().rev())
+                .take(self.longest_delay.get())
+                .collect(),
+        };
+        let layers = (0..t).rev().zip(cells).map(|(t, cells)| {
             Rows::new(
                 cells,
                 layout.layers[t].needed,
@@ -993,7 +1112,7 @@ mod tests {
         const TARGET: usize = 40;
         let never = AtomicFlag::new();
         let mut rng = StdRng::seed_from_u64(0);
-        let (mut left_out, mut above, mut walks) = (0, 0, 0);
+        let (mut left_out, mut above, mut walks, mut dropped) = (0, 0, 0, 0);
         for _ in 0..40 {
             let bag = Bag::random(&mut rng, 6);
             let reached = reached(&bag, H, TARGET);
@@ -1008,6 +1127,7 @@ mod tests {
                 let exact = shared == 1;
                 let mut table = Table::new(bag.clone(), layout);
                 table.share(shared.try_into().unwrap());
+                dropped += usize::from(!exact && table.window.old_rows < 6 && table.window.old > 0);
                 let most = table.bytes_to_fill();
                 // Filling in parts, and filling again after layers were freed, gives the same cells.
                 for count in [4, 12, H, H + 1] {
@@ -1076,7 +1196,21 @@ mod tests {
                 }
             }
         }
-        assert!(left_out > 0 && above > 0 && walks > 0);
+        assert!(left_out > 0 && above > 0 && walks > 0 && dropped > 0);
+    }
+
+    #[test]
+    fn full_layers_need_the_least_memory() {
+        for (reads, expected) in [
+            (vec![], 0),
+            (vec![0, 0], 0),
+            (vec![9, 9, 9], 0),
+            // 3 * 3 + 7 rows. With one full layer less it is 3 * 2 + 3 * 8.
+            (vec![2, 9, 2], 2),
+            (vec![9, 5, 2, 2, 2, 2], 2),
+        ] {
+            assert_eq!(full_layers(&reads), expected);
+        }
     }
 
     #[test]
