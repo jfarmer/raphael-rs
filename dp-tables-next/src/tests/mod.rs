@@ -1,9 +1,9 @@
 mod brute_force;
 
 use crate::{
-    Bound, Bounds, BuildError, Complete, Cost, Cover, Encoding, End, FourPoints, Graph,
-    MayHaveWalk, MoveStorage, NoWalk, Outcomes, Plan, Points, Position, Refusal, Scope, Scratch,
-    Shape, Table, buffers::Buffers, stages::Move,
+    Bound, Bounds, BuildError, Capped, Complete, Cost, Costed, Cover, Encoding, End, FourPoints,
+    Graph, MayHaveWalk, MoveStorage, NoWalk, Outcomes, Plan, Points, Position, Refusal, Scope,
+    Scratch, Shape, Table, buffers::Buffers, stages::Move,
 };
 use brute_force::{Edge, Problem, Question};
 use dp_tables::AtomicFlag;
@@ -896,6 +896,150 @@ fn growing_with_buffers() {
     });
     println!("{with_buffers} tables with buffers");
     assert!(with_buffers > 100);
+}
+
+/// The levers of `Costed` change no bound that a walk from the root reads.
+#[test]
+fn node_order_and_reach_group_change_no_value() {
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(13);
+    let [mut other_order, mut wider] = [0; 2];
+    for least_cost in [1, -1] {
+        for scope in [Scope::Everything(BUDGET), Scope::FromRoot(BUDGET)] {
+            for _ in 0..1_000 {
+                let problem = Problem::random(&mut rng, least_cost).with_copies(&mut rng);
+                // Rows with several blocks, so that a group can need another one.
+                let moves = problem.0.iter().map(|moves| {
+                    let moves = moves.iter().map(|outcomes| {
+                        outcomes.map(|edge| Edge {
+                            covers: 5 * edge.covers,
+                            ..edge
+                        })
+                    });
+                    moves.collect()
+                });
+                let problem = Problem(moves.collect());
+                let costed = || {
+                    let graph = problem.graph();
+                    let complete = Complete::WithLeftovers;
+                    graph.costs(scope, complete, |_, edge, _| edge.cost()).ok()
+                };
+                let Some(plain) = costed() else {
+                    assert!(least_cost < 1);
+                    continue;
+                };
+                let target = 8 * TARGET;
+                let mut read = HashSet::new();
+                problem.read_positions(0, BUDGET.into(), target.into(), &mut read);
+                let plan = |costed: &Costed<usize, Edge>| {
+                    let shape = costed.covers(target, &scratch(&stop), Edge::cover).ok()?;
+                    Some(shape.earns(Points, |edge| edge.scores[0]).unwrap())
+                };
+                let expected = plan(&plain).map(|plan| (fill(&plan), plan));
+                let costed = || costed().unwrap();
+                for (is_group, costed) in [
+                    (false, costed().node_order(|&node| Reverse(node))),
+                    (false, costed().node_order(|&node| (node % 3, node))),
+                    (true, costed().reach_group(|&node| node % 4)),
+                    (true, costed().reach_group(|_| ())),
+                ] {
+                    let Some(plan) = plan(&costed) else {
+                        assert!(expected.is_none());
+                        continue;
+                    };
+                    let table = fill(&plan);
+                    // The nodes of a group can cover more together than each of them.
+                    let Some((expected, plain)) = &expected else {
+                        assert!(is_group);
+                        let root = at(0, BUDGET.into(), target.into());
+                        assert_eq!(table.bound(root), Bound::NoWalk);
+                        continue;
+                    };
+                    other_order += usize::from(plan.rows.nodes != plain.rows.nodes);
+                    let width = |plan: &Plan<_, _>| -> usize {
+                        let layers = plan.layout.layers.iter();
+                        layers.map(|layer| layer.needed.width()).sum()
+                    };
+                    assert!(width(&plan) >= width(plain));
+                    assert!(is_group || width(&plan) == width(plain));
+                    wider += usize::from(width(&plan) > width(plain));
+                    for &(node, budget, demand) in &read {
+                        let position = at(node, budget, demand);
+                        assert_eq!(table.bound(position), expected.bound(position));
+                    }
+                }
+            }
+        }
+    }
+    println!("{other_order} other orders, {wider} wider tables");
+    assert!(other_order > 1_000 && wider > 100);
+}
+
+/// If layers share cells, a merged row can need a higher layer than one of its nodes, and then the
+/// bound of that node can be higher.
+#[test]
+fn merge_equal_with_shared_budgets_is_never_too_low() {
+    let [mut equal, mut higher] = [0; 2];
+    for_random_shapes(14, 300, |graph, shape| {
+        let merged = shape.merge_equal();
+        for amounts in 1..=4 {
+            let [plan, merged_plan] = [&shape, &merged].map(|shape| {
+                let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+                plan.share_budgets(NonZeroUsize::new(amounts).unwrap())
+            });
+            let [table, merged_table] = [&plan, &merged_plan].map(fill);
+            for position in all_positions(graph) {
+                let bounds = [&table, &merged_table].map(|table| table.bound(position));
+                if bounds[0] == bounds[1] {
+                    equal += 1;
+                    continue;
+                }
+                match bounds {
+                    [Bound::AtMost(own), Bound::AtMost(merged)] => assert!(merged > own),
+                    [Bound::NoWalk, Bound::AtMost(_)] => {}
+                    _ => panic!("{bounds:?}"),
+                }
+                // Another node of the merged row needs a higher layer of the same group.
+                let place = merged.place(graph.find(&position.node).unwrap()).unwrap();
+                let layer = place.layers.layer(position.budget as usize).unwrap();
+                let row_last = merged_plan.rows.last[merged_plan.rows.fill_row(place) as usize];
+                let next = usize::from(place.layers.last) + 1;
+                assert!(next <= row_last.into());
+                assert_eq!(next.div_ceil(amounts), layer.div_ceil(amounts));
+                higher += 1;
+            }
+        }
+    });
+    println!("{equal} equal bounds, {higher} higher ones");
+    assert!(higher > 100);
+}
+
+#[test]
+fn capped_rounds_up() {
+    let stop = AtomicFlag::new();
+    // One move with this score, or two of them.
+    for cap in [1, 12_000, u16::MAX - 1, u16::MAX] {
+        for score in [-1, 0, i32::from(cap) - 1, cap.into(), 65_535, 65_536] {
+            let problem = Problem(vec![vec![Outcomes::Single(step(0, score))]]);
+            let costed = problem.graph().costs(
+                Scope::Everything(2),
+                Complete::WithLeftovers,
+                |_, edge, _| edge.cost(),
+            );
+            let shape = costed.unwrap().covers(2, &scratch(&stop), Edge::cover);
+            let plan = shape.unwrap().earns(Capped { cap }, |edge| edge.scores[0]);
+            let table = plan.unwrap().reserve().unwrap().fill(&stop).unwrap();
+            assert_eq!(table.bound(at(0, 1, 2)), Bound::NoWalk);
+            for moves in 1..=2 {
+                let exact = moves * score.max(0);
+                // The value 0 of a cell means that there is no walk, so with the largest cap every score
+                // is one too high.
+                let expected = (exact + i32::from(cap == u16::MAX)).min(cap.into());
+                let bound = table.bound(at(0, moves, moves));
+                assert_eq!(bound, Bound::AtMost(expected), "{cap} {score} {moves}");
+            }
+        }
+    }
 }
 
 /// The estimate must have the numbers of the table.

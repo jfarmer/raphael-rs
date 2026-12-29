@@ -176,3 +176,119 @@ fn main() -> Result<(), BuildError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft::{LEAST_DURABILITY as LEAST, actions};
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+
+    #[derive(Clone, Copy, Debug)]
+    struct Craft {
+        effects: Effects,
+        cp: i32,
+        durability: i32,
+        progress: i32,
+        quality: i32,
+    }
+
+    impl Craft {
+        const START: Self = Self {
+            effects: Effects::START,
+            cp: SETTINGS.max_cp,
+            durability: SETTINGS.max_durability,
+            progress: 0,
+            quality: 0,
+        };
+
+        fn is_finished(&self) -> bool {
+            self.progress >= SETTINGS.max_progress
+        }
+
+        /// The craft after an action, or `None` if the action is not possible or breaks the craft.
+        fn play(&self, effects: Effects, action: Action) -> Option<Self> {
+            let after = Self {
+                effects,
+                cp: (self.cp - action.cp).min(SETTINGS.max_cp),
+                durability: self.durability - action.durability,
+                progress: self.progress + action.progress,
+                quality: self.quality + action.quality,
+            };
+            // The last action can cost more durability than is left.
+            (after.cp >= 0 && (after.durability >= LEAST || after.is_finished())).then_some(after)
+        }
+
+        fn upper(&self, contour: &Contour) -> i32 {
+            let crafts = Crafts {
+                cp: [self.cp; 8],
+                durability: [self.durability; 8],
+                progress: [self.progress; 8],
+                quality: [self.quality; 8],
+            };
+            contour.freeze(self.effects).most_quality(&crafts)[0]
+        }
+    }
+
+    /// The crafts of a random legal macro, or `None` if it does not finish.
+    fn random_macro(rng: &mut StdRng) -> Option<Vec<Craft>> {
+        let mut crafts = vec![Craft::START];
+        // Without this weight, almost no macro has enough progress.
+        let weight = rng.random_range(1..=20);
+        loop {
+            let craft = crafts.last().expect("a macro has a first craft");
+            if craft.is_finished() {
+                return Some(crafts);
+            }
+            let effects = craft.effects;
+            let useful = |next: &Effects, action: &Action| {
+                if effects.waste_not == 0 {
+                    next.waste_not == 4
+                } else if effects.veneration == 0 {
+                    next.veneration == 4
+                } else {
+                    action.progress > 0
+                }
+            };
+            let next = (actions(effects).into_iter()).filter_map(|(next, action)| {
+                let weight = if useful(&next, &action) { weight } else { 1 };
+                Some((craft.play(next, action)?, weight))
+            });
+            let next: Vec<_> = next.collect();
+            let sum: u32 = next.iter().map(|&(_, weight)| weight).sum();
+            if sum == 0 {
+                return None;
+            }
+            let mut at = rng.random_range(0..sum);
+            let (craft, _) = next.into_iter().find(|&(_, weight)| {
+                let is_here = at < weight;
+                at = at.saturating_sub(weight);
+                is_here
+            })?;
+            crafts.push(craft);
+        }
+    }
+
+    /// At every step of a legal macro, the bound must be at least the quality that the macro ends with.
+    #[test]
+    fn legal_macros_fit() {
+        let contour = Contour::build(&SETTINGS, &AtomicFlag::new()).unwrap();
+        let contour = contour.expect("a table fits");
+        let mut rng = StdRng::seed_from_u64(1);
+        // The macros whose last action costs more durability than is left.
+        let mut overdrawn = 0;
+        for _ in 0..10_000 {
+            let crafts = std::iter::repeat_with(|| random_macro(&mut rng));
+            let crafts = crafts.flatten().next().expect("some macro finishes");
+            let (last, unfinished) = crafts.split_last().expect("a macro has a first craft");
+            let quality = last.quality.min(SETTINGS.max_quality.into());
+            for craft in unfinished {
+                assert!(contour.freeze(craft.effects).place.is_some());
+                let upper = craft.upper(&contour);
+                assert!(upper >= quality, "{upper} < {quality} {craft:?} {last:?}");
+            }
+            overdrawn += usize::from(last.durability < 0);
+        }
+        println!("{overdrawn} macros cost more durability than is left");
+        assert!(overdrawn > 100);
+    }
+}
