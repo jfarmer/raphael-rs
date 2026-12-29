@@ -1,5 +1,5 @@
 //! A limit on the memory of a search. The search frees memory to stay within it.
-use std::collections::TryReserveError;
+use std::collections::{HashMap, TryReserveError};
 
 /// The tables and labels of a search. Each search decides which part it can do without.
 pub trait SearchMemory {
@@ -21,36 +21,29 @@ impl From<TryReserveError> for OutOfMemory {
     }
 }
 
-/// The most memory that a search can use.
-#[derive(Clone, Copy, Debug)]
-pub struct Budget {
-    search: usize,
+/// The memory that `items` has allocated for its items, without what the items allocate.
+pub fn vec_bytes<T>(items: &Vec<T>) -> usize {
+    items.capacity() * size_of::<T>()
 }
 
+/// At least the memory that `map` has allocated for its entries, without what the entries allocate.
+pub fn map_bytes<K, V, S>(map: &HashMap<K, V, S>) -> usize {
+    // The map keeps an eighth of its places free, and has one more byte for each place.
+    map.capacity().div_ceil(7) * 8 * (size_of::<(K, V)>() + 1)
+}
+
+/// The most memory that a search can use, in bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget(pub usize);
+
 impl Budget {
-    /// `bytes` is the most memory for the whole application. The search gets nine tenths of it. The
-    /// rest is for what the search does not count, such as temporary copies.
-    pub const fn for_application(bytes: u64) -> Self {
-        let search = bytes / 10 * 9;
-        assert!(search <= usize::MAX as u64);
-        Self {
-            search: search as usize,
-        }
-    }
-
-    /// The most memory for a table, with what is needed to fill it. How much the labels need is not
-    /// known in advance, so half is left for them.
-    pub const fn table(self) -> usize {
-        self.search / 2
-    }
-
     /// Free parts of `memory` until it fits in the budget together with `other` bytes.
     pub fn make_room(
         self,
         other: usize,
         memory: &mut impl SearchMemory,
     ) -> Result<(), OutOfMemory> {
-        while other.saturating_add(memory.bytes()) > self.search {
+        while other.saturating_add(memory.bytes()) > self.0 {
             memory.free_least_useful().ok_or(OutOfMemory)?;
         }
         Ok(())
@@ -78,7 +71,7 @@ mod tests {
 
     #[test]
     fn parts_are_freed_only_until_there_is_room() {
-        let budget = Budget::for_application(100);
+        let budget = Budget(90);
         for (other, left, result) in [
             (84, &[1, 2, 3][..], Ok(())),
             (85, &[2, 3], Ok(())),

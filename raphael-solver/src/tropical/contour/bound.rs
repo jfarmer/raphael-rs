@@ -21,7 +21,7 @@ use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
 use schedule::{Nodes, Place, Schedule};
-use table::{Lookup, Table};
+use table::Table;
 use tropical_algebra::number::Number;
 use wide::{CmpGt, i32x8};
 
@@ -45,7 +45,7 @@ impl PlannedBound {
         self.settings
     }
 
-    /// See `FittingPlan::work`. Return `None` if no table fits.
+    /// See `Table::work` in `dp_tables`. Return `None` if no table fits.
     pub(in crate::tropical) fn work(&self) -> Option<u64> {
         let accepted = self.first.accepted.as_ref();
         accepted.map(|(_, plan)| plan.work())
@@ -54,7 +54,7 @@ impl PlannedBound {
     /// The memory that `build` needs for the table and for filling it.
     pub(in crate::tropical) fn bytes(&self) -> usize {
         let accepted = self.first.accepted.as_ref();
-        accepted.map_or(0, |(_, plan)| plan.fitting().bytes())
+        accepted.map_or(0, |(nodes, plan)| nodes.bytes() + plan.fitting().bytes())
     }
 
     /// Return `None` if no table fits.
@@ -135,7 +135,7 @@ impl Bound {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.table.bytes()
+        self.nodes.bytes() + self.table.bytes()
     }
 
     /// Return `None` if the table has no row for `effects`.
@@ -182,12 +182,8 @@ impl Bound {
         let need = i32::from(nodes.settings.max_progress())
             - i32::from(s.progress)
             - i32::from(nodes.muscle_memory(s.effects));
-        let cell = Lookup {
-            row: place.row,
-            demand: budget.demand(need) as usize,
-            earned,
-        };
-        self.table.read(t, cell)
+        let demand = budget.demand(need) as usize;
+        self.table.upper(t, place.row, demand, earned)
     }
 }
 
@@ -205,15 +201,8 @@ impl FrozenBound for Frozen<'_> {
         let layer = budget.layer(states.cp.at_least(0), states.durability, self.account);
         let quality = states.quality.to_array();
         let read = |i: usize, row, layer, earned| {
-            let demand = demand[i] as usize;
-            let cell = Lookup {
-                row,
-                demand,
-                earned,
-            };
-            table
-                .read(layer as usize, cell)
-                .map_or(-1, |value| value as i32)
+            let upper = table.upper(layer as usize, row, demand[i] as usize, earned);
+            upper.map_or(-1, |value| value as i32)
         };
         if !states.unreliable_quality.simd_gt(i32x8::ZERO).any() {
             let Some(Place { row, potential }) = self.by_loss[LossLevel::NONE.index()] else {

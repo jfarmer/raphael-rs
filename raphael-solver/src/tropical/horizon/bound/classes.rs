@@ -140,7 +140,7 @@ impl<'a> Partition<'a> {
                 let powers = [
                     -e.cp,
                     -e.dur,
-                    e.to.gain as i32,
+                    e.to.gain.into(),
                     -uses(LimitedUse::StellarSteadyHand),
                     -uses(LimitedUse::HeartAndSoul),
                     -uses(LimitedUse::QuickInnovation),

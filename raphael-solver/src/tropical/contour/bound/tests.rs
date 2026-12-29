@@ -395,7 +395,7 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
                     continue;
                 };
                 let layer = schedule.budget.state(state(cp, 0), place.potential) as usize;
-                if layer > place.row.limit() {
+                if bound.table.values().cells(layer, place.row).is_none() {
                     let normal = expected.iter().zip(unreliable_quality);
                     assert!(
                         normal

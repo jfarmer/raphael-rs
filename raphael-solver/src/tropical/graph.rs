@@ -3,8 +3,12 @@
 use super::CheckedSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
-pub(super) use dp_tables::length_table::NodeId;
-use dp_tables::{memory::OutOfMemory, reach::ReachError, recurrence::FillError};
+pub(super) use dp_tables::NodeId;
+use dp_tables::{
+    memory::{OutOfMemory, map_bytes, vec_bytes},
+    reach::ReachError,
+    table::FillError,
+};
 use raphael_sim::{
     Action, Combo, Effects, LimitedUse, Settings, SimulationState, TricksOfTheTrade,
 };
@@ -177,6 +181,11 @@ impl<E> Moves<E> {
         }
     }
 
+    /// The memory that the moves have allocated.
+    pub(super) fn bytes(&self) -> usize {
+        vec_bytes(&self.single) + vec_bytes(&self.either)
+    }
+
     pub(super) fn push(&mut self, outcomes: Outcomes<E>) {
         match outcomes {
             Outcomes::Single(e) => self.single.push(e),
@@ -264,6 +273,11 @@ impl NodeIndex {
         self.by_effects[node.loss.index()]
             .get(&node.effects)
             .copied()
+    }
+
+    fn bytes(&self) -> usize {
+        let maps = self.by_effects.iter().map(map_bytes);
+        vec_bytes(&self.by_id) + maps.sum::<usize>()
     }
 
     fn get_or_insert(&mut self, node: Node) -> NodeId {
@@ -549,6 +563,11 @@ impl<R: Relaxation> Nodes<R> {
         {
             *id = replacement[id.0];
         }
+    }
+
+    /// The memory that the nodes have allocated.
+    pub(super) fn bytes(&self) -> usize {
+        self.index.bytes()
     }
 
     pub(super) fn by_id(&self) -> &[Node] {

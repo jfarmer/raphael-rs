@@ -1,10 +1,11 @@
+use bytemuck::Zeroable;
 use dp_tables::row::{Block, Value, raise_blocks};
 use std::ops::{AddAssign, Mul};
 use wide::u16x8;
 
 /// A cell of the table: whether the craft can finish from a state, and an upper bound on
 /// the quality that it can still add. `Scale` converts a cell to quality.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Zeroable)]
 #[repr(transparent)]
 pub(super) struct Code(u16);
 
@@ -120,7 +121,7 @@ impl Scale {
 mod tests {
     use super::*;
     use dp_tables::{
-        row::{PartialRow, Unstored},
+        row::{End, Rows},
         strip::Strip,
     };
 
@@ -142,10 +143,6 @@ mod tests {
 
     fn check_packed_updates(src: [u16; 16], target: u16) {
         let finish = Scale { target }.finish();
-        let unstored = Unstored {
-            end: finish,
-            before: Code::TARGET,
-        };
         let start: [u16; 24] = std::array::from_fn(|i| if i % 3 == 0 { 7 } else { 0 });
         // Each earlier case: `low`, the first source column, the gain and quality of the arc, and the
         // expected cells.
@@ -170,9 +167,15 @@ mod tests {
                     }
                     let cells = &src.map(Code);
                     let to = Strip::covering(low, low + start.len() - 1);
-                    let source = |first, [gain, quality]: [u16; 2]| {
-                        let row = PartialRow { first, cells };
-                        row.source(to, gain.into(), quality, unstored)
+                    let source = |first: usize, [gain, quality]: [u16; 2]| {
+                        let from = Strip::covering(first, first + cells.len() - 1);
+                        let rows = Rows::new(cells, from, to, Some(finish), Code::TARGET);
+                        let end = if gain > 0 {
+                            End::Allowed
+                        } else {
+                            End::Forbidden
+                        };
+                        rows.source(0, gain, quality, end)
                     };
                     let added = [gain, quality];
                     others.push((low, from, added, expected));
