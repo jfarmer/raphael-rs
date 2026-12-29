@@ -152,7 +152,7 @@ fn exact_node_limit(
             });
         }
     };
-    plan.share(policy::BLOCK_LAYERS);
+    plan.share(NonZeroUsize::MIN);
     let nodes = TABLE_BYTES as u64 * priced.nodes.by_id().len() as u64 / plan.bytes() as u64;
     Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
 }
@@ -165,6 +165,7 @@ fn choose<T>(
     stop: &AtomicFlag,
     refusals: &mut Refusals,
     accept: &impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
+    most_shared: Option<NonZeroUsize>,
 ) -> Result<Option<T>, SolverException> {
     let accept = |plan: Plan| {
         plan.fitting()
@@ -182,7 +183,14 @@ fn choose<T>(
             return Ok(None);
         }
     };
-    for layers in (1..=policy::BLOCK_LAYERS.get()).filter_map(NonZeroUsize::new) {
+    let all = NonZeroUsize::new(plan.table.values().layout().layers()).unwrap_or(NonZeroUsize::MIN);
+    let most = most_shared.unwrap_or(all);
+    plan.share(most);
+    if plan.bytes() > TABLE_BYTES {
+        refusals.0.push(Refusal::TableTooLarge);
+        return Ok(None);
+    }
+    for layers in (1..=most.get()).filter_map(NonZeroUsize::new) {
         plan.share(layers);
         match accept(plan) {
             Ok(accepted) => return Ok(Some(accepted)),
@@ -219,7 +227,9 @@ pub(super) fn select<T>(
     let exact = Graph::compile(*settings, stop, Specialists::Exact, node_limit);
     let choices = [(Some(exact), exact_widths), (priced, &all_widths[..])];
     let mut refusals = Refusals::default();
-    for (graph, widths) in choices {
+    let has_priced = choices[1].0.is_some();
+    for (i, (graph, widths)) in choices.into_iter().enumerate() {
+        let most_shared = (i == 0 && has_priced).then_some(NonZeroUsize::MIN);
         let graph = match graph {
             Some(Ok(graph)) => graph,
             Some(Err(error)) => {
@@ -229,7 +239,9 @@ pub(super) fn select<T>(
             None => continue,
         };
         for &width in widths {
-            if let Some(accepted) = choose(&graph, width, stop, &mut refusals, &accept)? {
+            if let Some(accepted) =
+                choose(&graph, width, stop, &mut refusals, &accept, most_shared)?
+            {
                 return Ok(Selection {
                     accepted: Some((graph.nodes, accepted)),
                     refusals,
