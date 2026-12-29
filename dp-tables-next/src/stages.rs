@@ -2,14 +2,15 @@
 //! values of a later part does the earlier work once.
 use crate::{
     BuildError, Encoding, Graph, NoWalk, Node, Refusal,
+    buffers::long_reads,
     fill::{MoveList, Moves},
     graph::{EdgeId, KnownNode, Map, NodeId, Outcomes},
-    layout::Strip,
+    layout::{Layout, Strip},
     most_cover::{self, Merged, Reach},
-    table::{NodeLayers, Place, Plan, Rows, updates},
+    table::{NodeLayers, Place, Plan, Rows},
 };
 use dp_tables::{AtomicFlag, memory::vec_bytes};
-use std::{cmp::Reverse, collections::BinaryHeap, hash::Hash, sync::Arc};
+use std::{cmp::Reverse, collections::BinaryHeap, hash::Hash, iter::repeat_n, sync::Arc};
 
 /// What a move takes from the budget.
 #[derive(Clone, Copy, Debug)]
@@ -145,7 +146,12 @@ impl<N: Node, E> Graph<N, E> {
             Scope::FromRoot(_) => 1,
             Scope::Everything(_) => shifts.len(),
         };
-        let node_layers = layers_to_read(self, &costs, &shifts, budget, starts);
+        let nodes: Vec<_> = (0..self.nodes.len() as u32).map(NodeId).collect();
+        let starts = shifts[..starts]
+            .iter()
+            .map(|&shift| i64::from(budget) + shift);
+        let cost = |EdgeId(edge)| costs[edge as usize];
+        let node_layers = layers_to_read(self, cost, &shifts, &nodes, starts);
         Ok(Costed {
             graph: Arc::clone(self),
             scope,
@@ -156,7 +162,8 @@ impl<N: Node, E> Graph<N, E> {
                 count: usize::from(last) + 1,
                 shift: shift as usize,
             },
-            reach_groups: (0..self.nodes.len() as u32).map(NodeId).collect(),
+            order: nodes.clone(),
+            reach_groups: nodes,
         })
     }
 }
@@ -184,45 +191,57 @@ fn least_shifts<N, E>(graph: &Graph<N, E>, costs: &[Cost]) -> Option<Vec<i64>> {
     None
 }
 
-/// The layers of each node that a walk can read if it begins with `budget` at one of the first
-/// `starts` nodes. After a refund, a walk can have more than `budget`.
+/// The layers of each node that a walk can read if it begins at one of the first nodes in the layer of
+/// `starts`. After a refund, a walk can have more budget than at its start. A walk can make the moves
+/// of a node and those of its owner.
 fn layers_to_read<N, E>(
     graph: &Graph<N, E>,
-    costs: &[Cost],
+    cost: impl Fn(EdgeId) -> Cost,
     shifts: &[i64],
-    budget: u16,
-    starts: usize,
+    owners: &[NodeId],
+    starts: impl Iterator<Item = i64>,
 ) -> Vec<Option<NodeLayers>> {
-    let mut layers = vec![None; shifts.len()];
-    let starts = shifts[..starts].iter().zip(0..);
-    // Every move leads to an earlier layer, so the first layer that is found for a node is its last.
-    let mut found: BinaryHeap<_> = starts
-        .map(|(&shift, node)| (i64::from(budget) + shift, node))
-        .collect();
-    while let Some((last, node)) = found.pop() {
-        if layers[node].is_some() {
+    // This is negative if no walk reaches the node.
+    let mut last = vec![-1; shifts.len()];
+    let mut found = BinaryHeap::new();
+    for (node, start) in starts.enumerate() {
+        last[node] = start;
+        found.push((start, node));
+    }
+    // Every move leads to an earlier layer, so a node that comes from the heap has its last layer.
+    while let Some((layer, node)) = found.pop() {
+        if layer < last[node] {
             continue;
         }
-        let shift = shifts[node];
-        layers[node] = Some(NodeLayers {
-            shift: shift as u16,
-            last: last as u16,
-        });
-        let budget = last - shift;
-        let is_possible =
-            |&&(_, EdgeId(edge)): &&_| i64::from(costs[edge as usize].needs) <= budget;
-        for outcomes in &graph.moves[node] {
+        let budget = layer - shifts[node];
+        let NodeId(owner) = owners[node];
+        let others: &[_] = if owner as usize == node {
+            &[]
+        } else {
+            &graph.moves[owner as usize]
+        };
+        for outcomes in graph.moves[node].iter().chain(others) {
             let outcomes = outcomes.as_slice();
-            if outcomes.iter().filter(is_possible).count() < outcomes.len() {
+            let is_possible = |&(_, edge): &_| i64::from(cost(edge).needs) <= budget;
+            if !outcomes.iter().all(is_possible) {
                 continue;
             }
-            for &(NodeId(to), EdgeId(edge)) in outcomes {
-                let left = budget - i64::from(costs[edge as usize].spends);
-                found.push((left + shifts[to as usize], to as usize));
+            for &(NodeId(to), edge) in outcomes {
+                let to = to as usize;
+                let next = budget - i64::from(cost(edge).spends) + shifts[to];
+                if next > last[to] {
+                    last[to] = next;
+                    found.push((next, to));
+                }
             }
         }
     }
-    layers
+    let layers = last.iter().zip(shifts).map(|(&last, &shift)| {
+        let last = u16::try_from(last).ok()?;
+        let shift = shift as u16;
+        Some(NodeLayers { shift, last })
+    });
+    layers.collect()
 }
 
 /// The layers of a table. A node with budget `b` is in layer `NodeLayers::shift + b`.
@@ -250,15 +269,19 @@ pub struct Costed<N, E> {
     /// The layers of each node, or `None` if no walk in the scope reaches it.
     node_layers: Vec<Option<NodeLayers>>,
     layers: Layers,
+    /// See `node_order`.
+    order: Vec<NodeId>,
     /// The first node of the group of each node, see `reach_group`.
     reach_groups: Vec<NodeId>,
 }
 
 impl<N: Node, E> Costed<N, E> {
-    /// Lever, speed only. The crate puts nodes that long moves read first, because that makes the
-    /// buffers smallest. `key` orders the others.
+    /// Lever, speed only. With `Scope::FromRoot`, the crate puts nodes that expensive moves read first,
+    /// because that makes the buffers smallest. `key` orders the others.
     #[must_use]
-    pub fn node_order<K: Ord>(self, _key: impl Fn(&N) -> K) -> Self {
+    pub fn node_order<K: Ord>(mut self, key: impl Fn(&N) -> K) -> Self {
+        let nodes = &self.graph.nodes;
+        (self.order).sort_by_cached_key(|&NodeId(node)| key(&nodes[node as usize]));
         self
     }
 
@@ -294,10 +317,11 @@ impl<N: Node, E> Costed<N, E> {
         // With `Complete::Whenever`, no position is without a complete walk.
         match (self.scope, self.complete) {
             (Scope::Everything(_), _) | (_, Complete::Whenever) => Ok(shape),
-            (Scope::FromRoot(_), _) => Ok(Shape {
-                strips: self.strips(&shape, scratch)?,
-                ..shape
-            }),
+            (Scope::FromRoot(_), _) => {
+                let strips = self.strips(&shape, scratch)?;
+                let layout = shape.rows.layout(strips.into_iter());
+                Ok(Shape { layout, ..shape })
+            }
         }
     }
 
@@ -306,7 +330,7 @@ impl<N: Node, E> Costed<N, E> {
         // Every node still has a row of its own.
         let nodes = &shape.rows.nodes;
         let mut rows: Vec<_> = (0..nodes.len()).collect();
-        // The root is the only node with the last layer, so it stays first. `Merged::new` needs fewer
+        // The root is the only node with the last layer, so it is the first one. `Merged::new` needs fewer
         // rounds if most moves lead to later rows.
         rows.sort_by_key(|&row| Reverse(shape.rows.last[row]));
         let moves = |row: usize| {
@@ -338,18 +362,22 @@ impl<N: Node, E> Costed<N, E> {
     fn shape(&self, demand: u16, cover: impl Fn(&E) -> Cover) -> Shape<N, E> {
         let covers = self.graph.edges.iter().map(cover);
         let owners: Vec<_> = (0..self.graph.nodes.len() as u32).map(NodeId).collect();
-        Shape {
-            rows: Arc::new(Rows::new(&self.graph.node_map, &owners, &self.node_layers)),
+        let order = self.order.iter().copied();
+        let rows = Rows::new(&self.graph.node_map, &owners, &self.node_layers, order);
+        let strips = repeat_n(Strip::up_to(demand.into()), self.layers.count);
+        let shape = Shape {
+            layout: rows.layout(strips),
+            rows: Arc::new(rows),
             graph: Arc::clone(&self.graph),
             scope: self.scope,
             complete: self.complete,
             limits: Arc::new(self.costs.iter().copied().zip(covers).collect()),
             layers: self.layers,
-            strips: vec![Strip::up_to(demand.into()); self.layers.count],
             demand,
             owners,
             shared_moves: None,
-        }
+        };
+        shape.sort_rows()
     }
 }
 
@@ -361,9 +389,8 @@ pub struct Shape<N, E> {
     /// The cost and the cover of each edge. The shapes that `stand_in` returns use the same ones.
     limits: Arc<Vec<(Cost, Cover)>>,
     layers: Layers,
-    /// The demands that each layer needs. A position with less than these is not needed, and one with
-    /// more has no walk.
-    strips: Vec<Strip>,
+    /// The cells of a table in which no layers share cells.
+    layout: Layout,
     /// The demand of the root.
     demand: u16,
     /// The node whose row each node reads.
@@ -398,6 +425,31 @@ impl<N: Node, E> Shape<N, E> {
         }
     }
 
+    /// With `Scope::FromRoot`, put the rows that expensive moves read first. See `Costed::node_order`.
+    fn sort_rows(self) -> Self {
+        if let Scope::Everything(_) = self.scope {
+            return self;
+        }
+        let mut reads = vec![0; self.rows.nodes.len()];
+        for &node in &self.rows.nodes {
+            for m in self.moves_of(node, self.rows.row_layers(node), |_| ()) {
+                for (packed, _) in m.as_slice() {
+                    let longest: &mut usize = &mut reads[packed.child.row() as usize];
+                    *longest = usize::from(packed.cost).max(*longest);
+                }
+            }
+        }
+        let is_long = long_reads(&reads);
+        let mut order: Vec<_> = (0..reads.len()).collect();
+        order.sort_by_key(|&row| !is_long(row));
+        let order = order.into_iter().map(|row| self.rows.nodes[row]);
+        let node_layers = self.rows.node_layers();
+        let rows = Rows::new(&self.graph.node_map, &self.owners, &node_layers, order);
+        // The layers need the same number of rows as before.
+        let rows = Arc::new(rows);
+        Self { rows, ..self }
+    }
+
     fn move_list(&self) -> Arc<MoveList<()>> {
         let moves = self.rows.nodes.iter();
         let moves = moves.map(|&node| self.moves_of(node, self.rows.row_layers(node), |_| ()));
@@ -408,7 +460,7 @@ impl<N: Node, E> Shape<N, E> {
     /// has the moves of all its tables. `Table::shared_bytes` is a part of it.
     pub fn bytes(&self) -> usize {
         let moves = self.shared_moves.as_ref().map_or(0, |moves| moves.bytes());
-        vec_bytes(&self.owners) + self.rows.bytes() + vec_bytes(&self.strips) + moves
+        vec_bytes(&self.owners) + self.rows.bytes() + self.layout.bytes() + moves
     }
 
     /// The memory of the costs and the covers. All shapes that `stand_in` and `merge_equal` make from
@@ -426,22 +478,29 @@ impl<N: Node, E> Shape<N, E> {
     /// The number of moves that a fill reads for each amount of budget. A move with two outcomes counts
     /// twice.
     pub fn move_count(&self) -> usize {
-        let moves = self.rows.nodes.iter();
-        let moves = moves.flat_map(|&node| self.possible_moves(node, self.rows.row_layers(node)));
+        let nodes = self.rows.nodes.iter();
+        nodes.map(|&node| self.move_count_of(node)).sum()
+    }
+
+    /// `move_count` for one row.
+    fn move_count_of(&self, node: NodeId) -> usize {
+        let moves = self.possible_moves(node, self.rows.row_layers(node));
         moves.map(|outcomes| outcomes.as_slice().len()).sum()
     }
 
     /// The cell updates that fill a table up to `budget`, as in `Estimate::updates`.
     pub fn update_count(&self, budget: u16) -> u64 {
         let filled = self.layers.up_to(budget).min(self.layers.count);
-        updates(&self.strips[..filled], self.move_count())
+        let rows = self.rows.nodes.iter().zip(&self.rows.last);
+        let rows = rows.map(|(&node, &last)| (last, self.move_count_of(node)));
+        self.layout.updates(filled, rows)
     }
 
     /// The most cells that a table has for one amount of budget. A solver uses this to decide how many
     /// tables it wants.
     pub fn cells_per_budget(&self) -> usize {
-        let widest = self.strips.iter().map(|strip| strip.width()).max();
-        self.rows.nodes.len() * widest.expect("a table has a layer")
+        let cells = self.layout.group_cells().max();
+        cells.expect("a table has a layer")
     }
 
     /// Nodes share a row if their moves have equal edges, costs and covers and lead to nodes that
@@ -473,7 +532,7 @@ impl<N: Node, E> Shape<N, E> {
         }
         let owners = classes.iter().zip(&self.owners);
         let owners = owners.map(|(&class, &owner)| best[class as usize].unwrap_or(owner));
-        self.with_owners(owners.collect())
+        self.with_owners(owners.collect(), &self.rows.node_layers())
     }
 
     /// The class of each node. The nodes of a class have equal moves to nodes of the same classes.
@@ -562,26 +621,36 @@ impl<N: Node, E> Shape<N, E> {
             let is_last = owners[owner as usize] == NodeId(owner);
             assert!(is_last, "a stand-in has another node as its own stand-in");
         }
-        self.with_owners(owners)
+        // After a refund, a node can have more budget than its stand-in had before, and then the nodes
+        // after the stand-in need more layers too.
+        let layers = self.rows.places.iter().map(|place| {
+            let place = place.expect("`Scope::Everything` has every node");
+            place.layers
+        });
+        let shifts: Vec<_> = layers.clone().map(|layers| layers.shift.into()).collect();
+        let starts = layers.map(|layers| layers.last.into());
+        let cost = |EdgeId(edge)| self.limits[edge as usize].0;
+        let node_layers = layers_to_read(&self.graph, cost, &shifts, &owners, starts);
+        self.with_owners(owners, &node_layers)
     }
 
     /// The same shape, but each node reads the row of its owner.
-    fn with_owners(&self, owners: Vec<NodeId>) -> Self {
-        let node_layers: Vec<_> = (self.rows.places.iter())
-            .map(|place| place.map(|place| place.layers))
-            .collect();
+    fn with_owners(&self, owners: Vec<NodeId>, node_layers: &[Option<NodeLayers>]) -> Self {
+        let order = self.rows.nodes.iter().copied();
+        let rows = Rows::new(&self.graph.node_map, &owners, node_layers, order);
         let shape = Self {
-            rows: Arc::new(Rows::new(&self.graph.node_map, &owners, &node_layers)),
+            layout: rows.layout(self.layout.layers.iter().map(|layer| layer.needed)),
+            rows: Arc::new(rows),
             graph: Arc::clone(&self.graph),
             scope: self.scope,
             complete: self.complete,
             limits: Arc::clone(&self.limits),
             layers: self.layers,
-            strips: self.strips.clone(),
             demand: self.demand,
             owners,
             shared_moves: None,
         };
+        let shape = shape.sort_rows();
         match self.shared_moves {
             Some(_) => shape.move_storage(MoveStorage::SharedShape),
             None => shape,
@@ -638,7 +707,7 @@ impl<N: Node, E> Shape<N, E> {
             moves: Arc::new(moves),
             rows: Arc::clone(&self.rows),
             layers: self.layers,
-            strips: self.strips.clone(),
+            layout: self.layout.clone(),
             most_demand: self.demand.into(),
         })
     }
@@ -674,7 +743,7 @@ impl<N: Node, E> Shape<N, E> {
                 .expect("a possible move stays in the scope");
             let spends = cost.spends + i32::from(from.shift) - i32::from(child.layers.shift);
             let packed = Packed {
-                child: Child::new(child.index, cover.end == End::Allowed),
+                child: Child::new(self.rows.fill_row(child), cover.end == End::Allowed),
                 cost: spends as u16,
                 needs: cost.needs as u16 + from.shift,
                 cover: cover.demand.clamp(0, self.demand.into()) as u16,

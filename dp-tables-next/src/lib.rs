@@ -6,9 +6,8 @@
 //! position: no complete walk from there earns more.
 //!
 //! `Graph` -> `Costed` -> `Shape` -> `Plan` -> `Reserved` -> `Table`
-//!
-//! Shared budgets and the estimates are `todo!()`.
 
+mod buffers;
 mod cells;
 mod fill;
 mod graph;

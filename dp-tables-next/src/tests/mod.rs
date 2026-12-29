@@ -3,12 +3,15 @@ mod brute_force;
 use crate::{
     Bound, Bounds, BuildError, Complete, Cost, Cover, Encoding, End, FourPoints, Graph,
     MayHaveWalk, MoveStorage, NoWalk, Outcomes, Plan, Points, Position, Refusal, Scope, Scratch,
+    Shape, Table, buffers::Buffers, stages::Move,
 };
 use brute_force::{Edge, Problem, Question};
 use dp_tables::AtomicFlag;
 use rand::{SeedableRng, rngs::StdRng};
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fmt::Debug;
+use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -595,6 +598,62 @@ fn stand_ins_are_never_too_low() {
     assert!(merged_nodes > 500 && kept_nodes > 200 && dropped_rows > 100);
 }
 
+/// After a refund, a node can have more budget than its stand-in ever has. The nodes after the stand-in
+/// then need more budget too.
+#[test]
+fn stand_in_keeps_the_budget_of_a_refund() {
+    let stop = AtomicFlag::new();
+    let to = |to, spends| {
+        Outcomes::Single(Edge {
+            spends,
+            needs: spends.max(0),
+            ..step(to, 1)
+        })
+    };
+    // Node 1 is the stand-in of node 0, and its move to node 2 is cheaper. Node 3 gives 2 back.
+    let problem = Problem(vec![
+        vec![to(1, 1), to(2, 2), to(3, 4)],
+        vec![to(1, 1), to(2, 1), to(3, 4)],
+        vec![to(2, 1)],
+        vec![to(0, -2)],
+    ]);
+    let graph = problem.graph();
+    let costed = graph.costs(
+        Scope::Everything(BUDGET),
+        Complete::WithLeftovers,
+        |_, edge, _| edge.cost(),
+    );
+    let shape = costed.unwrap().covers(TARGET, &scratch(&stop), Edge::cover);
+    let shape = shape.unwrap().stand_in(|&node| node.max(1));
+    let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+    let table = fill(&plan);
+    let last = |node| {
+        let place = shape.place(graph.find(&node).unwrap()).unwrap();
+        place.layers.last - place.layers.shift
+    };
+    assert_eq!(
+        [0, 1, 2, 3].map(last),
+        [BUDGET + 2, BUDGET + 1, BUDGET + 1, BUDGET]
+    );
+    for (node, last) in [0, 1, 2, 3].map(|node| (node, last(node))) {
+        for budget in 0..=i32::from(last) {
+            for demand in 0..=i32::from(TARGET) {
+                let question = Question {
+                    complete: Complete::WithLeftovers,
+                    budget,
+                    demand,
+                    score: 0,
+                };
+                let bound = table.bound(at(node, budget, demand));
+                match problem.best(node, question) {
+                    Some(value) => assert!(matches!(bound, Bound::AtMost(b) if b >= value)),
+                    None => assert_ne!(bound, Bound::Unknown),
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn stand_in_from_root_panics() {
     let graph = Problem(vec![vec![Outcomes::Single(step(0, 0))]]).graph();
@@ -662,6 +721,212 @@ fn merge_equal_changes_no_value() {
     }
     println!("{dropped_rows} tables with half the rows, {with_other_last} pairs with other layers");
     assert!(dropped_rows > 500 && with_other_last > 500);
+}
+
+/// Every shape of some random graphs, with both scopes, with and without refunds. Every other shape has
+/// merged rows.
+fn for_random_shapes(
+    seed: u64,
+    count: usize,
+    mut f: impl FnMut(&Graph<usize, Edge>, Shape<usize, Edge>),
+) {
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut merge = false;
+    for least_cost in [1, -1] {
+        for scope in [Scope::Everything(BUDGET), Scope::FromRoot(BUDGET)] {
+            for _ in 0..count {
+                let problem = Problem::random(&mut rng, least_cost).with_copies(&mut rng);
+                let graph = problem.graph_of_copies();
+                for complete in COMPLETES {
+                    let Ok(costed) = graph.costs(scope, complete, |_, edge, _| edge.cost()) else {
+                        assert!(least_cost < 1);
+                        continue;
+                    };
+                    let costed = costed.node_order(|&node| Reverse(node));
+                    let shape = costed.covers(4 * TARGET, &scratch(&stop), |edge| {
+                        let covers = 2 * edge.covers;
+                        Edge { covers, ..*edge }.cover()
+                    });
+                    match shape {
+                        Ok(shape) if merge => f(&graph, shape.merge_equal()),
+                        Ok(shape) => f(&graph, shape),
+                        Err(error) => assert_eq!(error, BuildError::NoWalk(NoWalk(()))),
+                    }
+                    merge = !merge;
+                }
+            }
+        }
+    }
+}
+
+/// Every position of a table of `for_random_shapes`, and some outside of it.
+fn all_positions(graph: &Graph<usize, Edge>) -> impl Iterator<Item = Position<usize>> {
+    graph.nodes.iter().flat_map(|&node| {
+        (-1..=i32::from(BUDGET) + 5).flat_map(move |budget| {
+            (0..=i32::from(4 * TARGET) + 1).map(move |demand| at(node, budget, demand))
+        })
+    })
+}
+
+fn fill(plan: &Plan<usize, Points>) -> Table<usize, Points> {
+    plan.reserve().unwrap().fill(&AtomicFlag::new()).unwrap()
+}
+
+/// The buffers must give the values of a table that reads its own layers.
+#[test]
+fn buffers_change_no_value() {
+    // The fills in which a move reads an old layer without its last rows.
+    let [mut with_single, mut with_pair] = [0; 2];
+    for_random_shapes(9, 500, |graph, mut shape| {
+        for storage in STORAGES {
+            shape = shape.move_storage(storage);
+            let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+            let window = plan.window();
+            if window.old_rows < plan.rows.nodes.len() {
+                let is_old = |m: &&Move<i32>| {
+                    let mut outcomes = m.as_slice().iter();
+                    outcomes.any(|(packed, _)| usize::from(packed.cost) > window.full)
+                };
+                let moves = (0..plan.rows.nodes.len()).flat_map(|row| plan.moves.with_edges(row));
+                let moves: Vec<_> = moves.collect();
+                let old: Vec<_> = moves.iter().filter(is_old).collect();
+                let is_pair = |m: &&&_| matches!(m, Outcomes::Worst(_));
+                with_pair += usize::from(old.iter().any(|m| is_pair(&m)));
+                with_single += usize::from(old.iter().any(|m| !is_pair(&m)));
+            }
+            let mut reserved = plan.reserve().unwrap();
+            let needs_buffers = reserved.buffers.is_some();
+            let mut buffers = Buffers::new(window);
+            buffers.reserve(&plan.layout).unwrap();
+            reserved.buffers = Some(buffers);
+            let buffered = reserved.fill(&AtomicFlag::new()).unwrap();
+            let clipped = plan.fill_clipped();
+            let direct = (!needs_buffers).then(|| fill(&plan));
+            for position in all_positions(graph) {
+                let bound = buffered.bound(position);
+                if let Some(direct) = &direct {
+                    assert_eq!(bound, direct.bound(position), "{position:?}");
+                }
+                if bound != Bound::Unknown {
+                    assert_eq!(bound, clipped.bound(position), "{position:?}");
+                }
+            }
+        }
+    });
+    println!("{with_single} fills with old single moves, {with_pair} with old pairs");
+    assert!(with_single > 0 && with_pair > 0);
+}
+
+/// Each cell has the best bound of its group of layers, over the layers that need the cell.
+#[test]
+fn shared_budgets_are_the_best_of_their_group() {
+    let mut higher = 0;
+    for_random_shapes(10, 200, |graph, shape| {
+        let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+        let table = fill(&plan);
+        for amounts in 1..=4 {
+            let shared = (plan.clone()).share_budgets(NonZeroUsize::new(amounts).unwrap());
+            let shared = fill(&shared);
+            for position in all_positions(graph) {
+                let own = table.bound(position);
+                let Bound::AtMost(value) = own else {
+                    let bound = shared.bound(position);
+                    let is_higher = own == Bound::NoWalk && matches!(bound, Bound::AtMost(_));
+                    assert!(bound == own || is_higher, "{position:?}");
+                    if position.budget < 0 || own == Bound::Unknown || amounts == 1 {
+                        assert_eq!(bound, own);
+                    }
+                    continue;
+                };
+                let node = graph.find(&position.node).unwrap();
+                let place = shape.place(node).unwrap();
+                let row = plan.rows.fill_row(place) as usize;
+                let layer = position.budget as usize + usize::from(place.layers.shift);
+                let demand = position.demand.min((4 * TARGET).into()) as usize;
+                let group = layer.div_ceil(amounts);
+                let layers = (0..=usize::from(plan.rows.last[row]))
+                    .filter(|t| t.div_ceil(amounts) == group)
+                    .filter(|&t| {
+                        let strip = plan.layout.layers[t].needed;
+                        (strip.lo()..strip.lo() + strip.width()).contains(&demand)
+                    });
+                let values = layers.filter_map(|t| {
+                    let cell = table.cell(t, place.index, demand)?;
+                    Points.score(cell)
+                });
+                let best = values.max().unwrap();
+                assert_eq!(shared.bound(position), Bound::AtMost(best), "{position:?}");
+                higher += usize::from(best > value);
+            }
+        }
+    });
+    println!("{higher} higher bounds");
+    assert!(higher > 1_000);
+}
+
+#[test]
+fn growing_with_buffers() {
+    let stop = AtomicFlag::new();
+    let stopped = AtomicFlag::new();
+    stopped.set();
+    let mut with_buffers = 0;
+    for_random_shapes(11, 200, |graph, shape| {
+        let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+        let expected = fill(&plan);
+        let mut growing = plan.into_growing();
+        with_buffers += usize::from(growing.buffers.is_some());
+        growing.extend_to(2, &stop).unwrap();
+        assert_eq!(
+            growing.extend_to(BUDGET, &stopped),
+            Err(BuildError::Interrupted)
+        );
+        growing.extend_to(4, &stop).unwrap();
+        for shorter in [None, Some(3), Some(5), Some(0)] {
+            if let Some(shorter) = shorter {
+                growing.shorten_to(shorter);
+                growing.extend_to(1, &stop).unwrap();
+            }
+            growing.extend_to(BUDGET, &stop).unwrap();
+            let table = growing.table();
+            for position in all_positions(graph) {
+                assert_eq!(table.bound(position), expected.bound(position));
+            }
+        }
+    });
+    println!("{with_buffers} tables with buffers");
+    assert!(with_buffers > 100);
+}
+
+/// The estimate must have the numbers of the table.
+#[test]
+fn estimate_matches_the_table() {
+    for_random_shapes(12, 50, |_, mut shape| {
+        for storage in STORAGES {
+            shape = shape.move_storage(storage);
+            let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+            let mut growing = plan.clone().into_growing();
+            growing.extend_to(BUDGET, &AtomicFlag::new()).unwrap();
+            let estimate = plan.estimate();
+            assert_eq!(estimate.updates, growing.update_count());
+            assert_eq!(estimate.cells, growing.filled_cells());
+            for amounts in 1..=3 {
+                let plan = (plan.clone()).share_budgets(NonZeroUsize::new(amounts).unwrap());
+                let estimate = plan.estimate();
+                let table = fill(&plan);
+                assert_eq!(estimate.own_bytes, table.own_bytes());
+                assert_eq!(estimate.shared_bytes, table.shared_bytes());
+                assert_eq!(estimate.budget_rounding, amounts - 1);
+                let reserved = plan.reserve().unwrap();
+                let buffers = reserved.buffers.as_ref().map_or(0, Buffers::bytes);
+                let moves = plan.moves.bytes();
+                let parts = estimate.own_bytes + estimate.shared_bytes + buffers + moves;
+                // The estimate leaves out the lists of the buffers.
+                let lists = parts - estimate.peak_bytes;
+                assert!(lists < 1_000, "{lists}");
+            }
+        }
+    });
 }
 
 /// Each case is a line of "Lookups outside the table" in the design.

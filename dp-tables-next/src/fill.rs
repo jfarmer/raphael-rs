@@ -11,7 +11,7 @@ use std::{ops::Range, sync::Arc};
 
 /// The fewest cells that a thread fills. Every layer waits for all of its rows, so waking threads
 /// for less would cost more than it saves.
-const LEAST_CELLS: usize = 1024;
+pub(crate) const LEAST_CELLS: usize = 1024;
 
 /// The moves of the rows of a plan.
 pub(crate) enum Moves<W> {
@@ -71,11 +71,6 @@ impl<W> MoveList<W> {
         [from[0]..to[0], from[1]..to[1]]
     }
 
-    /// A move with two outcomes counts twice.
-    fn count(&self) -> usize {
-        self.singles.len() + 2 * self.pairs.len()
-    }
-
     pub fn bytes(&self) -> usize {
         let Self {
             singles,
@@ -130,12 +125,22 @@ impl<W: Copy> Moves<W> {
         singles.chain(pairs.map(move |i| Outcomes::Worst(pair(i))))
     }
 
-    /// A move with two outcomes counts twice.
-    pub fn count(&self) -> usize {
-        match self {
-            Self::Own(list) => list.count(),
-            Self::Shared { list, .. } => list.count(),
-        }
+    /// The number of moves of `row`. A move with two outcomes counts twice.
+    pub fn count_of(&self, row: usize) -> usize {
+        let [singles, pairs] = match self {
+            Self::Own(list) => list.ranges(row),
+            Self::Shared { list, .. } => list.ranges(row),
+        };
+        singles.len() + 2 * pairs.len()
+    }
+
+    /// The memory of the moves.
+    pub fn bytes(&self) -> usize {
+        let shared = match self {
+            Self::Own(_) => 0,
+            Self::Shared { list, .. } => list.bytes(),
+        };
+        shared + self.own_bytes()
     }
 
     /// The memory of the moves, without the list that other plans also use.
@@ -285,10 +290,41 @@ impl<'a, C: Encoding> Earlier<'a, C> {
 }
 
 impl<N: Node, C: Encoding> Plan<N, C> {
-    /// Write the layer after `earlier` into `layer`, which is empty.
-    pub(crate) fn fill_layer(&self, earlier: &[Vec<C::Cell>], layer: &mut Vec<C::Cell>) {
+    /// Write the first `rows` rows of layer `t` into `layer`, which can have the values of another
+    /// layer. `earlier` has the layers before it, the newest one first, as far back as a move reads.
+    pub(crate) fn fill_layer<'a>(
+        &self,
+        t: usize,
+        rows: usize,
+        earlier: impl Iterator<Item = &'a Vec<C::Cell>>,
+        layer: &mut Vec<C::Cell>,
+    ) where
+        C: 'a,
+    {
+        let to = self.layout.layers[t].needed;
+        let earlier = (0..t).rev().zip(earlier).map(|(left, cells)| {
+            let from = self.layout.layers[left].needed;
+            let can_end = match self.complete {
+                Complete::WithLeftovers => true,
+                Complete::Exactly => left == 0,
+                // Every cell already allows a walk to end.
+                Complete::Whenever => false,
+            };
+            Earlier::new(self.cells, cells, [from, to], can_end)
+        });
+        let earlier: Vec<_> = earlier.collect();
+        let size = rows * to.width();
+        layer.truncate(size);
+        let old = layer.len();
+        layer.resize(size, self.nothing());
+        let cells = Cells {
+            t,
+            width: to.width(),
+            old,
+            cells: layer,
+        };
         match &*self.moves {
-            Moves::Own(list) => self.fill_rows(earlier, layer, |row| {
+            Moves::Own(list) => self.fill_rows(&earlier, cells, |row| {
                 let [singles, pairs] = list.ranges(row);
                 let singles = list.singles[singles].iter().copied();
                 (singles, list.pairs[pairs].iter().copied())
@@ -297,7 +333,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
                 list,
                 singles: single_weights,
                 pairs: pair_weights,
-            } => self.fill_rows(earlier, layer, |row| {
+            } => self.fill_rows(&earlier, cells, |row| {
                 let [singles, pairs] = list.ranges(row);
                 let single_weights = &single_weights[singles.clone()];
                 let pair_weights = &pair_weights[pairs.clone()];
@@ -311,41 +347,39 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         }
     }
 
-    /// `moves` returns the moves with one outcome and those with two of a row.
+    /// `earlier` has the layers before `layer`, the newest one first. `moves` returns the moves with one
+    /// outcome and those with two of a row.
     fn fill_rows<S, P>(
         &self,
-        earlier: &[Vec<C::Cell>],
-        layer: &mut Vec<C::Cell>,
+        earlier: &[Earlier<'_, C>],
+        layer: Cells<'_, C::Cell>,
         moves: impl Fn(usize) -> (S, P) + Sync,
     ) where
         S: Iterator<Item = Packed<C::Weight>>,
         P: Iterator<Item = [Packed<C::Weight>; 2]>,
     {
-        let t = earlier.len();
-        let to = self.strips[t];
-        let layers = earlier.iter().zip(&*self.strips).enumerate();
-        let earlier: Vec<_> = layers
-            .map(|(left, (cells, &from))| {
-                let can_end = match self.complete {
-                    Complete::WithLeftovers => true,
-                    Complete::Exactly => left == 0,
-                    // Every cell already allows a walk to end.
-                    Complete::Whenever => false,
-                };
-                Earlier::new(self.cells, cells, [from, to], can_end)
-            })
-            .collect();
+        let Cells {
+            t,
+            width,
+            old,
+            cells,
+        } = layer;
         // `None` if the move needs more budget.
         let source = |m: Packed<C::Weight>| {
             (usize::from(m.needs) <= t)
-                .then(|| earlier[t - usize::from(m.cost)].source(self.cells, m))
+                .then(|| earlier[usize::from(m.cost) - 1].source(self.cells, m))
         };
-        layer.resize(self.rows.nodes.len() * to.width(), self.nothing());
-        layer
-            .par_chunks_exact_mut(to.width())
+        cells
+            .par_chunks_exact_mut(width)
+            .zip(&self.rows.last)
             .enumerate()
-            .with_min_len(LEAST_CELLS.div_ceil(to.width()))
-            .for_each(|(row, cells)| {
+            .with_min_len(LEAST_CELLS.div_ceil(width))
+            // No move from a needed cell leads to the rows that are left out.
+            .filter(|&(_, (_, &last))| t <= last.into())
+            .for_each(|(row, (cells, _))| {
+                if row * width < old {
+                    cells.fill(self.nothing());
+                }
                 let (singles, pairs) = moves(row);
                 for m in singles {
                     if let Some(source) = source(m) {
@@ -359,4 +393,14 @@ impl<N: Node, C: Encoding> Plan<N, C> {
                 }
             });
     }
+}
+
+/// The layer that is being filled.
+struct Cells<'a, V> {
+    t: usize,
+    width: usize,
+    /// The number of cells that have the values of another layer. The others have the value of a cell to
+    /// which no move leads.
+    old: usize,
+    cells: &'a mut [V],
 }

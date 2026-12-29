@@ -31,7 +31,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     /// them.
     pub(crate) fn fill_clipped(&self) -> PlainTable<'_, N, C> {
         self.fill_with(|layer, demand| {
-            let strip = self.strips[layer];
+            let strip = self.layout.layers[layer].needed;
             if demand < strip.lo() {
                 Some(self.cells.most())
             } else {
@@ -83,7 +83,7 @@ impl<N: Node, C: Encoding> PlainTable<'_, N, C> {
         let score = self
             .plan
             .cells
-            .score(self.layers[layer][place.index as usize][demand]);
+            .score(self.layers[layer][self.plan.rows.fill_row(place) as usize][demand]);
         score.map_or(Bound::NoWalk, Bound::AtMost)
     }
 }
