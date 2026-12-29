@@ -7,6 +7,7 @@ mod layers;
 mod policy;
 mod progress;
 mod quality_bound;
+mod study;
 
 #[cfg(test)]
 use std::cmp::Reverse;
@@ -240,6 +241,7 @@ impl<'a> ContourSolver<'a> {
             beam.run(self, width, stats)?;
             width = width.saturating_mul(TWICE);
         }
+        study::run(self, &beam, stats);
         Ok(beam.incumbent)
     }
 

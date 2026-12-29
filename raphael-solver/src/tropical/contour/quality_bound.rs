@@ -106,6 +106,13 @@ impl PooledQualityBound {
         }
     }
 
+    pub(super) fn built(&self) -> Option<&super::bound::Bound> {
+        match &self.bound {
+            BuiltBound::Table(bound) => Some(bound),
+            BuiltBound::SearchWithoutTable => None,
+        }
+    }
+
     pub(in crate::tropical) fn has_table(&self) -> bool {
         matches!(self.bound, BuiltBound::Table(_))
     }

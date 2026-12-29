@@ -154,6 +154,45 @@ impl Bound {
         })
     }
 
+    pub(super) fn rate(&self) -> (i32, i32) {
+        self.table.schedule().budget.rate()
+    }
+
+    pub(super) fn shape(&self) -> String {
+        let grid = self.table.schedule().budget.grid;
+        format!("{} CP, {} wide, {} MiB", grid.cp_step, grid.progress_scale, self.bytes() >> 20)
+    }
+
+    /// The bound of `s` if it buys exactly the repairs of each term, or -1 if it cannot finish. Not
+    /// for adversarial mode.
+    pub(super) fn upper_terms(&self, s: SimulationState, terms: &[(i32, i32)]) -> Vec<i32> {
+        let schedule = self.table.schedule();
+        let (budget, target) = (schedule.budget, i32::from(schedule.scale.target));
+        let Some(place) = self.locate(Node {
+            effects: s.effects,
+            loss: LossLevel::NONE,
+        }) else {
+            return vec![target; terms.len()];
+        };
+        let need = i32::from(self.nodes.settings.max_progress())
+            - i32::from(s.progress)
+            - i32::from(self.nodes.muscle_memory(s.effects));
+        let Potential { phase, offset } = place.potential;
+        let read = |&term: &(i32, i32)| {
+            let layer = budget.term_layer(s, term, phase);
+            if layer < budget.min_live_cost(phase) {
+                return -1;
+            }
+            let cell = Lookup {
+                row: place.row,
+                demand: budget.demand(need) as usize,
+                earned: u32::from(s.quality),
+            };
+            (self.table.read((layer + offset) as usize, cell)).map_or(-1, |v| v as i32)
+        };
+        terms.iter().map(read).collect()
+    }
+
     /// Return `None` if the state cannot finish.
     pub(super) fn upper(&self, s: SimulationState) -> Option<u32> {
         // `None` is less than every value.

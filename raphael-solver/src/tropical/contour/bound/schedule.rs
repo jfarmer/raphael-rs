@@ -187,7 +187,7 @@ pub(super) type Nodes = graph::Nodes<Specialists>;
 
 pub(super) struct Graph {
     pub(super) nodes: Nodes,
-    edges: Vec<Moves<Edge>>,
+    pub(super) edges: Vec<Moves<Edge>>,
 }
 
 impl Graph {
@@ -261,7 +261,14 @@ impl Graph {
             phase: phase[0],
             offset: offset[0],
         };
-        let root_budget = usize::try_from(budget.state(SimulationState::new(sim), root)).ok()?;
+        let start = SimulationState::new(sim);
+        let mut highest = budget.state(start, root);
+        if crate::probe::EIGHTHS.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            let terms = crate::tropical::repair::whole_repairs(sim, i32::from(sim.max_cp) + 20);
+            let layers = terms.iter().map(|&t| budget.term_layer(start, t, root.phase));
+            highest = layers.max()? + root.offset;
+        }
+        let root_budget = usize::try_from(highest).ok()?;
         let schedule = BudgetSchedule {
             budget,
             phase,

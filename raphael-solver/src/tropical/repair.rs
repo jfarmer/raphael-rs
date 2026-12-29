@@ -34,6 +34,25 @@ impl Repair {
     }
 }
 
+/// The repairs that a state can buy with `cp`: the CP and the units of each set of whole repairs,
+/// without the sets that cost no less and restore no more than another.
+pub(super) fn whole_repairs(sim: &Settings, cp: i32) -> Vec<(i32, i32)> {
+    let mut most = vec![0; cp.max(0) as usize + 1];
+    let mut terms = vec![(0, 0)];
+    for c in 1..most.len() {
+        most[c] = most[c - 1];
+        for r in Repair::options(sim).into_iter().flatten() {
+            if let Some(rest) = c.checked_sub(r.cp as usize) {
+                most[c] = most[c].max(most[rest] + r.units);
+            }
+        }
+        if most[c] > most[c - 1] {
+            terms.push((c as i32, most[c]));
+        }
+    }
+    terms
+}
+
 /// `durability.div_ceil(5)`. This can be 1 too high from 43688, which only loosens a bound.
 #[inline]
 pub(super) fn durability_units<N: Number>(durability: N) -> N {

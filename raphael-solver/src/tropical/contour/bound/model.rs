@@ -130,10 +130,17 @@ impl Budget {
         for r in repairs {
             best = best.cheaper(r);
         }
-        let (num, den) = policy::price(best.cp, best.units);
+        let (mut num, den) = policy::price(best.cp, best.units);
+        let eighths = crate::probe::EIGHTHS.load(std::sync::atomic::Ordering::Relaxed);
+        if eighths > 0 {
+            num = num * eighths / 8;
+            // Tricks of the Trade may pay for a repair later, so the budget can miss 20 CP. The
+            // units of any repair must be worth more.
+            assert!(num * 6 >= 20 * den);
+        }
         assert!(num >= 0 && den > 0 && grid.cp_step > 0 && grid.progress_scale > 0);
         let mut credit = Credit::NONE;
-        for r in repairs {
+        for r in repairs.into_iter().filter(|_| eighths <= 0) {
             credit = credit.cover(r, num, den);
         }
         Self {
@@ -150,6 +157,16 @@ impl Budget {
     // The difference is at least floor((C - cost + phi_j) / m),
     // also for signed refunds. Nonnegative phases cover a terminal
     // step that spends the last unit. An integer offset is added later.
+    /// The layer of `s` if it buys exactly the repairs of `term`, without the offset.
+    pub(super) fn term_layer(self, s: SimulationState, term: (i32, i32), phase: i32) -> i32 {
+        let scaled = (i32::from(s.cp) - term.0) * self.den
+            + (durability_units(i32::from(s.durability)) + term.1) * self.num
+            + self.account(s.effects, phase).scaled;
+        scaled.div_euclid(self.grid.cp_step * self.den)
+    }
+    pub(super) fn rate(self) -> (i32, i32) {
+        (self.num, self.den)
+    }
     pub(super) fn cost(self, cp: i32, d: i32, shift: i32) -> i32 {
         (cp * self.den + d * self.num + shift).div_euclid(self.grid.cp_step * self.den)
     }

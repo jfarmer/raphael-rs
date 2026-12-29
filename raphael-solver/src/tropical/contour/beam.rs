@@ -25,6 +25,9 @@ pub(super) struct Beam {
     pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
     trace: Trace,
+    pass: usize,
+    /// The pass, the depth, the number of labels that this one stands for, and the label.
+    pub samples: Vec<(usize, u16, f64, Label)>,
 }
 
 impl SearchMemory for Beam {
@@ -44,6 +47,8 @@ impl Beam {
             pending: Pending::new(),
             incumbent: None,
             trace: Trace::new(),
+            pass: 0,
+            samples: Vec::new(),
         }
     }
 
@@ -137,6 +142,13 @@ impl Beam {
         let queued = self.pending.advance();
         let expansion = Expansion::new(solver, queued.depth(), cut);
         let sources = (self.layers).advance(queued, width, cut, solver.quality_bound.ceiling())?;
+        let (all, depth) = (sources.as_slice(), expansion.depth());
+        let stride = all.len().div_ceil(64).max(1);
+        let picked = all.iter().skip(stride / 2).step_by(stride);
+        let count = picked.len().max(1);
+        let weight = all.len() as f64 / count as f64;
+        let pass = self.pass;
+        self.samples.extend(picked.map(|&v| (pass, depth, weight, v)));
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         let recorded = self
@@ -152,6 +164,7 @@ impl Beam {
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
         self.pending = Pending::new();
+        self.pass += 1;
         while self.pending.waiting()
             || usize::from(self.pending.next_depth()) < self.layers.depths()
         {

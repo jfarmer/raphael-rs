@@ -1,0 +1,32 @@
+name: Repair variable
+
+on:
+  push:
+    branches: ["experiment/repair-variable"]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+        file: [rate, small]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo build --release -p raphael-solver --example rate
+      - shell: bash
+        run: ./target/release/examples/rate ${{ matrix.shard }} 4 bench/${{ matrix.file }}.txt | tee ${{ matrix.file }}-${{ matrix.shard }}.jsonl | cut -c1-200
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.file }}-${{ matrix.shard }}
+          path: "*.jsonl"
+          retention-days: 7

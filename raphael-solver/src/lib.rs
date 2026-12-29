@@ -122,3 +122,12 @@ impl SolverSettings {
         self.simulator_settings.base_quality
     }
 }
+
+/// Switches and records of the experiment.
+pub mod probe {
+    use std::sync::{Mutex, atomic::AtomicI32};
+    /// If positive, price a unit at this many eighths of the cheapest repair's price, and count
+    /// whole repairs outside the table.
+    pub static EIGHTHS: AtomicI32 = AtomicI32::new(0);
+    pub static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+}
