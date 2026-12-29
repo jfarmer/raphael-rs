@@ -28,6 +28,23 @@ pub trait Value:
         });
     }
 
+    #[inline]
+    fn raise_tile<const N: usize, const ONE: bool>(
+        cells: &mut [Block<Self>; N],
+        moves: &[WholeMove<Self::Weight>],
+        layers: &[WholeRows<'_, Self>],
+        at: usize,
+    ) {
+        for m in moves {
+            let values: &[Block<Self>; N] = m.read(layers, at);
+            for (cells, values) in cells.iter_mut().zip(values) {
+                for (cell, &value) in cells.iter_mut().zip(values) {
+                    *cell += value * m.weight;
+                }
+            }
+        }
+    }
+
     /// Raise each cell to the worse one of the values next to it in `a` and `b`, each joined with
     /// its weight.
     #[inline]
@@ -171,6 +188,11 @@ pub struct Rows<'a, V> {
     /// Whether every move only shifts a row. This needs rows with the same columns, which begin with
     /// column 0, and a layer in which no walk ends.
     only_shifts: bool,
+    blocks: &'a [Block<V>],
+    len_blocks: usize,
+    start_blocks: usize,
+    pub is_whole: bool,
+    pub covers: bool,
 }
 
 impl<'a, V: Value> Rows<'a, V> {
@@ -178,7 +200,15 @@ impl<'a, V: Value> Rows<'a, V> {
     /// values of a move can be too low. `before` is the value of the columns before `from`.
     pub fn new(cells: &'a [V], from: Strip, to: Strip, end: Option<V>, before: V) -> Self {
         let has_first = from.lo() == 0;
+        let offset = to.lo() - from.lo();
+        let start = offset.min(from.width());
+        let size = to.width().min(from.width() - start);
         Self {
+            blocks: cells.as_chunks().0,
+            len_blocks: from.width() / W,
+            start_blocks: start / W,
+            covers: size == to.width(),
+            is_whole: from.width() % W == 0 && start % W == 0 && size % W == 0,
             cells,
             len: from.width(),
             before: (!has_first).then_some(before),
@@ -194,6 +224,11 @@ impl<'a, V: Value> Rows<'a, V> {
     /// with the move.
     // This is called at three places, so the compiler does not inline it by itself. As a call, it
     // costs up to 20% more instructions in WebAssembly.
+    #[inline(always)]
+    pub fn whole(&self) -> WholeRows<'a, V> {
+        WholeRows { blocks: self.blocks.get(self.start_blocks..).unwrap_or_default(), len: self.len_blocks }
+    }
+
     #[inline(always)]
     pub fn source(&self, row: usize, gain: u16, weight: V::Weight, end: End) -> Source<'a, V> {
         let row = &self.cells[row * self.len..][..self.len];
@@ -324,5 +359,58 @@ fn a_move_reads_a_partial_row_a_column_at_a_time() {
                 }
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WholeMove<W> {
+    pub child: u32,
+    pub delay: u16,
+    pub weight: W,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WholeRows<'a, V> {
+    pub blocks: &'a [Block<V>],
+    pub len: usize,
+}
+
+impl<W: Copy> WholeMove<W> {
+    #[inline(always)]
+    pub fn read<'a, V, const N: usize>(&self, layers: &[WholeRows<'a, V>], at: usize) -> &'a [Block<V>; N] {
+        let rows = &layers[usize::from(self.delay)];
+        rows.blocks[self.child as usize * rows.len + at..].first_chunk().unwrap()
+    }
+}
+
+pub const TILE: usize = 8;
+
+#[inline]
+pub fn raise_tiles<V: Value>(
+    cells: &mut [Block<V>],
+    [ones, others]: [&[WholeMove<V::Weight>]; 2],
+    layers: &[WholeRows<'_, V>],
+) {
+    let mut at = 0;
+    macro_rules! tile {
+        ($n:literal) => {{
+            let cells: &mut [Block<V>; $n] = cells[at..].first_chunk_mut().unwrap();
+            V::raise_tile::<$n, true>(cells, ones, layers, at);
+            V::raise_tile::<$n, false>(cells, others, layers, at);
+        }};
+    }
+    while cells.len() - at >= TILE {
+        tile!(8);
+        at += TILE;
+    }
+    match cells.len() - at {
+        1 => tile!(1),
+        2 => tile!(2),
+        3 => tile!(3),
+        4 => tile!(4),
+        5 => tile!(5),
+        6 => tile!(6),
+        7 => tile!(7),
+        _ => {}
     }
 }

@@ -9,27 +9,27 @@ use crate::{
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
 };
 
-pub struct ScopedTimer {
-    name: &'static str,
-    timer: web_time::Instant,
-}
 
+/// Instructions, cycles and page faults of this process.
+pub fn counters() -> [u64; 3] {
+    #[repr(C, align(8))] struct Usage([u64; 64]);
+    unsafe extern "C" { fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut Usage) -> i32; fn getpid() -> i32; fn getrusage(who: i32, r: *mut [i64; 18]) -> i32; }
+    let mut u = Usage([0; 64]);
+    let mut r = [0i64; 18];
+    unsafe { proc_pid_rusage(getpid(), 4, &raw mut u); getrusage(0, &raw mut r); }
+    [u.0[2 + 29], u.0[2 + 30], r[8] as u64]
+}
+pub static SUMS: std::sync::Mutex<Vec<(&'static str, u64, f64, [u64; 3])>> = std::sync::Mutex::new(Vec::new());
+pub struct ScopedTimer { name: &'static str, timer: web_time::Instant, start: [u64; 3] }
 impl ScopedTimer {
-    pub fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            timer: web_time::Instant::now(),
-        }
-    }
+    pub fn new(name: &'static str) -> Self { let start = counters(); Self { name, timer: web_time::Instant::now(), start } }
 }
-
 impl Drop for ScopedTimer {
     fn drop(&mut self) {
-        log::info!(
-            "Timer \"{}\" elapsed: {} seconds",
-            self.name,
-            self.timer.elapsed().as_secs_f32()
-        );
+        let t = self.timer.elapsed().as_secs_f64(); let e = counters();
+        let d = [0, 1, 2].map(|i| e[i] - self.start[i]);
+        let mut v = SUMS.lock().unwrap();
+        if let Some(x) = v.iter_mut().find(|x| x.0 == self.name) { x.1 += 1; x.2 += t; for i in 0..3 { x.3[i] += d[i]; } } else { v.push((self.name, 1, t, d)); }
     }
 }
 

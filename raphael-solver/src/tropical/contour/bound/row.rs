@@ -1,5 +1,5 @@
 use bytemuck::Zeroable;
-use dp_tables::row::{Block, Value, raise_blocks};
+use dp_tables::row::{Block, Value, WholeMove, WholeRows, raise_blocks};
 use std::ops::{AddAssign, Mul};
 use wide::u16x8;
 
@@ -63,6 +63,25 @@ impl Value for Code {
                 store(to, before(lanes(from), added));
             });
         }
+    }
+
+    #[inline]
+    fn raise_tile<const N: usize, const ONE: bool>(
+        cells: &mut [Block<Self>; N],
+        moves: &[WholeMove<u16>],
+        layers: &[WholeRows<'_, Self>],
+        at: usize,
+    ) {
+        let mut best = cells.each_ref().map(lanes);
+        for m in moves {
+            let values: &[Block<Self>; N] = m.read(layers, at);
+            let added = u16x8::splat(m.weight);
+            for i in 0..N {
+                let codes = lanes(&values[i]);
+                best[i] = best[i].max(if ONE { codes } else { before(codes, added) });
+            }
+        }
+        *cells = best.map(|codes| codes.to_array().map(Self));
     }
 
     #[inline]

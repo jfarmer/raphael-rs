@@ -82,6 +82,14 @@ pub trait Rules: Sync {
 
     fn moves(&self, node: NodeId) -> impl Iterator<Item = MoveOf<Self>>;
 
+    fn whole(&self, _node: NodeId, _t: usize) -> Option<[&[crate::row::WholeMove<<Self::Value as Value>::Weight>]; 2]> {
+        None
+    }
+
+    fn shifts(&self, node: NodeId) -> impl Iterator<Item = MoveOf<Self>> {
+        self.moves(node)
+    }
+
     /// The moves with two outcomes. Each has the worse value of the two.
     fn pairs(&self, _node: NodeId) -> impl Iterator<Item = [MoveOf<Self>; 2]> {
         std::iter::empty()
@@ -104,6 +112,8 @@ pub struct Row {
 struct Layer {
     /// The columns that are needed.
     needed: Strip,
+    /// `needed` and the later columns that a layer that reads this one needs.
+    buffered: Strip,
     group: usize,
     /// The columns of the group.
     stored: Strip,
@@ -162,6 +172,7 @@ impl Layout {
         // Every layer is a group until `share` changes that.
         let layers = strips.into_iter().enumerate().map(|(group, needed)| Layer {
             needed,
+            buffered: needed,
             group,
             stored: needed,
         });
@@ -277,7 +288,7 @@ impl Layout {
     /// `count`th layer after it.
     fn buffer_cells(&self, rows: usize, t: usize, count: usize) -> usize {
         let layers = self.layers.iter().skip(t).step_by(count);
-        let widest = layers.map(|layer| layer.needed.width()).max();
+        let widest = layers.map(|layer| layer.buffered.width()).max();
         rows.saturating_mul(widest.unwrap_or(0))
     }
 
@@ -376,6 +387,7 @@ impl<V: Value> Values<V> {
             needed,
             group,
             stored,
+            ..
         } = self.layout.layers[t];
         let first = row.index * stored.width() + needed.lo() - stored.lo();
         Some(Cells {
@@ -396,6 +408,7 @@ impl<V: Value> Values<V> {
             needed,
             group,
             stored,
+            ..
         } = self.layout.layers[t];
         // Another layer of the group can store a value outside `needed` that is too low for this one.
         if column < needed.lo() {
@@ -414,6 +427,7 @@ impl<V: Value> Values<V> {
         let layout = &self.layout;
         let Layer {
             needed: from,
+            buffered,
             group,
             stored: strip,
         } = layout.layers[t];
@@ -422,7 +436,7 @@ impl<V: Value> Values<V> {
             .with_min_len(LEAST_CELLS.div_ceil(from.width()))
             .for_each(|(cells, &NodeId(node))| {
                 let cells = &mut cells[from.lo() - strip.lo()..][..from.width()];
-                let values = &layer[node * from.width()..][..from.width()];
+                let values = &layer[node * buffered.width()..][..from.width()];
                 for (cell, &value) in cells.iter_mut().zip(values) {
                     *cell += value;
                 }
@@ -560,7 +574,7 @@ impl<V: Value> Recent<V> {
             old.free.extend(old.layers.pop_back());
         }
         if let Some(mut rows) = old.free.pop_front() {
-            let width = layout.layers[t - window.full].needed.width();
+            let width = layout.layers[t - window.full].buffered.width();
             rows.clear();
             rows.par_extend(&layer[..window.old_rows * width]);
             old.layers.push_front(rows);
@@ -624,7 +638,17 @@ impl<R: Rules> Table<R> {
                 }
             }
         }
-        let longest_delay = longest_delay.into();
+        let longest_delay: NonZeroUsize = longest_delay.into();
+        let mut layout = layout;
+        for t in 0..layout.layers.len() {
+            let end = (t + longest_delay.get()).min(layout.layers.len() - 1);
+            let mut strip = layout.layers[t].needed;
+            for later in &layout.layers[t..=end] {
+                let last = later.needed.lo() + later.needed.width() - 1;
+                strip = strip.union(Strip::covering(strip.lo(), last.max(strip.lo())));
+            }
+            layout.layers[t].buffered = strip;
+        }
         Self {
             rules,
             recent: Self::empty_recent(&layout),
@@ -721,8 +745,8 @@ impl<R: Rules> Table<R> {
                 Some(recent) => {
                     let layout = &self.values.layout;
                     let mut layer = recent.full.free.pop_front().expect("a buffer is free");
-                    let size = layout.rows.len() * layout.layers[t].needed.width();
-                    layer.resize(size, R::LEAST);
+                    let size = layout.rows.len() * layout.layers[t].buffered.width();
+                    part(4, || layer.resize(size, R::LEAST));
                     layer
                 }
                 None => {
@@ -734,7 +758,7 @@ impl<R: Rules> Table<R> {
                     layer
                 }
             };
-            let layer = self.fill_layer(t, layer);
+            let layer = part(0, || self.fill_layer(t, layer));
             let values = &mut self.values;
             if let Some(recent) = &mut self.recent {
                 let group = values.layout.layers[t].group;
@@ -742,11 +766,11 @@ impl<R: Rules> Table<R> {
                     let mut cells = next_group();
                     let size = values.layout.groups[group].cells();
                     // Use all threads, because this is the first write to the memory.
-                    cells.par_extend(rayon::iter::repeat_n(R::LEAST, size));
+                    part(1, || cells.par_extend(rayon::iter::repeat_n(R::LEAST, size)));
                     values.groups.push(cells);
                 }
-                values.raise(t, &layer);
-                recent.push(layer, t, self.window, &values.layout);
+                part(2, || values.raise(t, &layer));
+                part(3, || recent.push(layer, t, self.window, &values.layout));
             } else {
                 values.groups.push(layer);
             }
@@ -796,7 +820,7 @@ impl<R: Rules> Table<R> {
         let layers = (0..t).rev().zip(cells).map(|(t, cells)| {
             Rows::new(
                 cells,
-                layout.layers[t].needed,
+                if self.recent.is_some() { layout.layers[t].buffered } else { layout.layers[t].needed },
                 to,
                 self.rules.end(t),
                 R::MOST,
@@ -806,8 +830,19 @@ impl<R: Rules> Table<R> {
             t,
             layers: layers.collect(),
         };
+        let is_whole = to.width() % crate::strip::W == 0
+            && earlier.layers.iter().all(|rows| rows.is_whole && rows.covers);
+        let skip = (std::env::var("NO_TILES").is_ok(), std::env::var("NO_SHIFTS").is_ok());
+        let whole = is_whole.then(|| {
+            // The first one is for a delay of 0, which no move has.
+            let empty = crate::row::WholeRows { blocks: &[], len: 0 };
+            std::iter::once(empty).chain(earlier.layers.iter().map(Rows::whole)).collect::<Vec<_>>()
+        });
+        if std::env::var("COVER").is_ok() {
+            let c = earlier.layers.iter().filter(|r| r.covers).count(); println!("COVER{} {t} {is_whole} {} reads {c} of {} lo {} width {}", size_of::<R::Value>(), self.values.layout.live(t), earlier.layers.len(), to.lo(), to.width());
+        }
         (layer
-            .par_chunks_mut(to.width())
+            .par_chunks_mut(if self.recent.is_some() { layout.layers[t].buffered.width() } else { to.width() })
             .zip(&layout.rows)
             .enumerate())
         .with_min_len(LEAST_CELLS.div_ceil(to.width()))
@@ -816,13 +851,22 @@ impl<R: Rules> Table<R> {
         .for_each(|(node, (cells, _))| {
             let node = NodeId(node);
             cells.fill(R::LEAST);
+            let cells = &mut cells[..to.width()];
             // With a `for` loop, the compiler does not inline `moves`.
-            let moves = self.rules.moves(node);
-            moves.for_each(|m| {
-                if let Some(source) = earlier.read(m) {
-                    source.relax(cells);
-                }
-            });
+            if let (Some(whole), Some(moves)) = (&whole, self.rules.whole(node, t)) {
+                if !skip.0 { crate::row::raise_tiles(cells.as_chunks_mut().0, moves, whole); }
+                if !skip.1 { self.rules.shifts(node).for_each(|m| {
+                    if let Some(source) = earlier.read(m) {
+                        source.relax(cells);
+                    }
+                }); }
+            } else {
+                self.rules.moves(node).for_each(|m| {
+                    if let Some(source) = earlier.read(m) {
+                        source.relax(cells);
+                    }
+                });
+            }
             for [a, b] in self.rules.pairs(node) {
                 if let (Some(a), Some(b)) = (earlier.read(a), earlier.read(b)) {
                     a.relax_worse(b, cells);
@@ -1225,3 +1269,13 @@ mod tests {
         values.read(3, values.layout().row(NodeId(0)), 0);
     }
 }
+
+pub static PARTS: std::sync::Mutex<[u64; 5]> = std::sync::Mutex::new([0; 5]);
+fn instr() -> u64 {
+    #[repr(C, align(8))] struct Usage([u64; 64]);
+    unsafe extern "C" { fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut Usage) -> i32; fn getpid() -> i32; }
+    let mut u = Usage([0; 64]);
+    unsafe { proc_pid_rusage(getpid(), 4, &raw mut u); }
+    u.0[2 + 29]
+}
+fn part<T>(i: usize, f: impl FnOnce() -> T) -> T { let a = instr(); let r = f(); PARTS.lock().unwrap()[i] += instr() - a; r }

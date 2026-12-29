@@ -12,7 +12,7 @@ pub use macro_solver::MacroSolver;
 mod tropical;
 pub use tropical::{Statistics as TropicalSolverStats, TropicalSolver};
 
-mod utils;
+pub mod utils;
 pub use utils::AtomicFlag;
 
 #[cfg(test)]
