@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "dp-tables",
+    "dp-tables-next",
     "raphael-sim",
     "raphael-solver",
     "raphael-data",

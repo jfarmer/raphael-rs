@@ -1,0 +1,592 @@
+mod brute_force;
+
+use crate::{
+    Bound, Bounds, BuildError, Complete, Cost, Cover, Encoding, FourPoints, Graph, MoveStorage,
+    NoWalk, Outcomes, Plan, Points, Position, Refusal, Scope, Scratch,
+};
+use brute_force::{Edge, Problem, Question};
+use dp_tables::AtomicFlag;
+use rand::{SeedableRng, rngs::StdRng};
+use std::fmt::Debug;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+const COMPLETES: [Complete; 3] = [
+    Complete::WithLeftovers,
+    Complete::Exactly,
+    Complete::Whenever,
+];
+const STORAGES: [MoveStorage; 2] = [MoveStorage::Own, MoveStorage::SharedShape];
+const BUDGET: i32 = 6;
+const TARGET: i32 = 4;
+
+fn scratch(stop: &AtomicFlag) -> Scratch<'_> {
+    Scratch {
+        bytes: 1 << 20,
+        stop,
+    }
+}
+
+/// Run `f` and check that it panics with a message that contains `message`.
+fn assert_panics<T>(message: &str, f: impl FnOnce() -> T) {
+    let Err(panic) = catch_unwind(AssertUnwindSafe(f)) else {
+        panic!("no panic with {message:?}");
+    };
+    let text = (panic.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .expect("a panic has a message");
+    assert!(text.contains(message), "{text}");
+}
+
+fn at<N>(node: N, budget: i32, demand: i32) -> Position<N> {
+    Position {
+        node,
+        budget,
+        demand,
+    }
+}
+
+fn as_bound<T>(value: Option<T>) -> Bound<T> {
+    value.map_or(Bound::NoWalk, Bound::AtMost)
+}
+
+/// An edge that spends 1, covers 1 and can end a walk.
+fn step(to: usize, score: i32) -> Edge {
+    Edge {
+        to,
+        spends: 1,
+        needs: 1,
+        covers: 1,
+        ends: true,
+        scores: [score; 4],
+    }
+}
+
+/// Check that `walk` is legal, complete and worth `value`.
+fn check_walk(problem: &Problem, walk: &[Edge], from: usize, question: Question, value: i32) {
+    let (mut node, mut left, mut missing) = (from, question.budget, question.demand);
+    for edge in walk {
+        let is_move = problem.0[node].iter().any(|m| m.as_slice().contains(edge));
+        assert!(is_move && left >= edge.needs, "{walk:?}");
+        node = edge.to;
+        left -= edge.spends;
+        missing -= edge.covers;
+    }
+    let earned: i32 = walk.iter().map(|edge| edge.scores[question.score]).sum();
+    assert_eq!(earned, value, "{walk:?}");
+    let ends = walk.last().is_some_and(|edge| edge.ends) && missing <= 0;
+    assert!(match question.complete {
+        Complete::WithLeftovers => ends,
+        Complete::Exactly => ends && left == 0,
+        Complete::Whenever => true,
+    });
+}
+
+#[test]
+fn matches_brute_force() {
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(1);
+    let [mut possible, mut impossible, mut refused] = [0; 3];
+    for _ in 0..1_000 {
+        let problem = Problem::random(&mut rng, 1);
+        let graph = problem.graph();
+        for complete in COMPLETES {
+            let question = |budget, demand| Question {
+                complete,
+                budget,
+                demand,
+                score: 0,
+            };
+            let costed = graph
+                .costs(Scope::Everything(BUDGET), complete, |_, edge, _| {
+                    edge.cost()
+                })
+                .unwrap();
+            for target in 0..=TARGET {
+                let shape = costed.covers(target, &scratch(&stop), Edge::cover);
+                let mut budgets = 0..=BUDGET;
+                let is_covered =
+                    budgets.any(|budget| problem.best(0, question(budget, target)).is_some());
+                if !is_covered {
+                    assert_eq!(shape.err(), Some(NoWalk(()).into()), "{problem:?}");
+                    refused += 1;
+                    continue;
+                }
+                let shape = shape.unwrap();
+                // One target has the cells of the lower ones.
+                if target < TARGET
+                    && costed
+                        .covers(target + 1, &scratch(&stop), Edge::cover)
+                        .is_ok()
+                {
+                    continue;
+                }
+                let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+                let own = plan.reserve().unwrap().fill(&stop).unwrap();
+                let shape = shape.move_storage(MoveStorage::SharedShape);
+                let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+                let mut growing = plan.into_growing();
+                for budget in 0..=BUDGET {
+                    growing.extend_to(budget, &stop).unwrap();
+                    for &node in &graph.nodes {
+                        for demand in 0..=target {
+                            let question = question(budget, demand);
+                            let value = problem.best(node, question);
+                            let context = || format!("{node} {question:?} {problem:?}");
+                            let bound = as_bound(value);
+                            let position = at(node, budget, demand);
+                            assert_eq!(own.bound(position), bound, "{}", context());
+                            let shared = growing.table();
+                            assert_eq!(shared.bound(position), bound, "{}", context());
+                            let place = shape.place(&node).unwrap();
+                            let number = shared.bound_at(place, budget, demand, i32::MIN);
+                            assert_eq!(number, value.unwrap_or(i32::MIN));
+                            let walk = growing.best_walk(position);
+                            assert_eq!(walk.is_ok(), value.is_some());
+                            if let (Ok(walk), Some(value)) = (walk, value) {
+                                let walk: Vec<_> = walk.edges(&graph).copied().collect();
+                                check_walk(&problem, &walk, node, question, value);
+                                possible += 1;
+                            } else {
+                                impossible += 1;
+                            }
+                        }
+                        // The bound of a demand above the one of the root must not be too low.
+                        let most = own.bound(at(node, budget, target));
+                        for demand in target + 1..=target + 3 {
+                            assert_eq!(own.bound(at(node, budget, demand)), most);
+                            if let Some(value) = problem.best(node, question(budget, demand)) {
+                                assert!(matches!(most, Bound::AtMost(most) if most >= value));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The random graphs must not leave out one of the answers.
+    println!("{possible} possible, {impossible} impossible, {refused} targets refused");
+    assert!(possible > 10_000 && impossible > 10_000 && refused > 1_000);
+}
+
+/// The bounds of `Reserved::fill` and `Plan::fill_plain` must be equal.
+#[test]
+fn fill_matches_plain_fill() {
+    fn compare<C: Encoding<Score: PartialEq + Debug>>(plan: &Plan<usize, C>, nodes: &[usize]) {
+        let table = plan.reserve().unwrap().fill(&AtomicFlag::new()).unwrap();
+        let plain = plan.fill_plain();
+        for &node in nodes {
+            for budget in -1..=BUDGET + 1 {
+                for demand in -1..=TARGET {
+                    let position = at(node, budget, demand);
+                    assert_eq!(table.bound(position), plain.bound(position), "{position:?}");
+                }
+            }
+        }
+    }
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(5);
+    let mut compared = 0;
+    for _ in 0..1_000 {
+        let graph = Problem::random(&mut rng, 1).graph();
+        for complete in COMPLETES {
+            let costed = graph.costs(Scope::Everything(BUDGET), complete, |_, edge, _| {
+                edge.cost()
+            });
+            let costed = costed.unwrap();
+            let shapes = [
+                costed.covers(TARGET - 1, &scratch(&stop), Edge::cover),
+                Ok(costed.without_demand()),
+            ];
+            for shape in shapes.into_iter().flatten() {
+                let points = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+                compare(&points, &graph.nodes);
+                let four = shape.earns(FourPoints, |edge| edge.scores).unwrap();
+                compare(&four, &graph.nodes);
+                compared += 1;
+            }
+        }
+    }
+    println!("{compared} shapes");
+    assert!(compared > 3_000);
+}
+
+#[test]
+fn without_demand_matches_brute_force() {
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(2);
+    for _ in 0..200 {
+        let mut problem = Problem::random(&mut rng, 1);
+        let graph = problem.graph();
+        // A walk can end with every move.
+        for outcomes in problem.0.iter_mut().flatten() {
+            *outcomes = outcomes.map(|edge| Edge { ends: true, ..edge });
+        }
+        for complete in COMPLETES {
+            let costed = graph.costs(Scope::Everything(BUDGET), complete, |_, edge, _| {
+                edge.cost()
+            });
+            let shape = costed.unwrap().without_demand();
+            let plan = shape.earns(FourPoints, |edge| edge.scores).unwrap();
+            let table = plan.reserve().unwrap().fill(&stop).unwrap();
+            for &node in &graph.nodes {
+                for budget in 0..=BUDGET {
+                    let values = [0, 1, 2, 3].map(|score| {
+                        let question = Question {
+                            complete,
+                            budget,
+                            demand: 0,
+                            score,
+                        };
+                        problem.best(node, question)
+                    });
+                    let values = values[0].map(|_| values.map(Option::unwrap));
+                    assert_eq!(table.bound(at(node, budget, 0)), as_bound(values));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn may_have_walk_matches_brute_force() {
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(3);
+    let mut answers = [0; 3];
+    for _ in 0..1_000 {
+        let problem = Problem::random(&mut rng, -1);
+        let graph = problem.graph();
+        for &from in &graph.nodes {
+            let is_refused = problem.has_refund_cycle(from, 0, &mut Vec::new());
+            for budget in 0..=3 {
+                for demand in 0..=TARGET {
+                    let position = at(from, budget, demand);
+                    let read = |_: &_, edge: &Edge, _: &_| (edge.cost(), edge.cover());
+                    let answer = graph.may_have_walk(position, &scratch(&stop), read);
+                    let expected = if is_refused {
+                        Err(Refusal::CheapCycle.into())
+                    } else {
+                        Ok(problem.can_cover(from, budget, demand, &mut Vec::new()))
+                    };
+                    assert_eq!(answer, expected, "{position:?} {problem:?}");
+                    answers[answer.map_or(2, usize::from)] += 1;
+                }
+            }
+        }
+    }
+    println!("{answers:?} answers: no, yes, refused");
+    assert!(answers.iter().all(|&count| count > 1_000));
+}
+
+#[test]
+fn stand_ins_are_never_too_low() {
+    let stop = AtomicFlag::new();
+    let mut rng = StdRng::seed_from_u64(4);
+    for _ in 0..200 {
+        let mut problem = Problem::random(&mut rng, 1);
+        // The last node has the moves of the root with better scores, and one more move.
+        let better = problem.0.len();
+        let mut moves: Vec<_> = (problem.0[0].iter())
+            .map(|outcomes| {
+                outcomes.map(|edge| Edge {
+                    scores: edge.scores.map(|score| score + 1),
+                    ..edge
+                })
+            })
+            .collect();
+        moves.push(Outcomes::Single(step(0, 5)));
+        problem.0.push(moves);
+        problem.0[0].push(Outcomes::Single(step(better, 0)));
+        problem.0[better].push(Outcomes::Single(step(better, 0)));
+        let graph = problem.graph();
+        for complete in COMPLETES {
+            let costed = graph.costs(Scope::Everything(BUDGET), complete, |_, edge, _| {
+                edge.cost()
+            });
+            let shape = costed.unwrap().covers(2, &scratch(&stop), Edge::cover);
+            let shape = shape.unwrap();
+            let merged = shape.stand_in(|&node| if node == 0 { better } else { node });
+            let plan = merged.earns(Points, |edge| edge.scores[0]).unwrap();
+            let table = plan.reserve().unwrap().fill(&stop).unwrap();
+            for &node in &graph.nodes {
+                for budget in 0..=BUDGET {
+                    for demand in 0..=2 {
+                        let question = Question {
+                            complete,
+                            budget,
+                            demand,
+                            score: 0,
+                        };
+                        let bound = table.bound(at(node, budget, demand));
+                        if let Some(value) = problem.best(node, question) {
+                            assert!(matches!(bound, Bound::AtMost(bound) if bound >= value));
+                        }
+                        if node == 0 {
+                            assert_eq!(bound, table.bound(at(better, budget, demand)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Each case is a line of "Lookups outside the table" in the design.
+#[test]
+fn outside_the_table() {
+    let stop = AtomicFlag::new();
+    let problem = Problem(vec![vec![Outcomes::Single(step(0, 10))]]);
+    let graph = problem.graph();
+    let costed = graph.costs(
+        Scope::Everything(5),
+        Complete::WithLeftovers,
+        |_, edge, _| edge.cost(),
+    );
+    let shape = costed.unwrap().covers(3, &scratch(&stop), Edge::cover);
+    let shape = shape.unwrap();
+    let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+    let place = shape.place(&0).unwrap();
+    let unknown = Points.score(Points.most()).unwrap();
+
+    let mut growing = plan.clone().into_growing();
+    growing.extend_to(2, &stop).unwrap();
+    assert_eq!(growing.table().bound(at(0, 2, 1)), Bound::AtMost(20));
+    assert_panics("not filled up to budget 3", || {
+        growing.table().bound(at(0, 3, 1))
+    });
+    assert_panics("not filled up to budget 3", || {
+        growing.table().bounds(place, 3)
+    });
+
+    let table = plan.reserve().unwrap().fill(&stop).unwrap();
+    // A budget below 0.
+    assert_eq!(table.bound(at(0, -1, 0)), Bound::NoWalk);
+    assert_eq!(table.bound(at(7, -1, 0)), Bound::NoWalk);
+    assert_eq!(table.bound_at(place, -1, 0, -7), -7);
+    // A node that no walk reaches.
+    assert!(shape.place(&7).is_none() && table.place(&7).is_none());
+    assert_eq!(table.bound(at(7, 5, 0)), Bound::Unknown);
+    // A budget above the scope.
+    assert_eq!(table.bound(at(0, 6, 0)), Bound::Unknown);
+    assert_eq!(table.bound_at(place, 6, 0, -7), unknown);
+    // A demand below 0.
+    assert_eq!(table.bound(at(0, 5, -3)), table.bound(at(0, 5, 0)));
+    assert_eq!(table.bound_at(place, 5, -3, -7), 50);
+    // Demands below and above the ones that the table has with this budget. With
+    // `Scope::Everything`, it has all of them.
+    let view = Bounds {
+        cells: Points,
+        most_demand: 4,
+        first: 2,
+        row: &[20, 30],
+        above: Points.no_walk(),
+    };
+    let demands = [1, 2, 3, 4].map(|demand| view.bound(demand, -7));
+    assert_eq!(demands, [unknown, 20, 30, -7]);
+    // A demand above the one of the root.
+    assert_eq!(table.bound(at(0, 5, 4)), table.bound(at(0, 5, 3)));
+    assert_eq!(table.bound_at(place, 5, 4, -7), 50);
+    let view = Bounds {
+        most_demand: 3,
+        ..view
+    };
+    assert_eq!(view.bound(9, -7), 30);
+}
+
+#[test]
+fn first_move_wins_ties() {
+    let stop = AtomicFlag::new();
+    // Moves of one outcome come before those of two. The scores tell the edges apart.
+    let edge = |id| Edge {
+        scores: [10, id, 0, 0],
+        ..step(0, 0)
+    };
+    let problem = Problem(vec![vec![
+        Outcomes::Worst([edge(0), edge(0)]),
+        Outcomes::Single(edge(1)),
+        Outcomes::Single(edge(2)),
+        Outcomes::Single(edge(3)),
+    ]]);
+    let graph = problem.graph();
+    for complete in [Complete::WithLeftovers, Complete::Exactly] {
+        let costed = graph.costs(Scope::Everything(3), complete, |_, edge, _| edge.cost());
+        let shape = costed.unwrap().covers(3, &scratch(&stop), Edge::cover);
+        let mut shape = shape.unwrap();
+        for storage in STORAGES {
+            shape = shape.move_storage(storage);
+            let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+            let mut growing = plan.into_growing();
+            growing.extend_to(3, &stop).unwrap();
+            let walk = growing.best_walk(at(0, 3, 3)).unwrap();
+            let ids: Vec<_> = walk.edges(&graph).map(|edge| edge.scores[1]).collect();
+            assert_eq!(ids, [1, 1, 1], "{complete:?} {storage:?}");
+        }
+    }
+}
+
+#[test]
+fn exact_budget_keeps_expensive_moves() {
+    let stop = AtomicFlag::new();
+    let cheap = step(1, 10);
+    let expensive = Edge {
+        spends: 2,
+        needs: 2,
+        ..cheap
+    };
+    let problem = Problem(vec![
+        vec![Outcomes::Single(cheap), Outcomes::Single(expensive)],
+        vec![],
+    ]);
+    let graph = problem.graph();
+    // The last number is the updates for the budgets 1 and 2 with the demands 0 and 1.
+    for (complete, updates) in [(Complete::WithLeftovers, 4), (Complete::Exactly, 8)] {
+        let costed = graph.costs(Scope::Everything(2), complete, |_, edge, _| edge.cost());
+        let shape = costed.unwrap().covers(1, &scratch(&stop), Edge::cover);
+        let shape = shape.unwrap();
+        assert_eq!((shape.move_count(), shape.update_count(2)), (2, 8));
+        let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+        let mut growing = plan.into_growing();
+        growing.extend_to(2, &stop).unwrap();
+        assert_eq!(growing.table().bound(at(0, 1, 1)), Bound::AtMost(10));
+        assert_eq!(growing.table().bound(at(0, 2, 1)), Bound::AtMost(10));
+        assert_eq!(growing.update_count(), updates, "{complete:?}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn false_stand_in_panics() {
+    let stop = AtomicFlag::new();
+    // Node 1 claims that node 2 is worth as much.
+    let earn = |of_1: Outcomes<Edge>, of_2: Outcomes<Edge>| {
+        let problem = Problem(vec![
+            vec![Outcomes::Single(step(1, 0)), Outcomes::Single(step(2, 0))],
+            vec![of_1],
+            vec![of_2],
+        ]);
+        let costed = problem.graph().costs(
+            Scope::Everything(3),
+            Complete::WithLeftovers,
+            |_, edge, _| edge.cost(),
+        );
+        let shape = costed.unwrap().covers(1, &scratch(&stop), Edge::cover);
+        let shape = shape.unwrap();
+        let shape = shape.stand_in(|&node| if node == 1 { 2 } else { node });
+        shape.earns(Points, |edge| edge.scores[0]).map(|_| ())
+    };
+    let [low, high] = [3, 4].map(|score| step(0, score));
+    let is_worse = "a stand-in is worse than its node";
+
+    let single = Outcomes::Single;
+    assert_eq!(earn(single(low), single(high)), Ok(()));
+    assert_panics(is_worse, || earn(single(high), single(low)));
+
+    let pair = |a, b| Outcomes::Worst([a, b]);
+    assert_eq!(earn(pair(low, high), pair(high, low)), Ok(()));
+    assert_eq!(earn(pair(low, high), single(low)), Ok(()));
+    assert_panics(is_worse, || earn(pair(high, high), pair(high, low)));
+    assert_panics(is_worse, || earn(single(high), pair(high, low)));
+
+    // The budget is 3, so a walk can never make the better move.
+    let too_expensive = Edge { needs: 4, ..high };
+    assert_eq!(earn(single(too_expensive), single(low)), Ok(()));
+
+    // Node 0 reads node 1, which reads node 2.
+    let next = |node| vec![single(step(node, 0))];
+    let problem = Problem(vec![next(1), next(2), next(2)]);
+    let costed = problem.graph().costs(
+        Scope::Everything(3),
+        Complete::WithLeftovers,
+        |_, edge, _| edge.cost(),
+    );
+    let shape = costed.unwrap().without_demand();
+    assert_panics("a stand-in has another node as its own stand-in", || {
+        shape.stand_in(|&node| (node + 1).min(2))
+    });
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn place_of_another_shape_panics() {
+    let stop = AtomicFlag::new();
+    let problem = Problem(vec![vec![Outcomes::Single(step(0, 0))]]);
+    let costed = problem.graph().costs(
+        Scope::Everything(3),
+        Complete::WithLeftovers,
+        |_, edge, _| edge.cost(),
+    );
+    let shape = costed.unwrap().without_demand();
+    let other = shape.stand_in(|&node| node);
+    let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+    let table = plan.reserve().unwrap().fill(&stop).unwrap();
+    assert_eq!(table.bound_at(shape.place(&0).unwrap(), 3, 0, -7), 0);
+    let place = other.place(&0).unwrap();
+    assert_panics("the place is from another shape", || table.bounds(place, 3));
+    assert_panics("the place is from another shape", || {
+        table.bound_at(place, 3, 0, -7)
+    });
+}
+
+#[test]
+fn no_headroom_is_refused() {
+    let stop = AtomicFlag::new();
+    let graph = Graph::explore((), 1, &stop, |(), out| out.to((), ())).unwrap();
+    let shape = graph
+        .costs(
+            Scope::Everything(10),
+            Complete::WithLeftovers,
+            |(), (), ()| Cost::new(1),
+        )
+        .unwrap()
+        .covers(10, &scratch(&stop), |()| Cover::new(1))
+        .unwrap();
+    // Ten moves with these scores stay just below a third of the value of an impossible cell.
+    let largest = 33_333_333;
+    for score in [-largest, largest] {
+        let plan = shape.earns(Points, |()| score).unwrap();
+        let table = plan.reserve().unwrap().fill(&stop).unwrap();
+        for budget in 0..=10 {
+            for demand in 0..=10 {
+                let is_possible = budget > 0 && demand <= budget;
+                let moves = if score > 0 { budget } else { demand.max(1) };
+                let best = as_bound(is_possible.then_some(moves * score));
+                assert_eq!(table.bound(at((), budget, demand)), best);
+            }
+        }
+        let refused = Some(BuildError::Refused(Refusal::NoHeadroom));
+        let score = score + score.signum();
+        assert_eq!(shape.earns(Points, |()| score).err(), refused);
+        assert_eq!(
+            shape.earns(FourPoints, |()| [0, 0, 0, score]).err(),
+            refused
+        );
+    }
+}
+
+#[test]
+fn growing_keeps_finished_layers() {
+    let problem = Problem(vec![vec![Outcomes::Single(step(0, 10))]]);
+    let costed = problem.graph().costs(
+        Scope::Everything(5),
+        Complete::WithLeftovers,
+        |_, edge, _| edge.cost(),
+    );
+    let shape = costed.unwrap().without_demand();
+    let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+    let mut growing = plan.into_growing();
+    growing.extend_to(3, &AtomicFlag::new()).unwrap();
+    assert_eq!((growing.filled_cells(), growing.update_count()), (4, 3));
+    let stopped = AtomicFlag::new();
+    stopped.set();
+    assert_eq!(growing.extend_to(5, &stopped), Err(BuildError::Interrupted));
+    assert_eq!(growing.table().bound(at(0, 3, 0)), Bound::AtMost(30));
+    growing.shorten_to(1);
+    assert_eq!((growing.filled_cells(), growing.update_count()), (2, 1));
+    growing.extend_to(5, &AtomicFlag::new()).unwrap();
+    assert_eq!(growing.table().bound(at(0, 5, 0)), Bound::AtMost(50));
+    assert_panics("the demand is above the one of the root", || {
+        growing.best_walk(at(0, 5, 1))
+    });
+    assert_panics("budget 6 is above the scope", || {
+        growing.extend_to(6, &AtomicFlag::new())
+    });
+}
