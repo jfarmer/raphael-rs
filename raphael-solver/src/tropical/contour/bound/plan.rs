@@ -201,41 +201,21 @@ pub(super) fn select<T>(
     stop: &AtomicFlag,
     accept: impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
 ) -> Result<Selection<T>, SolverException> {
-    let priced = Specialists::priced(&settings.simulator_settings)
-        .map(|priced| Graph::compile(*settings, stop, priced, policy::GRAPH_LIMIT));
-    let all_widths = widths(*settings)?;
-    let (exact_widths, node_limit) = match &priced {
-        // In measurements, wider columns cost more labels than pricing did.
-        Some(Ok(graph)) => (
-            &policy::WIDTHS[..1],
-            exact_node_limit(graph, policy::WIDTHS[0], stop)?,
-        ),
-        Some(Err(error)) => {
-            error.refusal()?;
-            (&all_widths[..], policy::GRAPH_LIMIT)
-        }
-        None => (&all_widths[..], policy::GRAPH_LIMIT),
-    };
-    let exact = Graph::compile(*settings, stop, Specialists::Exact, node_limit);
-    let choices = [(Some(exact), exact_widths), (priced, &all_widths[..])];
+    let specialists =
+        Specialists::priced(&settings.simulator_settings).unwrap_or(Specialists::Exact);
     let mut refusals = Refusals::default();
-    for (graph, widths) in choices {
-        let graph = match graph {
-            Some(Ok(graph)) => graph,
-            Some(Err(error)) => {
-                refusals.0.push(error.refusal()?);
-                continue;
-            }
-            None => continue,
-        };
-        for &width in widths {
-            if let Some(accepted) = choose(&graph, width, stop, &mut refusals, &accept)? {
-                return Ok(Selection {
-                    accepted: Some((graph.nodes, accepted)),
-                    refusals,
-                });
+    match Graph::compile(*settings, stop, specialists, policy::GRAPH_LIMIT) {
+        Ok(graph) => {
+            for width in widths(*settings)? {
+                if let Some(accepted) = choose(&graph, width, stop, &mut refusals, &accept)? {
+                    return Ok(Selection {
+                        accepted: Some((graph.nodes, accepted)),
+                        refusals,
+                    });
+                }
             }
         }
+        Err(error) => refusals.0.push(error.refusal()?),
     }
     Ok(Selection {
         accepted: None,
