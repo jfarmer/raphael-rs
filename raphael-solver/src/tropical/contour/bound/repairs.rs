@@ -117,7 +117,6 @@ pub(in crate::tropical::contour) struct RepairBound {
     /// For each CP, the sets that it can pay for and that no other one beats at both prices. The low
     /// gains fall and the high ones rise.
     sets: Vec<Box<[Gains]>>,
-    swapped: Option<super::swapped::Swapped>,
 }
 
 fn useful_sets(sets: &[Repair], low: Budget, high: Budget) -> Box<[Gains]> {
@@ -250,46 +249,7 @@ impl RepairBound {
             let affordable = &all[..all.partition_point(|set| set.cp <= cp)];
             sets.push(useful_sets(affordable, budgets[0], budgets[1]));
         }
-        let mut this = Self {
-            low,
-            high,
-            sets,
-            swapped: None,
-        };
-        let columns = setting("SWAPPED", option_env!("SWAPPED"), 0);
-        if columns > 0 {
-            let nodes = &this.low.nodes;
-            let graph = super::schedule::Graph::compile(
-                *settings,
-                &AtomicFlag::new(),
-                nodes.relaxation,
-                policy::GRAPH_LIMIT,
-            )
-            .unwrap();
-            let live: Vec<_> = (this.low.table.schedule().places.iter())
-                .map(Option::is_some)
-                .collect();
-            let demand = budgets[0].demand(i32::from(sim.max_progress)) as usize;
-            let rows = live.iter().filter(|&&live| live).count();
-            let cells = (demand + 1) * rows * 3 * (columns as usize + 1);
-            if cells > 5 << 30 {
-                log::info!(
-                    "beam swapped table: too large, {rows} rows, {} MiB",
-                    cells >> 19
-                );
-                return this;
-            }
-            let root = this.upper(SimulationState::new(sim), 0).unwrap_or(0);
-            let most = root.min(sim.max_quality.into()) + 1;
-            this.swapped = Some(super::swapped::Swapped::build(
-                graph,
-                &live,
-                budgets[0],
-                most,
-                columns as usize,
-            ));
-        }
-        this
+        Self { low, high, sets }
     }
 
     pub(in crate::tropical::contour) fn bytes(&self) -> usize {
@@ -320,23 +280,9 @@ impl RepairBound {
         })
     }
 
-    pub(in crate::tropical::contour) fn spread(&self) {
-        if let Some(swapped) = &self.swapped {
-            swapped.spread();
-        }
-    }
-
     /// Lower the bounds of `labels`, which are sorted by their effects, and drop those below
     /// `min_upper`.
     pub(in crate::tropical::contour) fn lower_all(&self, labels: &mut Vec<Label>, min_upper: i32) {
-        if let Some(swapped) = &self.swapped {
-            let kept: Vec<_> = (labels.par_iter())
-                .map(|label| swapped.may_reach(label, min_upper))
-                .collect();
-            let mut kept = kept.into_iter();
-            labels.retain(|_| kept.next().unwrap());
-            return;
-        }
         labels.par_chunks_mut(1024).for_each(|labels| {
             for run in labels.chunk_by_mut(|a, b| a.effects() == b.effects()) {
                 let Some(frozen) = self.freeze(run[0].effects()) else {

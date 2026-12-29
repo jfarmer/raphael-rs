@@ -3,6 +3,7 @@ use super::{
     Effects, SimulationState, Statistics,
     bound::{
         BuiltBound, Frozen, FrozenRepairs, PlannedBound, PlannedRepairs, Refusals, RepairBound,
+        Swapped,
     },
 };
 use crate::tropical::{
@@ -21,6 +22,8 @@ pub(in crate::tropical) struct PooledQualityBound {
     refusals: Refusals,
     /// A second bound, for the states that `bound` does not exclude.
     repairs: Option<RepairBound>,
+    /// For the experiment: used instead of `repairs`.
+    swapped: Option<Swapped>,
     /// See `PlannedBound::work`.
     work: Option<u64>,
 }
@@ -94,6 +97,7 @@ impl PooledQualityBound {
             bound,
             refusals,
             repairs: None,
+            swapped: None,
             work,
         })
     }
@@ -113,6 +117,13 @@ impl PooledQualityBound {
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Whole Repairs");
+        self.work = None;
+        if super::bound::setting("SWAPPED", option_env!("SWAPPED"), 0) > 0 {
+            if let BuiltBound::Table(first) = &self.bound {
+                self.swapped = Swapped::build(first);
+            }
+            return Ok(());
+        }
         self.repairs = planned.build(stop, stats)?;
         Ok(())
     }
@@ -128,6 +139,7 @@ impl PooledQualityBound {
             bound: BuiltBound::SearchWithoutTable,
             refusals: Refusals::table_too_large(),
             repairs: None,
+            swapped: None,
             work: None,
         }
     }
@@ -149,17 +161,16 @@ impl PooledQualityBound {
             BuiltBound::Table(bound) => bound.bytes(),
             BuiltBound::SearchWithoutTable => 0,
         };
-        first + self.repairs.as_ref().map_or(0, RepairBound::bytes)
-    }
-
-    pub(super) fn spread(&self) {
-        if let Some(repairs) = &self.repairs {
-            repairs.spread();
-        }
+        first
+            + self.repairs.as_ref().map_or(0, RepairBound::bytes)
+            + self.swapped.as_ref().map_or(0, Swapped::bytes)
     }
 
     /// See `RepairBound::lower_all`. `labels` are the ones that a pass takes.
     pub(super) fn lower_taken(&self, labels: &mut Vec<super::Label>, min_upper: u16) {
+        if let (Some(swapped), BuiltBound::Table(first)) = (&self.swapped, &self.bound) {
+            swapped.retain(first, labels, min_upper.into());
+        }
         if let Some(repairs) = self.repairs.as_ref().filter(|_| super::bound::lazy()) {
             repairs.lower_all(labels, min_upper.into());
         }
