@@ -18,7 +18,7 @@ pub(super) fn graph(s: SolverSettings, axis: Axis) -> Graph {
 fn row(table: &PriceTable, k: usize, node: NodeId) -> Vec<MaxPlus<i32>> {
     let row = table.row(k, node);
     let columns = 0..table.table.values().layout().needed(k).width();
-    columns.map(|column| value(row, column)).collect()
+    columns.map(|column| row.at(column)).collect()
 }
 
 /// The number of values of each length.
@@ -334,7 +334,7 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
         let p = index % g.nodes.relaxation.columns.width();
         let mut best = NEG;
         if k > 1 {
-            let MaxPlus(v) = value(table.row(k - 1, g.tick[id]), p);
+            let MaxPlus(v) = table.row(k - 1, g.tick[id]).at(p);
             if v > NEG / 2 {
                 best = v + table.price.tick;
             }
@@ -346,7 +346,7 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
                 Some(_) if k == e.to.delay.get().into() && column == 0 => 0,
                 Some(_) => {
                     let rest = k - usize::from(e.to.delay.get());
-                    value(table.row(rest, e.to.child), column).0
+                    table.row(rest, e.to.child).at(column).0
                 }
             };
             if v < NEG / 2 {
@@ -361,7 +361,7 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
         for [normal, poor] in &g.edges[id].either {
             best = best.max(after(normal).min(after(poor)));
         }
-        let MaxPlus(v) = value(table.row(k, NodeId(id)), p);
+        let MaxPlus(v) = table.row(k, NodeId(id)).at(p);
         assert_eq!(best, if v < NEG / 2 { NEG } else { v }, "{k} {id} {p}");
     }
 }

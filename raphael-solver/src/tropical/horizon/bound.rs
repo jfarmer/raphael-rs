@@ -28,7 +28,7 @@ use classes::{CapCheck, Classes};
 use dp_tables::{
     memory::{SearchMemory, vec_bytes},
     strip::{self, Strip},
-    table::{Cell, Cells, Choice, End, FillError, Layout, Move, MoveOf, Row, Rules, Table},
+    table::{Cells, Choice, End, FillError, Layout, Move, MoveOf, Row, Rules, Table},
 };
 use raphael_sim::*;
 use std::{
@@ -410,7 +410,7 @@ impl PricePlan {
     /// The plan for tables in which no nodes share a row.
     fn for_nodes(nodes: usize, columns: Strip) -> Option<Self> {
         let length = Layout::everything(nodes, columns, 1);
-        Self::new(TABLE_BYTES / length.cell_bytes::<MaxPlus<i32>>())
+        Self::new(TABLE_BYTES.0 / length.cell_bytes::<<PricedMoves as Rules>::Value>())
     }
 
     // The number of prices whose tables all fit when they reach length `end`.
@@ -608,7 +608,7 @@ impl PriceTables {
 
     fn bytes(&self) -> usize {
         let tables = self.tables.iter().map(|table| table.table.bytes());
-        self.rows.exact.bytes() + self.rows.free_durability.bytes() + tables.sum::<usize>()
+        self.rows.exact.bytes + self.rows.free_durability.bytes + tables.sum::<usize>()
     }
 
     /// Free the lengths above `end`. `extend_to` fills them again.
@@ -663,6 +663,10 @@ impl PriceTables {
     }
 }
 
+fn moves_bytes<E>(moves: &Vec<Moves<E>>) -> usize {
+    vec_bytes(moves) + moves.iter().map(Moves::bytes).sum::<usize>()
+}
+
 /// The rows of a price table and the moves that fill them.
 struct Rows {
     layout: Layout,
@@ -670,6 +674,8 @@ struct Rows {
     of: Vec<Row>,
     /// The moves of each node of the table. The weight of a move is what it spends and earns.
     moves: Vec<Moves<Move<Term>>>,
+    /// The memory of these fields. The search asks for it after every batch of labels.
+    bytes: usize,
 }
 
 impl Rows {
@@ -708,12 +714,14 @@ impl Rows {
                     .collect(),
             }
         });
-        let moves = moves.collect();
+        let moves: Vec<_> = moves.collect();
         let lengths = usize::from(MAX_HORIZON) + 1;
         let layout = Layout::everything(owners.len(), g.nodes.relaxation.columns, lengths);
         let of = (0..owner_of.len()).map(|id| layout.row(number(NodeId(id))));
+        let of = of.collect();
         Self {
-            of: of.collect(),
+            bytes: layout.bytes() + vec_bytes(&of) + moves_bytes(&moves),
+            of,
             moves,
             layout,
         }
@@ -723,11 +731,6 @@ impl Rows {
     fn work(&self, count: usize) -> u64 {
         let moves = |NodeId(row)| self.moves[row].iter().count();
         self.layout.work(count, moves)
-    }
-
-    fn bytes(&self) -> usize {
-        let moves = self.moves.iter().map(Moves::bytes).sum::<usize>();
-        self.layout.bytes() + vec_bytes(&self.of) + vec_bytes(&self.moves) + moves
     }
 }
 
@@ -763,6 +766,8 @@ struct PricedMoves {
     rows: Arc<Rows>,
     /// The weight of each move of `rows`.
     weights: Vec<Moves<MaxPlus<i32>>>,
+    /// The memory of `weights`.
+    bytes: usize,
 }
 
 impl PricedMoves {
@@ -771,8 +776,10 @@ impl PricedMoves {
             .moves
             .iter()
             .map(|moves| moves.map(|m| price.value(m.weight)));
+        let weights = weights.collect();
         Self {
-            weights: weights.collect(),
+            bytes: moves_bytes(&weights),
+            weights,
             rows: Arc::clone(rows),
         }
     }
@@ -813,16 +820,7 @@ impl Rules for PricedMoves {
 
     /// All tables share `rows`, so `PriceTables::bytes` counts it.
     fn bytes(&self) -> usize {
-        vec_bytes(&self.weights) + self.weights.iter().map(Moves::bytes).sum::<usize>()
-    }
-}
-
-/// The value in a column of a row of `PriceTable`.
-#[inline]
-fn value(row: Cells<'_, MaxPlus<i32>>, column: usize) -> MaxPlus<i32> {
-    match row.at(column) {
-        Cell::Value(value) => value,
-        Cell::Unneeded => unreachable!("the table has every column"),
+        self.bytes
     }
 }
 
@@ -911,7 +909,7 @@ impl PriceTable {
 
     fn upper(&self, s: SimulationState, k: usize, node: NodeId, p: usize) -> i32 {
         debug_assert!(self.table.values().layout().needed(k).contains(p));
-        let v = value(self.row(k, node), p);
+        let v = self.row(k, node).at(p);
         if v.0 < NEG / 2 {
             return NEG;
         }
@@ -1316,7 +1314,7 @@ impl FrozenBound for Frozen<'_> {
             let mut excess = i32x8::MAX;
             for table in bound.prices.newest_first() {
                 let row = table.row(k, node);
-                let values = i32x8::new(demand.map(|demand| value(row, demand as usize).0));
+                let values = i32x8::new(demand.map(|demand| row.at(demand as usize).0));
                 let MaxPlus(upper) = MaxPlus(values) * table.credit(resources, self.effects, k);
                 excess = excess.min(upper - target);
                 if excess.simd_lt(i32x8::ZERO).all() {

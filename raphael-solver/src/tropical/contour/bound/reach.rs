@@ -17,7 +17,7 @@ fn reach(rows: &[PackedRow], stop: &AtomicFlag) -> Result<Reach, ReachError> {
     nodes.sort_by_key(|node| Reverse(rows[node.0].limit));
     let merged = Merged::new(nodes.iter().map(|&node| {
         let row = &rows[node.0];
-        let moves = row.arcs().iter().map(|&arc| Move::from(arc).into());
+        let moves = row.arcs.iter().map(|&arc| Move::from(arc).into());
         (node, row.group, moves)
     }));
     let h = rows[nodes[0].0].limit as usize;
@@ -37,9 +37,9 @@ pub(super) fn strips(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        model::{Grid, Potential},
+        model::{Columns, Potential},
         plan::Plan,
-        row::{Code, Scale},
+        row::Code,
         schedule::{Arc, Group, PackedRow, TableNode, tests::compile},
         table::Table,
     };
@@ -55,7 +55,11 @@ mod tests {
 
     fn row(limit: u32, single: Vec<Arc>) -> PackedRow {
         let either = Vec::new();
-        PackedRow::new(limit, group(0), Moves { single, either })
+        PackedRow {
+            limit,
+            group: group(0),
+            arcs: Moves { single, either },
+        }
     }
 
     fn arc(child: u32, gain: u16, delay: u16, start: u16) -> Arc {
@@ -88,28 +92,23 @@ mod tests {
             sim.max_durability = 5 * rng.random_range(2..=8);
             sim.max_progress = rng.random_range(100..=1500);
             sim.adversarial = rng.random();
-            let sim_quality = sim.max_quality;
             let settings = CheckedSettings::new(settings).unwrap();
             let graph = compile(settings);
-            let grid = Grid {
-                cp_step: rng.random_range(1..=2),
-                progress_scale: policy::WIDTHS[0],
-            };
-            let packed = graph.pack_rows(grid).unwrap();
-            let target = packed.budget.demand(i32::from(settings.max_progress()));
-            match strips(&packed.rows, target as usize, &stop) {
+            let index = graph.index_rows(rng.random_range(1..=2)).unwrap();
+            let columns = Columns::new(&settings.simulator_settings, policy::WIDTHS[0]);
+            let rows = index.pack_rows(columns).unwrap();
+            let target = columns.demand(i32::from(settings.max_progress()));
+            match strips(&rows, target as usize, &stop) {
                 Err(TableError::NoSolution) => continue,
                 strips => assert!(strips.is_ok()),
             }
             tables += 1;
-            let reach = reach(&packed.rows, &stop).unwrap();
+            let reach = reach(&rows, &stop).unwrap();
 
             let every_column = Strip::covering(0, target as usize);
-            let layers = packed.rows.iter().map(|row| row.limit).max().unwrap() + 1;
-            let scale = Scale {
-                target: sim_quality,
-            };
-            let plan = Plan::new(packed, vec![every_column; layers as usize], scale);
+            let layers = rows.iter().map(|row| row.limit).max().unwrap() + 1;
+            let strips = vec![every_column; layers as usize];
+            let plan = Plan::new(&index, columns, rows, strips);
             let table = Table::build(plan.fitting().ok().unwrap(), &stop)
                 .ok()
                 .unwrap();
@@ -138,7 +137,11 @@ mod tests {
         let single = arc(0, 50, 2, 10);
         let either = [arc(0, 40, 2, 10); 2];
         for (single, either, most) in [(vec![single], vec![], 50), (vec![], vec![either], 40)] {
-            let row = PackedRow::new(10, group(0), Moves { single, either });
+            let row = PackedRow {
+                limit: 10,
+                group: group(0),
+                arcs: Moves { single, either },
+            };
             let rows = [row];
             let stop = AtomicFlag::new();
             assert!(strips(&rows, most, &stop).is_ok());

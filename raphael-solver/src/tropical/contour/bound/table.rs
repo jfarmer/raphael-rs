@@ -2,27 +2,27 @@ use super::{
     plan::{FittingPlan, Plan},
     refusal::TableError,
     row::{Code, Scale},
-    schedule::{Arc, PackedRow, Schedule},
+    schedule::{Arc, Schedule},
 };
 use crate::AtomicFlag;
-use crate::tropical::Statistics;
+use crate::tropical::{Statistics, graph::Moves};
 use dp_tables::{
     NodeId,
     memory::vec_bytes,
-    table::{Cell, End, Move, MoveOf, Row, Rules, Values},
+    table::{End, Move, MoveOf, Row, Rules, Values},
 };
 
-/// The arcs of the rows of a table. The weight of a move is the quality that it adds.
+/// The arcs of each row of a table. The weight of a move is the quality that it adds.
 pub(super) struct QualityMoves {
-    rows: Vec<PackedRow>,
+    arcs: Vec<Moves<Arc>>,
     /// The code of a finish without more quality.
     finish: Code,
 }
 
 impl QualityMoves {
-    pub(super) fn new(rows: Vec<PackedRow>, scale: Scale) -> Self {
+    pub(super) fn new(arcs: Vec<Moves<Arc>>, scale: Scale) -> Self {
         Self {
-            rows,
+            arcs,
             finish: scale.finish(),
         }
     }
@@ -59,18 +59,17 @@ impl Rules for QualityMoves {
 
     #[inline]
     fn moves(&self, NodeId(row): NodeId) -> impl Iterator<Item = MoveOf<Self>> {
-        self.rows[row].arcs().single.iter().map(|&arc| arc.into())
+        self.arcs[row].single.iter().map(|&arc| arc.into())
     }
 
     #[inline]
     fn pairs(&self, NodeId(row): NodeId) -> impl Iterator<Item = [MoveOf<Self>; 2]> {
-        let either = self.rows[row].arcs().either.iter();
+        let either = self.arcs[row].either.iter();
         either.map(|pair| pair.map(Move::from))
     }
 
     fn bytes(&self) -> usize {
-        let arcs = self.rows.iter().map(|row| row.arcs().bytes());
-        vec_bytes(&self.rows) + arcs.sum::<usize>()
+        vec_bytes(&self.arcs) + self.arcs.iter().map(Moves::bytes).sum::<usize>()
     }
 }
 
@@ -113,22 +112,19 @@ impl Table {
     }
 
     /// The quality that a state has earned and can still add with the budget of layer `t`. `demand`
-    /// is the progress that it needs. This is the target if `demand` is below the columns of the
-    /// layer. Return `None` if the state cannot finish.
+    /// is the progress that it needs. Return `None` if the state cannot finish.
     #[inline]
     pub(super) fn upper(&self, t: usize, row: Row, demand: usize, earned: u32) -> Option<u32> {
         let scale = self.schedule.scale;
-        match self.values.read(t, row, demand) {
-            Cell::Value(code) => Some(earned + scale.quality(code)?),
-            Cell::Unneeded => Some(u32::from(scale.target)),
-        }
+        let code = self.values.read(t, row, demand);
+        Some(earned + scale.quality(code)?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{
-        model::{Edge, Grid, Potential},
+        model::{Columns, Edge, Potential},
         schedule::{Graph, Nodes, Place, tests::compile},
         tests::small_plan,
     };
@@ -139,14 +135,16 @@ mod tests {
     use std::num::NonZeroUsize;
 
     impl Table {
-        pub(in crate::tropical::contour::bound) fn try_grid(
+        pub(in crate::tropical::contour::bound) fn try_columns(
             graph: &Graph,
-            grid: Grid,
+            cp_step: i32,
+            columns: Columns,
             layers: usize,
             stop: &AtomicFlag,
         ) -> Option<Self> {
-            let mut plan = Plan::for_graph(graph, grid, stop).ok()?;
-            plan.share(layers.try_into().ok()?);
+            let index = graph.index_rows(cp_step)?;
+            let mut plan = Plan::with_columns(&index, columns, stop).ok()?;
+            plan.table.share(layers.try_into().ok()?);
             Self::build(plan.fitting().ok()?, stop).ok()
         }
 
@@ -165,10 +163,7 @@ mod tests {
                     self.values.cells(t, row)?;
                     let strip = layout.needed(t);
                     let columns = strip.lo()..strip.lo() + strip.width();
-                    let cells = columns.map(|column| match self.values.read(t, row, column) {
-                        Cell::Value(code) => code,
-                        Cell::Unneeded => unreachable!("the strip has the column"),
-                    });
+                    let cells = columns.map(|column| self.values.read(t, row, column));
                     Some((t, row, cells.collect()))
                 })
             })
@@ -187,9 +182,7 @@ mod tests {
             assert!(g.nodes.by_id() == nodes.by_id());
             let check = |t: usize, i: usize, p: usize| {
                 let Place { potential, row } = schedule.places[i].unwrap();
-                let Cell::Value(cell) = values.read(t, row, p) else {
-                    unreachable!("the layer needs the row");
-                };
+                let cell = values.read(t, row, p);
                 let Potential { phase, offset } = potential;
                 let y = t as i32 - offset;
                 let mut best = Code::CANNOT_FINISH;
@@ -204,16 +197,12 @@ mod tests {
                         let place = schedule.places[child].unwrap();
                         let next = (y - cost + place.potential.offset) as usize;
                         assert!(next < t && values.cells(next, place.row).is_some());
-                        let r = schedule.budget.demand(e.progress) as usize;
-                        match values.read(next, place.row, p.saturating_sub(r)) {
-                            Cell::Value(mut child) => {
-                                if p <= r && e.progress > 0 {
-                                    child += finish;
-                                }
-                                child * e.quality as u16
-                            }
-                            Cell::Unneeded => Code::TARGET,
+                        let r = schedule.columns.demand(e.progress) as usize;
+                        let mut child = values.read(next, place.row, p.saturating_sub(r));
+                        if p <= r && e.progress > 0 {
+                            child += finish;
                         }
+                        child * e.quality as u16
                     };
                     for e in &g.edges()[i].single {
                         best += value(e);
@@ -258,18 +247,15 @@ mod tests {
         sim.allowed_actions = allowed_actions;
         sim.adversarial = adversarial;
         let graph = compile(CheckedSettings::new(settings).unwrap());
-        let grid = Grid {
-            cp_step: 1,
-            progress_scale: policy::WIDTHS[0],
-        };
-        let exact = Table::try_grid(&graph, grid, 1, &stop).unwrap();
+        let columns = Columns::new(&settings.simulator_settings, policy::WIDTHS[0]);
+        let exact = Table::try_columns(&graph, 1, columns, 1, &stop).unwrap();
         for (_, _, cells) in exact.rows() {
             // The cells that can finish come first. Formal verification of the shortcut in
             // `Code::raise` needs this order.
             assert!(cells.is_sorted_by_key(|&code| code == Code::CANNOT_FINISH));
         }
         for size in [2, 3, 6] {
-            let table = Table::try_grid(&graph, grid, size, &stop).unwrap();
+            let table = Table::try_columns(&graph, 1, columns, size, &stop).unwrap();
             assert!(table.bytes() < exact.bytes());
             for (t, row, cells) in exact.rows() {
                 let first = exact.values.layout().needed(t).lo();
