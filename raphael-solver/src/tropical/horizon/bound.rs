@@ -31,6 +31,7 @@ use dp_tables::{
 };
 use raphael_sim::*;
 use std::{
+    iter,
     num::{NonZeroU8, NonZeroU16},
     ops::RangeInclusive,
     sync::Arc,
@@ -735,10 +736,6 @@ impl Rows {
         }
         let number = |NodeId(id): NodeId| numbers[owner_of[id].0];
         let moves = owners.iter().map(|&id| {
-            let mut moves = g.edges[id].map(|e| Move {
-                child: number(e.to.child),
-                ..e.to.with_weight(e.term())
-            });
             // One step without an action. It cannot be the last step. `Table::best_walk` prefers the
             // first move at a tie, so `witness` never uses Waste Not if durability is free.
             let tick = Move {
@@ -749,8 +746,17 @@ impl Rows {
                 end: End::Allowed,
                 weight: T,
             };
-            moves.single.insert(0, tick);
-            moves
+            let to_move = |e: &Edge| Move {
+                child: number(e.to.child),
+                ..e.to.with_weight(e.term())
+            };
+            let Moves { single, either } = &g.edges[id];
+            Moves {
+                single: iter::once(tick).chain(single.iter().map(to_move)).collect(),
+                either: (either.iter())
+                    .map(|pair| pair.each_ref().map(to_move))
+                    .collect(),
+            }
         });
         let moves = moves.collect();
         let lengths = usize::from(MAX_HORIZON) + 1;

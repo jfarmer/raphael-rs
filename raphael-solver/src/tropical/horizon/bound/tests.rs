@@ -561,11 +561,13 @@ fn a_graph_with_too_many_columns_is_declined() {
 
 #[test]
 fn split_heart_needs_few_nodes_and_room_for_four_prices() {
+    let layers = 4 * (usize::from(DEFAULT_HORIZON) + 1);
+    let widest = TABLE_BYTES / size_of::<i32>() / layers / 7_520;
     for (nodes, width, split) in [
         (24_000, 4, true),
         (24_002, 4, false),
-        (7_520, 364, true),
-        (7_520, 368, false),
+        (7_520, widest, true),
+        (7_520, widest + 1, false),
     ] {
         let plan = PricePlan::for_split(nodes, Strip::first(width));
         assert_eq!(plan.is_some(), split, "{nodes} {width}");
