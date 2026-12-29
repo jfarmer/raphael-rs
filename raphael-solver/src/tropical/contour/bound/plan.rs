@@ -269,6 +269,78 @@ pub(super) fn select<T>(
     })
 }
 
+/// For an experiment: one line for each table that could be chosen, from the finest to the coarsest.
+pub(in crate::tropical) fn ledger(settings: CraftSettings, stop: &AtomicFlag) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut graphs = vec![("exact", Specialists::Exact)];
+    graphs
+        .extend(Specialists::priced(&settings.simulator_settings).map(|priced| ("priced", priced)));
+    let Ok(all_widths) = widths(*settings) else {
+        return lines;
+    };
+    for (name, specialists) in graphs {
+        let Ok(graph) = Graph::compile(*settings, stop, specialists, policy::GRAPH_LIMIT) else {
+            lines.push(format!("{name} no-graph"));
+            continue;
+        };
+        let nodes = graph.nodes.by_id().len();
+        for &progress_scale in &all_widths {
+            let mut small = false;
+            for cp_step in policy::QUANTA {
+                let grid = Grid {
+                    cp_step,
+                    progress_scale,
+                };
+                let Some(packed) = graph.pack_rows(grid) else {
+                    lines.push(format!("{name} {progress_scale} {cp_step} unrepresentable"));
+                    continue;
+                };
+                let arcs: usize = packed
+                    .rows
+                    .iter()
+                    .map(|row| row.arcs().iter().count())
+                    .sum();
+                let longest = packed.rows.iter().flat_map(|row| row.arcs().iter());
+                let longest = longest.map(|arc| arc.delay.get()).max().unwrap_or(1) as usize;
+                let mut limits = packed.counted_limits.clone();
+                limits.sort_unstable_by_key(|&limit| std::cmp::Reverse(limit));
+                let Ok(mut plan) = Plan::for_graph(&graph, grid, stop) else {
+                    lines.push(format!("{name} {progress_scale} {cp_step} no-plan"));
+                    continue;
+                };
+                let layout = plan.table.values().layout();
+                let mut widest = vec![0usize; longest];
+                for t in 0..layout.layers() {
+                    let live = limits.partition_point(|&limit| limit as usize >= t);
+                    widest[t % longest] = widest[t % longest].max(live * layout.needed(t).width());
+                }
+                let old_buffers = widest.iter().sum::<usize>() + widest.iter().max().unwrap();
+                let work = plan.table.work();
+                for share in 1..=(policy::BLOCK_CP / cp_step) as usize {
+                    if share > 1 {
+                        plan.share(NonZeroUsize::new(share).unwrap());
+                    }
+                    let layout = plan.table.values().layout();
+                    let counted = layout.cells_for(plan.counted_limits.clone());
+                    let old = counted + if share > 1 { old_buffers } else { 0 };
+                    let (cells, bytes) = (layout.cells(), plan.table.bytes());
+                    small |= share == 1 && cp_step == 1 && bytes <= 1 << 28;
+                    lines.push(format!(
+                        "{name} {progress_scale} {cp_step} {share} nodes {nodes} arcs {arcs} layers {} \
+                         work {work} cells {cells} counted {counted} old {old} buffers {} bytes {bytes}",
+                        layout.layers(),
+                        plan.table.buffer_cells(),
+                    ));
+                }
+            }
+            if small {
+                break;
+            }
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{

@@ -43,7 +43,6 @@ impl CheckedSettings {
 pub(super) struct CraftSettings(CheckedSettings);
 
 impl CraftSettings {
-    #[cfg(test)]
     pub(super) fn new(settings: SolverSettings) -> Result<Self, SolverException> {
         CheckedSettings::new(settings).map(Self)
     }

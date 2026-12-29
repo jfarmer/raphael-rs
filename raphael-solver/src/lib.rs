@@ -10,7 +10,7 @@ mod macro_solver;
 pub use macro_solver::MacroSolver;
 
 mod tropical;
-pub use tropical::{Statistics as TropicalSolverStats, TropicalSolver};
+pub use tropical::{Statistics as TropicalSolverStats, TropicalSolver, table_ledger};
 
 mod utils;
 pub use utils::AtomicFlag;

@@ -234,3 +234,5 @@ impl FrozenBound for Frozen<'_> {
 
 #[cfg(test)]
 mod tests;
+
+pub(in crate::tropical) use plan::ledger;

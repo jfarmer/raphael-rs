@@ -118,3 +118,8 @@ impl<'a> TropicalSolver<'a> {
 
 #[cfg(test)]
 mod tests;
+
+/// For an experiment: see `contour::bound::plan::ledger`.
+pub fn table_ledger(settings: SolverSettings, stop: &AtomicFlag) -> Vec<String> {
+    CraftSettings::new(settings).map_or(Vec::new(), |settings| contour::ledger(settings, stop))
+}

@@ -491,3 +491,5 @@ mod stellar {
         assert!(improved > 0);
     }
 }
+
+pub(in crate::tropical) use bound::ledger;
