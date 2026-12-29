@@ -86,8 +86,8 @@ pub trait Rules: Sync {
         None
     }
 
-    fn shifts(&self, node: NodeId) -> impl Iterator<Item = MoveOf<Self>> {
-        self.moves(node)
+    fn edges(&self, _node: NodeId, _t: usize) -> &[crate::row::WholeMove<<Self::Value as Value>::Weight>] {
+        &[]
     }
 
     /// The moves with two outcomes. Each has the worse value of the two.
@@ -114,6 +114,8 @@ struct Layer {
     needed: Strip,
     /// `needed` and the later columns that a layer that reads this one needs.
     buffered: Strip,
+    /// Cells before each buffered row.
+    pad: usize,
     group: usize,
     /// The columns of the group.
     stored: Strip,
@@ -173,6 +175,7 @@ impl Layout {
         let layers = strips.into_iter().enumerate().map(|(group, needed)| Layer {
             needed,
             buffered: needed,
+            pad: 0,
             group,
             stored: needed,
         });
@@ -288,7 +291,7 @@ impl Layout {
     /// `count`th layer after it.
     fn buffer_cells(&self, rows: usize, t: usize, count: usize) -> usize {
         let layers = self.layers.iter().skip(t).step_by(count);
-        let widest = layers.map(|layer| layer.buffered.width()).max();
+        let widest = layers.map(|layer| layer.pad + layer.buffered.width()).max();
         rows.saturating_mul(widest.unwrap_or(0))
     }
 
@@ -428,6 +431,7 @@ impl<V: Value> Values<V> {
         let Layer {
             needed: from,
             buffered,
+            pad,
             group,
             stored: strip,
         } = layout.layers[t];
@@ -436,7 +440,7 @@ impl<V: Value> Values<V> {
             .with_min_len(LEAST_CELLS.div_ceil(from.width()))
             .for_each(|(cells, &NodeId(node))| {
                 let cells = &mut cells[from.lo() - strip.lo()..][..from.width()];
-                let values = &layer[node * buffered.width()..][..from.width()];
+                let values = &layer[node * (pad + buffered.width()) + pad..][..from.width()];
                 for (cell, &value) in cells.iter_mut().zip(values) {
                     *cell += value;
                 }
@@ -574,7 +578,8 @@ impl<V: Value> Recent<V> {
             old.free.extend(old.layers.pop_back());
         }
         if let Some(mut rows) = old.free.pop_front() {
-            let width = layout.layers[t - window.full].buffered.width();
+            let Layer { buffered, pad, .. } = layout.layers[t - window.full];
+            let width = pad + buffered.width();
             rows.clear();
             rows.par_extend(&layer[..window.old_rows * width]);
             old.layers.push_front(rows);
@@ -640,7 +645,11 @@ impl<R: Rules> Table<R> {
         }
         let longest_delay: NonZeroUsize = longest_delay.into();
         let mut layout = layout;
+        let last = layout.layers.iter().map(|l| l.needed.lo() + l.needed.width()).max().unwrap_or(0);
+        let gain = (0..layout.rows.len()).flat_map(|n| rules.moves(NodeId(n)).map(|m| usize::from(m.gain))).max();
+        let pad = gain.unwrap_or(0).min(last).next_multiple_of(crate::strip::W);
         for t in 0..layout.layers.len() {
+            layout.layers[t].pad = pad;
             let end = (t + longest_delay.get()).min(layout.layers.len() - 1);
             let mut strip = layout.layers[t].needed;
             for later in &layout.layers[t..=end] {
@@ -745,7 +754,7 @@ impl<R: Rules> Table<R> {
                 Some(recent) => {
                     let layout = &self.values.layout;
                     let mut layer = recent.full.free.pop_front().expect("a buffer is free");
-                    let size = layout.rows.len() * layout.layers[t].buffered.width();
+                    let size = layout.rows.len() * (layout.layers[t].pad + layout.layers[t].buffered.width());
                     part(4, || layer.resize(size, R::LEAST));
                     layer
                 }
@@ -818,9 +827,16 @@ impl<R: Rules> Table<R> {
                 .collect(),
         };
         let layers = (0..t).rev().zip(cells).map(|(t, cells)| {
+            let from = layout.layers[t];
+            let (cells, stride, from) = if self.recent.is_some() {
+                (&cells[from.pad..], from.pad + from.buffered.width(), from.buffered)
+            } else {
+                (&cells[..], from.needed.width(), from.needed)
+            };
             Rows::new(
                 cells,
-                if self.recent.is_some() { layout.layers[t].buffered } else { layout.layers[t].needed },
+                stride,
+                from,
                 to,
                 self.rules.end(t),
                 R::MOST,
@@ -830,19 +846,26 @@ impl<R: Rules> Table<R> {
             t,
             layers: layers.collect(),
         };
-        let is_whole = to.width() % crate::strip::W == 0
-            && earlier.layers.iter().all(|rows| rows.is_whole && rows.covers);
-        let skip = (std::env::var("NO_TILES").is_ok(), std::env::var("NO_SHIFTS").is_ok());
-        let whole = is_whole.then(|| {
+        let Layer { buffered, pad, .. } = layout.layers[t];
+        let (pad, stride) = if self.recent.is_some() { (pad, pad + buffered.width()) } else { (0, to.width()) };
+        let whole = self.recent.is_some().then(|| {
+            let recent = self.recent.as_ref().unwrap();
             // The first one is for a delay of 0, which no move has.
-            let empty = crate::row::WholeRows { blocks: &[], len: 0 };
-            std::iter::once(empty).chain(earlier.layers.iter().map(Rows::whole)).collect::<Vec<_>>()
+            let empty = crate::row::WholeRows { cells: &[][..], stride: 0, base: 0, first: 0 };
+            let layers = (0..t).rev().zip(recent.layers()).map(|(t, cells)| {
+                let from = layout.layers[t];
+                crate::row::WholeRows {
+                    cells,
+                    stride: from.pad + from.buffered.width(),
+                    base: from.pad + to.lo() - from.needed.lo(),
+                    first: from.needed.lo(),
+                }
+            });
+            std::iter::once(empty).chain(layers).collect::<Vec<_>>()
         });
-        if std::env::var("COVER").is_ok() {
-            let c = earlier.layers.iter().filter(|r| r.covers).count(); println!("COVER{} {t} {is_whole} {} reads {c} of {} lo {} width {}", size_of::<R::Value>(), self.values.layout.live(t), earlier.layers.len(), to.lo(), to.width());
-        }
+        let end = self.rules.end(t);
         (layer
-            .par_chunks_mut(if self.recent.is_some() { layout.layers[t].buffered.width() } else { to.width() })
+            .par_chunks_mut(stride)
             .zip(&layout.rows)
             .enumerate())
         .with_min_len(LEAST_CELLS.div_ceil(to.width()))
@@ -851,15 +874,20 @@ impl<R: Rules> Table<R> {
         .for_each(|(node, (cells, _))| {
             let node = NodeId(node);
             cells.fill(R::LEAST);
+            let (front, cells) = cells.split_at_mut(pad);
             let cells = &mut cells[..to.width()];
             // With a `for` loop, the compiler does not inline `moves`.
             if let (Some(whole), Some(moves)) = (&whole, self.rules.whole(node, t)) {
-                if !skip.0 { crate::row::raise_tiles(cells.as_chunks_mut().0, moves, whole); }
-                if !skip.1 { self.rules.shifts(node).for_each(|m| {
-                    if let Some(source) = earlier.read(m) {
-                        source.relax(cells);
+                crate::row::raise_tiles(cells.as_chunks_mut().0, moves, whole);
+                for m in self.rules.edges(node, t) {
+                    // Column `gain` also gets the value of the pad, because a walk can end there.
+                    let rows = &whole[usize::from(m.delay)];
+                    let gain = usize::from(m.gain);
+                    if rows.first == 0 && gain >= to.lo() && gain - to.lo() < cells.len() {
+                        let value = rows.cells[m.child as usize * rows.stride + rows.base - to.lo() - 1];
+                        cells[gain - to.lo()] += value * m.weight;
                     }
-                }); }
+                }
             } else {
                 self.rules.moves(node).for_each(|m| {
                     if let Some(source) = earlier.read(m) {
@@ -871,6 +899,16 @@ impl<R: Rules> Table<R> {
                 if let (Some(a), Some(b)) = (earlier.read(a), earlier.read(b)) {
                     a.relax_worse(b, cells);
                 }
+            }
+            if !front.is_empty() {
+                let mut value = R::MOST;
+                if to.lo() == 0 {
+                    value = cells[0];
+                    if let Some(end) = end {
+                        value += end;
+                    }
+                }
+                front.fill(value);
             }
         });
         layer

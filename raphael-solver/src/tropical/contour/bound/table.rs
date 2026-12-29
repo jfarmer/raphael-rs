@@ -16,7 +16,8 @@ use dp_tables::{
 struct Split {
     whole: [Vec<dp_tables::row::WholeMove<u16>>; 2],
     starts: [Vec<u16>; 2],
-    shifts: Vec<Arc>,
+    edges: Vec<dp_tables::row::WholeMove<u16>>,
+    edge_starts: Vec<u16>,
 }
 
 pub(super) struct QualityMoves {
@@ -29,14 +30,15 @@ pub(super) struct QualityMoves {
 impl QualityMoves {
     pub(super) fn new(rows: Vec<PackedRow>, scale: Scale) -> Self {
         let split = rows.iter().map(|row| {
-            let mut s = Split { whole: [Vec::new(), Vec::new()], starts: [Vec::new(), Vec::new()], shifts: Vec::new() };
+            let mut s = Split { whole: [Vec::new(), Vec::new()], starts: [Vec::new(), Vec::new()], edges: Vec::new(), edge_starts: Vec::new() };
             for &arc in &row.arcs().single {
-                if arc.gain == 0 {
-                    let i = usize::from(arc.quality != 0);
-                    s.whole[i].push(dp_tables::row::WholeMove { child: NodeId::from(arc.child).0 as u32, delay: arc.delay.get(), weight: arc.quality });
-                    s.starts[i].push(arc.start);
-                } else {
-                    s.shifts.push(arc);
+                let i = usize::from(arc.quality != 0);
+                let m = dp_tables::row::WholeMove { child: NodeId::from(arc.child).0 as u32, delay: arc.delay.get(), gain: arc.gain, weight: arc.quality };
+                s.whole[i].push(m);
+                s.starts[i].push(arc.start);
+                if arc.gain > 0 {
+                    s.edges.push(m);
+                    s.edge_starts.push(arc.start);
                 }
             }
             s
@@ -94,8 +96,10 @@ impl Rules for QualityMoves {
     }
 
     #[inline]
-    fn shifts(&self, NodeId(row): NodeId) -> impl Iterator<Item = MoveOf<Self>> {
-        self.split[row].shifts.iter().map(|&arc| arc.into())
+    fn edges(&self, NodeId(row): NodeId, t: usize) -> &[dp_tables::row::WholeMove<u16>] {
+        let s = &self.split[row];
+        let n = if s.edge_starts.last().is_none_or(|&s| usize::from(s) <= t) { s.edges.len() } else { s.edge_starts.partition_point(|&s| usize::from(s) <= t) };
+        &s.edges[..n]
     }
 
     #[inline]

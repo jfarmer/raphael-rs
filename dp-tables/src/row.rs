@@ -188,27 +188,17 @@ pub struct Rows<'a, V> {
     /// Whether every move only shifts a row. This needs rows with the same columns, which begin with
     /// column 0, and a layer in which no walk ends.
     only_shifts: bool,
-    blocks: &'a [Block<V>],
-    len_blocks: usize,
-    start_blocks: usize,
-    pub is_whole: bool,
-    pub covers: bool,
+    stride: usize,
 }
 
 impl<'a, V: Value> Rows<'a, V> {
     /// `cells` has rows with the columns of `from`. `to` must not begin before `from`. Otherwise the
     /// values of a move can be too low. `before` is the value of the columns before `from`.
-    pub fn new(cells: &'a [V], from: Strip, to: Strip, end: Option<V>, before: V) -> Self {
+    pub fn new(cells: &'a [V], stride: usize, from: Strip, to: Strip, end: Option<V>, before: V) -> Self {
         let has_first = from.lo() == 0;
         let offset = to.lo() - from.lo();
-        let start = offset.min(from.width());
-        let size = to.width().min(from.width() - start);
         Self {
-            blocks: cells.as_chunks().0,
-            len_blocks: from.width() / W,
-            start_blocks: start / W,
-            covers: size == to.width(),
-            is_whole: from.width() % W == 0 && start % W == 0 && size % W == 0,
+            stride,
             cells,
             len: from.width(),
             before: (!has_first).then_some(before),
@@ -225,13 +215,8 @@ impl<'a, V: Value> Rows<'a, V> {
     // This is called at three places, so the compiler does not inline it by itself. As a call, it
     // costs up to 20% more instructions in WebAssembly.
     #[inline(always)]
-    pub fn whole(&self) -> WholeRows<'a, V> {
-        WholeRows { blocks: self.blocks.get(self.start_blocks..).unwrap_or_default(), len: self.len_blocks }
-    }
-
-    #[inline(always)]
     pub fn source(&self, row: usize, gain: u16, weight: V::Weight, end: End) -> Source<'a, V> {
-        let row = &self.cells[row * self.len..][..self.len];
+        let row = &self.cells[row * self.stride..][..self.len];
         // Most moves cover no columns.
         if gain == 0 && end == End::Forbidden {
             let start = self.offset.min(row.len());
@@ -366,20 +351,28 @@ fn a_move_reads_a_partial_row_a_column_at_a_time() {
 pub struct WholeMove<W> {
     pub child: u32,
     pub delay: u16,
+    pub gain: u16,
     pub weight: W,
 }
 
+/// An earlier layer: each row has a pad, and `cells` begins with the cell of row 0 that a move without
+/// gain reads for the first column, `pad` cells earlier.
 #[derive(Clone, Copy, Debug)]
 pub struct WholeRows<'a, V> {
-    pub blocks: &'a [Block<V>],
-    pub len: usize,
+    pub cells: &'a [V],
+    pub stride: usize,
+    /// Where a move without gain reads.
+    pub base: usize,
+    /// The first column of the layer.
+    pub first: usize,
 }
 
 impl<W: Copy> WholeMove<W> {
     #[inline(always)]
     pub fn read<'a, V, const N: usize>(&self, layers: &[WholeRows<'a, V>], at: usize) -> &'a [Block<V>; N] {
         let rows = &layers[usize::from(self.delay)];
-        rows.blocks[self.child as usize * rows.len + at..].first_chunk().unwrap()
+        let start = self.child as usize * rows.stride + rows.base - usize::from(self.gain) + at * W;
+        rows.cells[start..].as_chunks().0.first_chunk().unwrap()
     }
 }
 
