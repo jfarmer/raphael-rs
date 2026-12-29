@@ -3,7 +3,7 @@
 set -uo pipefail
 export RAYON_NUM_THREADS=4; i=$1; mkdir -p out parts; split -l 12 -d -a 3 "recipes/$i.txt" parts/p
 run() { "bin/$1" "$1" "$2" >> "out/$i.$1" || echo "$1 $2 failed" >> "out/$i.errors"; }
-versions=(clean room); n=0
+versions=(clean half); n=0
 for p in parts/p*; do
   for k in 0 1; do run "${versions[$(((n+k)%2))]}" "$p"; done
   n=$((n+1))
