@@ -8,7 +8,6 @@ use dp_tables_next::{
     BuildError, Complete, Cost, Cover, Graph, Growing, MoveStorage, Place, Points, Position,
     Refusal, Scope, Scratch, Shape, X8,
 };
-use std::sync::Arc;
 
 const MOST_STEPS: u16 = 60;
 const MOST_TABLES: usize = 12;
@@ -63,7 +62,7 @@ struct PriceTable {
 }
 
 struct Horizon {
-    graph: Arc<Graph<Effects, Action>>,
+    graph: Graph<Effects, Action>,
     exact: Shape<Effects, Action>,
     free_durability: Shape<Effects, Action>,
     tables: Vec<PriceTable>,

@@ -3,7 +3,6 @@ use dp_tables::AtomicFlag;
 use dp_tables_next::{
     Bound, BuildError, Complete, Cost, Cover, End, Graph, Points, Position, Scope, Scratch,
 };
-use std::sync::Arc;
 
 #[derive(PartialEq)]
 struct Edge {
@@ -37,7 +36,7 @@ fn main() -> Result<(), BuildError> {
             },
         ); // polish
     })?;
-    let table = Arc::new(graph)
+    let table = graph
         .costs(Scope::Everything(5), Complete::WithLeftovers, |_, _, _| {
             Cost::new(1)
         })?

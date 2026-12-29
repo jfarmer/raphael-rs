@@ -125,13 +125,27 @@ impl Walk {
 
 /// Every node that the root can reach. `E` is whatever the solver wants to know about a move. The
 /// stages after this one read it with closures, so one graph can serve several tables.
+///
+/// The stages keep the graph. A clone shares its memory.
 pub struct Graph<N, E> {
+    pub(crate) parts: Arc<Parts<N, E>>,
+}
+
+pub(crate) struct Parts<N, E> {
     /// The root is the first one.
-    pub(crate) nodes: Vec<N>,
-    pub(crate) node_map: Arc<NodeMap<N>>,
-    pub(crate) edges: Vec<E>,
+    pub nodes: Vec<N>,
+    pub node_map: Arc<NodeMap<N>>,
+    pub edges: Vec<E>,
     /// The moves of each node.
-    pub(crate) moves: Vec<Vec<Outcomes<(NodeId, EdgeId)>>>,
+    pub moves: Vec<Vec<Outcomes<(NodeId, EdgeId)>>>,
+}
+
+impl<N, E> Clone for Graph<N, E> {
+    fn clone(&self) -> Self {
+        Self {
+            parts: Arc::clone(&self.parts),
+        }
+    }
 }
 
 impl<N: Node, E> Graph<N, E> {
@@ -179,50 +193,58 @@ impl<N: Node, E> Graph<N, E> {
         edges.shrink_to_fit();
         moves.shrink_to_fit();
         let graph = unique_number();
-        Ok(Self {
+        let parts = Parts {
             nodes,
             node_map: Arc::new(NodeMap { ids, graph }),
             edges,
             moves,
+        };
+        Ok(Self {
+            parts: Arc::new(parts),
         })
     }
 
     /// See `NodeMap::find`.
     pub fn find(&self, node: &N) -> Option<KnownNode> {
-        self.node_map.find(node)
+        self.parts.node_map.find(node)
     }
 
     pub fn node_map(&self) -> &NodeMap<N> {
-        &self.node_map
+        &self.parts.node_map
     }
 
     pub(crate) fn edge(&self, EdgeId(id): EdgeId) -> &E {
-        &self.edges[id as usize]
+        &self.parts.edges[id as usize]
     }
 
     /// Every node with its moves, for a solver that computes something of its own from the graph.
     pub fn nodes(&self) -> impl Iterator<Item = (&N, impl Iterator<Item = Outcomes<(&N, &E)>>)> {
-        self.nodes.iter().zip(&self.moves).map(|(node, moves)| {
-            let moves = moves.iter().map(|outcomes| {
-                outcomes.map(|(NodeId(to), edge)| (&self.nodes[to as usize], self.edge(edge)))
-            });
-            (node, moves)
-        })
+        self.parts
+            .nodes
+            .iter()
+            .zip(&self.parts.moves)
+            .map(|(node, moves)| {
+                let moves = moves.iter().map(|outcomes| {
+                    outcomes
+                        .map(|(NodeId(to), edge)| (&self.parts.nodes[to as usize], self.edge(edge)))
+                });
+                (node, moves)
+            })
     }
 
     pub fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.parts.nodes.len()
     }
 
     /// The memory of the graph, without the `NodeMap` and without what the nodes and the edges
     /// allocate.
     pub fn bytes(&self) -> usize {
-        let Self {
+        let Parts {
             nodes,
             node_map: _,
             edges,
             moves,
-        } = self;
+        } = &*self.parts;
         let each = moves.iter().map(vec_bytes).sum::<usize>();
         vec_bytes(nodes) + vec_bytes(edges) + vec_bytes(moves) + each
     }

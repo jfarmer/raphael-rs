@@ -3,7 +3,6 @@
 #![allow(dead_code)]
 use dp_tables::AtomicFlag;
 use dp_tables_next::{BuildError, End, Graph, X8};
-use std::sync::Arc;
 
 /// What a macro has to reach, and what the crafter starts with.
 pub struct Settings {
@@ -138,11 +137,10 @@ pub fn actions(from: Effects) -> Vec<(Effects, Action)> {
     actions
 }
 
-pub fn graph(stop: &AtomicFlag) -> Result<Arc<Graph<Effects, Action>>, BuildError> {
-    let graph = Graph::explore(Effects::START, 10_000, stop, |effects, out| {
+pub fn graph(stop: &AtomicFlag) -> Result<Graph<Effects, Action>, BuildError> {
+    Graph::explore(Effects::START, 10_000, stop, |effects, out| {
         for (next, action) in actions(effects) {
             out.to(next, action);
         }
-    });
-    graph.map(Arc::new)
+    })
 }

@@ -13,7 +13,6 @@ use std::collections::HashSet;
 use std::fmt::Debug;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 
 const COMPLETES: [Complete; 3] = [
     Complete::WithLeftovers,
@@ -120,7 +119,7 @@ fn matches_brute_force() {
                     growing.extend_to(budget, &stop).unwrap();
                     let budget = i32::from(budget);
                     is_covered |= own.bound(at(0, budget, target)) != Bound::NoWalk;
-                    for &node in &graph.nodes {
+                    for &node in &graph.parts.nodes {
                         for demand in 0..=target {
                             let question = question(budget, demand);
                             let value = problem.best(node, question);
@@ -179,7 +178,7 @@ fn matches_brute_force_with_refunds() {
         let problem = Problem::random(&mut rng, -1);
         let graph = problem.graph();
         let is_refused = problem.has_cheap_cycle(0, 1, 0, &mut Vec::new());
-        let has_refund = graph.edges.iter().any(|edge| edge.spends <= 0);
+        let has_refund = graph.parts.edges.iter().any(|edge| edge.spends <= 0);
         for budget in 0..=3 {
             for (from_root, scope) in [
                 (true, Scope::FromRoot(budget)),
@@ -220,7 +219,7 @@ fn matches_brute_force_with_refunds() {
                     let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
                     let table = plan.reserve().unwrap().fill(&stop).unwrap();
                     let mut in_scope = HashSet::new();
-                    for &node in &graph.nodes {
+                    for &node in &graph.parts.nodes {
                         for (budget, demand) in (0..=i32::from(budget))
                             .flat_map(|budget| (0..=TARGET.into()).map(move |d| (budget, d)))
                         {
@@ -231,7 +230,7 @@ fn matches_brute_force_with_refunds() {
                         let place = shape.place(graph.find(&node).unwrap());
                         shifted += usize::from(place.is_some_and(|place| place.layers.shift > 0));
                     }
-                    for &node in &graph.nodes {
+                    for &node in &graph.parts.nodes {
                         // Refunds can lead to more budget than the root has.
                         for budget in 0..=i32::from(budget) + 5 {
                             for demand in 0..=i32::from(TARGET) {
@@ -403,11 +402,11 @@ fn fill_matches_plain_fill() {
                             shape.merge_equal()
                         };
                         let points = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-                        let counts = compare(&points, &graph.nodes, in_scope, |a, b| a >= b);
+                        let counts = compare(&points, &graph.parts.nodes, in_scope, |a, b| a >= b);
                         left_out += counts[0];
                         higher += counts[1];
                         let four = shape.earns(FourPoints, |edge| edge.scores).unwrap();
-                        compare(&four, &graph.nodes, in_scope, |a, b| {
+                        compare(&four, &graph.parts.nodes, in_scope, |a, b| {
                             a.iter().zip(b).all(|(&a, b)| a >= b)
                         });
                         compared += 1;
@@ -438,7 +437,7 @@ fn without_demand_matches_brute_force() {
             let shape = costed.unwrap().without_demand();
             let plan = shape.earns(FourPoints, |edge| edge.scores).unwrap();
             let table = plan.reserve().unwrap().fill(&stop).unwrap();
-            for &node in &graph.nodes {
+            for &node in &graph.parts.nodes {
                 for budget in 0..=i32::from(BUDGET) {
                     let values = [0, 1, 2, 3].map(|score| {
                         let question = Question {
@@ -468,7 +467,7 @@ fn may_have_walk_matches_brute_force() {
         let problem = Problem::random(&mut rng, -1);
         let graph = problem.graph();
         let simplified = problem.simplified();
-        for &from in &graph.nodes {
+        for &from in &graph.parts.nodes {
             let is_refused = problem.has_cheap_cycle(from, 0, 0, &mut Vec::new());
             for budget in 0..=3 {
                 for demand in 0..=i32::from(TARGET) {
@@ -567,7 +566,7 @@ fn stand_ins_are_never_too_low() {
                 let equal_plan = equal.earns(Points, |edge| edge.scores[0]).unwrap();
                 let equal_table = equal_plan.reserve().unwrap().fill(&stop).unwrap();
                 let equal_plain = equal_plan.fill_plain();
-                for &node in &graph.nodes {
+                for &node in &graph.parts.nodes {
                     for budget in 0..=i32::from(BUDGET) {
                         for demand in 0..=2 {
                             let question = Question {
@@ -689,7 +688,7 @@ fn merge_equal_changes_no_value() {
                         }
                     };
                     let merged = shape.merge_equal();
-                    let places = graph.nodes.iter().filter_map(|node| {
+                    let places = graph.parts.nodes.iter().filter_map(|node| {
                         let node = graph.find(node).unwrap();
                         assert_eq!(shape.place(node).is_some(), merged.place(node).is_some());
                         merged.place(node)
@@ -706,7 +705,7 @@ fn merge_equal_changes_no_value() {
                         let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
                         plan.reserve().unwrap().fill(&stop).unwrap()
                     });
-                    for &node in &graph.nodes {
+                    for &node in &graph.parts.nodes {
                         for budget in -1..=i32::from(BUDGET) + 3 {
                             for demand in 0..=i32::from(2 * TARGET) {
                                 let position = at(node, budget, demand);
@@ -762,7 +761,7 @@ fn for_random_shapes(
 
 /// Every position of a table of `for_random_shapes`, and some outside of it.
 fn all_positions(graph: &Graph<usize, Edge>) -> impl Iterator<Item = Position<usize>> {
-    graph.nodes.iter().flat_map(|&node| {
+    graph.parts.nodes.iter().flat_map(|&node| {
         (-1..=i32::from(BUDGET) + 5).flat_map(move |budget| {
             (0..=i32::from(4 * TARGET) + 1).map(move |demand| at(node, budget, demand))
         })
@@ -1334,7 +1333,7 @@ fn node_of_another_graph_panics() {
 fn no_headroom_is_refused() {
     let stop = AtomicFlag::new();
     let graph = Graph::explore((), 1, &stop, |(), out| out.to((), ())).unwrap();
-    let shape = Arc::new(graph)
+    let shape = graph
         .costs(
             Scope::Everything(10),
             Complete::WithLeftovers,

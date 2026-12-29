@@ -33,7 +33,7 @@ use dp_tables_next::{
     Position, Refusal, Scope, Scratch, Shape,
 };
 use raphael_sim::*;
-use std::{num::NonZeroU8, ops::RangeInclusive, sync::Arc};
+use std::{num::NonZeroU8, ops::RangeInclusive};
 use tropical_algebra::{
     Binomial, MaxPlus, Monomial,
     number::Number,
@@ -270,7 +270,7 @@ fn budget(state: SimulationState, k: u8) -> Term {
 /// The graph of a craft, and what the tables with all prices have in common.
 pub(super) struct PriceGraph {
     model: Model<Terms>,
-    pub(super) graph: Arc<Graph<Node, Edge>>,
+    pub(super) graph: Graph<Node, Edge>,
     exact: Shape<Node, Edge>,
     /// The shape if durability is free. Waste Not only saves durability and prevents some actions, so
     /// a state without it has every move of the state with it at the same price. Its value is an upper
@@ -305,7 +305,6 @@ impl PriceGraph {
                 }
             });
         })?;
-        let graph = Arc::new(graph);
         let scratch = Scratch {
             bytes: TABLE_BYTES.0,
             stop,

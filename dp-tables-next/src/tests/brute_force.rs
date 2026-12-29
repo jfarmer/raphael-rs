@@ -113,20 +113,17 @@ impl Problem {
         Self(moves.collect())
     }
 
-    pub fn graph(&self) -> Arc<Graph<usize, Edge>> {
-        Arc::new(self.unshared_graph())
-    }
-
     /// The graph of a problem from `with_copies`. The edges do not say to which copy they lead.
-    pub fn graph_of_copies(&self) -> Arc<Graph<usize, Edge>> {
-        let mut graph = self.unshared_graph();
-        for edge in &mut graph.edges {
+    pub fn graph_of_copies(&self) -> Graph<usize, Edge> {
+        let mut graph = self.graph();
+        let parts = Arc::get_mut(&mut graph.parts);
+        for edge in &mut parts.unwrap().edges {
             edge.to %= self.0.len() / 2;
         }
-        Arc::new(graph)
+        graph
     }
 
-    pub fn unshared_graph(&self) -> Graph<usize, Edge> {
+    pub fn graph(&self) -> Graph<usize, Edge> {
         let graph = Graph::explore(0, self.0.len(), &AtomicFlag::new(), |node, out| {
             for &outcomes in &self.0[node] {
                 match outcomes {

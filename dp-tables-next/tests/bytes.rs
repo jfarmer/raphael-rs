@@ -4,7 +4,6 @@ use dp_tables::AtomicFlag;
 use dp_tables_next::{Complete, Cost, Cover, End, Graph, MoveStorage, Points, Scope, Scratch};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::Arc;
 
 struct Count;
 thread_local! {
@@ -48,7 +47,7 @@ fn uncounted(nodes: u32, storage: MoveStorage) -> [usize; 5] {
             }
             out.worst_of([((node * 7 + 3) % nodes, 1), (0, 2)]);
         });
-        Arc::new(graph.unwrap())
+        graph.unwrap()
     });
     assert_eq!(graph.node_count(), nodes as usize);
     let map = graph.node_map().bytes();

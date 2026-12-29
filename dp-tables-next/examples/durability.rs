@@ -7,7 +7,6 @@ use dp_tables_next::{
     Bound, BuildError, Complete, Cost, Cover, FourPoints, Graph, MayHaveWalk, Position, Scope,
     Scratch, Table,
 };
-use std::sync::Arc;
 
 /// Quality is left out, so Innovation does not matter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,8 +22,8 @@ const START: Node = Node {
 
 type Durability = Graph<Node, Action>;
 
-fn explore(stop: &AtomicFlag) -> Result<Arc<Durability>, BuildError> {
-    let graph = Graph::explore(START, 24_000, stop, |from, out| {
+fn explore(stop: &AtomicFlag) -> Result<Durability, BuildError> {
+    Graph::explore(START, 24_000, stop, |from, out| {
         // A craft without durability is over.
         if from.durability <= 0 {
             return;
@@ -39,8 +38,7 @@ fn explore(stop: &AtomicFlag) -> Result<Arc<Durability>, BuildError> {
             };
             out.to(to, action);
         }
-    });
-    graph.map(Arc::new)
+    })
 }
 
 /// Whether a macro of any length may finish the craft.
@@ -69,11 +67,7 @@ struct ProgressInSteps(Table<Node, FourPoints>);
 impl ProgressInSteps {
     const CP_PRICES: [i32; 4] = [0, 11, 22, 45];
 
-    fn build(
-        graph: &Arc<Durability>,
-        most_steps: u16,
-        stop: &AtomicFlag,
-    ) -> Result<Self, BuildError> {
+    fn build(graph: &Durability, most_steps: u16, stop: &AtomicFlag) -> Result<Self, BuildError> {
         let table = graph
             .costs(
                 Scope::Everything(most_steps),

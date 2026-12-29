@@ -10,7 +10,6 @@ use dp_tables_next::{
     Scratch, Table,
 };
 use raphael_sim::{Effects, Settings, SpecialQualityState, TricksOfTheTrade};
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Node {
@@ -106,7 +105,7 @@ impl StepTerms {
 /// The actions of a craft with its full durability. Both questions read this graph.
 pub(super) struct DurabilityGraph {
     settings: CraftSettings,
-    graph: Arc<Graph<Node, Edge>>,
+    graph: Graph<Node, Edge>,
 }
 
 impl DurabilityGraph {
@@ -148,7 +147,7 @@ impl DurabilityGraph {
         });
         Ok(Self {
             settings: craft,
-            graph: Arc::new(graph?),
+            graph: graph?,
         })
     }
 
@@ -352,7 +351,7 @@ mod tests {
                 let mut stats = Statistics::default();
                 let graph = DurabilityGraph {
                     settings: craft,
-                    graph: Arc::clone(&graph.graph),
+                    graph: graph.graph.clone(),
                 };
                 let new = graph.check_progress(&stop, &mut stats).unwrap();
                 (craft, new)

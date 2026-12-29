@@ -33,7 +33,7 @@ impl<N: Node, E> Graph<N, E> {
         read: impl Fn(&N, &E, &N) -> (Cost, Cover),
     ) -> Result<MayHaveWalk, BuildError> {
         let start = self.find(&from.node).expect("the graph has the node");
-        let NodeId(start) = self.node_map.id(start);
+        let NodeId(start) = self.parts.node_map.id(start);
         let start = start as usize;
         let edges = read_edges(self, read);
         let spent = least_spent(self, &edges, start).ok_or(Refusal::CheapCycle)?;
@@ -64,12 +64,15 @@ impl<N: Node, E> Graph<N, E> {
                 })
             })
         };
-        let moves = (0..).map(NodeId).zip(&self.moves).map(|(node, moves)| {
-            let outcomes = moves.iter().flat_map(Outcomes::as_slice);
-            outcomes
-                .filter_map(|&outcome| shifted(node, outcome))
-                .collect()
-        });
+        let moves = (0..)
+            .map(NodeId)
+            .zip(&self.parts.moves)
+            .map(|(node, moves)| {
+                let outcomes = moves.iter().flat_map(Outcomes::as_slice);
+                outcomes
+                    .filter_map(|&outcome| shifted(node, outcome))
+                    .collect()
+            });
         let moves: Result<Vec<Vec<_>>, TryFromIntError> = moves.collect();
         let moves = moves.map_err(|_| Refusal::TooLarge)?;
         // `Merged` answers for the first row.
@@ -97,12 +100,12 @@ fn least_spent<N, E>(
     edges: &[(Cost, Cover)],
     start: usize,
 ) -> Option<Vec<Option<i64>>> {
-    let mut spent = vec![None; graph.moves.len()];
+    let mut spent = vec![None; graph.parts.moves.len()];
     spent[start] = Some(0);
     // Without such a cycle, the cheapest walk to a node visits no node twice.
     for _ in 0..spent.len() {
         let mut changed = false;
-        for (from, moves) in graph.moves.iter().enumerate() {
+        for (from, moves) in graph.parts.moves.iter().enumerate() {
             let Some(before) = spent[from] else {
                 continue;
             };

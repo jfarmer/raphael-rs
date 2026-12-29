@@ -101,7 +101,7 @@ pub(crate) fn read_edges<N: Node, E, T>(
     graph: &Graph<N, E>,
     read: impl Fn(&N, &E, &N) -> T,
 ) -> Vec<T> {
-    let mut all = Vec::with_capacity(graph.edges.len());
+    let mut all = Vec::with_capacity(graph.parts.edges.len());
     for (from, moves) in graph.nodes() {
         for outcomes in moves {
             outcomes.map(|(to, edge)| all.push(read(from, edge, to)));
@@ -120,7 +120,7 @@ impl<N: Node, E> Graph<N, E> {
     /// cancel in a cycle, so this returns `Refusal::CheapCycle` if a cycle of `k` moves
     /// costs less than `k`.
     pub fn costs(
-        self: &Arc<Self>,
+        &self,
         scope: Scope,
         complete: Complete,
         cost: impl Fn(&N, &E, &N) -> Cost,
@@ -146,14 +146,14 @@ impl<N: Node, E> Graph<N, E> {
             Scope::FromRoot(_) => 1,
             Scope::Everything(_) => shifts.len(),
         };
-        let nodes: Vec<_> = (0..self.nodes.len() as u32).map(NodeId).collect();
+        let nodes: Vec<_> = (0..self.parts.nodes.len() as u32).map(NodeId).collect();
         let starts = shifts[..starts]
             .iter()
             .map(|&shift| i64::from(budget) + shift);
         let cost = |EdgeId(edge)| costs[edge as usize];
         let node_layers = layers_to_read(self, cost, &shifts, &nodes, starts);
         Ok(Costed {
-            graph: Arc::clone(self),
+            graph: self.clone(),
             scope,
             complete,
             costs,
@@ -170,12 +170,12 @@ impl<N: Node, E> Graph<N, E> {
 
 /// See `Graph::costs`. Return `None` if a cycle of `k` moves costs less than `k`.
 fn least_shifts<N, E>(graph: &Graph<N, E>, costs: &[Cost]) -> Option<Vec<i64>> {
-    let mut shifts = vec![0; graph.moves.len()];
+    let mut shifts = vec![0; graph.parts.moves.len()];
     // Without such a cycle, the walk that decides a shift visits no node twice.
     for _ in 0..=shifts.len() {
         let mut changed = false;
         // Most moves lead to a later node.
-        for (from, moves) in graph.moves.iter().enumerate().rev() {
+        for (from, moves) in graph.parts.moves.iter().enumerate().rev() {
             for &(NodeId(to), EdgeId(edge)) in moves.iter().flat_map(Outcomes::as_slice) {
                 let least = 1 - i64::from(costs[edge as usize].spends) + shifts[to as usize];
                 if least > shifts[from] {
@@ -218,9 +218,9 @@ fn layers_to_read<N, E>(
         let others: &[_] = if owner as usize == node {
             &[]
         } else {
-            &graph.moves[owner as usize]
+            &graph.parts.moves[owner as usize]
         };
-        for outcomes in graph.moves[node].iter().chain(others) {
+        for outcomes in graph.parts.moves[node].iter().chain(others) {
             let outcomes = outcomes.as_slice();
             let is_possible = |&(_, edge): &_| i64::from(cost(edge).needs) <= budget;
             if !outcomes.iter().all(is_possible) {
@@ -261,7 +261,7 @@ impl Layers {
 
 /// A graph with a budget. It has everything that depends only on costs.
 pub struct Costed<N, E> {
-    graph: Arc<Graph<N, E>>,
+    graph: Graph<N, E>,
     scope: Scope,
     complete: Complete,
     /// The cost of each edge.
@@ -280,7 +280,7 @@ impl<N: Node, E> Costed<N, E> {
     /// because that makes the buffers smallest. `key` orders the others.
     #[must_use]
     pub fn node_order<K: Ord>(mut self, key: impl Fn(&N) -> K) -> Self {
-        let nodes = &self.graph.nodes;
+        let nodes = &self.graph.parts.nodes;
         (self.order).sort_by_cached_key(|&NodeId(node)| key(&nodes[node as usize]));
         self
     }
@@ -291,7 +291,7 @@ impl<N: Node, E> Costed<N, E> {
     #[must_use]
     pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
         let mut first = Map::default();
-        let nodes = (0..).map(NodeId).zip(&self.graph.nodes);
+        let nodes = (0..).map(NodeId).zip(&self.graph.parts.nodes);
         let groups = nodes.zip(&self.node_layers).map(|((id, node), layers)| {
             let shift = layers.map(|layers| layers.shift);
             *first.entry((group(node), shift)).or_insert(id)
@@ -360,15 +360,22 @@ impl<N: Node, E> Costed<N, E> {
     }
 
     fn shape(&self, demand: u16, cover: impl Fn(&E) -> Cover) -> Shape<N, E> {
-        let covers = self.graph.edges.iter().map(cover);
-        let owners: Vec<_> = (0..self.graph.nodes.len() as u32).map(NodeId).collect();
+        let covers = self.graph.parts.edges.iter().map(cover);
+        let owners: Vec<_> = (0..self.graph.parts.nodes.len() as u32)
+            .map(NodeId)
+            .collect();
         let order = self.order.iter().copied();
-        let rows = Rows::new(&self.graph.node_map, &owners, &self.node_layers, order);
+        let rows = Rows::new(
+            &self.graph.parts.node_map,
+            &owners,
+            &self.node_layers,
+            order,
+        );
         let strips = repeat_n(Strip::up_to(demand.into()), self.layers.count);
         let shape = Shape {
             layout: rows.layout(strips),
             rows: Arc::new(rows),
-            graph: Arc::clone(&self.graph),
+            graph: self.graph.clone(),
             scope: self.scope,
             complete: self.complete,
             limits: Arc::new(self.costs.iter().copied().zip(covers).collect()),
@@ -383,7 +390,7 @@ impl<N: Node, E> Costed<N, E> {
 
 /// Everything about a table except what its moves are worth.
 pub struct Shape<N, E> {
-    graph: Arc<Graph<N, E>>,
+    graph: Graph<N, E>,
     scope: Scope,
     complete: Complete,
     /// The cost and the cover of each edge. The shapes that `stand_in` returns use the same ones.
@@ -444,7 +451,12 @@ impl<N: Node, E> Shape<N, E> {
         order.sort_by_key(|&row| !is_long(row));
         let order = order.into_iter().map(|row| self.rows.nodes[row]);
         let node_layers = self.rows.node_layers();
-        let rows = Rows::new(&self.graph.node_map, &self.owners, &node_layers, order);
+        let rows = Rows::new(
+            &self.graph.parts.node_map,
+            &self.owners,
+            &node_layers,
+            order,
+        );
         // The layers need the same number of rows as before.
         let rows = Arc::new(rows);
         Self { rows, ..self }
@@ -540,7 +552,7 @@ impl<N: Node, E> Shape<N, E> {
     where
         E: Eq,
     {
-        let moves = |node: usize| &self.graph.moves[self.owners[node].0 as usize];
+        let moves = |node: usize| &self.graph.parts.moves[self.owners[node].0 as usize];
         let edges = |node| moves(node).iter().flat_map(Outcomes::as_slice);
         let nodes = 0..self.owners.len();
         // Split the nodes by everything except the nodes that their moves lead to.
@@ -607,9 +619,9 @@ impl<N: Node, E> Shape<N, E> {
         let find = |node: NodeId| {
             let stand_in = self
                 .graph
-                .find(&stand_in(&self.graph.nodes[node.0 as usize]));
+                .find(&stand_in(&self.graph.parts.nodes[node.0 as usize]));
             let stand_in = stand_in.map(|stand_in| {
-                let NodeId(stand_in) = self.graph.node_map.id(stand_in);
+                let NodeId(stand_in) = self.graph.parts.node_map.id(stand_in);
                 self.owners[stand_in as usize]
             });
             // All nodes that share a row have the same shift.
@@ -637,11 +649,11 @@ impl<N: Node, E> Shape<N, E> {
     /// The same shape, but each node reads the row of its owner.
     fn with_owners(&self, owners: Vec<NodeId>, node_layers: &[Option<NodeLayers>]) -> Self {
         let order = self.rows.nodes.iter().copied();
-        let rows = Rows::new(&self.graph.node_map, &owners, node_layers, order);
+        let rows = Rows::new(&self.graph.parts.node_map, &owners, node_layers, order);
         let shape = Self {
             layout: rows.layout(self.layout.layers.iter().map(|layer| layer.needed)),
             rows: Arc::new(rows),
-            graph: Arc::clone(&self.graph),
+            graph: self.graph.clone(),
             scope: self.scope,
             complete: self.complete,
             limits: Arc::clone(&self.limits),
@@ -719,7 +731,7 @@ impl<N: Node, E> Shape<N, E> {
         NodeLayers { shift, last }: NodeLayers,
     ) -> impl Iterator<Item = &Outcomes<(NodeId, EdgeId)>> + Clone {
         let most = i32::from(last - shift);
-        self.graph.moves[node.0 as usize]
+        self.graph.parts.moves[node.0 as usize]
             .iter()
             .filter(move |outcomes| {
                 let mut edges = outcomes.as_slice().iter().map(|&(_, EdgeId(edge))| edge);
@@ -747,7 +759,7 @@ impl<N: Node, E> Shape<N, E> {
                 cost: spends as u16,
                 needs: cost.needs as u16 + from.shift,
                 cover: cover.demand.clamp(0, self.demand.into()) as u16,
-                weight: weight(&self.graph.edges[edge]),
+                weight: weight(&self.graph.parts.edges[edge]),
             };
             (packed, id)
         };
