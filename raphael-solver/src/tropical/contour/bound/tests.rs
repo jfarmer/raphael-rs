@@ -56,7 +56,7 @@ impl Bound {
         stats: &mut Statistics,
     ) -> Option<Self> {
         let graph = schedule::Graph::compile(*query.settings(), query.stop()).ok()?;
-        let table = Table::try_columns(&graph, 2, progress_scale, 1, query.stop())?;
+        let table = Table::try_columns(&graph, progress_scale, 1, query.stop())?;
         Some(Self::new(graph.nodes, table, stats))
     }
 }
@@ -93,15 +93,11 @@ mod suffixes {
         let mut best = FxHashMap::default();
         assert!(best_quality(&settings, SimulationState::new(sim), &mut best).is_some());
         let stop = AtomicFlag::new();
-        for (cp_step, progress_scale) in [
-            (1, policy::WIDTHS[0]),
-            (2, policy::WIDTHS[1]),
-            (2, policy::WIDTHS[2]),
-            (2, 2 * policy::WIDTHS[2]),
-        ] {
+        let [.., widest] = policy::WIDTHS;
+        for progress_scale in policy::WIDTHS.into_iter().chain([2 * widest]) {
             for layers in [1, 3, 6] {
                 let graph = Graph::compile(CheckedSettings::new(settings).unwrap(), &stop).unwrap();
-                let table = Table::try_columns(&graph, cp_step, progress_scale, layers, &stop);
+                let table = Table::try_columns(&graph, progress_scale, layers, &stop);
                 let table = table.unwrap();
                 let table = Bound::new(graph.nodes, table, &mut Statistics::default());
                 for (&s, &score) in &best {
@@ -244,7 +240,7 @@ pub(super) fn small_plan() -> Plan {
     settings.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
     let graph = compile(CheckedSettings::new(settings).unwrap());
-    Plan::with_columns(&graph.index_rows(1).unwrap(), policy::WIDTHS[0], &stop).unwrap()
+    Plan::with_columns(&graph.index_rows().unwrap(), policy::WIDTHS[0], &stop).unwrap()
 }
 
 #[test]
@@ -307,22 +303,18 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
     // Adversarial mode without and with possible losses. The losses are at all levels and between
     // them.
     let modes = [(false, 0), (true, 0), (true, sim.base_quality)];
-    let modes = [1, 2].map(|cp_step| modes.map(|mode| (cp_step, mode)));
     let mut lowered_by_poor = 0;
-    for (cp_step, (adversarial, loss_step)) in modes.into_iter().flatten() {
+    for (adversarial, loss_step) in modes {
         settings.simulator_settings.adversarial = adversarial;
         let unreliable_quality: [u16; StateBlock::LEN] =
             std::array::from_fn(|i| loss_step * i as u16);
         let graph = compile(CheckedSettings::new(settings).unwrap());
-        let table = Table::try_columns(&graph, cp_step, policy::WIDTHS[0], 1, &stop).unwrap();
+        let table = Table::try_columns(&graph, policy::WIDTHS[0], 1, &stop).unwrap();
         let bound = Bound::new(graph.nodes, table, &mut Statistics::default());
         let schedule = bound.table.schedule();
         // `Table::check` can notice a wrong phase only in a table with a phase that is not 0.
         let has_phase = |place: &Place| place.potential.phase != 0;
-        assert_eq!(
-            schedule.places.iter().flatten().any(has_phase),
-            cp_step == 2
-        );
+        assert!(schedule.places.iter().flatten().any(has_phase));
         let (mut without_row, mut within, mut above) = (0, 0, 0);
         let mut has_row = [false; LossLevel::COUNT];
         for &node in bound.nodes.by_id() {
@@ -332,8 +324,13 @@ fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
             has_row,
             [true, adversarial, adversarial, adversarial, adversarial]
         );
+        // The nodes do not tell whether a specialist action is available. This craft has none.
         let all_effects: FxHashSet<_> = (bound.nodes.by_id().iter())
-            .map(|node| node.effects)
+            .map(|node| {
+                (node.effects)
+                    .with_heart_and_soul_available(false)
+                    .with_quick_innovation_available(false)
+            })
             .collect();
         for effects in all_effects {
             let state = |cp, i: usize| SimulationState {

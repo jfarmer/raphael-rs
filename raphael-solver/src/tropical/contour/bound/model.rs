@@ -3,10 +3,8 @@ use crate::tropical::contour::policy;
 use crate::tropical::graph::{LossSamples, NodeId, Outcome, Relaxation, Step};
 use crate::tropical::repair::Repair;
 use crate::tropical::repair::durability_units;
-use dp_tables::label_list::append;
 use dp_tables::strip::W;
 use raphael_sim::*;
-use std::collections::TryReserveError;
 use tropical_algebra::number::Number;
 
 /// The progress columns of a table.
@@ -21,12 +19,10 @@ pub(super) struct Columns {
 /// as the one before. With the last one, the demand of `max_progress` is below `W`. A strip has at
 /// least `W` columns, so wider columns would not make the table smaller.
 ///
-/// The loop ends, because `CheckedSettings` ensures that `base_progress` is positive.
-pub(super) fn widths(settings: CheckedSettings) -> Result<Vec<i32>, TryReserveError> {
-    let sim = &settings.simulator_settings;
-    let mut widths = Vec::new();
-    append(&mut widths, &policy::WIDTHS)?;
-    let [.., mut width] = policy::WIDTHS;
+/// The iterator ends, because `CheckedSettings` ensures that `base_progress` is positive.
+pub(super) fn widths(settings: CheckedSettings) -> impl Iterator<Item = i32> {
+    let sim = settings.simulator_settings;
+    let [.., widest] = policy::WIDTHS;
     // The products are largest at this width. After a doubling they are below
     // `2 * 1000 * max_progress`.
     const {
@@ -34,12 +30,11 @@ pub(super) fn widths(settings: CheckedSettings) -> Result<Vec<i32>, TryReserveEr
         assert!((W as i64 - 1) * u16::MAX as i64 * widest as i64 <= i32::MAX as i64);
         assert!(2 * 1000 * u16::MAX as i64 <= i32::MAX as i64);
     }
-    while (W as i32 - 1) * i32::from(sim.base_progress) * width < 1000 * i32::from(sim.max_progress)
-    {
-        width *= 2;
-        append(&mut widths, &[width])?;
-    }
-    Ok(widths)
+    let wider = std::iter::successors(Some(widest), move |width| {
+        let covered = (W as i32 - 1) * i32::from(sim.base_progress) * width;
+        (covered < 1000 * i32::from(sim.max_progress)).then_some(2 * width)
+    });
+    policy::WIDTHS.into_iter().chain(wider.skip(1))
 }
 
 /// The width of the progress columns of a table.
@@ -78,8 +73,12 @@ impl Columns {
     }
 }
 
+/// The units of a layer.
+const LAYER: i32 = policy::CP_STEP * policy::UNITS_PER_CP;
+const _: () = assert!(LAYER > 0 && LAYER.count_ones() == 1);
+
 /// A state with a budget of `C` units is in layer `floor((C + phase) / m) + offset` of its node,
-/// where `m` is the number of units per layer.
+/// where `m` is `LAYER`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Potential {
     pub(super) phase: i32,
@@ -92,9 +91,6 @@ pub(super) struct Budget {
     // A state rounds its durability up. Every cost is a multiple of 5, so this keeps
     // each real path and can only raise the progress of a final Groundwork.
     num: i32,
-    den: i32,
-    /// The CP of a layer.
-    cp_step: i32,
     credit: Credit,
 }
 
@@ -123,11 +119,11 @@ impl Credit {
     };
 
     // Bound the excess per repair by extra / refund per spent CP.
-    fn cover(self, other: Option<Repair>, num: i32, den: i32) -> Self {
+    fn cover(self, other: Option<Repair>, num: i32) -> Self {
         let Some(r) = other else {
             return self;
         };
-        let delta = r.units * num - r.cp * den;
+        let delta = r.units * num - r.cp * policy::UNITS_PER_CP;
         if delta * self.refund > r.cp * self.extra {
             Self {
                 extra: delta,
@@ -140,24 +136,19 @@ impl Credit {
 }
 
 impl Budget {
-    pub(super) fn new(sim: &Settings, cp_step: i32) -> Self {
+    pub(super) fn new(sim: &Settings) -> Self {
         let repairs = Repair::options(sim);
         let mut best = Repair { cp: 100, units: 1 };
         for r in repairs {
             best = best.cheaper(r);
         }
-        let (num, den) = policy::price(best.cp, best.units);
-        assert!(num >= 0 && den > 0 && cp_step > 0);
+        let num = policy::price(best.cp, best.units);
+        assert!(num >= 0);
         let mut credit = Credit::NONE;
         for r in repairs {
-            credit = credit.cover(r, num, den);
+            credit = credit.cover(r, num);
         }
-        Self {
-            num,
-            den,
-            credit,
-            cp_step,
-        }
+        Self { num, credit }
     }
     // With m scaled units per cell, store floor((C + phi_i) / m).
     // Subtract floor((cost + phi_i - phi_j) / m) on each edge.
@@ -165,7 +156,11 @@ impl Budget {
     // also for signed refunds. Nonnegative phases cover a terminal
     // step that spends the last unit. An integer offset is added later.
     pub(super) fn cost(self, cp: i32, d: i32, shift: i32) -> i32 {
-        (cp * self.den + d * self.num + shift).div_euclid(self.cp_step * self.den)
+        (cp * policy::UNITS_PER_CP + d * self.num + shift).div_euclid(LAYER)
+    }
+    /// The layers that `edge` uses between nodes with these phases, before their offsets.
+    pub(super) fn edge_cost(self, edge: &Edge, parent_phase: i32, child_phase: i32) -> i32 {
+        self.cost(edge.cp, edge.dur, parent_phase - child_phase)
     }
     /// The least layer of a state with positive durability, before the offset. The durability is at
     /// least one unit, and `account` adds one for a final step that overdraws.
@@ -173,7 +168,7 @@ impl Budget {
         self.cost(0, 2, phase)
     }
     pub(super) fn phase(self, effects: Effects) -> i32 {
-        policy::phase(self.num, effects.inner_quiet()).rem_euclid(self.cp_step * self.den)
+        policy::phase(self.num, effects.inner_quiet()).rem_euclid(LAYER)
     }
 
     /// The part of `state` that does not depend on CP or durability, without the offset.
@@ -191,7 +186,7 @@ impl Budget {
             // the simulator can reach.
             heart_cp: i32::from(TricksOfTheTrade::CP_RESTORE)
                 * i32::from(effects.heart_and_soul_available() || effects.heart_and_soul_active()),
-            scaled: Specialists::credit(effects) * self.den + units * self.num + phase,
+            scaled: Specialists::credit(effects) * policy::UNITS_PER_CP + units * self.num + phase,
         }
     }
 
@@ -199,9 +194,12 @@ impl Budget {
     pub(super) fn layer<N: Number>(self, cp: N, durability: N, account: Account) -> N {
         let Credit { extra, refund } = self.credit;
         let extra = ((cp + account.heart_cp) * extra).quotient(refund);
-        let scaled =
-            cp * self.den + durability_units(durability) * self.num + extra + account.scaled;
-        scaled.quotient(self.cp_step * self.den)
+        let scaled = cp * policy::UNITS_PER_CP
+            + durability_units(durability) * self.num
+            + extra
+            + account.scaled;
+        // Every term is at least 0.
+        scaled >> LAYER.ilog2() as i32
     }
 
     #[inline]
@@ -217,23 +215,11 @@ pub(super) struct Account {
     scaled: i32,
 }
 
-/// The specialist actions of the craft. The table charges a price for each use instead of counting
-/// the uses, so its nodes do not tell whether an action is still available.
+/// The table charges a price for each use of a specialist action instead of counting the uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Specialists {
-    heart_and_soul: bool,
-    quick_innovation: bool,
-}
+pub(super) struct Specialists;
 
 impl Specialists {
-    pub(super) fn new(sim: &Settings) -> Self {
-        let initial = Effects::initial(sim);
-        Self {
-            heart_and_soul: initial.heart_and_soul_available(),
-            quick_innovation: initial.quick_innovation_available(),
-        }
-    }
-
     // Add credit for each unused action and charge the same amount on its
     // transition. The extra credit stays nonnegative along every legal suffix.
     fn credit(effects: Effects) -> i32 {
@@ -264,10 +250,8 @@ pub(super) struct Edge {
 impl Relaxation for Specialists {
     type Edge = Edge;
 
-    fn key(self, mut e: Effects) -> Effects {
-        e.set_heart_and_soul_available(self.heart_and_soul);
-        e.set_quick_innovation_available(self.quick_innovation);
-        e
+    fn key(self, effects: Effects) -> Effects {
+        effects
     }
 
     fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Edge {
@@ -294,23 +278,18 @@ mod tests {
 
     #[test]
     fn shifted_budget_covers_refunds_and_zero_balance() {
-        for step in [1, 2] {
-            let b = Budget {
-                num: 17,
-                den: 2,
-                cp_step: step,
-                credit: Credit::NONE,
-            };
-            let m = step * b.den;
-            for i in 0..m {
-                for j in 0..m {
-                    for cp in [-20, 0, 7, 18, 25] {
-                        for d in 0..=4 {
-                            let raw = cp * b.den + d * b.num;
-                            for c in raw.max(0)..=raw.max(0) + m {
-                                let next = (c + i) / m - b.cost(cp, d, i - j);
-                                assert!(next >= (c - raw + j) / m);
-                            }
+        let b = Budget {
+            num: 17,
+            credit: Credit::NONE,
+        };
+        for i in 0..LAYER {
+            for j in 0..LAYER {
+                for cp in [-20, 0, 7, 18, 25] {
+                    for d in 0..=4 {
+                        let raw = cp * policy::UNITS_PER_CP + d * b.num;
+                        for c in raw.max(0)..=raw.max(0) + LAYER {
+                            let next = (c + i) / LAYER - b.cost(cp, d, i - j);
+                            assert!(next >= (c - raw + j) / LAYER);
                         }
                     }
                 }
@@ -325,7 +304,7 @@ mod tests {
             for max in [1, 6_600, u16::MAX] {
                 let sim = &mut s.simulator_settings;
                 (sim.base_progress, sim.max_progress) = (base, max);
-                let widths = widths(CheckedSettings::new(s).unwrap()).unwrap();
+                let widths: Vec<_> = widths(CheckedSettings::new(s).unwrap()).collect();
                 let columns =
                     |width: i32| (1000 * u64::from(max)).div_ceil(u64::from(base) * width as u64);
                 let (first, wider) = widths.split_at(policy::WIDTHS.len());
@@ -361,12 +340,8 @@ mod tests {
                 let mut s = settings(&[]);
                 s.simulator_settings = sim;
                 s.simulator_settings.max_progress = u16::MAX;
-                let widths = widths(CheckedSettings::new(s).unwrap()).unwrap();
-                for (cp_step, progress_scale) in [1, 2]
-                    .into_iter()
-                    .flat_map(|q| widths.iter().map(move |&w| (q, w)))
-                {
-                    let budget = Budget::new(&sim, cp_step);
+                let budget = Budget::new(&sim);
+                for progress_scale in widths(CheckedSettings::new(s).unwrap()) {
                     let columns = Columns::new(&sim, progress_scale);
                     for _ in 0..1000 {
                         let effects = Effects::new()

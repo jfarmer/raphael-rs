@@ -2,7 +2,7 @@ use super::{
     model::{ColumnWidth, Columns, widths},
     refusal::{Refusal, Refusals, TableError},
     row::Scale,
-    schedule::{Graph, Nodes, PackedRows, Place, RowIndex, Schedule},
+    schedule::{Graph, Nodes, PackedRows, RowIndex, Schedule},
     table::QualityMoves,
 };
 use crate::tropical::contour::policy;
@@ -50,18 +50,12 @@ impl Plan {
         scale: Scale,
         table: Table<QualityMoves>,
     ) -> Self {
-        let layout = table.values().layout();
-        let places = index.places.iter().map(|&place| {
-            let Place { potential, row } = place?;
-            let row = layout.row(row.into());
-            Some(Place { potential, row })
-        });
         Self {
             schedule: Schedule {
                 scale,
-                budget: index.budget(),
+                budget: index.budget,
                 columns,
-                places: places.collect(),
+                places: index.places(table.values().layout()),
             },
             table,
         }
@@ -178,8 +172,8 @@ pub(super) fn select<T>(
         }
     };
     let mut accepted = None;
-    if let Some(index) = graph.index_rows(policy::CP_STEP) {
-        for width in widths(*settings)? {
+    if let Some(index) = graph.index_rows() {
+        for width in widths(*settings) {
             accepted = choose(&index, width, stop, &mut refusals, &accept)?;
             if accepted.is_some() {
                 break;
@@ -209,7 +203,7 @@ mod tests {
     /// A plan with every row and `width` columns in every layer.
     fn plan_with_width(settings: CheckedSettings, width: usize) -> Plan {
         let graph = compile(settings);
-        let index = graph.index_rows(1).unwrap();
+        let index = graph.index_rows().unwrap();
         let packed = index.pack_rows(policy::WIDTHS[0]).unwrap();
         let layers = packed.needs.iter().map(|need| need.last).max().unwrap() + 1;
         let layout = Layout::everything(packed.needs.len(), Strip::first(width), layers);

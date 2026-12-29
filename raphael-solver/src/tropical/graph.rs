@@ -525,13 +525,16 @@ impl<R: Relaxation> Nodes<R> {
 
     /// Clear or merge the effects that neither bound distinguishes. Both bounds pay for repairs
     /// and Trained Perfection separately, `Nodes::muscle_memory` counts Muscle Memory, and more
-    /// turns of Great Strides are never worse.
+    /// turns of Great Strides are never worse. Both also allow each specialist action any number of
+    /// times.
     #[inline]
     fn key(&self, mut effects: Effects) -> Effects {
         effects.set_manipulation(0);
         effects.set_trained_perfection_active(false);
         effects.set_trained_perfection_available(false);
         effects.set_muscle_memory(0);
+        effects.set_heart_and_soul_available(true);
+        effects.set_quick_innovation_available(true);
         if effects.great_strides() > 0 {
             effects.set_great_strides(3);
         }

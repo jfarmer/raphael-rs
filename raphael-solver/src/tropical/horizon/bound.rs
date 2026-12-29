@@ -87,7 +87,6 @@ struct Grid {
     base: i32,
     /// The columns that cover the demand.
     columns: Strip,
-    specialist: bool,
     stellar: bool,
 }
 
@@ -102,8 +101,6 @@ impl Grid {
             base: 3 * i32::from(base),
             columns: Strip::first(1),
             stellar: sim.stellar_steady_hand_charges != 0,
-            specialist: sim.is_action_allowed::<HeartAndSoul>()
-                || sim.is_action_allowed::<QuickInnovation>(),
         };
         let (demand, _) = grid.root(sim);
         grid.columns = Strip::first(demand as usize + 1);
@@ -132,10 +129,6 @@ impl Relaxation for Grid {
     type Edge = Edge;
 
     fn key(self, mut e: Effects) -> Effects {
-        if self.specialist {
-            e.set_heart_and_soul_available(true);
-            e.set_quick_innovation_available(true);
-        }
         // The remaining count gates only activation. Renewing a charge
         // keeps every legal transition. The timer and Expedience are exact.
         if self.stellar {

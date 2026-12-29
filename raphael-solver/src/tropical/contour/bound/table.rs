@@ -137,12 +137,11 @@ mod tests {
     impl Table {
         pub(in crate::tropical::contour::bound) fn try_columns(
             graph: &Graph,
-            cp_step: i32,
             width: i32,
             layers: usize,
             stop: &AtomicFlag,
         ) -> Option<Self> {
-            let index = graph.index_rows(cp_step)?;
+            let index = graph.index_rows()?;
             let mut plan = Plan::with_columns(&index, width, stop).ok()?;
             plan.table.share(layers.try_into().ok()?);
             Self::build(plan.fitting().ok()?, stop).ok()
@@ -248,14 +247,14 @@ mod tests {
         sim.adversarial = adversarial;
         let graph = compile(CheckedSettings::new(settings).unwrap());
         let width = policy::WIDTHS[0];
-        let exact = Table::try_columns(&graph, 1, width, 1, &stop).unwrap();
+        let exact = Table::try_columns(&graph, width, 1, &stop).unwrap();
         for (_, _, cells) in exact.rows() {
             // The cells that can finish come first. Formal verification of the shortcut in
             // `Code::raise` needs this order.
             assert!(cells.is_sorted_by_key(|&code| code == Code::CANNOT_FINISH));
         }
         for size in [2, 3, 6] {
-            let table = Table::try_columns(&graph, 1, width, size, &stop).unwrap();
+            let table = Table::try_columns(&graph, width, size, &stop).unwrap();
             assert!(table.bytes() < exact.bytes());
             for (t, row, cells) in exact.rows() {
                 let first = exact.values.layout().needed(t).lo();
