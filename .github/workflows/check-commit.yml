@@ -2,7 +2,7 @@ name: Check commit
 
 on:
   push:
-    branches: ["preview", "main"]
+    branches: ["preview", "main", "experiment/table-boundary-count"]
   pull_request:
     branches: ["*"]
 
