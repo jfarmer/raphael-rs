@@ -38,8 +38,25 @@ pub trait Encoding: Copy + Send + Sync {
     /// loop of the fill. An encoding can replace it with vector instructions.
     #[inline]
     fn raise(self, row: &mut [Self::Cell], from: &[Self::Cell], weight: Self::Weight) {
-        for (cell, &value) in row.iter_mut().zip(from) {
-            *cell = self.better(*cell, self.earn(value, weight));
+        let raise = |row: &mut [Self::Cell], from: &[Self::Cell]| {
+            for (cell, &value) in row.iter_mut().zip(from) {
+                *cell = self.better(*cell, self.earn(value, weight));
+            }
+        };
+        // With equal lengths, the compiler counts the blocks only once.
+        let from = &from[..row.len()];
+        let Some(last) = from.last_chunk::<BLOCK>() else {
+            raise(row, from);
+            return;
+        };
+        let (blocks, rest) = row.as_chunks_mut::<BLOCK>();
+        let is_whole = rest.is_empty();
+        for (block, from) in blocks.iter_mut().zip(from.as_chunks::<BLOCK>().0) {
+            raise(block, from);
+        }
+        // The last block overlaps the one before it. Raising a cell twice changes nothing.
+        if !is_whole && let Some(block) = row.last_chunk_mut::<BLOCK>() {
+            raise(block, last);
         }
     }
 
