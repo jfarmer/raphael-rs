@@ -134,7 +134,7 @@ fn a_required_quality_out_of_reach_has_no_solution() {
         let mut stats = Statistics::default();
         let settings = HorizonSettings::new(query.settings());
         let axis = Axis::select(&s.simulator_settings);
-        let bound = Bound::build(settings, axis, &stop, &mut stats).unwrap();
+        let bound = Bound::build(settings, axis, |_| false, &stop, &mut stats).unwrap();
         assert!(bound.is_err(), "`Classes` excludes the cap");
         match HorizonSolver::solve(&query, &mut stats) {
             Ok(HorizonResult::Handoff) => assert!(solvable),
@@ -339,7 +339,7 @@ fn expansion_matches_the_simulator() {
         let stop = AtomicFlag::new();
         let settings = HorizonSettings::new(CraftSettings::new(settings).unwrap());
         let mut stats = Statistics::default();
-        let mut bound = Bound::build(settings, axis, &stop, &mut stats)
+        let mut bound = Bound::build(settings, axis, |_| false, &stop, &mut stats)
             .unwrap()
             .unwrap();
         let mut layers = bound
@@ -482,7 +482,7 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let horizon = HorizonSettings::new(CraftSettings::new(s).unwrap());
-    let mut bound = Bound::build(horizon, Axis::Quality, &stop, &mut stats)
+    let mut bound = Bound::build(horizon, Axis::Quality, |_| false, &stop, &mut stats)
         .unwrap()
         .unwrap();
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
@@ -511,8 +511,9 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     assert!(is_due(&mut bound, enough - 1));
 }
 
-#[test]
-fn a_table_with_wide_columns_is_built_later() {
+/// The cap is out of reach, and a table of Contour's bound with columns of either width shows it. So
+/// the search ends as soon as it builds the table.
+fn cap_out_of_reach() -> SolverSettings {
     let mut s = settings(&[
         Action::CarefulSynthesis,
         Action::Groundwork,
@@ -521,23 +522,82 @@ fn a_table_with_wide_columns_is_built_later() {
         Action::Innovation,
         Action::Veneration,
     ]);
-    // The cap is out of reach, and a table with columns of either width shows it. So the search
-    // ends as soon as it builds the table.
     let sim = &mut s.simulator_settings;
     (sim.max_cp, sim.max_durability) = (150, 80);
     (sim.base_progress, sim.max_progress) = (100, 900);
     (sim.base_quality, sim.max_quality) = (100, 1300);
+    s
+}
+
+#[test]
+fn a_table_with_wide_columns_is_built_later() {
+    let s = cap_out_of_reach();
     let stop = AtomicFlag::new();
     let query = || Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let [narrow, wide] = [query(), query().with_wide_columns()].map(|query| {
         let mut stats = Statistics::default();
-        let result = HorizonSolver::solve(&query, &mut stats);
+        let settings = HorizonSettings::new(query.settings());
+        let axis = Axis::select(&s.simulator_settings);
+        let mut solver = HorizonSolver {
+            query: &query,
+            settings,
+            bound: Bound::build(settings, axis, |_| false, &stop, &mut stats)
+                .unwrap()
+                .unwrap(),
+            durability: OnceCell::new(),
+        };
+        let result = solver.search(&mut stats);
         assert!(matches!(result, Ok(HorizonResult::Handoff)));
         let bound = query.cached_quality_bound().unwrap();
         assert!(bound.has_table() && !bound.root_may_reach_cap());
         stats.expanded_labels
     });
     assert!(narrow < wide, "{narrow} {wide}");
+}
+
+#[test]
+fn the_first_tables_stop_once_they_cost_as_much_as_the_quality_bound() {
+    let mut s = cap_out_of_reach();
+    let stop = AtomicFlag::new();
+    let [lenient, strict] = [true, false].map(|allow_lower_quality| {
+        s.allow_non_max_quality_solutions = allow_lower_quality;
+        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let query = query.with_wide_columns();
+        let mut stats = Statistics::default();
+        let result = HorizonSolver::solve(&query, &mut stats);
+        assert!(matches!(result, Ok(HorizonResult::Handoff)));
+        stats
+    });
+    // All of the first tables together cost more than the quality bound, which ends the search
+    // before it starts.
+    assert_eq!(lenient.expanded_labels, 0);
+    // If the cap is required then Contour may never need the bound.
+    assert!(strict.expanded_labels > 0);
+    assert!(lenient.bound_values < strict.bound_values);
+}
+
+#[test]
+fn horizon_continues_if_the_quality_bound_allows_the_cap() {
+    let mut s = settings(&[]);
+    let sim = &mut s.simulator_settings;
+    sim.allowed_actions = ActionMask::regular();
+    (sim.max_cp, sim.max_durability) = (200, 80);
+    (sim.base_progress, sim.max_progress) = (100, 1500);
+    (sim.base_quality, sim.max_quality) = (100, 1500);
+    let stop = AtomicFlag::new();
+    let [lenient, strict] = [true, false].map(|allow_lower_quality| {
+        s.allow_non_max_quality_solutions = allow_lower_quality;
+        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let mut stats = Statistics::default();
+        let result = HorizonSolver::solve(&query, &mut stats).unwrap();
+        let HorizonResult::Solved(candidate) = result else {
+            panic!("Horizon should reach the cap");
+        };
+        let bound = query.cached_quality_bound();
+        assert!(bound.is_some_and(|bound| bound.has_table() && bound.root_may_reach_cap()));
+        candidate.score
+    });
+    assert_eq!(lenient, strict);
 }
 
 #[test]
