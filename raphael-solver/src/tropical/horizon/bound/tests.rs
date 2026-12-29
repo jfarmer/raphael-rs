@@ -975,3 +975,91 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
     }
     assert!(lowered > 5 && excluded > 2, "{lowered} {excluded}");
 }
+
+/// The graph for the new tables has the nodes and the moves of `Graph::compile` in the same order.
+/// The step without an action is its first move.
+#[test]
+fn bound_next_has_the_same_graph() {
+    use crate::tropical::horizon::bound_next::{self, ActionEdge, Edge as Next};
+    use dp_tables_next::{End as NextEnd, Outcomes};
+
+    let mut rng = StdRng::seed_from_u64(2);
+    let stop = AtomicFlag::new();
+    let [mut nodes, mut single, mut pairs, mut refused] = [0; 4];
+    for _ in 0..100 {
+        let removed = rng.random_range(0..=8);
+        let removed: Vec<_> = (0..removed)
+            .map(|_| *FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap())
+            .collect();
+        let actions: Vec<_> = (FULL_SEARCH_ACTIONS.iter())
+            .filter(|action| !removed.contains(action))
+            .flat_map(|action| action.actions())
+            .copied()
+            .collect();
+        let mut s = settings(&actions);
+        let sim = &mut s.simulator_settings;
+        sim.max_cp = rng.random_range(0..=791);
+        sim.max_durability = 5 * rng.random_range(2..=16);
+        sim.max_progress = rng.random_range(1..=20_000);
+        sim.max_quality = rng.random_range(1..=40_000);
+        sim.base_progress = rng.random_range(1..=400);
+        sim.base_quality = rng.random_range(1..=400);
+        sim.stellar_steady_hand_charges = rng.random_range(0..=2);
+        for (axis, adversarial) in [
+            (Axis::Progress, false),
+            (Axis::Progress, true),
+            (Axis::Quality, false),
+            (Axis::Quality, true),
+        ] {
+            s.simulator_settings.adversarial = adversarial;
+            let checked = CheckedSettings::new(s).unwrap();
+            let next = bound_next::explore(checked, axis, &stop);
+            let (g, next) = match (Graph::compile(checked, axis, &stop), next) {
+                (Ok(g), Ok(next)) => (g, next),
+                (Err(_), Err(_)) => {
+                    refused += 1;
+                    continue;
+                }
+                (old, new) => panic!("{:?} {:?}", old.err(), new.err()),
+            };
+            let node = |NodeId(id): NodeId| g.nodes.by_id()[id];
+            let edge = |e: &Edge| {
+                let steps = e.to.delay.get();
+                let end = if e.to.start == steps {
+                    NextEnd::Allowed
+                } else {
+                    NextEnd::Forbidden
+                };
+                let edge = ActionEdge {
+                    steps: steps.try_into().unwrap(),
+                    gain: e.to.gain,
+                    end,
+                    cp: e.cp,
+                    dur: e.dur,
+                    limited: e.limited,
+                    reward: e.reward,
+                };
+                (node(e.to.child), Next::Action(edge))
+            };
+            assert_eq!(next.node_count(), g.nodes.by_id().len());
+            for (id, (&found, moves)) in next.nodes().enumerate() {
+                assert_eq!(found, g.nodes.by_id()[id]);
+                let Moves { single: s, either } = &g.edges[id];
+                let expected = iter::once(Outcomes::Single((node(g.tick[id]), Next::Tick)))
+                    .chain(s.iter().map(|e| Outcomes::Single(edge(e))))
+                    .chain(
+                        either
+                            .iter()
+                            .map(|e| Outcomes::Worst(e.each_ref().map(edge))),
+                    );
+                let moves = moves.map(|outcomes| outcomes.map(|(&node, &edge)| (node, edge)));
+                assert!(moves.eq(expected), "{axis:?} {adversarial} {id}");
+                nodes += 1;
+                single += s.len();
+                pairs += either.len();
+            }
+        }
+    }
+    println!("{nodes} nodes, {single} single moves, {pairs} pairs, {refused} refused by both");
+    assert!(pairs > 0);
+}

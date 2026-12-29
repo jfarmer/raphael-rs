@@ -16,8 +16,8 @@ use crate::tropical::{
     bound_table::{BoundTable, Finished, FrozenBound},
     contour::PlannedBound,
     graph::{
-        self, BoundError, LossLevel, LossSamples, Moves, Node, NodeId, Nodes, Outcome, Relaxation,
-        Step, WorstCase, moves_bytes,
+        self, BoundError, LossLevel, LossSamples, Merging, Moves, Node, NodeId, Nodes, Outcome,
+        Relaxation, Step, WorstCase, moves_bytes,
     },
     repair::{MANIPULATION_UNITS, Repair, durability_units},
     state_block::States,
@@ -125,9 +125,7 @@ impl Grid {
     }
 }
 
-impl Relaxation for Grid {
-    type Edge = Edge;
-
+impl Merging for Grid {
     fn key(self, mut e: Effects) -> Effects {
         // The remaining count gates only activation. Renewing a charge
         // keeps every legal transition. The timer and Expedience are exact.
@@ -136,6 +134,14 @@ impl Relaxation for Grid {
         }
         e
     }
+
+    fn loss_samples(self, _: &Settings) -> LossSamples {
+        LossSamples::NONE_AND_ANY
+    }
+}
+
+impl Relaxation for Grid {
+    type Edge = Edge;
 
     fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Edge {
         let (gain, reward) = self.project(step.progress, outcome.quality.into());
@@ -158,10 +164,6 @@ impl Relaxation for Grid {
             limited: step.limited_use(),
             reward,
         }
-    }
-
-    fn loss_samples(self, _: &Settings) -> LossSamples {
-        LossSamples::NONE_AND_ANY
     }
 }
 

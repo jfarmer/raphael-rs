@@ -266,9 +266,13 @@ impl<N: Node, E> Shape<N, E> {
     }
 
     /// Nodes share a row if their moves have equal edges, costs and covers and lead to nodes that
-    /// share a row. Every value stays the same. The scores are not known yet, but equal edges get
-    /// equal scores, so all plans of the new shape have the same rows. `E` should have only what the
-    /// closures read, because any other difference keeps rows apart.
+    /// share a row. No bound changes if every amount of budget has its own cells. With
+    /// `Plan::share_budgets`, the row can need a higher amount of budget than one of its nodes does
+    /// alone. The bound of that node can then be higher, but it is still an upper bound.
+    ///
+    /// The scores are not known yet, but equal edges get equal scores, so all plans of the new shape
+    /// have the same rows. `E` should have only what the closures read, because any other difference
+    /// keeps rows apart.
     ///
     /// The nodes of a row have the same shift, see `Graph::costs`. Their last layers can differ, and
     /// each `Place` keeps the one of its node.

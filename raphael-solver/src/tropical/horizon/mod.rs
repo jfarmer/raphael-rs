@@ -4,6 +4,8 @@
 //! rewards can reject a prefix, but only an exhausted layer can win.
 //! If Horizon gives up at a length, Contour solves the whole craft from the start.
 mod bound;
+#[cfg(test)]
+mod bound_next;
 /// The base's table, to compare `durability_next` with it.
 #[cfg(test)]
 mod durability;

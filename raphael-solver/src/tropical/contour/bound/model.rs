@@ -1,6 +1,6 @@
 use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
-use crate::tropical::graph::{LossSamples, NodeId, Outcome, Relaxation, Step};
+use crate::tropical::graph::{LossSamples, Merging, NodeId, Outcome, Relaxation, Step};
 use crate::tropical::repair::Repair;
 use crate::tropical::repair::durability_units;
 use dp_tables::strip::W;
@@ -246,12 +246,19 @@ pub(super) struct Edge {
     pub(super) quality: i32,
 }
 
-impl Relaxation for Specialists {
-    type Edge = Edge;
-
+impl Merging for Specialists {
     fn key(self, effects: Effects) -> Effects {
         effects
     }
+
+    /// Poor costs at most about 7.5 times the base quality, which is less than four of these steps.
+    fn loss_samples(self, sim: &Settings) -> LossSamples {
+        LossSamples::multiples_of(sim.base_quality.saturating_mul(2))
+    }
+}
+
+impl Relaxation for Specialists {
+    type Edge = Edge;
 
     fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Edge {
         Edge {
@@ -261,11 +268,6 @@ impl Relaxation for Specialists {
             dur: step.dur,
             quality: i32::from(outcome.quality),
         }
-    }
-
-    /// Poor costs at most about 7.5 times the base quality, which is less than four of these steps.
-    fn loss_samples(self, sim: &Settings) -> LossSamples {
-        LossSamples::multiples_of(sim.base_quality.saturating_mul(2))
     }
 }
 

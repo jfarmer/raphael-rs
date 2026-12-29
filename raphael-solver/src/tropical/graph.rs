@@ -2,7 +2,7 @@
 //! outcome of a touch and the second case of a state.
 use super::CheckedSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::{AtomicFlag, SolverException, SolverSettings};
+use crate::{AtomicFlag, SolverException};
 pub(super) use dp_tables::NodeId;
 use dp_tables::{
     memory::{OutOfMemory, map_bytes, vec_bytes},
@@ -14,6 +14,7 @@ use raphael_sim::{
     Action, Combo, Effects, LimitedUse, Settings, SimulationState, TricksOfTheTrade,
 };
 use rustc_hash::FxHashMap;
+use std::ops::Deref;
 
 const CP: u16 = 2000;
 const DUR: u16 = 100;
@@ -24,7 +25,7 @@ const ANY_LOSS: u16 = u16::MAX;
 
 /// How much lower the quality is if the last touch that Poor could hit was Poor instead of Normal.
 /// This is `SimulationState::unreliable_quality`, as an index into `LossSamples`.
-#[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq, Hash)]
 pub(super) struct LossLevel(u8);
 
 impl LossLevel {
@@ -78,7 +79,7 @@ impl LossSamples {
 }
 
 /// Effects of a node in the graph of a bound, and the possible loss from Poor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Node {
     pub(super) effects: Effects,
     pub(super) loss: LossLevel,
@@ -100,7 +101,7 @@ pub(super) enum Outcomes<T> {
 }
 
 impl<T> Outcomes<T> {
-    fn map<U>(self, mut f: impl FnMut(T) -> U) -> Outcomes<U> {
+    pub(super) fn map<U>(self, mut f: impl FnMut(T) -> U) -> Outcomes<U> {
         match self {
             Self::Single(outcome) => Outcomes::Single(f(outcome)),
             Self::Either(pair) => Outcomes::Either(pair.map(f)),
@@ -321,16 +322,19 @@ impl Step {
     }
 }
 
-/// The differences between the graphs of the two bounds.
-pub(super) trait Relaxation: Copy {
-    type Edge;
-
+/// The states that a bound does not distinguish.
+pub(super) trait Merging: Copy {
     /// Merge effects that the bound does not distinguish.
     fn key(self, effects: Effects) -> Effects;
 
-    fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Self::Edge;
-
     fn loss_samples(self, sim: &Settings) -> LossSamples;
+}
+
+/// The differences between the graphs of the two bounds.
+pub(super) trait Relaxation: Merging {
+    type Edge;
+
+    fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Self::Edge;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -404,13 +408,27 @@ impl From<FillError> for BoundError {
     }
 }
 
-pub(super) struct Nodes<R> {
+/// What the graph of a bound depends on.
+#[derive(Clone, Copy)]
+pub(super) struct Model<R> {
     pub(super) relaxation: R,
     pub(super) settings: CheckedSettings,
     pub(super) loss_samples: LossSamples,
-    index: NodeIndex,
     /// The most progress that Muscle Memory can add.
     mm: u16,
+}
+
+pub(super) struct Nodes<R> {
+    model: Model<R>,
+    index: NodeIndex,
+}
+
+impl<R> Deref for Nodes<R> {
+    type Target = Model<R>;
+
+    fn deref(&self) -> &Model<R> {
+        &self.model
+    }
 }
 
 pub(super) struct Graph<R: Relaxation> {
@@ -427,25 +445,16 @@ impl<R: Relaxation> Graph<R> {
         node_limit: usize,
         stop: &AtomicFlag,
     ) -> Result<Self, GraphError> {
-        let mut sim = *settings;
-        let mm = crate::utils::maximum_muscle_memory_utilization(&sim.simulator_settings) + 1;
-        let start = Node::initial(&sim.simulator_settings);
-        // The simulator limits CP to `max_cp`, so leave room for the CP that Tricks restores.
-        sim.simulator_settings.max_cp = CP + TricksOfTheTrade::CP_RESTORE;
-        sim.simulator_settings.max_durability = DUR;
-        sim.simulator_settings.max_progress = u16::MAX;
+        let model = Model::new(relaxation, settings);
         let mut graph = Self {
             nodes: Nodes {
-                relaxation,
-                settings,
-                loss_samples: relaxation.loss_samples(&settings.simulator_settings),
+                model,
                 index: NodeIndex::new(),
-                mm,
             },
             edges: Vec::new(),
             tick: Vec::new(),
         };
-        graph.nodes.insert(start);
+        graph.nodes.index.get_or_insert(model.start());
         while let Some(&node) = graph.nodes.by_id().get(graph.edges.len()) {
             if stop.is_set() {
                 return Err(GraphError::Interrupted);
@@ -453,35 +462,78 @@ impl<R: Relaxation> Graph<R> {
             if graph.nodes.by_id().len() > node_limit {
                 return Err(GraphError::TooLarge);
             }
-            let row = graph.row(&sim, node);
+            let tick = graph.nodes.index.get_or_insert(model.tick(node));
+            graph.tick.push(tick);
+            let mut row = Moves::new();
+            model.for_each_action(node, |step, outcomes| {
+                row.push(outcomes.map(|Outcome { child, quality }| {
+                    let child = graph.nodes.index.get_or_insert(child);
+                    relaxation.edge(step, Outcome { child, quality })
+                }));
+            });
             graph.edges.push(row);
         }
         Ok(graph)
     }
+}
 
-    /// Add the child of `node` when no action is used, and return the moves of every action.
-    fn row(&mut self, sim: &SolverSettings, node: Node) -> Moves<R::Edge> {
-        let tick = self.nodes.insert(node.tick_down());
-        self.tick.push(tick);
-        let mut row = Moves::new();
-        let samples = self.nodes.loss_samples;
+impl<R: Merging> Model<R> {
+    pub(super) fn new(relaxation: R, settings: CheckedSettings) -> Self {
+        let sim = &settings.simulator_settings;
+        Self {
+            relaxation,
+            settings,
+            loss_samples: relaxation.loss_samples(sim),
+            mm: crate::utils::maximum_muscle_memory_utilization(sim) + 1,
+        }
+    }
+
+    pub(super) fn start(&self) -> Node {
+        self.merged(Node::initial(&self.settings.simulator_settings))
+    }
+
+    /// The node after a step without an action.
+    pub(super) fn tick(&self, node: Node) -> Node {
+        self.merged(node.tick_down())
+    }
+
+    /// The node of the graph that stands for `node`.
+    #[inline]
+    pub(super) fn merged(&self, node: Node) -> Node {
+        let effects = self.key(node.effects);
+        Node { effects, ..node }
+    }
+
+    /// Call `each` for every action that is possible in `node`, except those that do no more than
+    /// `tick`.
+    pub(super) fn for_each_action(
+        &self,
+        node: Node,
+        mut each: impl FnMut(Step, Outcomes<Outcome<Node>>),
+    ) {
+        let mut sim = *self.settings;
+        // The simulator limits CP to `max_cp`, so leave room for the CP that Tricks restores.
+        sim.simulator_settings.max_cp = CP + TricksOfTheTrade::CP_RESTORE;
+        sim.simulator_settings.max_durability = DUR;
+        sim.simulator_settings.max_progress = u16::MAX;
+        let tick = self.tick(node);
+        let samples = self.loss_samples;
         for action in FULL_SEARCH_ACTIONS {
             // Trained Eye reads accumulated quality. Its opener guard can
             // survive only Heart and Soul and Quick Innovation, both worth zero.
-            let Ok(after) = use_action_combo(sim, node.state(CP, DUR, samples), action) else {
+            let Ok(after) = use_action_combo(&sim, node.state(CP, DUR, samples), action) else {
                 continue;
             };
             let step = Step {
                 action,
                 cp: i32::from(CP) - i32::from(after.cp),
                 dur: i32::from((DUR - after.durability) / 5),
-                progress: i32::from(after.progress)
-                    + i32::from(self.nodes.muscle_memory(after.effects)),
+                progress: i32::from(after.progress) + i32::from(self.muscle_memory(after.effects)),
                 synthesis: after.progress > 0,
             };
             let outcomes = Node::outcomes(after, samples).map(|outcome| Outcome {
-                child: self.nodes.insert(outcome.child),
-                quality: outcome.quality,
+                child: self.merged(outcome.child),
+                ..outcome
             });
             // A step without an action leads to the same node for free. Each bound pays for
             // repairs and Trained Perfection separately.
@@ -496,10 +548,7 @@ impl<R: Relaxation> Graph<R> {
             {
                 continue;
             }
-            let mut push = |step| {
-                row.push(outcomes.map(|outcome| self.nodes.relaxation.edge(step, outcome)));
-            };
-            push(step);
+            each(step, outcomes);
             // A final action may consume five durability beyond the
             // remaining budget. Underfunded Groundwork loses half its gain.
             if action == ActionCombo::Single(Action::Groundwork) && node.effects.waste_not() == 0 {
@@ -513,29 +562,9 @@ impl<R: Relaxation> Graph<R> {
                     },
                     ..step
                 };
-                push(short);
+                each(short, outcomes);
             }
         }
-        row
-    }
-}
-
-impl<R: Relaxation> Nodes<R> {
-    fn insert(&mut self, node: Node) -> NodeId {
-        let effects = self.key(node.effects);
-        self.index.get_or_insert(Node { effects, ..node })
-    }
-
-    #[inline]
-    pub(super) fn find(&self, node: Node) -> Option<NodeId> {
-        let effects = self.key(node.effects);
-        self.index.get(Node { effects, ..node })
-    }
-
-    /// The node of each `LossLevel` with `effects`.
-    pub(super) fn find_levels(&self, effects: Effects) -> [Option<NodeId>; LossLevel::COUNT] {
-        let effects = self.key(effects);
-        (self.index.by_effects.each_ref()).map(|nodes| nodes.get(&effects).copied())
     }
 
     /// Clear or merge the effects that neither bound distinguishes. Both bounds pay for repairs
@@ -554,6 +583,36 @@ impl<R: Relaxation> Nodes<R> {
             effects.set_great_strides(3);
         }
         self.relaxation.key(effects)
+    }
+
+    /// The progress that a state with `effects` and no progress needs besides the bonus of Muscle
+    /// Memory.
+    #[inline]
+    pub(super) fn progress_needed(&self, effects: Effects) -> i32 {
+        i32::from(self.settings.max_progress()) - i32::from(self.muscle_memory(effects))
+    }
+
+    /// Credit for the progress that an active Muscle Memory can still add.
+    #[inline]
+    pub(super) fn muscle_memory(&self, effects: Effects) -> u16 {
+        if effects.muscle_memory() > 0 {
+            self.mm
+        } else {
+            0
+        }
+    }
+}
+
+impl<R: Relaxation> Nodes<R> {
+    #[inline]
+    pub(super) fn find(&self, node: Node) -> Option<NodeId> {
+        self.index.get(self.merged(node))
+    }
+
+    /// The node of each `LossLevel` with `effects`.
+    pub(super) fn find_levels(&self, effects: Effects) -> [Option<NodeId>; LossLevel::COUNT] {
+        let effects = self.key(effects);
+        (self.index.by_effects.each_ref()).map(|nodes| nodes.get(&effects).copied())
     }
 
     /// Let `find` return `replacement[i]` instead of node i. The replaced nodes keep their place in
@@ -576,23 +635,6 @@ impl<R: Relaxation> Nodes<R> {
 
     pub(super) fn by_id(&self) -> &[Node] {
         &self.index.by_id
-    }
-
-    /// The progress that a state with `effects` and no progress needs besides the bonus of Muscle
-    /// Memory.
-    #[inline]
-    pub(super) fn progress_needed(&self, effects: Effects) -> i32 {
-        i32::from(self.settings.max_progress()) - i32::from(self.muscle_memory(effects))
-    }
-
-    /// Credit for the progress that an active Muscle Memory can still add.
-    #[inline]
-    pub(super) fn muscle_memory(&self, effects: Effects) -> u16 {
-        if effects.muscle_memory() > 0 {
-            self.mm
-        } else {
-            0
-        }
     }
 }
 
