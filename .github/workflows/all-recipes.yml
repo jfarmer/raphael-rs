@@ -10,7 +10,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -20,17 +20,17 @@ jobs:
           set -e
           rustup show active-toolchain || rustup toolchain install
           mkdir bin
-          for v in old=e94b7392 new=d1ba3214 nosplit=26286fd1; do
+          for v in old=e94b7392 base=b863c608 blocks2=4b9ca8f6 cp2=fc0322c8; do
             git worktree add "../${v%=*}" "${v#*=}"
             mkdir -p "../${v%=*}/raphael-solver/examples"
             cp raphael-solver/examples/due.rs "../${v%=*}/raphael-solver/examples/"
           done
           pids=()
-          for d in ../old ../new ../nosplit; do
+          for d in ../old ../base ../blocks2 ../cp2; do
             (cd "$d" && cargo build --release -p raphael-solver --example due) & pids+=($!)
           done
           for p in "${pids[@]}"; do wait "$p"; done
-          for v in old new nosplit; do cp "../$v/target/release/examples/due" "bin/$v"; done
+          for v in old base blocks2 cp2; do cp "../$v/target/release/examples/due" "bin/$v"; done
       - uses: actions/upload-artifact@v7
         with:
           name: programs
