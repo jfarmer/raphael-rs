@@ -338,17 +338,26 @@ impl<N: Node, E> Graph<N, E> {
 
     /// Every node with its moves, for a solver that computes something of its own from the graph.
     pub fn nodes(&self) -> impl Iterator<Item = (&N, impl Iterator<Item = Outcomes<(&N, &E)>>)> {
-        self.parts
-            .nodes
-            .iter()
-            .zip(&self.parts.moves)
-            .map(|(node, moves)| {
-                let moves = moves.iter().map(|outcomes| {
-                    outcomes
-                        .map(|(NodeId(to), edge)| (&self.parts.nodes[to as usize], self.edge(edge)))
-                });
-                (node, moves)
-            })
+        self.nodes_as(&self.parts.nodes)
+    }
+
+    /// The same as `nodes`, but with a value in place of each node. `values` has them in the order of
+    /// `nodes`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is not one value for each node.
+    pub fn nodes_as<'a, T>(
+        &'a self,
+        values: &'a [T],
+    ) -> impl Iterator<Item = (&'a T, impl Iterator<Item = Outcomes<(&'a T, &'a E)>>)> {
+        assert_eq!(values.len(), self.parts.nodes.len());
+        values.iter().zip(&self.parts.moves).map(|(value, moves)| {
+            let moves = moves.iter().map(|outcomes| {
+                outcomes.map(|(NodeId(to), edge)| (&values[to as usize], self.edge(edge)))
+            });
+            (value, moves)
+        })
     }
 
     pub fn node_count(&self) -> usize {

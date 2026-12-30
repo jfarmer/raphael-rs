@@ -39,7 +39,7 @@ pub(crate) struct MoveList<W> {
 }
 
 impl<W> MoveList<W> {
-    pub fn new(rows: impl Iterator<Item = Vec<Move<W>>>) -> Self {
+    pub fn new(rows: impl Iterator<Item: IntoIterator<Item = Move<W>>>) -> Self {
         let mut all = Self {
             singles: Vec::new(),
             single_edges: Vec::new(),

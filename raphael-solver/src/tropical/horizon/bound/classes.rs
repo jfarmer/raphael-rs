@@ -75,33 +75,49 @@ impl Key {
     }
 }
 
+/// What the classes need to know about a node.
+struct Member {
+    class: usize,
+    turns: Holdings,
+    /// See `State::loss`.
+    loss: u8,
+}
+
 struct Partition<'a> {
     graph: &'a PriceGraph,
     ids: FxHashMap<Key, usize>,
     keys: Vec<Key>,
+    /// In the order of `Graph::nodes`.
+    members: Vec<Member>,
 }
 
 impl<'a> Partition<'a> {
     fn new(graph: &'a PriceGraph) -> Self {
         let mut ids = FxHashMap::default();
         let mut keys = Vec::new();
-        for (&node, _) in graph.graph.nodes() {
-            let key = Key::new(&node);
-            ids.entry(key).or_insert_with(|| {
+        let members = graph.graph.nodes().map(|(node, _)| {
+            let key = Key::new(node);
+            let class = *ids.entry(key).or_insert_with(|| {
                 keys.push(key);
                 keys.len() - 1
             });
+            let e = node.buffs;
+            let turns = WASTE_NOT.powi(e.waste_not().into())
+                * INNOVATION.powi(e.innovation().into())
+                * VENERATION.powi(e.veneration().into());
+            Member {
+                class,
+                turns,
+                loss: node.loss,
+            }
+        });
+        let members = members.collect();
+        Self {
+            graph,
+            ids,
+            keys,
+            members,
         }
-        Self { graph, ids, keys }
-    }
-
-    /// The class of a node, and its turns.
-    fn class(&self, node: &State) -> (usize, Holdings) {
-        let e = node.buffs;
-        let turns = WASTE_NOT.powi(e.waste_not().into())
-            * INNOVATION.powi(e.innovation().into())
-            * VENERATION.powi(e.veneration().into());
-        (self.ids[&Key::new(node)], turns)
     }
 
     /// The moves of all nodes, each with its class.
@@ -111,18 +127,18 @@ impl<'a> Partition<'a> {
     /// their moves are left out. This needs `LOSSES` with only two losses: with more, both outcomes can
     /// have a possible loss.
     fn moves(&self) -> impl Iterator<Item = (usize, Move)> {
-        let nodes = self.graph.graph.nodes();
+        let nodes = self.graph.graph.nodes_as(&self.members);
         let nodes = nodes.filter(|(node, _)| node.loss == 0);
-        nodes.flat_map(move |(node, moves)| {
-            let (class, before) = self.class(node);
-            let before = before.powi(-1);
+        nodes.flat_map(move |(&Member { class, turns, .. }, moves)| {
+            let before = turns.powi(-1);
             moves.flat_map(move |outcomes| {
                 let (Outcomes::Single((child, edge)) | Outcomes::Worst([(child, edge), _])) =
                     outcomes;
                 debug_assert_eq!(child.loss, 0);
-                let (child, after) = self.class(child);
+                let turns = before * child.turns;
                 edge.ways(&self.graph.ways).iter().map(move |way| {
-                    let term = holdings(way, edge.needs_covered()) * before * after;
+                    let term = holdings(way, edge.needs_covered()) * turns;
+                    let child = child.class;
                     (class, Move { child, term })
                 })
             })
@@ -222,10 +238,11 @@ impl<'a> Classes<'a> {
         // The nodes of a class have similar moves in the same order, so continue each search after
         // the move that the previous one found.
         let mut next = vec![0; keys.len()];
-        for (class, m) in partition.moves() {
+        // `for_each` runs the nested iterators as nested loops. A `for` loop is slower here.
+        partition.moves().for_each(|(class, m)| {
             // Staying in the class or a step that only drops buffs covers this move.
             if covers(&free(class), &m) {
-                continue;
+                return;
             }
             let kept = &mut moves[class];
             let (before, after) = kept.split_at(next[class]);
@@ -240,7 +257,7 @@ impl<'a> Classes<'a> {
                 kept.push(m);
                 next[class] = kept.len();
             }
-        }
+        });
         // Add a free move to each class with fewer active buffs. A move that uses the last turn
         // of a buff is then covered by the same move with a turn left and a free move after it.
         // The free moves can raise the value of a class but not lower it, and they make a class

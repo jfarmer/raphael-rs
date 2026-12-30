@@ -180,6 +180,9 @@ impl<N: Node, E> Graph<N, E> {
 /// See `Graph::costs`. Return `None` if a cycle of `k` moves costs less than `k`.
 fn least_shifts<N, E>(graph: &Graph<N, E>, costs: &[Cost]) -> Option<Vec<i64>> {
     let mut shifts = vec![0; graph.parts.moves.len()];
+    if costs.iter().all(|cost| cost.spends > 0) {
+        return Some(shifts);
+    }
     // Without such a cycle, the walk that decides a shift visits no node twice.
     for _ in 0..=shifts.len() {
         let mut changed = false;
@@ -210,13 +213,22 @@ fn layers_to_read<N, E>(
     owners: &[NodeId],
     starts: impl Iterator<Item = i64>,
 ) -> Vec<Option<NodeLayers>> {
-    // This is negative if no walk reaches the node.
-    let mut last = vec![-1; shifts.len()];
+    let mut last: Vec<_> = starts.collect();
+    let mut budgets = last
+        .iter()
+        .zip(shifts)
+        .map(|(&start, &shift)| start - shift);
+    let first = budgets.next();
+    let has_equal_budgets = budgets.all(|budget| Some(budget) == first);
+    let mut edges = (0..graph.parts.edges.len() as u32).map(EdgeId);
     let mut found = BinaryHeap::new();
-    for (node, start) in starts.enumerate() {
-        last[node] = start;
-        found.push((start, node));
+    // If all nodes start with the same budget and no move gives budget back, then no walk has more
+    // budget than at its start.
+    if last.len() < shifts.len() || !has_equal_budgets || edges.any(|edge| cost(edge).spends < 0) {
+        found.extend(last.iter().copied().zip(0..));
     }
+    // This is negative if no walk reaches the node.
+    last.resize(shifts.len(), -1);
     // Every move leads to an earlier layer, so a node that comes from the heap has its last layer.
     while let Some((layer, node)) = found.pop() {
         if layer < last[node] {
@@ -486,8 +498,12 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     }
 
     fn move_list(&self) -> Arc<MoveList<()>> {
-        let moves = self.rows.nodes.iter();
-        let moves = moves.map(|&node| self.moves_of(node, self.rows.row_layers(node), |_| ()));
+        let moves = self.rows.nodes.iter().map(|&node| {
+            let from = self.rows.row_layers(node);
+            let pack = move |outcome: (_, _)| (self.pack(from, outcome, |_| ()), outcome.1);
+            let moves = self.possible_moves(node, from);
+            moves.map(move |outcomes| outcomes.map(pack))
+        });
         Arc::new(MoveList::new(moves))
     }
 
@@ -696,7 +712,9 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         cells: C,
         score: impl Fn(&E) -> C::Score + Sync,
     ) -> Result<Plan<N, C>, BuildError> {
-        let weight = |edge: &_| cells.weight(score(edge));
+        let edges = self.graph.parts.edges.iter();
+        let weights: Vec<_> = edges.map(|edge| cells.weight(score(edge))).collect();
+        let weight = |EdgeId(edge)| weights[edge as usize];
         let moves_of = |node| self.moves_of(node, self.rows.row_layers(node), weight);
         if cfg!(debug_assertions) {
             let nodes = (0..).map(NodeId).zip(&self.owners);
@@ -714,16 +732,16 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
                 }
             }
         }
-        let weights = (self.rows.nodes.iter())
+        let possible = (self.rows.nodes.iter())
             .flat_map(|&node| self.possible_moves(node, self.rows.row_layers(node)))
             .flat_map(Outcomes::as_slice)
-            .map(|&(_, edge)| cells.weight(score(self.graph.edge(edge))));
+            .map(|&(_, edge)| weight(edge));
         // Every move costs at least one layer.
-        if !cells.has_headroom(self.layers.count - 1, weights) {
+        if !cells.has_headroom(self.layers.count - 1, possible) {
             return Err(Refusal::NoHeadroom.into());
         }
         let moves = match &self.shared_moves {
-            Some(list) => Moves::shared(list, |edge| cells.weight(score(self.graph.edge(edge)))),
+            Some(list) => Moves::shared(list, weight),
             None => {
                 let moves = self.rows.nodes.par_iter().map(|&node| {
                     let moves = moves_of(node);
@@ -770,7 +788,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         &self,
         node: NodeId,
         from: NodeLayers,
-        weight: impl Fn(&E) -> W,
+        weight: impl Fn(EdgeId) -> W,
     ) -> Vec<Move<W>> {
         let pack = |outcome: (NodeId, EdgeId)| (self.pack(from, outcome, &weight), outcome.1);
         let moves = self.possible_moves(node, from);
@@ -788,7 +806,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         &self,
         from: NodeLayers,
         (to, EdgeId(edge)): (NodeId, EdgeId),
-        weight: impl Fn(&E) -> W,
+        weight: impl Fn(EdgeId) -> W,
     ) -> Packed<W> {
         let (cost, cover) = self.limits[edge as usize];
         let child = self.child(to);
@@ -798,7 +816,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             cost: spends as u16,
             needs: cost.needs as u16 + from.shift,
             cover: cover.demand.clamp(0, self.demand.into()) as u16,
-            weight: weight(&self.graph.parts.edges[edge as usize]),
+            weight: weight(EdgeId(edge)),
         }
     }
 }
