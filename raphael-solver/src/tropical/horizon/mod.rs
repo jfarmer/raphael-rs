@@ -66,6 +66,9 @@ enum AtLength {
     Handoff,
 }
 
+pub(super) type RewardRule =
+    fn(&Graph<State, Edge>, u16) -> Result<Recurrence<State, Edge>, BuildError>;
+
 pub(super) struct HorizonSolver<'a> {
     query: &'a Query<'a>,
     settings: HorizonSettings,
@@ -77,7 +80,7 @@ pub(super) struct HorizonSolver<'a> {
 }
 
 /// Cover the deficit on one axis and maximize the priced reward on the other.
-fn reward_in_exact_steps(
+pub(super) fn reward_in_exact_steps(
     graph: &Graph<State, Edge>,
     target: u16,
 ) -> Result<Recurrence<State, Edge>, BuildError> {
@@ -531,7 +534,14 @@ impl<'a> HorizonSolver<'a> {
                     .quality_bound_work()
                     .map_or(true, |cost| cost.is_some_and(|cost| cost <= work))
         };
-        match Bound::build(settings, axis, contour_is_cheaper, query.stop(), stats) {
+        match Bound::build(
+            settings,
+            axis,
+            query.reward_rule(),
+            contour_is_cheaper,
+            query.stop(),
+            stats,
+        ) {
             Ok(bound) => Ok(Some(bound)),
             Err(BoundError::Interrupted) => Err(SolverException::Interrupted),
             Err(BoundError::CapExcluded(_)) if craft.required_quality() == craft.max_quality() => {

@@ -746,7 +746,7 @@ impl MergedStep {
     }
 }
 
-pub(super) type QualityRule =
+pub(in crate::tropical) type QualityRule =
     fn(&Graph<State, Edge>, u16, i32) -> Result<Recurrence<State, Edge>, BuildError>;
 
 /// The graph with its budgets. The tables of all progress steps use the same one.

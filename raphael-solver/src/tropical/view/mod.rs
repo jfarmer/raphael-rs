@@ -9,7 +9,7 @@ pub(super) mod horizon;
 use crate::actions::finish_combo;
 pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
 pub(super) use counted::{Change, Counted, Edge, Way};
-pub(super) use explore::{BoxedView, Edge as PooledEdge, Frozen, Setup};
+pub(super) use explore::{BoxedView, Edge as PooledEdge, Frozen, QualityRule, Setup};
 use raphael_sim::{
     Action, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
 };

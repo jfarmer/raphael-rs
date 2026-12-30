@@ -1,6 +1,7 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::use_action_combo;
+use crate::tropical::horizon::reward_in_exact_steps;
 use crate::tropical::{
     CraftSettings, horizon::Label, shared_action::SharedAction, state_block::StateBlock,
     tests::settings,
@@ -10,7 +11,7 @@ use rustc_hash::FxHashMap;
 
 pub(super) fn graph(s: SolverSettings, axis: Axis) -> PriceGraph {
     let s = CheckedSettings::new(s).unwrap();
-    PriceGraph::new(s, axis, &AtomicFlag::new()).unwrap()
+    PriceGraph::new(s, axis, reward_in_exact_steps, &AtomicFlag::new()).unwrap()
 }
 
 /// The number of moves with two outcomes.
@@ -19,6 +20,24 @@ pub(super) fn pairs(g: &PriceGraph) -> usize {
     moves
         .filter(|outcomes| matches!(outcomes, Outcomes::Worst(_)))
         .count()
+}
+
+impl Bound {
+    pub(in crate::tropical::horizon) fn without_contour(
+        settings: HorizonSettings,
+        axis: Axis,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<Self, BoundError> {
+        Self::build(
+            settings,
+            axis,
+            reward_in_exact_steps,
+            |_| false,
+            stop,
+            stats,
+        )
+    }
 }
 
 /// A table for all lengths up to `end`.
@@ -153,7 +172,7 @@ fn continue_after_every_initial_length_is_excluded() {
         s.simulator_settings.max_progress = progress;
         let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let bound = Bound::build(checked, Axis::Progress, |_| false, &stop, &mut stats).unwrap();
+        let bound = Bound::without_contour(checked, Axis::Progress, &stop, &mut stats).unwrap();
         if progress == 120 {
             assert_eq!(*bound.candidate_lengths.start(), 2);
         } else {
@@ -206,8 +225,8 @@ fn freed_lengths_do_not_change_the_bound() {
         let sim = s.simulator_settings;
         let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let mut freed = Bound::build(checked, axis, |_| false, &stop, &mut stats).unwrap();
-        let mut full = Bound::build(checked, axis, |_| false, &stop, &mut stats).unwrap();
+        let mut freed = Bound::without_contour(checked, axis, &stop, &mut stats).unwrap();
+        let mut full = Bound::without_contour(checked, axis, &stop, &mut stats).unwrap();
         let (mut live, mut total) = (0, 0);
         for horizon in (14..=16).filter_map(NonZeroU8::new) {
             let mut expected = full.prepare(horizon, &stop, &mut stats).unwrap();
@@ -259,7 +278,7 @@ fn unread_lengths_are_freed_before_a_table() {
     s.simulator_settings.allowed_actions = ActionMask::all();
     let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
     let (stop, mut stats) = (AtomicFlag::new(), Statistics::default());
-    let mut bound = Bound::build(checked, Axis::Quality, |_| false, &stop, &mut stats).unwrap();
+    let mut bound = Bound::without_contour(checked, Axis::Quality, &stop, &mut stats).unwrap();
     let tables = [0, 100].map(|cp| {
         let price = Prices {
             cp,
@@ -564,7 +583,7 @@ fn a_graph_with_too_many_columns_is_declined() {
     for (base_quality, declined) in [(6, true), (7, false)] {
         s.simulator_settings.base_quality = base_quality;
         let s = CheckedSettings::new(s).unwrap();
-        let g = PriceGraph::new(s, Axis::Quality, &AtomicFlag::new());
+        let g = PriceGraph::new(s, Axis::Quality, reward_in_exact_steps, &AtomicFlag::new());
         assert_eq!(g.is_err(), declined, "{base_quality}");
     }
 }
@@ -912,7 +931,7 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
         let steps = NonZeroU8::new(steps).unwrap();
         let settings = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let mut bound = Bound::build(settings, axis, |_| false, &stop, &mut stats).unwrap();
+        let mut bound = Bound::without_contour(settings, axis, &stop, &mut stats).unwrap();
         assert!(bound.candidate_lengths.contains(&steps.get()));
         // Also check the tables that this adds.
         let check = bound.choose_prices(steps, u64::MAX, &stop, &mut stats);
@@ -944,7 +963,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         let total = actions.iter().map(|a| a.steps()).sum::<u8>();
         let settings = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let mut bound = Bound::build(settings, axis, |_| false, &stop, &mut stats).unwrap();
+        let mut bound = Bound::without_contour(settings, axis, &stop, &mut stats).unwrap();
         for steps in *bound.candidate_lengths.start()..=total {
             bound
                 .prices

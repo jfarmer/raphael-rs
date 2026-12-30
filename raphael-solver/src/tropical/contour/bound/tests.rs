@@ -1,3 +1,4 @@
+use super::super::quality_with_budget;
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
@@ -13,16 +14,15 @@ use wide::i32x8;
 impl PlannedBound {
     /// A plan for the first table with wide columns.
     pub(in crate::tropical) fn with_wide_columns(self, stop: &AtomicFlag) -> Self {
-        let first = select(self.settings, stop, |planned| match planned.width {
-            ColumnWidth::Narrow => Err(Refusal::TooLarge.into()),
-            ColumnWidth::Wide => Ok(planned),
+        let first = select(self.settings, self.quality, stop, |planned| {
+            match planned.width {
+                ColumnWidth::Narrow => Err(Refusal::TooLarge.into()),
+                ColumnWidth::Wide => Ok(planned),
+            }
         })
         .unwrap();
         assert!(first.accepted.is_some());
-        Self {
-            settings: self.settings,
-            first,
-        }
+        Self { first, ..self }
     }
 
     pub(in crate::tropical) fn without_memory(mut self) -> Self {
@@ -38,11 +38,16 @@ pub(in crate::tropical::contour) fn for_each_table(
 ) {
     let stop = AtomicFlag::new();
     let mut tables = 0;
-    let selection = select(CraftSettings::new(*settings).unwrap(), &stop, |planned| {
-        check(&planned.table.fill(&stop)?);
-        tables += 1;
-        Err::<(), _>(Refusal::TooLarge.into())
-    });
+    let selection = select(
+        CraftSettings::new(*settings).unwrap(),
+        quality_with_budget,
+        &stop,
+        |planned| {
+            check(&planned.table.fill(&stop)?);
+            tables += 1;
+            Err::<(), _>(Refusal::TooLarge.into())
+        },
+    );
     assert_eq!(selection.unwrap().refusals.len(), tables);
     assert!(tables >= 9);
 }
@@ -235,7 +240,7 @@ fn cancellation_stops_planning() {
     let stop = AtomicFlag::new();
     stop.set();
     let settings = CraftSettings::new(settings(&[Action::BasicSynthesis])).unwrap();
-    let error = PlannedBound::new(settings, &stop).err();
+    let error = PlannedBound::new(settings, quality_with_budget, &stop).err();
     assert_eq!(error, Some(SolverException::Interrupted));
 }
 
@@ -257,7 +262,7 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
                 ..SimulationState::new(sim)
             };
             let settings = CraftSettings::new(s).unwrap();
-            let planned = PlannedBound::new(settings, &stop).unwrap();
+            let planned = PlannedBound::new(settings, quality_with_budget, &stop).unwrap();
             let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
             let BuiltBound::Table(bound) = bound else {
                 panic!("every width has a table");
@@ -287,7 +292,7 @@ fn a_table_that_does_not_fit_in_memory_is_replaced() {
     let settings = CraftSettings::new(settings).unwrap();
     let stop = AtomicFlag::new();
     let mut full = 2;
-    let selection = select(settings, &stop, |planned| {
+    let selection = select(settings, quality_with_budget, &stop, |planned| {
         if full > 0 {
             full -= 1;
             return Err(Refusal::OutOfMemory.into());
@@ -313,7 +318,8 @@ fn scalar_and_frozen_lookups_agree() {
         sim.adversarial = adversarial;
         let sim = s.simulator_settings;
         let stop = AtomicFlag::new();
-        let planned = PlannedBound::new(CraftSettings::new(s).unwrap(), &stop).unwrap();
+        let planned =
+            PlannedBound::new(CraftSettings::new(s).unwrap(), quality_with_budget, &stop).unwrap();
         let table = planned.first.accepted.unwrap().table.fill(&stop).unwrap();
         for _ in 0..2000 {
             let mut state = SimulationState::new(&sim);
