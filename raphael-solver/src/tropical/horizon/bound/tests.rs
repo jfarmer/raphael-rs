@@ -1235,3 +1235,34 @@ fn bound_next_has_the_same_answers() {
     println!("{allowed} of {total} states allowed, {positive} of them in {blocks} blocks");
     assert!(allowed > total / 100 && allowed < total);
 }
+
+/// The checks look for the same least level, but through different cuts. A number can be too large in
+/// only one of them.
+#[test]
+fn bound_next_excludes_the_same_quality() {
+    let stop = AtomicFlag::new();
+    let mut counts = std::collections::BTreeMap::new();
+    let mut different = Vec::new();
+    for (i, (mut s, axis, next_axis)) in random_crafts(6, 8).enumerate() {
+        // Each craft comes 4 times in a row.
+        s.simulator_settings.backload_progress = i / 4 % 2 == 1;
+        let sim = &mut s.simulator_settings;
+        sim.max_progress = sim.max_progress.min(8_000);
+        for cap in (1..=11).map(|k| 500 * k * k) {
+            s.simulator_settings.max_quality = cap;
+            let s = CheckedSettings::new(s).unwrap();
+            let g = Graph::compile(s, axis, &stop).unwrap();
+            let old = Classes::new(&g).search(&stop).ok();
+            let old = old.map(|check| matches!(check, CapCheck::Excluded(_)));
+            let new = bound_next::PriceGraph::new(s, next_axis, &stop).unwrap();
+            let new = new.excludes_cap(&stop);
+            *counts.entry((old, new)).or_insert(0) += 1;
+            if old.is_some() && new.is_some() && old != new {
+                different.push((old, new, next_axis, s.simulator_settings));
+            }
+        }
+    }
+    println!("(old, new): {counts:?}");
+    assert!(different.is_empty(), "{} {different:#?}", different.len());
+    assert!(counts.contains_key(&(Some(true), Some(true))));
+}

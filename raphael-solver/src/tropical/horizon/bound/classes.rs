@@ -271,7 +271,7 @@ impl<'a> Classes<'a> {
         self.search(stop).unwrap_or(CapCheck::Unknown)
     }
 
-    fn search(&self, stop: &AtomicFlag) -> Result<CapCheck, Unsolved> {
+    pub(super) fn search(&self, stop: &AtomicFlag) -> Result<CapCheck, Unsolved> {
         let nodes = &self.g.nodes;
         let sim = &nodes.settings.simulator_settings;
         let (demand, reward) = nodes

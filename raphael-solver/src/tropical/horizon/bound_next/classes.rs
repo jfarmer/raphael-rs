@@ -391,6 +391,15 @@ fn gcd(a: i64, b: i64) -> i64 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
 
+#[cfg(test)]
+impl PriceGraph {
+    /// `None` if a number of the check does not fit.
+    pub(in crate::tropical::horizon) fn excludes_cap(&self, stop: &AtomicFlag) -> Option<bool> {
+        let check = Classes::new(self).search(stop).ok()?;
+        Some(matches!(check, CapCheck::Excluded(_)))
+    }
+}
+
 /// The base's graph has the same macros.
 #[cfg(test)]
 impl From<crate::tropical::horizon::bound::Excluded> for Excluded {
