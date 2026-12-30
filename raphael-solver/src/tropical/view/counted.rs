@@ -1,7 +1,7 @@
 //! A graph for tables that count steps. What a step is worth can differ from table to table, so each
 //! edge keeps all ways to take it.
 use super::{
-    Amounts, Craft, State, View,
+    Amounts, Craft, Source, State, View,
     explore::{self, Explorer, MergedStep, Setup},
     round_up,
 };
@@ -178,9 +178,10 @@ impl<W: Way> Counted<W> {
         node_limit: usize,
         stop: &AtomicFlag,
         view: V,
+        source: Source<'_>,
         way: impl Fn(Change) -> W + Sync,
     ) -> Result<Self, BuildError> {
-        let mut explorer = Explorer::new(setup, view);
+        let mut explorer = Explorer::new(setup, view, Some(source));
         let explore::Explored {
             nodes,
             moves: mut all,

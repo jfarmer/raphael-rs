@@ -299,12 +299,14 @@ impl PriceGraph {
                 .collect(),
             losses: LOSSES,
         };
+        let initial = Effects::initial(&setup.settings);
         let Counted { graph, ways } = Counted::explore(
             &setup,
             model.terms.base,
             NODE_LIMIT,
             stop,
             |craft| model.terms.view(craft),
+            &|buffs| Terms::source(buffs, initial),
             |change| Way::new(&change, model.terms),
         )?;
         let scratch = Scratch {

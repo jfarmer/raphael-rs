@@ -1,7 +1,7 @@
 //! Explores each view once instead of each set of buffs.
 use super::{
-    Amounts, CP, Craft, DURABILITY, Losses, MOST_LOSSES, State, Steps, View, Weights, numbers,
-    play, round_up, weigh, weights_at,
+    Amounts, CP, Craft, DURABILITY, Losses, MOST_LOSSES, Source, State, Steps, View, Weights,
+    numbers, play, round_up, weigh, weights_at,
 };
 use crate::{
     tropical::{
@@ -234,6 +234,7 @@ fn most_restored(settings: &Settings) -> u16 {
 pub(super) struct Explorer<'g, V> {
     pub(super) setup: &'g Setup,
     view: V,
+    source: Option<Source<'g>>,
     initial: Effects,
     weights: Weights,
     roomy: Settings,
@@ -291,7 +292,7 @@ pub(super) struct Explored<E, T> {
 }
 
 impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
-    pub(super) fn new(setup: &'g Setup, view: V) -> Self {
+    pub(super) fn new(setup: &'g Setup, view: V, source: Option<Source<'g>>) -> Self {
         let settings = &setup.settings;
         let initial = Effects::initial(settings);
         let mut buffs = BUFFS.each_ref().map(|buff| {
@@ -333,6 +334,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             initial,
             weights,
             view,
+            source,
             // There is room for every cost. A repair cannot restore more than the real maximum allows,
             // see `most_restored`.
             roomy: Settings {
@@ -489,6 +491,30 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
+    /// Adds the sources of the nodes in `level`. Returns whether some buff now needs all of its values,
+    /// so that the sources so far are not enough.
+    fn find_sources(&mut self, level: &[State], sources: &mut FxHashMap<Effects, Sources>) -> bool {
+        let mut new: Vec<_> = level.iter().map(|node| node.buffs).collect();
+        new.retain(|buffs| !sources.contains_key(buffs));
+        new.sort_unstable_by_key(|buffs| buffs.into_bits());
+        new.dedup();
+        sources.par_extend(new.par_iter().map(|&buffs| (buffs, self.sources(buffs))));
+        for buffs in &new {
+            for (buff, found) in self.buffs.iter_mut().zip(&sources[buffs].found) {
+                buff.found.uneven |= found.uneven;
+                buff.found.used_fewer |= found.used_fewer;
+            }
+        }
+        let mut needs_more = false;
+        for buff in &mut self.buffs {
+            if buff.fewer && buff.found.used_fewer && buff.found.uneven {
+                buff.fewer = false;
+                needs_more = true;
+            }
+        }
+        needs_more
+    }
+
     /// Calls `expand` for each node that the start of the craft can reach. It returns the moves of the
     /// node and what else to keep for it.
     pub(super) fn explore<E: Send, T: Send>(
@@ -512,30 +538,15 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 if nodes.len() > node_limit {
                     return Err(Refusal::TooManyNodes.into());
                 }
-                let mut new: Vec<_> = level.iter().map(|node| node.buffs).collect();
-                new.retain(|buffs| !sources.contains_key(buffs));
-                new.sort_unstable_by_key(|buffs| buffs.into_bits());
-                new.dedup();
-                sources.par_extend(new.par_iter().map(|&buffs| (buffs, self.sources(buffs))));
-                let mut needs_more = false;
-                for buffs in &new {
-                    for (buff, found) in self.buffs.iter_mut().zip(&sources[buffs].found) {
-                        buff.found.uneven |= found.uneven;
-                        buff.found.used_fewer |= found.used_fewer;
-                    }
-                }
-                for buff in &mut self.buffs {
-                    if buff.fewer && buff.found.used_fewer && buff.found.uneven {
-                        buff.fewer = false;
-                        needs_more = true;
-                    }
-                }
-                if needs_more {
+                if self.source.is_none() && self.find_sources(level, &mut sources) {
                     continue 'again;
                 }
                 let expanded: Vec<_> = level
                     .par_iter()
-                    .map(|&node| expand(self, node, &sources[&node.buffs].buffs))
+                    .map(|&node| match self.source {
+                        Some(source) => expand(self, node, &[source(node.buffs)]),
+                        None => expand(self, node, &sources[&node.buffs].buffs),
+                    })
                     .collect();
                 // Most moves lead to the same node as the one before them.
                 let mut last = (root, 0);
@@ -790,7 +801,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         budget_step: i32,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
-        let mut explorer = Explorer::new(setup, view);
+        let mut explorer = Explorer::new(setup, view, None);
         let settings = &setup.settings;
         let Explored { nodes, moves, .. } =
             explorer.explore(NODE_LIMIT, stop, |explorer, node, sources| {
@@ -1114,7 +1125,7 @@ mod tests {
                 needs: 0,
                 value: 0,
             };
-            let explorer = Explorer::new(&setup, view);
+            let explorer = Explorer::new(&setup, view, None);
             let units = |state: &SimulationState| view(&craft(&settings, state, UNCOUNTED)).budget;
             for durability in (1..=max_durability).take(40) {
                 let mut state = SimulationState::new(&settings);
@@ -1132,5 +1143,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_source_of_horizon_is_the_only_one() {
+        use crate::{
+            actions::FULL_SEARCH_ACTIONS,
+            tropical::view::horizon::{Axis, Terms},
+        };
+        let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
+        let all = raphael_sim::ActionMask::all().remove(Action::TrainedPerfection);
+        let mut views = 0;
+        for i in 0..64 {
+            let has = |bit| i >> bit & 1 == 1;
+            settings.allowed_actions = all;
+            if has(0) {
+                settings.allowed_actions = all
+                    .remove(Action::HeartAndSoul)
+                    .remove(Action::QuickInnovation);
+            }
+            settings.adversarial = has(1);
+            settings.backload_progress = has(2);
+            settings.stellar_steady_hand_charges = if has(3) { 3 } else { 0 };
+            let axis = if has(4) {
+                Axis::Progress
+            } else {
+                Axis::Quality
+            };
+            (settings.base_progress, settings.base_quality) =
+                if has(5) { (100, 300) } else { (300, 100) };
+            let setup = Setup {
+                settings,
+                actions: FULL_SEARCH_ACTIONS
+                    .map(|combo| combo.actions().to_vec())
+                    .to_vec(),
+                losses: Losses::NONE_AND_ANY,
+            };
+            let terms = Terms::new(&settings, axis);
+            let mut explorer = Explorer::new(&setup, |craft| terms.view(craft), None);
+            let explored = explorer
+                .explore(NODE_LIMIT, &AtomicFlag::new(), |explorer, node, sources| {
+                    assert_eq!(sources, [Terms::source(node.buffs, explorer.initial)]);
+                    (explorer.moves(node, sources, 1), ())
+                })
+                .unwrap();
+            views += explored.nodes.len();
+        }
+        assert!(views > 10_000, "{views}");
     }
 }

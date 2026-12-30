@@ -30,6 +30,10 @@ pub struct View {
     pub value: i32,
 }
 
+/// The one set of buffs that stands for all sets with a view. Without this function, `Explorer`
+/// searches for these sets, which takes longer. A wrong one makes the bounds wrong.
+pub type Source<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
+
 /// Larger steps make the table smaller and the bounds looser.
 #[derive(Clone, Copy, Debug)]
 pub struct Steps {

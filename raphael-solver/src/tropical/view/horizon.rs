@@ -60,6 +60,16 @@ impl Terms {
         }
     }
 
+    /// The `Source` of `view` for a craft that starts with `initial`. A craft that can still use Heart
+    /// and Soul, Quick Innovation and all charges has every move of one that cannot. The view already
+    /// pays for Muscle Memory, and Trained Perfection must not be allowed.
+    pub fn source(buffs: Effects, initial: Effects) -> Effects {
+        buffs
+            .with_heart_and_soul_available(initial.heart_and_soul_available())
+            .with_quick_innovation_available(initial.quick_innovation_available())
+            .with_stellar_steady_hand_charges(initial.stellar_steady_hand_charges())
+    }
+
     /// The needs of a view and the reward for an amount of progress and quality.
     #[inline]
     pub fn needs_and_reward<N: Number>(self, progress: N, quality: N) -> (N, N) {
