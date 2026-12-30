@@ -1119,6 +1119,10 @@ fn bound_next_has_the_same_bounds() {
             assert_eq!(old.layer_size(), new.layer_size());
         }
         let g = Graph::compile(*checked, axis, &stop).unwrap();
+        // `small_work` needs the number of moves before moves with equal costs and covers are merged.
+        let moves = g.edges.iter().map(|moves| moves.iter().count());
+        let moves = moves.sum::<usize>() + g.tick.len();
+        assert_eq!(new.prices.graph.way_count(), moves);
         let rows = TableRows::new(&g);
         let mut compare = |new: &bound_next::Bound| {
             let old = tables_of_base(&rows, new, &stop);

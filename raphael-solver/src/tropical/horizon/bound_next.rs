@@ -30,8 +30,8 @@ pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
 use dp_tables_next::{
-    Bounds, BuildError, Complete, Graph, Growing, MoveStorage, Place, Points, Position, Refusal,
-    Scope, Scratch, Shape,
+    Bounds, BuildError, Complete, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position,
+    Refusal, Scope, Scratch, Shape,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive};
@@ -369,6 +369,19 @@ impl PriceGraph {
     fn root(&self) -> State {
         let (&root, _) = self.graph.nodes().next().expect("a graph has a root");
         root
+    }
+
+    /// The number of moves if each way is a move of its own. A move with two outcomes counts twice.
+    pub(super) fn way_count(&self) -> usize {
+        let moves = self.graph.nodes().flat_map(|(_, moves)| moves);
+        let counts = moves.map(|outcomes| match outcomes {
+            Outcomes::Single((_, edge)) => edge.ways(&self.ways).len(),
+            Outcomes::Worst(pair) => pair
+                .map(|(_, edge)| edge.ways(&self.ways).len())
+                .iter()
+                .sum(),
+        });
+        counts.sum()
     }
 
     /// `None` if the graph does not have the node. This hashes the node.
@@ -946,8 +959,8 @@ impl Bound {
         let mut price = Prices::default();
         let mut current = 1;
         let mut stopped_early = false;
-        let move_count = prices.graph.exact.move_count();
-        let small_work = PlannedBound::small_work(&settings.simulator_settings, move_count);
+        let small_work =
+            PlannedBound::small_work(&settings.simulator_settings, prices.graph.way_count());
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
             if prices.add(price).is_none() {
