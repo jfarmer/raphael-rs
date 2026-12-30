@@ -24,7 +24,7 @@ def counters(pid):
 
 
 def read(proc):
-    if not select.select([proc.stdout], [], [], 180)[0]:
+    if not select.select([proc.stdout], [], [], 360)[0]:
         proc.kill()
         raise TimeoutError(proc.args)
     line = proc.stdout.readline().strip()

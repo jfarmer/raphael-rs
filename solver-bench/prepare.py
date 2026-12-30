@@ -7,9 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 REVISIONS = {
-    "pre": "8f6288235399a4ace0069b842d2e2f9537ed0f57",
-    "time": "7820a9b33d099eea9a519e51793906d670f26633",
-    "current": "635ceb6865ccf395172db15c2e01ac01cc77caec",
+    "local": "050191e2524ebeda49ba85157c3030c55b66c6f6",
+    "preview": "ed99be03049cf5b511080495325335be7547269b",
+    "port": "6b888fb5300d08a69f493aa4bde0f4484eacfb8f",
 }
 
 def prepare(version, directory):

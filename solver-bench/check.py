@@ -20,10 +20,17 @@ def check(path):
     workers = defaultdict(set)
     seconds = defaultdict(list)
     jobs = defaultdict(float)
+    missing = set()
     for row in rows:
         plan = expected.pop(key(row))
         assert all(row[k] == v for k, v in plan.items()), plan
-        assert not row.get("error"), (plan, row.get("error"))
+        if row.get("failures"):
+            print("Retry", key(row), [(f["error"], f.get("bytes")) for f in row["failures"]])
+        if row.get("error"):
+            assert len(row["failures"]) == 2
+            missing.add(row["id"])
+            print("Incomplete", key(row), row["error"])
+            continue
         assert len(row["results"]) == 2
         job = row["shard"], row["round"]
         version = row["version"]
@@ -35,7 +42,7 @@ def check(path):
             workers[job].add(value["workers"])
             scores[row["id"]].add(tuple(fields[:3]))
             answers[row["id"]].add(answer)
-            seconds[version, n].append(value["ns"] / 1e9)
+
         if "readyBytes" in row:
             initial[version].add(row["initialBytes"])
             ready[version, row["poolSize"]].add(row["readyBytes"])
@@ -49,8 +56,14 @@ def check(path):
         assert len(sizes) == 1
     for group, sizes in sorted(ready.items()):
         print(*group, "bytes after pool setup", min(sizes), "to", max(sizes))
+    assert all(len(sizes) == 1 for sizes in ready.values())
+    print("Complete cases", 200 - len(missing), "of 200")
+    for row in rows:
+        if row["id"] not in missing:
+            for n, result in enumerate(row["results"]):
+                seconds[row["version"], n].append(result["ns"] / 1e9)
     for phase in (0, 1):
-        for version in ("pre", "time", "current"):
+        for version in ("local", "preview", "port"):
             print(version, ["first", "repeat"][phase], round(sum(seconds[version, phase]), 3), "s")
     changed = [k for k, v in scores.items() if len(v) > 1]
     print("Different scores", changed)
@@ -58,6 +71,7 @@ def check(path):
     if jobs:
         print("Job seconds", sorted(round(value, 1) for value in jobs.values()))
     assert not changed
+    assert not missing, sorted(missing)
     return rows
 
 

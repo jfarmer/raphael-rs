@@ -4,17 +4,17 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-VERSIONS = {"pre", "time", "current"}
+VERSIONS = {"local", "preview", "port"}
 
 
 def cases():
     rows = json.loads((ROOT / "settings.json").read_text())
     assert len({r["settings"] for r in rows}) == len({r["id"] for r in rows}) == 200
     assert Counter(r["bucket"] for r in rows) == {1: 50, 2: 50, 3: 50, 4: 50}
-    for shard in range(4):
+    for shard in range(6):
         group = [r for r in rows if r["shard"] == shard]
-        assert len(group) == 50
-        assert all(sum(r["bucket"] == b for r in group) in (12, 13) for b in range(1, 5))
+        assert len(group) in (33, 34)
+        assert all(sum(r["bucket"] == b for r in group) in (8, 9) for b in range(1, 5))
     for r in rows:
         assert len(r["settings"].split(",")) == 12
         assert set(r["order"]) == VERSIONS and len(r["order"]) == 3

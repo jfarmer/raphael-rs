@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>Tropical solver comparison</title>
+<title>Stock solver comparison</title>
 <script type="module">
 const task = BENCHMARK_TASK;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -20,20 +20,32 @@ async function solve(api, memory) {
     for (;;) {
         if (workerError) throw Error(workerError);
         const value = api.result();
-        if (value) return { value, bytes: memory.buffer.byteLength };
-        if (performance.now() - start > 180000) {
+        if (value) {
+            if (/ (OutOfMemory|SearchQueueCapacityExceeded)$/.test(value)) {
+                throw Error(value.split(" ").at(-1));
+            }
+            return { value, bytes: memory.buffer.byteLength };
+        }
+        if (performance.now() - start > 360000) {
             api.interrupt();
-            throw Error("solve took more than 180 s");
+            throw Error("solve took more than 360 s");
         }
         await sleep(2);
     }
 }
 
 const report = { index: task.index, cpus: navigator.hardwareConcurrency, browser: navigator.userAgent };
+let memory;
+const heartbeat = setInterval(() => {
+    fetch("/alive", {
+        method: "POST",
+        body: JSON.stringify({ ...report, bytes: memory?.buffer.byteLength })
+    }).catch(() => {});
+}, 4000);
 try {
     if (!crossOriginIsolated) throw Error("Shared memory requires cross-origin isolation");
     const api = await import("./" + task.version + "/solver_bench.js");
-    const { memory } = await api.default({});
+    ({ memory } = await api.default({}));
     report.initialBytes = memory.buffer.byteLength;
     await api.ready();
     report.poolSize = workers.size;
@@ -43,7 +55,9 @@ try {
     report.results.push(await solve(api, memory));
 } catch (error) {
     report.error = String(error);
+    report.bytes = memory?.buffer.byteLength;
 } finally {
+    clearInterval(heartbeat);
     for (const worker of workers) worker.terminate();
     workers.clear();
 }
