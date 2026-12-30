@@ -11,7 +11,14 @@ use crate::{
 };
 use dp_tables::{AtomicFlag, memory::vec_bytes};
 use rayon::prelude::*;
-use std::{cmp::Reverse, collections::BinaryHeap, hash::Hash, iter::repeat_n, sync::Arc};
+use rustc_hash::FxHasher;
+use std::{
+    cmp::Reverse,
+    collections::BinaryHeap,
+    hash::{Hash, Hasher},
+    iter::{once, repeat_n},
+    sync::Arc,
+};
 
 /// What a move takes from the budget.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -276,7 +283,7 @@ pub struct Costed<N, E> {
     reach_groups: Vec<NodeId>,
 }
 
-impl<N: Node, E> Costed<N, E> {
+impl<N: Node, E: Send + Sync> Costed<N, E> {
     /// Lever, speed only. With `Scope::FromRoot`, the crate puts nodes that expensive moves read first,
     /// because that makes the buffers smallest. `key` orders the others.
     #[must_use]
@@ -313,10 +320,7 @@ impl<N: Node, E> Costed<N, E> {
         demand: u16,
         scratch: &Scratch<'_>,
         cover: impl Fn(&E) -> Cover,
-    ) -> Result<Shape<N, E>, BuildError>
-    where
-        E: Send + Sync,
-    {
+    ) -> Result<Shape<N, E>, BuildError> {
         let shape = self.shape(demand, cover);
         // With `Complete::Whenever`, no position is without a complete walk.
         match (self.scope, self.complete) {
@@ -330,10 +334,7 @@ impl<N: Node, E> Costed<N, E> {
     }
 
     /// The demands of each layer that a walk from the root needs.
-    fn strips(&self, shape: &Shape<N, E>, scratch: &Scratch<'_>) -> Result<Vec<Strip>, BuildError>
-    where
-        E: Send + Sync,
-    {
+    fn strips(&self, shape: &Shape<N, E>, scratch: &Scratch<'_>) -> Result<Vec<Strip>, BuildError> {
         // Every node still has a row of its own.
         let nodes = &shape.rows.nodes;
         let mut rows: Vec<_> = (0..nodes.len()).collect();
@@ -427,7 +428,7 @@ pub enum MoveStorage {
     SharedShape,
 }
 
-impl<N: Node, E> Shape<N, E> {
+impl<N: Node, E: Send + Sync> Shape<N, E> {
     /// Lever, speed and memory only.
     #[must_use]
     pub fn move_storage(self, storage: MoveStorage) -> Self {
@@ -447,8 +448,8 @@ impl<N: Node, E> Shape<N, E> {
             return self;
         }
         let shape = &self;
-        let nodes = shape.rows.nodes.iter();
-        let costs = nodes.flat_map(|&node| {
+        let costs = |row: usize| {
+            let node = shape.rows.nodes[row];
             let from = shape.rows.row_layers(node);
             let moves = shape.possible_moves(node, from);
             let outcomes = moves.flat_map(Outcomes::as_slice);
@@ -460,7 +461,7 @@ impl<N: Node, E> Shape<N, E> {
                     (spends - i32::from(child.layers.shift)) as u16,
                 )
             })
-        });
+        };
         let reads = highest_costs(self.rows.nodes.len(), costs);
         let is_long = long_reads(&reads);
         let mut order: Vec<_> = (0..reads.len()).collect();
@@ -546,7 +547,7 @@ impl<N: Node, E> Shape<N, E> {
     #[must_use]
     pub fn merge_equal(&self) -> Self
     where
-        E: Eq + Send + Sync,
+        E: Eq,
     {
         let classes = self.equal_nodes();
         // A move that a node never has the budget for can lead out of the scope. The node with the
@@ -567,54 +568,33 @@ impl<N: Node, E> Shape<N, E> {
     /// The class of each node. The nodes of a class have equal moves to nodes of the same classes.
     fn equal_nodes(&self) -> Vec<u32>
     where
-        E: Eq + Send + Sync,
+        E: Eq,
     {
         let moves = |node: usize| &self.graph.parts.moves[self.owners[node].0 as usize];
         let edges = |node| moves(node).iter().flat_map(Outcomes::as_slice);
-        let nodes = 0..self.owners.len();
+        let nodes = self.owners.len();
         // Split the nodes by everything except the nodes that their moves lead to.
-        let mut found: Map<Vec<_>, Vec<(u32, usize)>> = Map::default();
-        let mut count = 0;
-        let limits = nodes.clone().into_par_iter().map(|node| {
-            let limits = moves(node).iter().map(|outcomes| {
+        let limits = |node| {
+            moves(node).iter().map(|outcomes| {
                 outcomes.map(|(_, EdgeId(edge))| {
                     let (cost, cover) = self.limits[edge as usize];
                     let can_end = cover.end == End::Allowed;
                     (cost.spends, cost.needs, cover.demand, can_end)
                 })
-            });
-            limits.collect::<Vec<_>>()
+            })
+        };
+        let (mut classes, mut count) = split(nodes, limits, |a, b| {
+            let mut pairs = edges(a).zip(edges(b));
+            pairs.all(|(&(_, a), &(_, b))| self.graph.edge(a) == self.graph.edge(b))
         });
-        let limits: Vec<_> = limits.collect();
-        let first = nodes.clone().zip(limits).map(|(node, limits)| {
-            let found = found.entry(limits).or_default();
-            let is_equal = |&&(_, other): &&(u32, usize)| {
-                let mut pairs = edges(node).zip(edges(other));
-                pairs.all(|(&(_, a), &(_, b))| self.graph.edge(a) == self.graph.edge(b))
-            };
-            if let Some(&(class, _)) = found.iter().find(is_equal) {
-                return class;
-            }
-            found.push((count, node));
-            count += 1;
-            count - 1
-        });
-        let mut classes: Vec<_> = first.collect();
         loop {
-            let mut found = Map::default();
-            let keys = nodes.clone().into_par_iter().map(|node| {
+            let key = |node| {
                 let children = edges(node).map(|&(NodeId(to), _)| classes[to as usize]);
-                (classes[node], children.collect::<Vec<_>>())
-            });
-            let keys: Vec<_> = keys.collect();
-            let split = keys.into_iter().map(|key| {
-                let next = found.len() as u32;
-                *found.entry(key).or_insert(next)
-            });
-            let split = split.collect();
-            let is_stable = found.len() as u32 == count;
-            count = found.len() as u32;
-            classes = split;
+                once(classes[node]).chain(children)
+            };
+            let (next, next_count) = split(nodes, key, |_, _| true);
+            let is_stable = next_count == count;
+            (classes, count) = (next, next_count);
             if is_stable {
                 return classes;
             }
@@ -701,10 +681,7 @@ impl<N: Node, E> Shape<N, E> {
         &self,
         cells: C,
         score: impl Fn(&E) -> C::Score + Sync,
-    ) -> Result<Plan<N, C>, BuildError>
-    where
-        E: Send + Sync,
-    {
+    ) -> Result<Plan<N, C>, BuildError> {
         let weight = |edge: &_| cells.weight(score(edge));
         let moves_of = |node| self.moves_of(node, self.rows.row_layers(node), weight);
         if cfg!(debug_assertions) {
@@ -803,17 +780,63 @@ impl<N: Node, E> Shape<N, E> {
     }
 }
 
+/// The class of each node and the number of classes. The nodes of a class have equal keys, and
+/// `is_equal` holds for them.
+fn split<I: Iterator<Item: Eq + Hash>>(
+    nodes: usize,
+    key: impl Fn(usize) -> I + Sync,
+    is_equal: impl Fn(usize, usize) -> bool,
+) -> (Vec<u32>, u32) {
+    let hashes = (0..nodes).into_par_iter().map(|node| {
+        let mut hasher = FxHasher::default();
+        key(node).for_each(|part| part.hash(&mut hasher));
+        hasher.finish()
+    });
+    let hashes: Vec<_> = hashes.collect();
+    let mut found: Map<u64, (u32, usize)> = Map::default();
+    let mut count = 0;
+    let classes = hashes.into_iter().enumerate().map(|(node, mut hash)| {
+        loop {
+            let &mut (class, other) = found.entry(hash).or_insert((count, node));
+            if other == node {
+                count += 1;
+                return class;
+            }
+            if key(node).eq(key(other)) && is_equal(node, other) {
+                return class;
+            }
+            // Different keys can have the same hash.
+            hash = hash.wrapping_add(1);
+        }
+    });
+    (classes.collect(), count)
+}
+
 /// What the fill reads about a move, and its edge.
 pub(crate) type Move<W> = Outcomes<(Packed<W>, EdgeId)>;
 
-/// The highest cost of the moves that read each row. `reads` has the row and the cost of each move.
-pub(crate) fn highest_costs(rows: usize, reads: impl Iterator<Item = (u32, u16)>) -> Vec<usize> {
-    let mut costs = vec![0; rows];
-    for (row, cost) in reads {
-        let highest: &mut usize = &mut costs[row as usize];
-        *highest = usize::from(cost).max(*highest);
-    }
-    costs
+/// The highest cost of the moves that read each row. `reads` has the row that each move of a row reads
+/// and the cost of the move.
+pub(crate) fn highest_costs<I: Iterator<Item = (u32, u16)>>(
+    rows: usize,
+    reads: impl Fn(usize) -> I + Sync,
+) -> Vec<usize> {
+    let none = || vec![0; rows];
+    // Each part has costs for all rows.
+    let parts = (0..rows).into_par_iter().with_min_len(1 << 12);
+    let parts = parts.fold(none, |mut costs, from| {
+        for (row, cost) in reads(from) {
+            let highest = &mut costs[row as usize];
+            *highest = usize::from(cost).max(*highest);
+        }
+        costs
+    });
+    parts.reduce(none, |mut costs, others| {
+        for (cost, other) in costs.iter_mut().zip(others) {
+            *cost = other.max(*cost);
+        }
+        costs
+    })
 }
 
 /// The moves that no other one beats. The first one of equal moves stays.

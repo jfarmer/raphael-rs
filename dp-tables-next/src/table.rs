@@ -320,15 +320,16 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 
     fn compute_window(&self) -> Window {
         let rows = self.rows.nodes.len();
-        let moves = (0..rows).flat_map(|row| self.moves.with_edges(row));
-        let outcomes = moves.flat_map(|outcomes| {
-            let (first, second) = match outcomes {
-                Outcomes::Single(outcome) => (outcome, None),
-                Outcomes::Worst([a, b]) => (a, Some(b)),
-            };
-            std::iter::once(first).chain(second)
-        });
-        let reads = outcomes.map(|(packed, _)| (packed.child.row(), packed.cost));
+        let reads = |row| {
+            let outcomes = self.moves.with_edges(row).flat_map(|outcomes| {
+                let (first, second) = match outcomes {
+                    Outcomes::Single(outcome) => (outcome, None),
+                    Outcomes::Worst([a, b]) => (a, Some(b)),
+                };
+                std::iter::once(first).chain(second)
+            });
+            outcomes.map(|(packed, _)| (packed.child.row(), packed.cost))
+        };
         Window::new(highest_costs(rows, reads))
     }
 
