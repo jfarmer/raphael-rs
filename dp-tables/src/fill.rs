@@ -110,14 +110,14 @@ impl<W: Copy> Moves<W> {
             Self::Own(list) => list.ranges(row),
             Self::Shared { list, .. } => list.ranges(row),
         };
-        let single = |i: usize| match self {
+        let single = move |i: usize| match self {
             Self::Own(list) => (list.singles[i], list.single_edges[i]),
             Self::Shared { list, singles, .. } => (
                 list.singles[i].with_weight(singles[i]),
                 list.single_edges[i],
             ),
         };
-        let pair = |i: usize| {
+        let pair = move |i: usize| {
             [0, 1].map(|outcome| match self {
                 Self::Own(list) => (list.pairs[i][outcome], list.pair_edges[i][outcome]),
                 Self::Shared { list, pairs, .. } => (

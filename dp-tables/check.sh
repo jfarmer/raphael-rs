@@ -6,6 +6,8 @@ crate=dp-tables
 cargo fmt -p $crate -- --check
 cargo clippy -p $crate --all-targets -- -Dwarnings
 cargo clippy -p $crate --config .cargo/config_wasm.toml -- -Dwarnings
+# The oldest version that the workspace supports.
+cargo +1.92.0 check -p $crate
 cargo test -p $crate --all-targets
 for example in hello durability horizon contour sweep; do
     cargo run -q -p $crate --example $example
