@@ -505,11 +505,9 @@ impl Prices {
 }
 
 impl Prices {
-    /// The way that earns the most, and what it earns.
-    fn best_way(self, ways: &[Way]) -> (Way, i32) {
-        let ways = ways.iter().map(|&way| (way, self.value(way.term()).0));
-        ways.max_by_key(|&(_, worth)| worth)
-            .expect("every edge has a way")
+    /// What a way earns.
+    fn worth(self, way: Way) -> i32 {
+        self.value(way.term()).0
     }
 }
 
@@ -867,8 +865,8 @@ impl PriceTable {
         let shape = graph.for_prices(price);
         let plan = shape
             .earns(Points, |edge| {
-                let (_, worth) = price.best_way(edge.ways(&graph.ways));
-                worth - UNIT * edge.less_value()
+                let worths = edge.ways(&graph.ways).iter().map(|&way| price.worth(way));
+                worths.max().expect("every edge has a way") - UNIT * edge.less_value()
             })
             .ok()?;
         let mut perfection = [MaxPlus(0); 4];
@@ -945,7 +943,9 @@ impl PriceTable {
         let walk = self.table.best_walk(start).ok()?;
         let edges = walk.edges(&graph.graph);
         let term = edges.fold(budget(root.state, k), |term, edge| {
-            let (way, _) = self.price.best_way(edge.ways(&graph.ways));
+            let ways = edge.ways(&graph.ways).iter();
+            let best = ways.max_by_key(|&&way| self.price.worth(way));
+            let way = best.expect("every edge has a way");
             term * way.term() * Term::new(-edge.less_value(), [0; 4])
         });
         assert_eq!(

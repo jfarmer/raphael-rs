@@ -183,17 +183,26 @@ fn least_shifts<N, E>(graph: &Graph<N, E>, costs: &[Cost]) -> Option<Vec<i64>> {
     if costs.iter().all(|cost| cost.spends > 0) {
         return Some(shifts);
     }
+    // Moves next to each other often lead to the same node. The one that spends the least decides.
+    let mut cheapest: Vec<(usize, usize, i64)> = Vec::new();
+    for (from, moves) in graph.parts.moves.iter().enumerate() {
+        for &(NodeId(to), EdgeId(edge)) in moves.iter().flat_map(Outcomes::as_slice) {
+            let (to, spends) = (to as usize, i64::from(costs[edge as usize].spends));
+            match cheapest.last_mut() {
+                Some((a, b, least)) if (*a, *b) == (from, to) => *least = spends.min(*least),
+                _ => cheapest.push((from, to, spends)),
+            }
+        }
+    }
     // Without such a cycle, the walk that decides a shift visits no node twice.
     for _ in 0..=shifts.len() {
         let mut changed = false;
         // Most moves lead to a later node.
-        for (from, moves) in graph.parts.moves.iter().enumerate().rev() {
-            for &(NodeId(to), EdgeId(edge)) in moves.iter().flat_map(Outcomes::as_slice) {
-                let least = 1 - i64::from(costs[edge as usize].spends) + shifts[to as usize];
-                if least > shifts[from] {
-                    shifts[from] = least;
-                    changed = true;
-                }
+        for &(from, to, spends) in cheapest.iter().rev() {
+            let least = 1 - spends + shifts[to];
+            if least > shifts[from] {
+                shifts[from] = least;
+                changed = true;
             }
         }
         if !changed {
@@ -736,8 +745,12 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             .flat_map(|&node| self.possible_moves(node, self.rows.row_layers(node)))
             .flat_map(Outcomes::as_slice)
             .map(|&(_, edge)| weight(edge));
-        // Every move costs at least one layer.
-        if !cells.has_headroom(self.layers.count - 1, possible) {
+        // Every move costs at least one layer. The weights of all edges are next to each other, so check
+        // those first.
+        let most_moves = self.layers.count - 1;
+        if !cells.has_headroom(most_moves, weights.iter().copied())
+            && !cells.has_headroom(most_moves, possible)
+        {
             return Err(Refusal::NoHeadroom.into());
         }
         let moves = match &self.shared_moves {
