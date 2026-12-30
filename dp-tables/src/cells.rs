@@ -1,12 +1,13 @@
 //! How a cell stores a bound. An encoding is a value and not only a type, because `Capped` needs its
 //! cap.
+use bytemuck::Zeroable;
 use wide::u16x8;
 
 /// The number of cells that `Encoding::raise` handles together.
 pub const BLOCK: usize = 8;
 
 pub trait Encoding: Copy + Send + Sync {
-    type Cell: Copy + Send + Sync;
+    type Cell: Copy + Send + Sync + Zeroable;
     /// The packed form of a `Score` in a move.
     type Weight: Copy + Send + Sync;
     /// What the solver gives for a move and gets from a lookup.

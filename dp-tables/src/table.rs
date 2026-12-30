@@ -9,6 +9,7 @@ use crate::{
     memory::vec_bytes,
     stages::{Layers, Move, Packed, highest_costs},
 };
+use bytemuck::allocation::try_zeroed_vec;
 use rayon::prelude::*;
 use std::{
     cmp::Reverse,
@@ -281,7 +282,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             buffers.reserve(&self.layout)?;
         }
         Ok(Reserved {
-            groups: self.empty_groups(0..self.layout.group_count(self.layers.count))?,
+            groups: self.new_groups(0..self.layout.group_count(self.layers.count))?,
             buffers,
             plan: self.clone(),
         })
@@ -342,11 +343,16 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     }
 
     /// The memory for the cells of these groups of layers.
-    fn empty_groups(&self, groups: Range<usize>) -> Result<Vec<Vec<C::Cell>>, Refusal> {
+    fn new_groups(&self, groups: Range<usize>) -> Result<Vec<Vec<C::Cell>>, Refusal> {
         let cells = self.layout.group_cells();
         let group = |cells: usize| {
             let bytes = cells.checked_mul(size_of::<C::Cell>());
             bytes.ok_or(Refusal::TooLarge)?;
+            // The operating system zeroes new memory when a thread first writes to it, so the threads
+            // that fill the rows share that work. In WebAssembly the allocator would write the zeros.
+            if !self.needs_buffers() && cfg!(not(target_family = "wasm")) {
+                return try_zeroed_vec(cells).map_err(|()| Refusal::OutOfMemory);
+            }
             let mut group = Vec::new();
             (group.try_reserve_exact(cells)).map_err(|_| Refusal::OutOfMemory)?;
             Ok(group)
@@ -588,8 +594,8 @@ impl<N: Node, C: Encoding> Table<N, C> {
         })
     }
 
-    /// Fill the first `count` layers. `groups` has the memory for each new group of layers, and is
-    /// empty. After an error, the layers that are finished stay.
+    /// Fill the first `count` layers. `groups` has the memory for each new group of layers. After an
+    /// error, the layers that are finished stay.
     fn fill(
         &mut self,
         plan: &Plan<N, C>,
@@ -610,6 +616,8 @@ impl<N: Node, C: Encoding> Table<N, C> {
                 plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut layer);
                 if group == self.groups.len() {
                     let mut cells = next_group();
+                    // `new_groups` can return zeros.
+                    cells.clear();
                     let size = self.layout.group_cells().nth(group);
                     let size = size.expect("every layer has a group");
                     // Use all threads, because this is the first write to the memory.
@@ -734,7 +742,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             buffers.reserve(&self.plan.layout)?;
         }
         let groups = self.table.groups.len()..self.plan.layout.group_count(layers);
-        let groups = self.plan.empty_groups(groups)?;
+        let groups = self.plan.new_groups(groups)?;
         let buffers = self.buffers.as_mut();
         self.table.fill(&self.plan, layers, groups, buffers, stop)?;
         Ok(())

@@ -308,7 +308,7 @@ impl<'a, C: Encoding> Earlier<'a, C> {
 
 impl<N: Node, C: Encoding> Plan<N, C> {
     /// Write the first `rows` rows of layer `t` into `layer`, which can have the values of another
-    /// layer. `earlier` has the layers before it, the newest one first, at least as far back as a move
+    /// layer or zeros. `earlier` has the layers before it, the newest one first, at least as far back as a move
     /// reads.
     pub(crate) fn fill_layer<'a>(
         &self,
@@ -418,8 +418,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 struct Cells<'a, V> {
     t: usize,
     width: usize,
-    /// The number of cells that have the values of another layer. The others have the value of a cell to
-    /// which no move leads.
+    /// The number of cells that have the values of another layer or zeros. The others have the value of a
+    /// cell to which no move leads.
     old: usize,
     cells: &'a mut [V],
 }
