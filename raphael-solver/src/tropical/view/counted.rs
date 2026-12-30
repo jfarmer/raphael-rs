@@ -6,7 +6,7 @@ use super::{
     round_up,
 };
 use crate::AtomicFlag;
-use dp_tables::{BuildError, Cost, Cover, End, Graph, Outcomes};
+use dp_tables::{BuildError, Graph, Outcomes};
 use raphael_sim::Effects;
 
 /// Steps that spend and cover the same and lead to the same nodes are one edge, which is worth as much
@@ -24,21 +24,6 @@ pub struct Edge {
 }
 
 impl Edge {
-    pub fn cost(&self) -> Cost {
-        // A step that cannot be the last one needs another one after it.
-        let steps = i32::from(self.steps);
-        Cost::new(steps).needs(steps + i32::from(!self.can_end))
-    }
-
-    pub fn cover(&self) -> Cover {
-        let end = if self.can_end {
-            End::Allowed
-        } else {
-            End::Forbidden
-        };
-        Cover::new(self.cover.into(), end)
-    }
-
     pub fn needs_covered(&self) -> u16 {
         self.cover
     }

@@ -27,8 +27,8 @@ pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
 use dp_tables::{
-    Bounds, BuildError, Complete, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position,
-    Refusal, Scope, Scratch, Shape, Time,
+    Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
+    Scratch, Shape, one_if,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive};
@@ -313,14 +313,18 @@ impl PriceGraph {
             bytes: TABLE_BYTES.0,
             stop,
         };
-        let exact = graph
-            .costs(
-                Scope::Everything(MAX_HORIZON.into()),
-                Complete::Exactly,
-                Time::budget(),
-                |_, edge: &Edge, _| edge.cost(),
-            )?
-            .covers(demand, &scratch, Edge::cover)?
+        let exact = dp_tables::all(&graph)
+            .budget(MAX_HORIZON.into())
+            .demand(demand)
+            .max_plus(|moves, steps, need, quality| {
+                moves.best(|a| {
+                    let left = steps - a.edge.steps;
+                    let need = need.saturating_sub(a.edge.needs_covered());
+                    let finish = left.is_zero() & need.is_zero() & a.edge.can_end;
+                    a.weight * (quality(a.to, left, need) + one_if(finish))
+                })
+            })?
+            .layout(&scratch)?
             .move_storage(MoveStorage::SharedShape);
         let free_durability = exact.stand_in(|node| State {
             buffs: node.buffs.with_waste_not(0),
@@ -837,7 +841,7 @@ impl PriceTable {
     #[inline]
     fn bounds(&self, k: u8, places: Places) -> Bounds<'_, Points> {
         let place = places.for_prices(self.price);
-        self.table.table().bounds(place, k.into())
+        self.table.row(place, k.into())
     }
 
     fn upper(&self, s: SimulationState, k: u8, places: Places, demand: i32) -> i32 {
