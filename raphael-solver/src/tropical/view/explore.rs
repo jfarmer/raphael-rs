@@ -302,7 +302,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         let mut paid = [false; BUFFS.len()];
         paid[MUSCLE_MEMORY] = {
             let gain = i32::from(maximum_muscle_memory_utilization(settings));
-            let gain = weights[2].map(|weight| -weight * gain);
+            let gain = weights.progress_left.map(|weight| -weight * gain);
             credits[MUSCLE_MEMORY]
                 .last()
                 .is_some_and(|&credit| gives(credit, gain))
@@ -311,7 +311,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             let [_, available, active] = credits[PERFECTION][..] else {
                 unreachable!("`BUFFS` has three values for Trained Perfection");
             };
-            let gain = weights[1].map(|weight| weight * MOST_COST);
+            let gain = weights.durability.map(|weight| weight * MOST_COST);
             gives(available, active) && gives(active, gain)
         };
         Self {
@@ -557,7 +557,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     }
 
     pub(super) fn edges(&self, step: &MergedStep) -> [Edge; 2] {
-        let edge = |change| self.edge(step.from, step.to, change, step.can_end);
+        let edge = |change: &_| self.edge(step.from, step.to, change, step.can_end);
         let first = edge(&step.changes[0]);
         if step.is_pair() {
             [first, edge(&step.changes[1])]
@@ -566,8 +566,8 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
-    fn edge(&self, from: View, to: View, change: &Amounts, can_end: bool) -> Edge {
-        let weighed = weigh(&self.weights, change);
+    fn edge(&self, from: View, to: View, change: &Amounts<i32>, can_end: bool) -> Edge {
+        let weighed = weigh(&self.weights, *change);
         let [from, to] = [from, to].map(numbers);
         let [budget, needs, earns] = std::array::from_fn(|k| to[k] - from[k] + weighed[k]);
         Edge {
@@ -695,8 +695,14 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             changes: cases.map(|(_, more)| {
                 let quality = (i32::from(after.quality) + more).min(u16::MAX.into());
                 let cp = i32::from(after.cp) - CP;
-                let steps = -(combo.len() as i32);
-                [cp, units, -progress, quality, -quality, steps]
+                Amounts {
+                    cp,
+                    durability: units,
+                    progress_left: -progress,
+                    quality,
+                    quality_left: -quality,
+                    steps_left: -(combo.len() as i32),
+                }
             }),
             can_end: after.progress > 0,
         };
@@ -705,9 +711,9 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         if combo[..] == [Action::Groundwork] && buffs.waste_not() == 0 {
             let mut short = step;
             for change in &mut short.changes {
-                change[1] = -2;
+                change.durability = -2;
                 if after.progress != u16::MAX {
-                    change[2] = -(progress / 2);
+                    change.progress_left = -(progress / 2);
                 }
             }
             add(&short);
@@ -723,7 +729,7 @@ pub(super) struct MergedStep {
     pub(super) to: View,
     pub(super) after: Effects,
     pub(super) losses: [u8; 2],
-    pub(super) changes: [Amounts; 2],
+    pub(super) changes: [Amounts<i32>; 2],
     pub(super) can_end: bool,
 }
 
@@ -871,7 +877,7 @@ impl<V: Fn(&Craft) -> View + Sync> Explorer<'_, V> {
     fn least_live(&self, node: Effects, sources: &[Effects]) -> i32 {
         let budgets = sources.iter().copied().chain([node]);
         let least = budgets.map(|buffs| self.constant(buffs).budget).min();
-        least.expect("not empty") + 2 * self.weights[1][0]
+        least.expect("not empty") + 2 * self.weights.durability[0]
     }
 }
 
@@ -1027,20 +1033,17 @@ impl<V: Fn(&Craft) -> View> FrozenBound for Frozen<'_, V> {
         } = self.table;
         let most = i32::from(setup.settings.max_quality);
         // The view is linear in these amounts, and `constants` has the rest.
-        let amounts = [
-            states.cp,
+        let amounts = Amounts {
+            cp: states.cp,
             // This is negative for a craft that cannot pay, and its bound is not used.
-            (states.durability.at_least(0) + 4).quotient(5),
-            -states.progress,
-            states.quality,
-            -states.quality,
-        ];
-        let [budget, needs, value] = std::array::from_fn(|k| {
-            let weighed = amounts.iter().zip(weights);
-            weighed.fold(i32x8::splat(self.constants[k]), |sum, (&amount, weight)| {
-                sum + amount * weight[k]
-            })
-        });
+            durability: (states.durability.at_least(0) + 4).quotient(5),
+            progress_left: -states.progress,
+            quality: states.quality,
+            quality_left: -states.quality,
+            steps_left: i32x8::ZERO,
+        };
+        let weighed = weigh(weights, amounts);
+        let [budget, needs, value] = std::array::from_fn(|k| weighed[k] + self.constants[k]);
         let is_dead = budget.simd_lt(i32x8::ZERO);
         let budget = budget.at_least(0).quotient(size.budget);
         let budget = is_dead.blend(i32x8::splat(-1), budget).to_array();
@@ -1113,7 +1116,7 @@ mod tests {
                     let node = explorer.root();
                     let from = explorer.constant(state.effects);
                     explorer.play(node, state.effects, from, &[action], |step| {
-                        found = Some(step.changes[0][1]);
+                        found = Some(step.changes[0].durability);
                     });
                     let restored = units(&after) - units(&state);
                     assert!(found.unwrap() >= restored, "{action:?} {state:?}");

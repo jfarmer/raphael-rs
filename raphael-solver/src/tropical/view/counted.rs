@@ -1,7 +1,7 @@
 //! A graph for tables that count steps. What a step is worth can differ from table to table, so each
 //! edge keeps all ways to take it.
 use super::{
-    Craft, State, View,
+    Amounts, Craft, State, View,
     explore::{self, Explorer, MergedStep, Setup},
     round_up,
 };
@@ -105,8 +105,15 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
             buffs: step.to.buffs,
             loss,
         });
-        let [cp, durability, progress_left, quality, _, steps] = step.changes[0];
-        if to == [waited; 2] && steps == -1 && cp <= 0 && progress_left == 0 && quality == 0 {
+        let Amounts {
+            cp,
+            durability,
+            progress_left,
+            quality,
+            steps_left,
+            quality_left: _,
+        } = step.changes[0];
+        if to == [waited; 2] && steps_left == -1 && cp <= 0 && progress_left == 0 && quality == 0 {
             return;
         }
         let edge = |seen: explore::Edge, less_value| Edge {

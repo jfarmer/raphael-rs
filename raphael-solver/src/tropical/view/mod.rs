@@ -11,6 +11,7 @@ pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, s
 pub(super) use counted::{Change, Counted, Edge, Way};
 pub(super) use explore::{BoxedView, Frozen, Setup};
 use raphael_sim::{Action, Condition, Effects, Settings, SimulationState};
+use tropical_algebra::number::Number;
 
 /// What a table sees when it looks at a craft.
 ///
@@ -37,32 +38,92 @@ pub struct Steps {
 }
 
 /// The weights of each quantity in the budget, the needs and the value.
-type Weights = [[i32; 3]; 6];
+type Weights = Amounts<[i32; 3]>;
 
 fn numbers(view: View) -> [i32; 3] {
     [view.budget, view.needs, view.value]
 }
 
-fn weigh(weights: &Weights, amounts: &Amounts) -> [i32; 3] {
-    std::array::from_fn(|k| (0..6).map(|i| weights[i][k] * amounts[i]).sum())
+/// What the amounts add to the budget, the needs and the value.
+#[inline]
+fn weigh<N: Number>(weights: &Weights, amounts: Amounts<N>) -> [N; 3] {
+    let weights = weights.to_array();
+    let amounts = amounts.to_array();
+    std::array::from_fn(|k| {
+        let weighed = amounts.iter().zip(&weights);
+        weighed.fold(N::splat(0), |sum, (&amount, weight)| {
+            sum + amount * weight[k]
+        })
+    })
 }
 
 fn weights_at(view: &impl Fn(&Craft) -> View, buffs: Effects) -> Weights {
     let constant = numbers(view(&Craft::empty(buffs)));
-    std::array::from_fn(|i| {
-        let mut craft = Craft::empty(buffs);
-        *craft.quantities_mut()[i] = 1;
-        let one = numbers(view(&craft));
+    Amounts::from_array(std::array::from_fn(|i| {
+        let mut amounts = [0; 6];
+        amounts[i] = 1;
+        let one = numbers(view(&Craft::new(buffs, Amounts::from_array(amounts))));
         std::array::from_fn(|k| one[k] - constant[k])
-    })
+    }))
 }
 
 fn round_up(amount: i32, step: i32) -> i32 {
     (amount.max(0) + step - 1).div_euclid(step)
 }
 
-/// The quantities of a craft, in the order of `Craft::quantities_mut`.
-type Amounts = [i32; 6];
+/// A number for each quantity of a `Craft`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Amounts<T> {
+    cp: T,
+    durability: T,
+    progress_left: T,
+    quality: T,
+    quality_left: T,
+    steps_left: T,
+}
+
+impl<T: Copy> Amounts<T> {
+    fn from_array(
+        [
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        ]: [T; 6],
+    ) -> Self {
+        Self {
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        }
+    }
+
+    /// In the order of `from_array`.
+    #[inline]
+    fn to_array(self) -> [T; 6] {
+        let Self {
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        } = self;
+        [
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        ]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Craft {
@@ -80,27 +141,28 @@ pub struct Craft {
 }
 
 impl Craft {
-    pub fn empty(buffs: Effects) -> Self {
+    fn new(buffs: Effects, amounts: Amounts<i32>) -> Self {
+        let Amounts {
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        } = amounts;
         Self {
             buffs,
-            cp: 0,
-            durability: 0,
-            progress_left: 0,
-            quality: 0,
-            quality_left: 0,
-            steps_left: 0,
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
         }
     }
 
-    fn quantities_mut(&mut self) -> [&mut i32; 6] {
-        [
-            &mut self.cp,
-            &mut self.durability,
-            &mut self.progress_left,
-            &mut self.quality,
-            &mut self.quality_left,
-            &mut self.steps_left,
-        ]
+    pub fn empty(buffs: Effects) -> Self {
+        Self::new(buffs, Amounts::default())
     }
 }
 
