@@ -210,6 +210,12 @@ fn without_beaten(moves: impl Iterator<Item = Move>) -> Vec<Move> {
     kept
 }
 
+/// The most units of 5 points that a repair can restore. The units of a craft are rounded up, so this
+/// is from 1 point to the maximum.
+fn most_restored(settings: &Settings) -> u16 {
+    settings.max_durability.div_ceil(5) - 1
+}
+
 pub(super) struct Explorer<'g, V> {
     pub(super) setup: &'g Setup,
     view: V,
@@ -300,10 +306,11 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             paid,
             weights,
             view,
-            // There is room for every cost. A repair cannot restore more than the real maximum allows.
+            // There is room for every cost. A repair cannot restore more than the real maximum allows,
+            // see `most_restored`.
             roomy: Settings {
                 max_cp: (CP + 20) as u16,
-                max_durability: DURABILITY as u16 + settings.max_durability.saturating_sub(5),
+                max_durability: (DURABILITY as u16).saturating_add(5 * most_restored(settings)),
                 max_progress: u16::MAX,
                 ..*settings
             },
@@ -664,8 +671,13 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         let after_buffs = after.effects.with_manipulation(0);
         let cases = cases(&self.setup.losses, after.unreliable_quality);
         let progress = i32::from(after.progress);
-        let units = (i32::from(after.durability) - DURABILITY) / 5
-            + i32::from(after.effects.manipulation());
+        // `roomy` can have less room than the real craft, because its durability must fit in `u16`.
+        let restored = if after.durability == self.roomy.max_durability {
+            most_restored(&self.setup.settings).into()
+        } else {
+            (i32::from(after.durability) - DURABILITY) / 5
+        };
+        let units = restored + i32::from(after.effects.manipulation());
         let step = MergedStep {
             before: buffs,
             from: self.constant(buffs),
@@ -1038,5 +1050,48 @@ impl<V: Fn(&Craft) -> View> Frozen<'_, V> {
             let more = losses[i] - i32::from(self.losses[level - 1]);
             upper.min(read(i, self.places[level - 1], more))
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_restores_as_many_units_as_the_simulator() {
+        use Action::*;
+        let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
+        settings.allowed_actions = raphael_sim::ActionMask::all();
+        settings.max_cp = 1000;
+        for max_durability in (1..=80).chain([65_435, 65_440, 65_441, u16::MAX]) {
+            settings.max_durability = max_durability;
+            let setup = Setup {
+                settings,
+                actions: Vec::new(),
+                losses: vec![0, u16::MAX],
+            };
+            let view = |craft: &Craft| View {
+                buffs: craft.buffs,
+                budget: craft.durability,
+                needs: 0,
+                value: 0,
+            };
+            let explorer = Explorer::new(&setup, view);
+            let units = |state: &SimulationState| view(&craft(&settings, state, UNCOUNTED)).budget;
+            for durability in (1..=max_durability).take(40) {
+                let mut state = SimulationState::new(&settings);
+                state.durability = durability;
+                for action in [MasterMend, ImmaculateMend, Manipulation, Observe] {
+                    let after = play(&settings, state, &[action]).unwrap();
+                    let mut found = None;
+                    let node = explorer.root();
+                    explorer.play(node, state.effects, &[action], |step| {
+                        found = Some(step.changes[0][1]);
+                    });
+                    let restored = units(&after) - units(&state);
+                    assert!(found.unwrap() >= restored, "{action:?} {state:?}");
+                }
+            }
+        }
     }
 }
