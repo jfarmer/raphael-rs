@@ -4,7 +4,7 @@
 pub(super) mod contour;
 mod explore;
 
-pub(super) use contour::{ContourTable, first_table};
+pub(super) use contour::{ContourTable, PlannedContour, first_table};
 pub(super) use explore::{BoxedView, Frozen};
 use raphael_sim::{Action, Combo, Condition, Effects, Settings, SimulationState};
 

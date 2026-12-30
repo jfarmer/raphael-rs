@@ -6,8 +6,8 @@ use super::{
 use crate::tropical::state_block::States;
 use dp_tables::AtomicFlag;
 use dp_tables_next::{
-    BuildError, Capped, Complete, Cost, Cover, End, Graph, Place, Refusal, Scope, Scratch,
-    Shape as Cells, Table as Filled,
+    BuildError, Capped, Complete, Cost, Costed, Cover, End, Estimate, Graph, Place, Plan, Refusal,
+    Scope, Scratch, Table as Filled,
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -134,13 +134,13 @@ struct Edge {
 }
 
 impl Edge {
-    /// `live` is the least budget with which a craft is still alive before the step.
-    fn round(self, size: Steps, live: i32) -> Self {
-        let cost = self.cost.div_euclid(size.budget);
+    /// The edge with its budget in steps of `step`. `live` is the least budget with which a craft is
+    /// still alive before the step.
+    fn round(self, step: i32, live: i32) -> Self {
+        let cost = self.cost.div_euclid(step);
         Self {
             cost,
-            needs: cost.max(live.div_euclid(size.budget)),
-            cover: round_up(self.cover, size.needs),
+            needs: cost.max(live.div_euclid(step)),
             ..self
         }
     }
@@ -646,10 +646,10 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explored<'g, V> {
         }
     }
 
-    fn rounded(&self, node: State, size: Steps) -> Vec<Move> {
+    fn rounded(&self, node: State, budget_step: i32) -> Vec<Move> {
         let (moves, live) = self.nodes.get(&node);
         let rounded = moves.iter().map(|m| Move {
-            edges: m.edges.map(|edge| edge.round(size, *live)),
+            edges: m.edges.map(|edge| edge.round(budget_step, *live)),
             ..*m
         });
         // A repair can cost nothing. If it also changes nothing that the view shows then a walk does
@@ -664,10 +664,11 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explored<'g, V> {
     }
 }
 
+/// The graph with its budgets. The tables of all progress steps use the same one.
 pub struct Merged<'e, 'g, V> {
     explored: &'e Explored<'g, V>,
-    size: Steps,
-    cells: Cells<State, Edge>,
+    budget_step: i32,
+    costed: Costed<State, Edge>,
 }
 
 const NOTHING: SimulationState = SimulationState {
@@ -700,12 +701,12 @@ fn craft(settings: &Settings, state: &SimulationState, steps_left: i32) -> Craft
 impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
     pub fn new(
         explored: &'e Explored<'g, V>,
-        size: Steps,
+        budget_step: i32,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
         let nodes = &explored.nodes;
         let rounded: Vec<_> = (nodes.order.par_iter())
-            .map(|&node| explored.rounded(node, size))
+            .map(|&node| explored.rounded(node, budget_step))
             .collect();
         let graph = Graph::explore(explored.root, 1 << 20, stop, |node, out| {
             for Move { to, edges, is_pair } in &rounded[nodes.index[&node] as usize] {
@@ -717,35 +718,21 @@ impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
                 }
             }
         })?;
-        let scratch = Scratch {
-            bytes: 1 << 30,
-            stop,
-        };
-        let [budget, needs, _] = numbers((explored.explorer.view)(&explored.start));
-        let needs = u16::try_from(round_up(needs, size.needs)).map_err(|_| Refusal::TooLarge)?;
+        let [budget, ..] = numbers((explored.explorer.view)(&explored.start));
         let budget =
-            u16::try_from(budget.div_euclid(size.budget)).map_err(|_| Refusal::TooLarge)?;
-        let cells = graph
+            u16::try_from(budget.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
+        let costed = graph
             .costs(
                 Scope::FromRoot(budget),
                 Complete::WithLeftovers,
                 |_, edge: &Edge, _| Cost::new(edge.cost).needs(edge.needs),
             )?
             .reach_group(|state| state.buffs.strip_quality_effects())
-            .node_order(|state| (state.loss, state.buffs.into_bits()))
-            .covers(needs, &scratch, |edge| {
-                let end = if edge.can_end {
-                    End::Allowed
-                } else {
-                    End::Forbidden
-                };
-                Cover::new(edge.cover, end)
-            })?
-            .merge_equal();
+            .node_order(|state| (state.loss, state.buffs.into_bits()));
         Ok(Self {
             explored,
-            size,
-            cells,
+            budget_step,
+            costed,
         })
     }
 
@@ -753,31 +740,49 @@ impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
     /// share their cells.
     pub fn whole_table(
         &self,
+        needs_step: i32,
         shared: impl IntoIterator<Item = usize>,
         bytes: usize,
         stop: &AtomicFlag,
-    ) -> Result<Option<Table<V>>, BuildError> {
+    ) -> Result<Option<Planned<V>>, BuildError> {
         let Explorer {
             setup,
             view,
             weights,
             ..
         } = self.explored.explorer;
-        let size = self.size;
+        let size = Steps {
+            budget: self.budget_step,
+            needs: needs_step,
+        };
+        let [_, needs, _] = numbers(view(&self.explored.start));
+        let needs = u16::try_from(round_up(needs, needs_step)).map_err(|_| Refusal::TooLarge)?;
+        let scratch = Scratch {
+            bytes: 1 << 30,
+            stop,
+        };
+        let covers = |edge: &Edge| {
+            let end = if edge.can_end {
+                End::Allowed
+            } else {
+                End::Forbidden
+            };
+            Cover::new(round_up(edge.cover, needs_step), end)
+        };
+        let cells = self.costed.covers(needs, &scratch, covers)?.merge_equal();
         let cap = setup.settings.max_quality;
-        let plan = self.cells.earns(Capped { cap }, |edge| edge.earns)?;
+        let plan = cells.earns(Capped { cap }, |edge| edge.earns)?;
         for shared in shared {
             let plan = plan
                 .clone()
                 .share_budgets(NonZeroUsize::new(shared).expect("not 0"));
-            let peak_bytes = plan.estimate().peak_bytes;
-            if peak_bytes <= bytes {
-                return Ok(Some(Table {
+            if plan.estimate().peak_bytes <= bytes {
+                return Ok(Some(Planned {
                     setup: setup.clone(),
                     view,
                     weights,
                     size,
-                    cells: plan.reserve()?.fill(stop)?,
+                    cells: plan,
                 }));
             }
         }
@@ -795,6 +800,45 @@ impl<V: Fn(&Craft) -> View + Sync> Explorer<'_, V> {
 }
 
 pub type BoxedView = Box<dyn Fn(&Craft) -> View + Send + Sync>;
+
+/// `Table` before it is filled.
+pub struct Planned<V> {
+    setup: Setup,
+    view: V,
+    weights: Weights,
+    size: Steps,
+    cells: Plan<State, Capped>,
+}
+
+impl<V: Fn(&Craft) -> View> Planned<V> {
+    /// The same plan with a type that has a name.
+    pub fn boxed(self) -> Planned<BoxedView>
+    where
+        V: Send + Sync + 'static,
+    {
+        Planned {
+            setup: self.setup,
+            view: Box::new(self.view),
+            weights: self.weights,
+            size: self.size,
+            cells: self.cells,
+        }
+    }
+
+    pub fn estimate(&self) -> Estimate {
+        self.cells.estimate()
+    }
+
+    pub fn fill(self, stop: &AtomicFlag) -> Result<Table<V>, BuildError> {
+        Ok(Table {
+            setup: self.setup,
+            view: self.view,
+            weights: self.weights,
+            size: self.size,
+            cells: self.cells.reserve()?.fill(stop)?,
+        })
+    }
+}
 
 /// A filled table and what a lookup needs.
 pub struct Table<V> {
@@ -822,20 +866,6 @@ const MOST_LOSSES: usize = 5;
 pub const NO_WALK: i32 = -1;
 
 impl<V: Fn(&Craft) -> View> Table<V> {
-    /// The same table with a type that has a name.
-    pub fn boxed(self) -> Table<BoxedView>
-    where
-        V: Send + Sync + 'static,
-    {
-        Table {
-            setup: self.setup,
-            view: Box::new(self.view),
-            weights: self.weights,
-            size: self.size,
-            cells: self.cells,
-        }
-    }
-
     pub fn bytes(&self) -> usize {
         self.cells.own_bytes() + self.cells.shared_bytes()
     }

@@ -47,6 +47,18 @@ pub(in crate::tropical) enum ColumnWidth {
     Wide,
 }
 
+impl ColumnWidth {
+    /// `scale` is in thousandths of the base progress.
+    pub(super) fn of(scale: i32) -> Self {
+        let [.., widest] = policy::WIDTHS;
+        if scale <= widest {
+            Self::Narrow
+        } else {
+            Self::Wide
+        }
+    }
+}
+
 impl Columns {
     pub(super) fn new(sim: &Settings, scale: i32) -> Self {
         assert!(scale > 0);
@@ -57,12 +69,7 @@ impl Columns {
     }
 
     pub(super) fn width(self) -> ColumnWidth {
-        let [.., widest] = policy::WIDTHS;
-        if self.scale <= widest {
-            ColumnWidth::Narrow
-        } else {
-            ColumnWidth::Wide
-        }
+        ColumnWidth::of(self.scale)
     }
 
     /// The columns that cover the progress `p`.

@@ -12,7 +12,7 @@ use crate::tropical::bound_table::{Finished, FrozenBound};
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{LossLevel, Node, NodeId, WorstCase};
 use crate::tropical::state_block::States;
-use crate::tropical::view::{self, BoxedView, ContourTable};
+use crate::tropical::view::{self, BoxedView, ContourTable, PlannedContour};
 use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
@@ -32,6 +32,9 @@ use wide::{CmpGt, i32x8};
 pub(in crate::tropical) struct PlannedBound {
     settings: CraftSettings,
     first: Selection<EstimatedPlan>,
+    /// The table from the function `view::contour`, with the variable `DP_TABLES_VIEW`. `first` has
+    /// no table then.
+    view: Option<PlannedContour>,
 }
 
 impl PlannedBound {
@@ -40,8 +43,30 @@ impl PlannedBound {
         stop: &AtomicFlag,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
+        if std::env::var_os("DP_TABLES_VIEW").is_some() {
+            let first = Selection {
+                accepted: None,
+                refusals: Refusals::default(),
+            };
+            let view = match view::first_table(&settings.simulator_settings, TABLE_BYTES.0, stop) {
+                Ok(view) => view,
+                Err(error) => {
+                    view_refusal(error)?;
+                    None
+                }
+            };
+            return Ok(Self {
+                settings,
+                first,
+                view,
+            });
+        }
         let first = select(settings, stop, |plan| Ok(EstimatedPlan::new(plan)))?;
-        Ok(Self { settings, first })
+        Ok(Self {
+            settings,
+            first,
+            view: None,
+        })
     }
 
     pub(super) fn settings(&self) -> CraftSettings {
@@ -50,6 +75,9 @@ impl PlannedBound {
 
     /// See `Table::work` in `dp_tables`. Return `None` if no table fits.
     pub(in crate::tropical) fn work(&self) -> Option<u64> {
+        if let Some(view) = &self.view {
+            return Some(view.table.estimate().updates);
+        }
         let accepted = self.first.accepted.as_ref();
         accepted.map(|(_, plan)| plan.work())
     }
@@ -66,12 +94,18 @@ impl PlannedBound {
 
     /// The memory that `build` needs for the table and for filling it.
     pub(in crate::tropical) fn bytes(&self) -> usize {
+        if let Some(view) = &self.view {
+            return view.table.estimate().peak_bytes;
+        }
         let accepted = self.first.accepted.as_ref();
         accepted.map_or(0, |(nodes, plan)| nodes.bytes() + plan.fitting().bytes())
     }
 
     /// Return `None` if no table fits.
     pub(in crate::tropical) fn column_width(&self) -> Option<ColumnWidth> {
+        if let Some(view) = &self.view {
+            return Some(ColumnWidth::of(view.width));
+        }
         let (_, plan) = self.first.accepted.as_ref()?;
         Some(plan.fitting().column_width())
     }
@@ -85,16 +119,15 @@ impl PlannedBound {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<(BuiltBound, Refusals), SolverException> {
-        if std::env::var_os("DP_TABLES_VIEW").is_some() {
-            let settings = &self.settings.simulator_settings;
-            return match view::first_table(settings, TABLE_BYTES.0, stop) {
-                Ok(Some(table)) => Ok((BuiltBound::View(table), Refusals::default())),
-                Ok(None) | Err(BuildError::Refused(_)) => {
-                    Ok((BuiltBound::SearchWithoutTable, Refusals::default()))
+        if let Some(view) = self.view {
+            let bound = match view.table.fill(stop) {
+                Ok(table) => BuiltBound::View(table),
+                Err(error) => {
+                    view_refusal(error)?;
+                    BuiltBound::SearchWithoutTable
                 }
-                Err(BuildError::Interrupted) => Err(SolverException::Interrupted),
-                Err(BuildError::NoWalk(_)) => Err(SolverException::NoSolution),
             };
+            return Ok((bound, Refusals::default()));
         }
         let Selection { accepted, refusals } = self.first;
         let Some((nodes, plan)) = accepted else {
@@ -118,6 +151,15 @@ impl PlannedBound {
             None => BuiltBound::SearchWithoutTable,
         };
         Ok((bound, refusals))
+    }
+}
+
+/// Return `Ok` if the search can go on without the table.
+fn view_refusal(error: BuildError) -> Result<(), SolverException> {
+    match error {
+        BuildError::Refused(_) => Ok(()),
+        BuildError::Interrupted => Err(SolverException::Interrupted),
+        BuildError::NoWalk(_) => Err(SolverException::NoSolution),
     }
 }
 

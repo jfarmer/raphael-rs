@@ -21,6 +21,7 @@ impl PlannedBound {
         Self {
             settings: self.settings,
             first,
+            view: None,
         }
     }
 

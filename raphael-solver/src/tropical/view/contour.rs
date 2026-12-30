@@ -1,6 +1,7 @@
 //! The function of Contour's table.
 use super::{
-    Craft, Steps, View,
+    Craft, View,
+    explore::Planned,
     explore::{BoxedView, Explored, Merged, Setup, Table},
 };
 use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS, utils::maximum_muscle_memory_utilization};
@@ -105,21 +106,20 @@ pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> View {
     }
 }
 
-pub fn steps(settings: &Settings, repair: Durability, width: i32) -> Steps {
-    Steps {
-        budget: BUDGET_STEP * repair.per,
-        needs: width * i32::from(settings.base_progress),
-    }
-}
-
 pub type ContourTable = Table<BoxedView>;
+
+pub struct PlannedContour {
+    /// See `WIDTHS`.
+    pub width: i32,
+    pub table: Planned<BoxedView>,
+}
 
 /// The first table that fits in `bytes`.
 pub fn first_table(
     settings: &Settings,
     bytes: usize,
     stop: &AtomicFlag,
-) -> Result<Option<ContourTable>, BuildError> {
+) -> Result<Option<PlannedContour>, BuildError> {
     let step = settings.base_quality.saturating_mul(2);
     let mut losses = vec![0, u16::MAX];
     if settings.adversarial {
@@ -143,10 +143,12 @@ pub fn first_table(
         let covered = (strip::W as i32 - 1) * i32::from(settings.base_progress) * width;
         (covered < 1000 * i32::from(settings.max_progress)).then_some(2 * width)
     });
+    let merged = Merged::new(&explored, BUDGET_STEP * repair.per, stop)?;
     for width in WIDTHS.into_iter().chain(wider.skip(1)) {
-        let merged = Merged::new(&explored, steps(settings, repair, width), stop)?;
-        if let Some(table) = merged.whole_table(1..=MOST_SHARED, bytes, stop)? {
-            return Ok(Some(table.boxed()));
+        let needs_step = width * i32::from(settings.base_progress);
+        if let Some(table) = merged.whole_table(needs_step, 1..=MOST_SHARED, bytes, stop)? {
+            let table = table.boxed();
+            return Ok(Some(PlannedContour { width, table }));
         }
     }
     Ok(None)
@@ -174,8 +176,9 @@ mod tests {
                 backload_progress: false,
                 stellar_steady_hand_charges: 1,
             };
-            let table = first_table(&settings, usize::MAX, &AtomicFlag::new());
-            let table = table.unwrap().unwrap();
+            let stop = AtomicFlag::new();
+            let planned = first_table(&settings, usize::MAX, &stop).unwrap().unwrap();
+            let table = planned.table.fill(&stop).unwrap();
             let solver = crate::SolverSettings {
                 simulator_settings: settings,
                 allow_non_max_quality_solutions: true,
