@@ -1245,7 +1245,7 @@ impl FrozenBound for Frozen<'_> {
             let mut excess = i32x8::MAX;
             for table in bound.prices.newest_first() {
                 let bounds = table.bounds(k, places);
-                let values = i32x8::new(bounds.bounds_x8(demand, NO_WALK));
+                let values = i32x8::new(bounds.cells_x8(demand));
                 let MaxPlus(upper) = MaxPlus(values) * table.credit(resources, self.effects, k);
                 excess = excess.min(upper - target);
                 if excess.simd_lt(i32x8::ZERO).all() {

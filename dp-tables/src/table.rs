@@ -1,7 +1,7 @@
 //! From a plan to the values.
 use crate::{
     AtomicFlag, BuildError, Complete, Encoding, Interrupted, NoWalk, Node, OneScore, Outcomes,
-    Position, Refusal, Walk, X8,
+    Points, Position, Refusal, Walk, X8,
     buffers::{Buffers, Window},
     fill::Moves,
     graph::{KnownNode, NodeId, NodeMap, unique_number},
@@ -445,7 +445,7 @@ pub struct Table<N, C: Encoding> {
     cells: C,
     rows: Arc<Rows<N>>,
     layout: Layout,
-    most_demand: usize,
+    pub(crate) most_demand: usize,
     /// The cells of each group of layers. Each group has its own allocation, so freeing the last ones
     /// does not move the others.
     groups: Vec<Vec<C::Cell>>,
@@ -686,6 +686,22 @@ impl<C: Encoding> Bounds<'_, C> {
     #[inline]
     pub fn bounds_x8(&self, demand: X8, no_walk: C::Score) -> [C::Score; 8] {
         demand.map(|demand| self.bound(demand, no_walk))
+    }
+}
+
+impl Bounds<'_, Points> {
+    /// `bounds_x8` for the inner loop of a search that reads many tables with the same demands. Each
+    /// demand must be from 0 to the one of the root. If there is no complete walk, the value is
+    /// some number below half of `Points::no_walk`, which is negative.
+    #[inline]
+    pub fn cells_x8(&self, demand: X8) -> X8 {
+        demand.map(|demand| {
+            let demand = demand as usize;
+            debug_assert!(demand <= self.most_demand, "the demand is out of range");
+            demand.checked_sub(self.first).map_or(Points.most(), |i| {
+                self.row.get(i).copied().unwrap_or(self.above)
+            })
+        })
     }
 }
 

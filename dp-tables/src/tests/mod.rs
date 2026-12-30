@@ -889,6 +889,31 @@ fn task_cells_change_no_bound() {
 }
 
 #[test]
+fn cells_are_bounds_without_a_fixed_number_for_no_walk() {
+    const NO_WALK: i32 = i32::MIN;
+    let mut without_walk = 0;
+    for_random_shapes(13, 200, |graph, shape| {
+        let table = fill(&shape.earns(Points, |edge| edge.scores[0]).unwrap());
+        let most_demand = table.most_demand as i32;
+        for position in all_positions(graph) {
+            let place = table.place(table.find(&position.node).unwrap());
+            let Some(place) = place else { continue };
+            let bounds = table.bounds(place, position.budget);
+            let demand = [position.demand.clamp(0, most_demand); 8];
+            let [bound, ..] = bounds.bounds_x8(demand, NO_WALK);
+            let [cell, ..] = bounds.cells_x8(demand);
+            if bound == NO_WALK {
+                assert!(cell < Points.no_walk() / 2, "{position:?}");
+                without_walk += 1;
+            } else {
+                assert_eq!(cell, bound, "{position:?}");
+            }
+        }
+    });
+    assert!(without_walk > 1_000);
+}
+
+#[test]
 fn growing_with_buffers() {
     let stop = AtomicFlag::new();
     let stopped = AtomicFlag::new();
