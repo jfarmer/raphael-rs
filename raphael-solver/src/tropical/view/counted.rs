@@ -99,8 +99,8 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
     edges.push(([waited; 2], [wait_edge; 2]));
     let mut ways = Vec::with_capacity(combos);
     ways.push((0, W::WAIT));
-    explorer.each_step(node, sources, |step: MergedStep| {
-        let seen = explorer.edges(&step);
+    explorer.each_step(node, sources, |step: &MergedStep| {
+        let seen = explorer.edges(step);
         let to = step.losses.map(|loss| State {
             buffs: step.to.buffs,
             loss,

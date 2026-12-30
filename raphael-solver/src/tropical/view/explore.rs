@@ -166,53 +166,63 @@ impl Edge {
 /// The buffs do not use the bits from this one on.
 const LOSS_BITS: u32 = 48;
 
-/// One or two equal or different outcomes.
+/// A move with one or two outcomes.
 #[derive(Clone, Copy, Debug)]
 struct Move {
-    to: [State; 2],
+    /// The nodes that the move leads to. They differ only in the loss.
+    key: u64,
+    /// These are equal if the move has one outcome.
     edges: [Edge; 2],
-    is_pair: bool,
 }
 
 impl Move {
-    /// Equal for the moves that lead to the same nodes. The outcomes differ only in the loss.
-    fn key(&self) -> u64 {
-        let [a, b] = self.to;
-        debug_assert!(a.buffs == b.buffs && a.buffs.into_bits() >> LOSS_BITS == 0);
-        a.buffs.into_bits() | u64::from(a.loss) << LOSS_BITS | u64::from(b.loss) << (LOSS_BITS + 8)
+    fn key(buffs: Effects, [a, b]: [u8; 2]) -> u64 {
+        debug_assert!(buffs.into_bits() >> LOSS_BITS == 0);
+        buffs.into_bits() | u64::from(a) << LOSS_BITS | u64::from(b) << (LOSS_BITS + 8)
+    }
+
+    fn outcomes(self) -> Outcomes<(State, Edge)> {
+        let buffs = Effects::from_bits(self.key & ((1 << LOSS_BITS) - 1));
+        let [a, b] = [LOSS_BITS, LOSS_BITS + 8].map(|bits| (self.key >> bits) as u8);
+        let to = |loss| State { buffs, loss };
+        if a == b {
+            Outcomes::Single((to(a), self.edges[0]))
+        } else {
+            Outcomes::Worst([(to(a), self.edges[0]), (to(b), self.edges[1])])
+        }
     }
 
     fn beats(&self, other: &Self) -> bool {
-        self.is_pair == other.is_pair
-            && self.to == other.to
+        self.key == other.key
             && self.edges[0].beats(&other.edges[0])
             && self.edges[1].beats(&other.edges[1])
     }
 }
 
 /// `moves` must be sorted by `Move::key` and then by cost.
-fn without_beaten(moves: Vec<Move>) -> Vec<Move> {
-    let mut kept: Vec<Move> = Vec::with_capacity(moves.len());
+fn remove_beaten(moves: &mut Vec<Move>) {
     let mut group = 0;
-    for new in moves {
-        if kept.last().is_some_and(|last| last.to != new.to) {
-            group = kept.len();
+    let mut kept = 0;
+    for i in 0..moves.len() {
+        let new = moves[i];
+        if moves[group].key != new.key {
+            group = kept;
         }
-        if kept[group..].iter().any(|old| old.beats(&new)) {
+        if moves[group..kept].iter().any(|old| old.beats(&new)) {
             continue;
         }
         // Moves with the same cost come in any order.
-        let mut i = group;
-        while i < kept.len() {
-            if new.beats(&kept[i]) {
-                kept.remove(i);
-            } else {
-                i += 1;
+        let mut next = group;
+        for old in group..kept {
+            if !new.beats(&moves[old]) {
+                moves[next] = moves[old];
+                next += 1;
             }
         }
-        kept.push(new);
+        moves[next] = new;
+        kept = next + 1;
     }
-    kept
+    moves.truncate(kept);
 }
 
 /// The most units of 5 points that a repair can restore. The units of a craft are rounded up, so this
@@ -577,34 +587,23 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         budget_step: i32,
     ) -> Vec<Outcomes<(State, Edge)>> {
         let live = self.least_live(node.buffs, sources);
+        let stays = Move::key(node.buffs, [node.loss; 2]);
         let mut moves = Vec::with_capacity(self.setup.actions.len());
         self.each_step(node, sources, |step| {
-            let edges = self.edges(&step).map(|edge| edge.round(budget_step, live));
-            let to = step.losses.map(|loss| State {
-                buffs: step.to.buffs,
-                loss,
-            });
-            let is_pair = step.is_pair();
+            let edges = self.edges(step).map(|edge| edge.round(budget_step, live));
+            let key = Move::key(step.to.buffs, step.losses);
             // A repair can cost nothing. If it also changes nothing that the view shows then a walk does
             // not need it.
             let Edge {
                 cost, cover, earns, ..
             } = edges[0];
-            if is_pair || to[0] != node || cost < 0 || cover > 0 || earns > 0 {
-                moves.push(Move { to, edges, is_pair });
+            if key != stays || cost < 0 || cover > 0 || earns > 0 {
+                moves.push(Move { key, edges });
             }
         });
-        moves.sort_unstable_by_key(|m| (m.key(), m.edges[0].cost));
-        let kept = without_beaten(moves).into_iter();
-        let outcomes = kept.map(|Move { to, edges, is_pair }| {
-            let [a, b] = std::array::from_fn(|i| (to[i], edges[i]));
-            if is_pair {
-                Outcomes::Worst([a, b])
-            } else {
-                Outcomes::Single(a)
-            }
-        });
-        outcomes.collect()
+        moves.sort_unstable_by_key(|m| (m.key, m.edges[0].cost));
+        remove_beaten(&mut moves);
+        moves.into_iter().map(Move::outcomes).collect()
     }
 
     /// Calls `add` for the steps of the crafts that `sources` stands for. It leaves out some that are the
@@ -613,7 +612,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         &self,
         node: State,
         sources: &[Effects],
-        mut add: impl FnMut(MergedStep),
+        mut add: impl FnMut(&MergedStep),
     ) {
         let first = sources[0];
         // The sources that differ from the first one only in Trained Perfection and Muscle Memory.
@@ -640,7 +639,9 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                     continue;
                 }
                 let after = self.play(node, buffs, from, combo, &mut add);
-                if let (0, Some(after)) = (i, after) {
+                if let (0, Some(after)) = (i, after)
+                    && sources.len() > 1
+                {
                     reads = [
                         combo.contains(&Action::TrainedPerfection)
                             || i32::from(after.durability) < DURABILITY,
@@ -664,7 +665,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         buffs: Effects,
         from: View,
         combo: &[Action],
-        mut add: impl FnMut(MergedStep),
+        mut add: impl FnMut(&MergedStep),
     ) -> Option<SimulationState> {
         let before = SimulationState {
             cp: CP as u16,
@@ -699,7 +700,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             }),
             can_end: after.progress > 0,
         };
-        add(step);
+        add(&step);
         // Without enough durability, Groundwork makes half the progress and spends what is left.
         if combo[..] == [Action::Groundwork] && buffs.waste_not() == 0 {
             let mut short = step;
@@ -709,7 +710,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                     change[2] = -(progress / 2);
                 }
             }
-            add(short);
+            add(&short);
         }
         Some(after)
     }
