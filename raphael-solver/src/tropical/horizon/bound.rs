@@ -20,7 +20,7 @@ use crate::tropical::{
     contour::PlannedBound,
     repair::{MANIPULATION_UNITS, Repair, durability_units},
     state_block::States,
-    view::{self, Change, Counted, Craft, Edge, Setup, State, cases, horizon::Terms},
+    view::{self, Change, Counted, Craft, Edge, Losses, Setup, State, horizon::Terms},
 };
 use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
 pub(super) use classes::Excluded;
@@ -55,7 +55,7 @@ const LARGE_SEARCH_PRICES: usize = 3;
 const TOLERANCE: i64 = 2;
 /// The possible losses that the graph tells apart: none and any. The two cases of a state are then
 /// that the last touch was Normal and that it was Poor.
-const LOSSES: [u16; 2] = [0, u16::MAX];
+const LOSSES: Losses = Losses::NONE_AND_ANY;
 const NO_LOSS: u8 = 0;
 const ANY_LOSS: u8 = 1;
 
@@ -297,7 +297,7 @@ impl PriceGraph {
                 .filter(|combo| !paid.iter().any(|&action| **combo == [action]))
                 .map(<[_]>::to_vec)
                 .collect(),
-            losses: LOSSES.to_vec(),
+            losses: LOSSES,
         };
         let Counted { graph, ways } = Counted::explore(
             &setup,
@@ -1183,7 +1183,7 @@ impl Cases {
 
     /// The smaller value of the cases of each state. `value` gets the quality that the case has
     /// earned, and is negative if the case excludes the state. The cases are those of
-    /// `view::cases` for `LOSSES`.
+    /// `Losses::cases` for `LOSSES`.
     #[inline]
     fn least(&self, states: &States, value: impl Fn(Places, i32x8) -> i32x8) -> i32x8 {
         let normal = value(self.normal, states.quality + states.unreliable_quality);
@@ -1272,7 +1272,7 @@ impl ChildBound<'_> {
                 self.places_allow(places, state, i32::from(state.quality) + more)
             })
         };
-        let [a, b] = cases(&LOSSES, state.unreliable_quality);
+        let [a, b] = LOSSES.cases(state.unreliable_quality);
         allows(a) && (a == b || allows(b))
     }
 

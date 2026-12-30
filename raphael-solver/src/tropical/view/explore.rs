@@ -1,7 +1,7 @@
 //! Explores each view once instead of each set of buffs.
 use super::{
-    Amounts, CP, Craft, DURABILITY, State, Steps, View, Weights, cases, numbers, play, round_up,
-    weigh, weights_at,
+    Amounts, CP, Craft, DURABILITY, Losses, MOST_LOSSES, State, Steps, View, Weights, numbers,
+    play, round_up, weigh, weights_at,
 };
 use crate::{
     tropical::{
@@ -25,7 +25,7 @@ use wide::{CmpGt, CmpLt, i32x8};
 pub struct Setup {
     pub settings: Settings,
     pub actions: Vec<Vec<Action>>,
-    pub losses: Vec<u16>,
+    pub losses: Losses,
 }
 
 /// Which values of a buff are enough if the view leaves it out. See `Explorer::sources`.
@@ -672,12 +672,12 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             durability: DURABILITY as u16,
             progress: 0,
             quality: 0,
-            unreliable_quality: self.setup.losses[usize::from(node.loss)],
+            unreliable_quality: self.setup.losses.values()[usize::from(node.loss)],
             effects: buffs,
         };
         let after = play(&self.roomy, before, combo)?;
         let after_buffs = after.effects.with_manipulation(0);
-        let cases = cases(&self.setup.losses, after.unreliable_quality);
+        let cases = self.setup.losses.cases(after.unreliable_quality);
         let progress = i32::from(after.progress);
         // `roomy` can have less room than the real craft, because its durability must fit in `u16`.
         let restored = if after.durability == self.roomy.max_durability {
@@ -947,12 +947,9 @@ pub struct Frozen<'t, V> {
     constants: [i32; 3],
     /// The place of each of `Setup::losses`, or `None` if the table does not have it.
     places: [Option<Place>; MOST_LOSSES],
-    /// `Setup::losses`. The places after the last one are `u16::MAX`.
-    losses: [u16; MOST_LOSSES],
+    losses: Losses,
 }
 
-/// The most possible losses that a table can tell apart.
-const MOST_LOSSES: usize = 5;
 /// Less than every bound.
 pub const NO_WALK: i32 = -1;
 
@@ -968,11 +965,9 @@ impl<V: Fn(&Craft) -> View> Table<V> {
         let craft = craft(settings, &SimulationState { effects, ..NOTHING }, UNCOUNTED);
         let View { buffs, .. } = (self.view)(&craft);
         let node_map = self.cells.node_map();
-        let mut losses = [u16::MAX; MOST_LOSSES];
-        losses[..self.setup.losses.len()].copy_from_slice(&self.setup.losses);
+        let losses = self.setup.losses;
         let mut places = [None; MOST_LOSSES];
-        for (loss, place) in (0..self.setup.losses.len()).zip(&mut places) {
-            let loss = loss as u8;
+        for (loss, place) in (0..losses.count as u8).zip(&mut places) {
             *place =
                 (node_map.find(&State { buffs, loss })).and_then(|node| self.cells.place(node));
         }
@@ -997,7 +992,7 @@ impl<V: Fn(&Craft) -> View> Table<V> {
         } = (self.view)(&craft(settings, &state, UNCOUNTED));
         let budget = budget.div_euclid(self.size.budget);
         let demand = round_up(needs, self.size.needs);
-        let [a, b] = cases(losses, state.unreliable_quality);
+        let [a, b] = losses.cases(state.unreliable_quality);
         let read = |(loss, more): (u8, i32)| {
             let most = i32::from(settings.max_quality);
             let node = self.cells.find(&State { buffs, loss });
@@ -1071,13 +1066,14 @@ impl<V: Fn(&Craft) -> View> FrozenBound for Frozen<'_, V> {
             // The first level with at least this loss. A search would be hard to predict.
             let level = self
                 .losses
+                .values
                 .map(|other| usize::from(i32::from(other) < losses[i]));
             let level: usize = level.into_iter().sum();
             let upper = read(i, self.places[level], 0);
-            if i32::from(self.losses[level]) == losses[i] {
+            if i32::from(self.losses.values[level]) == losses[i] {
                 return upper;
             }
-            let more = losses[i] - i32::from(self.losses[level - 1]);
+            let more = losses[i] - i32::from(self.losses.values[level - 1]);
             upper.min(read(i, self.places[level - 1], more))
         }))
     }
@@ -1098,7 +1094,7 @@ mod tests {
             let setup = Setup {
                 settings,
                 actions: Vec::new(),
-                losses: vec![0, u16::MAX],
+                losses: Losses::NONE_AND_ANY,
             };
             let view = |craft: &Craft| View {
                 buffs: craft.buffs,

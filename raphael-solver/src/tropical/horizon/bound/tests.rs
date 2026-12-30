@@ -615,7 +615,7 @@ impl Check<'_> {
                 best = best.max(self.best(child, k - steps));
             }
         }
-        let [first, second] = cases(&LOSSES, state.unreliable_quality);
+        let [first, second] = LOSSES.cases(state.unreliable_quality);
         if let Some(quality) = best
             && self.g.find(state.effects, first.0).is_some()
         {

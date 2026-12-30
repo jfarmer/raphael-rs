@@ -24,7 +24,8 @@ pub struct View {
     pub budget: i32,
     /// What the craft must still reach. At most 0 at the end.
     pub needs: i32,
-    /// What the craft has. At the end it is at least the weight of the quality times the quality.
+    /// What the craft has. For a `ContourTable`, this must be in points of quality, and at the end at
+    /// least the quality of the craft.
     pub value: i32,
 }
 
@@ -114,14 +115,56 @@ pub struct State {
 const CP: i32 = 2000;
 const DURABILITY: i32 = 100;
 
-/// The one or two losses next to `loss`, and the quality of each case above that of the craft.
-pub(super) fn cases(losses: &[u16], loss: u16) -> [(u8, i32); 2] {
-    let level = losses.partition_point(|&p| p < loss);
-    if losses[level] == loss {
-        return [(level as u8, 0); 2];
+/// The most losses that a table can tell apart.
+const MOST_LOSSES: usize = 5;
+
+/// The losses that a table tells apart. The first one is 0 and the last one is `u16::MAX`, so every
+/// loss is one of them or between two of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Losses {
+    /// In ascending order. The places from `count` on are `u16::MAX`.
+    values: [u16; MOST_LOSSES],
+    count: usize,
+}
+
+impl Losses {
+    /// No loss and any loss.
+    pub const NONE_AND_ANY: Self = Self {
+        values: [0, u16::MAX, u16::MAX, u16::MAX, u16::MAX],
+        count: 2,
+    };
+
+    /// Tell `loss` apart too.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there are already `MOST_LOSSES` others.
+    #[must_use]
+    pub fn with(mut self, loss: u16) -> Self {
+        let level = self.values().partition_point(|&p| p < loss);
+        if self.values[level] != loss {
+            assert!(self.count < MOST_LOSSES, "too many losses");
+            self.values[level..].rotate_right(1);
+            self.values[level] = loss;
+            self.count += 1;
+        }
+        self
     }
-    let more = i32::from(loss - losses[level - 1]);
-    [(level as u8 - 1, more), (level as u8, 0)]
+
+    pub fn values(&self) -> &[u16] {
+        &self.values[..self.count]
+    }
+
+    /// The one or two losses next to `loss`, and the quality of each case above that of the craft.
+    pub fn cases(&self, loss: u16) -> [(u8, i32); 2] {
+        let losses = self.values();
+        let level = losses.partition_point(|&p| p < loss);
+        if losses[level] == loss {
+            return [(level as u8, 0); 2];
+        }
+        let more = i32::from(loss - losses[level - 1]);
+        [(level as u8 - 1, more), (level as u8, 0)]
+    }
 }
 
 fn play(
@@ -133,4 +176,22 @@ fn play(
         state = state.use_action(action, Condition::Normal, settings).ok()?;
     }
     Some(finish_combo(state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn losses_are_sorted_and_keep_both_ends() {
+        let losses = Losses::NONE_AND_ANY;
+        assert_eq!(losses.values(), [0, u16::MAX]);
+        assert_eq!(losses.with(0).with(u16::MAX), losses);
+        let losses = losses.with(20).with(10).with(20).with(30);
+        assert_eq!(losses.values(), [0, 10, 20, 30, u16::MAX]);
+        assert_eq!(losses.with(10), losses);
+        assert_eq!(losses.cases(20), [(2, 0); 2]);
+        assert_eq!(losses.cases(25), [(2, 5), (3, 0)]);
+        assert_eq!(losses.cases(40), [(3, 10), (4, 0)]);
+    }
 }

@@ -1,6 +1,6 @@
 //! The function of Contour's table.
 use super::{
-    Craft, View,
+    Craft, Losses, View,
     explore::{BoxedView, Merged, Planned, Setup, Table, accepted},
 };
 use crate::{
@@ -153,13 +153,13 @@ pub struct Selection<T> {
 }
 
 fn setup(settings: &Settings) -> Setup {
-    let mut losses = vec![0, u16::MAX];
+    let mut losses = Losses::NONE_AND_ANY;
     if settings.adversarial {
         // Poor costs at most 7.5 times the base quality, which is less than four of these steps.
         let step = settings.base_quality.saturating_mul(2);
-        losses.extend([1, 2, 3].map(|i| step.saturating_mul(i)));
-        losses.sort_unstable();
-        losses.dedup();
+        for i in [1, 2, 3] {
+            losses = losses.with(step.saturating_mul(i));
+        }
     }
     Setup {
         settings: *settings,
@@ -349,6 +349,9 @@ mod tests {
         }
         let step = 2 * sim.base_quality;
         assert!(3 * step < largest && largest < 4 * step, "{largest}");
-        assert_eq!(setup(sim).losses, [0, step, 2 * step, 3 * step, u16::MAX]);
+        assert_eq!(
+            setup(sim).losses.values(),
+            [0, step, 2 * step, 3 * step, u16::MAX]
+        );
     }
 }
