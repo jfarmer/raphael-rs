@@ -13,21 +13,16 @@ use super::{
     CapExcluded, CheckedSettings, DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, NODE_LIMIT,
     Statistics,
 };
+pub(super) use crate::tropical::view::horizon::Axis;
 use crate::tropical::{
     TABLE_BYTES,
     bound_table::{BoundTable, Finished, FrozenBound},
     contour::PlannedBound,
     repair::{MANIPULATION_UNITS, Repair, durability_units},
     state_block::States,
-    view::{
-        self, Change, Counted, Craft, Edge, Setup, State, cases,
-        horizon::{Goal, horizon},
-    },
+    view::{self, Change, Counted, Craft, Edge, Setup, State, cases, horizon::Terms},
 };
-use crate::{
-    AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS,
-    utils::maximum_muscle_memory_utilization,
-};
+use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
@@ -95,20 +90,7 @@ impl From<BuildError> for BoundError {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Axis {
-    Progress,
-    Quality,
-}
-
 impl Axis {
-    fn goal(self) -> Goal {
-        match self {
-            Self::Progress => Goal::Progress,
-            Self::Quality => Goal::Quality,
-        }
-    }
-
     // Policy only. A horizon of fully traited Basic Synthesis under
     // Veneration supplies 1.8 base units per step before rounding.
     // For larger demands, take the smaller normalized axis as the demand.
@@ -125,78 +107,23 @@ impl Axis {
     }
 }
 
-/// How actions and crafts look to the price tables: steps are the budget. The deficit on one axis is
-/// the demand, and the other one is the reward.
-#[derive(Clone, Copy)]
-struct Terms {
-    axis: Axis,
-    base: i32,
-}
-
-impl Terms {
-    fn new(sim: &Settings, axis: Axis) -> Self {
-        let base = match axis {
-            Axis::Progress => sim.base_progress,
-            Axis::Quality => sim.base_quality,
-        };
-        Self {
-            axis,
-            base: 3 * i32::from(base),
-        }
-    }
-
-    /// The demand and the reward of an amount of progress and quality.
-    ///
-    /// A demand is rounded up. The sum of the rounded gains of a macro covers the rounded sum, so no
-    /// demand is too high.
-    #[inline]
-    fn project<N: Number>(self, progress: N, quality: N) -> (N, N) {
-        let (amount, reward) = match self.axis {
-            Axis::Progress => (progress, quality),
-            Axis::Quality => (quality, progress),
-        };
-        ((amount * 20 + (self.base - 1)).quotient(self.base), reward)
-    }
-
-    /// The demand and the reward of the whole craft.
-    fn root(self, sim: &Settings) -> (i32, i32) {
-        self.project(sim.max_progress.into(), sim.max_quality.into())
-    }
-}
-
 /// What the graph and the lookups need to know about the craft.
 struct Model {
     settings: CheckedSettings,
     terms: Terms,
-    /// The most progress that Muscle Memory can add.
-    muscle_memory: u16,
 }
 
 impl Model {
     fn new(settings: CheckedSettings, axis: Axis) -> Self {
-        let sim = &settings.simulator_settings;
-        Self {
-            settings,
-            terms: Terms::new(sim, axis),
-            muscle_memory: maximum_muscle_memory_utilization(sim) + 1,
-        }
-    }
-
-    /// Credit for the progress that an active Muscle Memory can still add.
-    #[inline]
-    fn muscle_memory(&self, effects: Effects) -> u16 {
-        if effects.muscle_memory() > 0 {
-            self.muscle_memory
-        } else {
-            0
-        }
+        let terms = Terms::new(&settings.simulator_settings, axis);
+        Self { settings, terms }
     }
 
     /// The progress that a state with `effects` and no progress needs besides the bonus of Muscle
     /// Memory.
     #[inline]
     fn progress_needed(&self, effects: Effects) -> i32 {
-        i32::from(self.settings.max_progress()) - i32::from(self.muscle_memory(effects))
+        i32::from(self.settings.max_progress()) - self.terms.muscle_memory(effects)
     }
 }
 
@@ -226,13 +153,11 @@ impl view::Way for Way {
 }
 
 impl Way {
-    fn new(change: &Change, model: &Model) -> Self {
+    fn new(change: &Change, terms: Terms) -> Self {
         let Change { before, after, .. } = *change;
         let more = |amount: fn(Effects) -> i16| amount(after) - amount(before);
-        let reward = match model.terms.axis {
-            Axis::Progress => change.quality,
-            Axis::Quality => change.progress + i32::from(model.muscle_memory(after)),
-        };
+        let progress = change.progress + terms.muscle_memory(after);
+        let (_, reward) = terms.needs_and_reward(progress, change.quality);
         // With `backload_progress`, progress also takes Quick Innovation away. That is not a use.
         let quick_innovation = if change.progress > 0 {
             0
@@ -374,14 +299,13 @@ impl PriceGraph {
                 .collect(),
             losses: LOSSES.to_vec(),
         };
-        let goal = axis.goal();
         let Counted { graph, ways } = Counted::explore(
             &setup,
             model.terms.base,
             NODE_LIMIT,
             stop,
-            |craft| horizon(craft, goal, model.muscle_memory.into()),
-            |change| Way::new(&change, &model),
+            |craft| model.terms.view(craft),
+            |change| Way::new(&change, model.terms),
         )?;
         let scratch = Scratch {
             bytes: TABLE_BYTES.0,
@@ -442,11 +366,10 @@ impl PriceGraph {
     /// `None` if the graph does not have the node. This hashes the node.
     #[inline]
     fn find(&self, effects: Effects, loss: u8) -> Option<Places> {
-        let goal = self.model.terms.axis.goal();
         // `budget` counts the turns of Manipulation.
         let craft = Craft::empty(effects.with_manipulation(0));
         let node = self.graph.find(&State {
-            buffs: horizon(&craft, goal, 0).buffs,
+            buffs: self.model.terms.view(&craft).buffs,
             loss,
         })?;
         Some(Places {

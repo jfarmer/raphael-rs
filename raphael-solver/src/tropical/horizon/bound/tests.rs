@@ -620,8 +620,7 @@ impl Check<'_> {
             && self.g.find(state.effects, first.0).is_some()
         {
             let model = &self.g.model;
-            let demand = (self.settings.max_progress() - state.progress)
-                .saturating_sub(model.muscle_memory(state.effects));
+            let demand = model.progress_needed(state.effects) - i32::from(state.progress);
             // In the transposed table this exact suffix certifies that
             // the progress demand can be met at any smaller quality target.
             let q = if model.terms.axis == Axis::Quality {
@@ -632,7 +631,7 @@ impl Check<'_> {
             for (loss, more) in [first, second] {
                 let places = self.g.find(state.effects, loss).unwrap();
                 let missing = (i32::from(q) - i32::from(state.quality) - more).max(0);
-                let (demand, reward) = model.terms.project(demand.into(), missing);
+                let (demand, reward) = model.terms.project(demand.max(0), missing);
                 for table in self.tables {
                     assert!(
                         table.upper(state, k, places, demand) >= reward * UNIT,
