@@ -66,7 +66,7 @@ impl<N: Node, E> Graph<N, E> {
         };
         let moves = (0..)
             .map(NodeId)
-            .zip(&self.parts.moves)
+            .zip(self.parts.moves.iter())
             .map(|(node, moves)| {
                 let outcomes = moves.iter().flat_map(Outcomes::as_slice);
                 outcomes

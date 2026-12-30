@@ -148,8 +148,52 @@ pub(crate) struct Parts<N, E> {
     pub nodes: Vec<N>,
     pub node_map: Arc<NodeMap<N>>,
     pub edges: Vec<E>,
-    /// The moves of each node.
-    pub moves: Vec<Vec<Outcomes<(NodeId, EdgeId)>>>,
+    pub moves: NodeMoves,
+}
+
+/// The moves of each node, one node after the other.
+pub(crate) struct NodeMoves {
+    all: Vec<Outcomes<(NodeId, EdgeId)>>,
+    /// Where the moves of each node end in `all`. The first entry is for the moves before the root.
+    ends: Vec<usize>,
+}
+
+impl NodeMoves {
+    fn new() -> Self {
+        Self {
+            all: Vec::new(),
+            ends: vec![0],
+        }
+    }
+
+    /// Add the moves of the next node.
+    fn push(&mut self, moves: impl Iterator<Item = Outcomes<(NodeId, EdgeId)>>) {
+        self.all.extend(moves);
+        self.ends.push(self.all.len());
+    }
+
+    /// The number of nodes.
+    pub fn len(&self) -> usize {
+        self.ends.len() - 1
+    }
+
+    pub fn of(&self, NodeId(node): NodeId) -> &[Outcomes<(NodeId, EdgeId)>] {
+        let node = node as usize;
+        &self.all[self.ends[node]..self.ends[node + 1]]
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &[Outcomes<(NodeId, EdgeId)>]> {
+        self.ends.windows(2).map(|ends| &self.all[ends[0]..ends[1]])
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.all.shrink_to_fit();
+        self.ends.shrink_to_fit();
+    }
+
+    fn bytes(&self) -> usize {
+        vec_bytes(&self.all) + vec_bytes(&self.ends)
+    }
 }
 
 impl<N, E> Clone for Graph<N, E> {
@@ -179,7 +223,7 @@ impl<N: Node, E> Graph<N, E> {
         let mut nodes = vec![root];
         let mut ids = Map::from_iter([(root, NodeId(0))]);
         let mut edges = Vec::new();
-        let mut moves = Vec::new();
+        let mut moves = NodeMoves::new();
         let mut found = Moves(Vec::new());
         while let Some(&node) = nodes.get(moves.len()) {
             if stop.is_set() {
@@ -199,7 +243,7 @@ impl<N: Node, E> Graph<N, E> {
                 (id, EdgeId(edges.len() as u32 - 1))
             };
             let found = found.0.drain(..);
-            moves.push(found.map(|outcomes| outcomes.map(&mut add)).collect());
+            moves.push(found.map(|outcomes| outcomes.map(&mut add)));
         }
         nodes.shrink_to_fit();
         edges.shrink_to_fit();
@@ -227,11 +271,11 @@ impl<N: Node, E> Graph<N, E> {
             edges.push(edge);
             (NodeId(to), EdgeId(edges.len() as u32 - 1))
         };
-        let moves = all.into_iter().map(|moves| {
-            let moves = moves.into_iter().map(|outcomes| outcomes.map(&mut add));
-            moves.collect()
-        });
-        let moves = moves.collect();
+        let mut moves = NodeMoves::new();
+        for of_node in all {
+            moves.push(of_node.into_iter().map(|outcomes| outcomes.map(&mut add)));
+        }
+        moves.shrink_to_fit();
         let node_map = NodeMap {
             ids: nodes.iter().copied().zip((0..).map(NodeId)).collect(),
             graph: unique_number(),
@@ -264,12 +308,11 @@ impl<N: Node, E> Graph<N, E> {
             edges: _,
             moves,
         } = &*self.parts;
-        let targets = |node: usize| moves[node].iter().flat_map(Outcomes::as_slice);
+        let moves_of = |node: usize| moves.of(NodeId(node as u32)).iter();
+        let targets = |node: usize| moves_of(node).flat_map(Outcomes::as_slice);
         // Split the nodes by everything except the nodes that their moves lead to.
-        let edges = |node: usize| {
-            let outcomes = moves[node].iter();
-            outcomes.map(|outcomes| outcomes.map(|(_, edge)| self.edge(edge)))
-        };
+        let edges =
+            |node: usize| moves_of(node).map(|outcomes| outcomes.map(|(_, edge)| self.edge(edge)));
         let (mut classes, mut count) = split(nodes.len(), edges, |_, _| true);
         loop {
             let key = |node| {
@@ -292,8 +335,9 @@ impl<N: Node, E> Graph<N, E> {
         }
         let mut edges = Vec::new();
         let mut found = Moves(Vec::new());
-        let moves = firsts.iter().map(|&node| {
-            for &outcomes in &moves[node] {
+        let mut merged = NodeMoves::new();
+        for &node in &firsts {
+            for &outcomes in moves_of(node) {
                 found.push(outcomes.map(|(NodeId(to), edge)| {
                     (NodeId(classes[to as usize]), self.edge(edge).clone())
                 }));
@@ -303,9 +347,9 @@ impl<N: Node, E> Graph<N, E> {
                 (to, EdgeId(edges.len() as u32 - 1))
             };
             let found = found.0.drain(..);
-            found.map(|outcomes| outcomes.map(&mut add)).collect()
-        });
-        let moves = moves.collect();
+            merged.push(found.map(|outcomes| outcomes.map(&mut add)));
+        }
+        merged.shrink_to_fit();
         let ids = node_map.ids.iter();
         let ids = ids.map(|(&node, &NodeId(id))| (node, NodeId(classes[id as usize])));
         let node_map = NodeMap {
@@ -316,7 +360,7 @@ impl<N: Node, E> Graph<N, E> {
             nodes: firsts.iter().map(|&node| nodes[node]).collect(),
             node_map: Arc::new(node_map),
             edges,
-            moves,
+            moves: merged,
         };
         Self {
             parts: Arc::new(parts),
@@ -352,12 +396,15 @@ impl<N: Node, E> Graph<N, E> {
         values: &'a [T],
     ) -> impl Iterator<Item = (&'a T, impl Iterator<Item = Outcomes<(&'a T, &'a E)>>)> {
         assert_eq!(values.len(), self.parts.nodes.len());
-        values.iter().zip(&self.parts.moves).map(|(value, moves)| {
-            let moves = moves.iter().map(|outcomes| {
-                outcomes.map(|(NodeId(to), edge)| (&values[to as usize], self.edge(edge)))
-            });
-            (value, moves)
-        })
+        values
+            .iter()
+            .zip(self.parts.moves.iter())
+            .map(|(value, moves)| {
+                let moves = moves.iter().map(|outcomes| {
+                    outcomes.map(|(NodeId(to), edge)| (&values[to as usize], self.edge(edge)))
+                });
+                (value, moves)
+            })
     }
 
     pub fn node_count(&self) -> usize {
@@ -373,7 +420,6 @@ impl<N: Node, E> Graph<N, E> {
             edges,
             moves,
         } = &*self.parts;
-        let each = moves.iter().map(vec_bytes).sum::<usize>();
-        vec_bytes(nodes) + vec_bytes(edges) + vec_bytes(moves) + each
+        vec_bytes(nodes) + vec_bytes(edges) + moves.bytes()
     }
 }

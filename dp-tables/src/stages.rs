@@ -184,32 +184,46 @@ fn least_shifts<N, E>(graph: &Graph<N, E>, costs: &[Cost]) -> Option<Vec<i64>> {
         return Some(shifts);
     }
     // Moves next to each other often lead to the same node. The one that spends the least decides.
-    let mut cheapest: Vec<(usize, usize, i64)> = Vec::new();
-    for (from, moves) in graph.parts.moves.iter().enumerate() {
+    let mut cheapest: Vec<(u32, u32, i32)> = Vec::new();
+    for (from, moves) in (0..).zip(graph.parts.moves.iter()) {
         for &(NodeId(to), EdgeId(edge)) in moves.iter().flat_map(Outcomes::as_slice) {
-            let (to, spends) = (to as usize, i64::from(costs[edge as usize].spends));
+            let spends = costs[edge as usize].spends;
             match cheapest.last_mut() {
                 Some((a, b, least)) if (*a, *b) == (from, to) => *least = spends.min(*least),
                 _ => cheapest.push((from, to, spends)),
             }
         }
     }
-    // Without such a cycle, the walk that decides a shift visits no node twice.
-    for _ in 0..=shifts.len() {
-        let mut changed = false;
-        // Most moves lead to a later node.
-        for &(from, to, spends) in cheapest.iter().rev() {
-            let least = 1 - spends + shifts[to];
-            if least > shifts[from] {
-                shifts[from] = least;
-                changed = true;
+    // Most moves lead to a later node.
+    cheapest.reverse();
+    let mut most = 0;
+    loop {
+        // A move that spends more than the largest shift needs no shift.
+        let relevant = cheapest.iter().filter(|m| i64::from(m.2) <= most);
+        let relevant: Vec<_> = relevant.copied().collect();
+        // Without such a cycle, the walk that decides a shift visits no node twice.
+        let mut rounds = 0..=shifts.len();
+        loop {
+            rounds.next()?;
+            let mut changed = false;
+            for &(from, to, spends) in &relevant {
+                let least = 1 - i64::from(spends) + shifts[to as usize];
+                let shift = &mut shifts[from as usize];
+                if least > *shift {
+                    *shift = least;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
-        if !changed {
+        let next = shifts.iter().copied().max().unwrap_or(0);
+        if next == most {
             return Some(shifts);
         }
+        most = next;
     }
-    None
 }
 
 /// The layers of each node that a walk can read if it begins at one of the first nodes in the layer of
@@ -248,9 +262,15 @@ fn layers_to_read<N, E>(
         let others: &[_] = if owner as usize == node {
             &[]
         } else {
-            &graph.parts.moves[owner as usize]
+            graph.parts.moves.of(NodeId(owner))
         };
-        for outcomes in graph.parts.moves[node].iter().chain(others) {
+        for outcomes in graph
+            .parts
+            .moves
+            .of(NodeId(node as u32))
+            .iter()
+            .chain(others)
+        {
             let outcomes = outcomes.as_slice();
             let is_possible = |&(_, edge): &_| i64::from(cost(edge).needs) <= budget;
             if !outcomes.iter().all(is_possible) {
@@ -365,7 +385,7 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
         rows.sort_by_key(|&row| Reverse(shape.rows.last[row]));
         let moves = |row: usize| {
             let layers = shape.rows.row_layers(nodes[row]);
-            let all = &shape.graph.parts.moves[nodes[row].0 as usize];
+            let all = shape.graph.parts.moves.of(nodes[row]);
             let mut packed = Vec::with_capacity(2 * all.len());
             for outcomes in shape.possible_moves(nodes[row], layers) {
                 packed.extend(outcomes.as_slice().iter().map(|&outcome| {
@@ -609,7 +629,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     where
         E: Eq,
     {
-        let moves = |node: usize| &self.graph.parts.moves[self.owners[node].0 as usize];
+        let moves = |node: usize| self.graph.parts.moves.of(self.owners[node]);
         let edges = |node| moves(node).iter().flat_map(Outcomes::as_slice);
         let nodes = self.owners.len();
         // Split the nodes by everything except the nodes that their moves lead to.
@@ -783,7 +803,10 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         NodeLayers { shift, last }: NodeLayers,
     ) -> impl Iterator<Item = &Outcomes<(NodeId, EdgeId)>> + Clone {
         let most = i32::from(last - shift);
-        self.graph.parts.moves[node.0 as usize]
+        self.graph
+            .parts
+            .moves
+            .of(node)
             .iter()
             .filter(move |outcomes| {
                 let mut edges = outcomes.as_slice().iter().map(|&(_, EdgeId(edge))| edge);
@@ -809,7 +832,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         let single = moves.clone().filter(is_single);
         let moves = single.chain(moves.filter(|outcomes| !is_single(outcomes)));
         // The number of possible moves is not known, and a vector that grows is slow here.
-        let mut packed = Vec::with_capacity(self.graph.parts.moves[node.0 as usize].len());
+        let mut packed = Vec::with_capacity(self.graph.parts.moves.of(node).len());
         packed.extend(moves.map(|outcomes| outcomes.map(pack)));
         packed
     }
