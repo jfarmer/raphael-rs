@@ -10,7 +10,12 @@ use crate::{
 };
 use dp_tables::{AtomicFlag, memory::vec_bytes};
 use rayon::prelude::*;
-use std::{cmp::Reverse, num::NonZeroUsize, ops::Range, sync::Arc};
+use std::{
+    cmp::Reverse,
+    num::NonZeroUsize,
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 /// What a table will take, before it has any memory.
 #[derive(Clone, Copy, Debug)]
@@ -195,6 +200,8 @@ pub struct Plan<N, C: Encoding> {
     pub(crate) layout: Layout,
     /// The demand of the root.
     pub(crate) most_demand: usize,
+    /// See `Plan::window`. It does not depend on `layout`, so the clones of a plan share it.
+    pub(crate) window: Arc<OnceLock<Window>>,
 }
 
 // `derive` would ask for `N: Clone`.
@@ -208,6 +215,7 @@ impl<N, C: Encoding> Clone for Plan<N, C> {
             layers: self.layers,
             layout: self.layout.clone(),
             most_demand: self.most_demand,
+            window: Arc::clone(&self.window),
         }
     }
 }
@@ -307,9 +315,21 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 
     /// Which rows of the earlier layers the buffers have.
     pub(crate) fn window(&self) -> Window {
+        *self.window.get_or_init(|| self.compute_window())
+    }
+
+    fn compute_window(&self) -> Window {
         let rows = self.rows.nodes.len();
         let moves = (0..rows).flat_map(|row| self.moves.with_edges(row));
-        Window::new(highest_costs(rows, moves))
+        let outcomes = moves.flat_map(|outcomes| {
+            let (first, second) = match outcomes {
+                Outcomes::Single(outcome) => (outcome, None),
+                Outcomes::Worst([a, b]) => (a, Some(b)),
+            };
+            std::iter::once(first).chain(second)
+        });
+        let reads = outcomes.map(|(packed, _)| (packed.child.row(), packed.cost));
+        Window::new(highest_costs(rows, reads))
     }
 
     /// The memory for the cells of these groups of layers.

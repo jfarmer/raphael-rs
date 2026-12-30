@@ -10,6 +10,7 @@ use crate::{
     table::{NodeLayers, Place, Plan, Rows},
 };
 use dp_tables::{AtomicFlag, memory::vec_bytes};
+use rayon::prelude::*;
 use std::{cmp::Reverse, collections::BinaryHeap, hash::Hash, iter::repeat_n, sync::Arc};
 
 /// What a move takes from the budget.
@@ -312,7 +313,10 @@ impl<N: Node, E> Costed<N, E> {
         demand: u16,
         scratch: &Scratch<'_>,
         cover: impl Fn(&E) -> Cover,
-    ) -> Result<Shape<N, E>, BuildError> {
+    ) -> Result<Shape<N, E>, BuildError>
+    where
+        E: Send + Sync,
+    {
         let shape = self.shape(demand, cover);
         // With `Complete::Whenever`, no position is without a complete walk.
         match (self.scope, self.complete) {
@@ -326,7 +330,10 @@ impl<N: Node, E> Costed<N, E> {
     }
 
     /// The demands of each layer that a walk from the root needs.
-    fn strips(&self, shape: &Shape<N, E>, scratch: &Scratch<'_>) -> Result<Vec<Strip>, BuildError> {
+    fn strips(&self, shape: &Shape<N, E>, scratch: &Scratch<'_>) -> Result<Vec<Strip>, BuildError>
+    where
+        E: Send + Sync,
+    {
         // Every node still has a row of its own.
         let nodes = &shape.rows.nodes;
         let mut rows: Vec<_> = (0..nodes.len()).collect();
@@ -335,19 +342,21 @@ impl<N: Node, E> Costed<N, E> {
         rows.sort_by_key(|&row| Reverse(shape.rows.last[row]));
         let moves = |row: usize| {
             let layers = shape.rows.row_layers(nodes[row]);
-            let moves = shape.moves_of(nodes[row], layers, |_| ()).into_iter();
-            let packed = moves.flat_map(|m| m.as_slice().to_vec());
-            packed.map(|(packed, _)| most_cover::Move {
+            let moves = shape.moves_of(nodes[row], layers, |_| ());
+            let packed = moves.iter().flat_map(Outcomes::as_slice);
+            let packed = packed.map(|(packed, _)| most_cover::Move {
                 child: dp_tables::NodeId(packed.child.row() as usize),
                 cover: packed.cover,
                 cost: packed.cost,
                 needs: packed.needs,
-            })
+            });
+            packed.collect::<Vec<_>>()
         };
-        let merged = Merged::new(rows.iter().map(|&row| {
+        let moves: Vec<_> = rows.par_iter().map(|&row| moves(row)).collect();
+        let merged = Merged::new(rows.iter().zip(moves).map(|(&row, moves)| {
             let NodeId(node) = nodes[row];
             let group = self.reach_groups[node as usize];
-            (dp_tables::NodeId(row), group, moves(row))
+            (dp_tables::NodeId(row), group, moves.into_iter())
         }));
         let reach = Reach::new(&merged, self.layers.count - 1, scratch)?;
         let strips = reach.strips(shape.demand.into());
@@ -437,9 +446,22 @@ impl<N: Node, E> Shape<N, E> {
         if let Scope::Everything(_) = self.scope {
             return self;
         }
-        let nodes = self.rows.nodes.iter();
-        let moves = nodes.flat_map(|&node| self.moves_of(node, self.rows.row_layers(node), |_| ()));
-        let reads = highest_costs(self.rows.nodes.len(), moves);
+        let shape = &self;
+        let nodes = shape.rows.nodes.iter();
+        let costs = nodes.flat_map(|&node| {
+            let from = shape.rows.row_layers(node);
+            let moves = shape.possible_moves(node, from);
+            let outcomes = moves.flat_map(Outcomes::as_slice);
+            outcomes.map(move |&(to, EdgeId(edge))| {
+                let child = shape.child(to);
+                let spends = shape.limits[edge as usize].0.spends + i32::from(from.shift);
+                (
+                    shape.rows.fill_row(child),
+                    (spends - i32::from(child.layers.shift)) as u16,
+                )
+            })
+        });
+        let reads = highest_costs(self.rows.nodes.len(), costs);
         let is_long = long_reads(&reads);
         let mut order: Vec<_> = (0..reads.len()).collect();
         order.sort_by_key(|&row| !is_long(row));
@@ -524,7 +546,7 @@ impl<N: Node, E> Shape<N, E> {
     #[must_use]
     pub fn merge_equal(&self) -> Self
     where
-        E: Eq,
+        E: Eq + Send + Sync,
     {
         let classes = self.equal_nodes();
         // A move that a node never has the budget for can lead out of the scope. The node with the
@@ -545,7 +567,7 @@ impl<N: Node, E> Shape<N, E> {
     /// The class of each node. The nodes of a class have equal moves to nodes of the same classes.
     fn equal_nodes(&self) -> Vec<u32>
     where
-        E: Eq,
+        E: Eq + Send + Sync,
     {
         let moves = |node: usize| &self.graph.parts.moves[self.owners[node].0 as usize];
         let edges = |node| moves(node).iter().flat_map(Outcomes::as_slice);
@@ -553,7 +575,7 @@ impl<N: Node, E> Shape<N, E> {
         // Split the nodes by everything except the nodes that their moves lead to.
         let mut found: Map<Vec<_>, Vec<(u32, usize)>> = Map::default();
         let mut count = 0;
-        let first = nodes.clone().map(|node| {
+        let limits = nodes.clone().into_par_iter().map(|node| {
             let limits = moves(node).iter().map(|outcomes| {
                 outcomes.map(|(_, EdgeId(edge))| {
                     let (cost, cover) = self.limits[edge as usize];
@@ -561,7 +583,11 @@ impl<N: Node, E> Shape<N, E> {
                     (cost.spends, cost.needs, cover.demand, can_end)
                 })
             });
-            let found = found.entry(limits.collect()).or_default();
+            limits.collect::<Vec<_>>()
+        });
+        let limits: Vec<_> = limits.collect();
+        let first = nodes.clone().zip(limits).map(|(node, limits)| {
+            let found = found.entry(limits).or_default();
             let is_equal = |&&(_, other): &&(u32, usize)| {
                 let mut pairs = edges(node).zip(edges(other));
                 pairs.all(|(&(_, a), &(_, b))| self.graph.edge(a) == self.graph.edge(b))
@@ -576,12 +602,14 @@ impl<N: Node, E> Shape<N, E> {
         let mut classes: Vec<_> = first.collect();
         loop {
             let mut found = Map::default();
-            let split = nodes.clone().map(|node| {
+            let keys = nodes.clone().into_par_iter().map(|node| {
                 let children = edges(node).map(|&(NodeId(to), _)| classes[to as usize]);
+                (classes[node], children.collect::<Vec<_>>())
+            });
+            let keys: Vec<_> = keys.collect();
+            let split = keys.into_iter().map(|key| {
                 let next = found.len() as u32;
-                *found
-                    .entry((classes[node], children.collect::<Vec<_>>()))
-                    .or_insert(next)
+                *found.entry(key).or_insert(next)
             });
             let split = split.collect();
             let is_stable = found.len() as u32 == count;
@@ -672,8 +700,11 @@ impl<N: Node, E> Shape<N, E> {
     pub fn earns<C: Encoding>(
         &self,
         cells: C,
-        score: impl Fn(&E) -> C::Score,
-    ) -> Result<Plan<N, C>, BuildError> {
+        score: impl Fn(&E) -> C::Score + Sync,
+    ) -> Result<Plan<N, C>, BuildError>
+    where
+        E: Send + Sync,
+    {
         let weight = |edge: &_| cells.weight(score(edge));
         let moves_of = |node| self.moves_of(node, self.rows.row_layers(node), weight);
         if cfg!(debug_assertions) {
@@ -703,9 +734,12 @@ impl<N: Node, E> Shape<N, E> {
         let moves = match &self.shared_moves {
             Some(list) => Moves::shared(list, |edge| cells.weight(score(self.graph.edge(edge)))),
             None => {
-                let moves = self.rows.nodes.iter().copied().map(moves_of);
-                let moves = moves.map(|moves| without_beaten(&moves, self.complete, cells));
-                Moves::Own(MoveList::new(moves))
+                let moves = self.rows.nodes.par_iter().map(|&node| {
+                    let moves = moves_of(node);
+                    without_beaten(&moves, self.complete, cells)
+                });
+                let moves: Vec<_> = moves.collect();
+                Moves::Own(MoveList::new(moves.into_iter()))
             }
         };
         Ok(Plan {
@@ -716,6 +750,7 @@ impl<N: Node, E> Shape<N, E> {
             layers: self.layers,
             layout: self.layout.clone(),
             most_demand: self.demand.into(),
+            window: Arc::default(),
         })
     }
 
@@ -734,6 +769,11 @@ impl<N: Node, E> Shape<N, E> {
             })
     }
 
+    fn child(&self, to: NodeId) -> Place {
+        let child = self.rows.place(to);
+        child.expect("a possible move stays in the scope")
+    }
+
     /// The possible moves of a node, first those with one outcome and then those with two.
     fn moves_of<W: Copy>(
         &self,
@@ -744,10 +784,7 @@ impl<N: Node, E> Shape<N, E> {
         let pack = |(to, id): (NodeId, EdgeId)| {
             let edge = id.0 as usize;
             let (cost, cover) = self.limits[edge];
-            let child = self
-                .rows
-                .place(to)
-                .expect("a possible move stays in the scope");
+            let child = self.child(to);
             let spends = cost.spends + i32::from(from.shift) - i32::from(child.layers.shift);
             let packed = Packed {
                 child: Child::new(self.rows.fill_row(child), cover.end == End::Allowed),
@@ -769,14 +806,12 @@ impl<N: Node, E> Shape<N, E> {
 /// What the fill reads about a move, and its edge.
 pub(crate) type Move<W> = Outcomes<(Packed<W>, EdgeId)>;
 
-/// The highest cost of the moves that read each row.
-pub(crate) fn highest_costs<W>(rows: usize, moves: impl Iterator<Item = Move<W>>) -> Vec<usize> {
+/// The highest cost of the moves that read each row. `reads` has the row and the cost of each move.
+pub(crate) fn highest_costs(rows: usize, reads: impl Iterator<Item = (u32, u16)>) -> Vec<usize> {
     let mut costs = vec![0; rows];
-    for outcomes in moves {
-        for (packed, _) in outcomes.as_slice() {
-            let highest: &mut usize = &mut costs[packed.child.row() as usize];
-            *highest = usize::from(packed.cost).max(*highest);
-        }
+    for (row, cost) in reads {
+        let highest: &mut usize = &mut costs[row as usize];
+        *highest = usize::from(cost).max(*highest);
     }
     costs
 }
