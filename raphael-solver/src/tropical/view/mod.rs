@@ -2,10 +2,13 @@
 //! `dp_tables_next` knows no game. This layer plays the actions, merges the crafts with equal views
 //! and builds the graph.
 pub(super) mod contour;
+mod counted;
 mod explore;
+pub(super) mod horizon;
 
 pub(super) use contour::{ContourTable, PlannedContour, first_table};
-pub(super) use explore::{BoxedView, Frozen};
+pub(super) use counted::{Change, Counted, Edge, Way};
+pub(super) use explore::{BoxedView, Frozen, Setup};
 use raphael_sim::{Action, Combo, Condition, Effects, Settings, SimulationState};
 
 /// What a table sees when it looks at a craft.
@@ -75,7 +78,7 @@ pub struct Craft {
 }
 
 impl Craft {
-    fn empty(buffs: Effects) -> Self {
+    pub fn empty(buffs: Effects) -> Self {
         Self {
             buffs,
             cp: 0,
@@ -102,7 +105,7 @@ impl Craft {
 /// The buffs, and how much quality the craft lacks if its last touch was Poor. This is an index into
 /// `Setup::losses`. A table takes the worse one of the two losses next to that of a craft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct State {
+pub struct State {
     pub buffs: Effects,
     pub loss: u8,
 }

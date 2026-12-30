@@ -124,10 +124,10 @@ const BUFFS: [Buff; 15] = {
 
 /// What a step does. The layer first explores without rounding, and each size rounds the result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Edge {
-    cost: i32,
-    cover: i32,
-    earns: i32,
+pub(super) struct Edge {
+    pub(super) cost: i32,
+    pub(super) cover: i32,
+    pub(super) earns: i32,
     can_end: bool,
     /// The least budget with which a table has the step.
     needs: i32,
@@ -206,9 +206,10 @@ fn without_beaten(moves: impl Iterator<Item = Move>) -> Vec<Move> {
     kept
 }
 
-struct Explorer<'g, V> {
-    setup: &'g Setup,
+pub(super) struct Explorer<'g, V> {
+    pub(super) setup: &'g Setup,
     view: V,
+    initial: Effects,
     weights: Weights,
     roomy: Settings,
     /// The values that each buff can have in this craft.
@@ -236,32 +237,42 @@ struct Sources {
 }
 
 /// Something for each node, and the index of each node in it.
-struct Nodes<T> {
+pub(super) struct Nodes<T> {
     index: FxHashMap<State, u32>,
     order: Vec<State>,
-    items: Vec<T>,
+    pub(super) items: Vec<T>,
 }
 
 impl<T> Nodes<T> {
-    fn get(&self, node: &State) -> &T {
+    pub(super) fn get(&self, node: &State) -> &T {
         &self.items[self.index[node] as usize]
     }
 }
 
 impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
-    fn new(setup: &'g Setup, view: V) -> Self {
+    pub(super) fn new(setup: &'g Setup, view: V) -> Self {
         let settings = &setup.settings;
         let initial = Effects::initial(settings);
-        let credits = BUFFS.each_ref().map(|buff| {
+        let credits: [Vec<_>; BUFFS.len()] = BUFFS.each_ref().map(|buff| {
             let view = |value| view(&Craft::empty((buff.with)(initial, value)));
             let none = view(0);
             let uses = matches!(buff.enough, Enough::Last | Enough::Perfection);
             let most = if uses { buff.most } else { 0 };
             (0..=most).map(|value| credit(view(value), none)).collect()
         });
+        let fewer = std::array::from_fn(|i| {
+            // With `backload_progress`, the first progress takes these buffs away. A craft
+            // without them then loses less, if the function values them.
+            let buff = &BUFFS[i];
+            let one = (buff.with)(Effects::new(), 1);
+            let is_taken = settings.backload_progress && one.strip_quality_effects() != one;
+            let has_value = credits[i].iter().any(|credit| *credit != [0; 3]);
+            !(is_taken && has_value && matches!(buff.enough, Enough::Last))
+        });
         Self {
             setup,
             credits,
+            initial,
             weights: weights_at(&view, initial),
             view,
             // There is room for every cost. A repair cannot restore more than the real maximum allows.
@@ -275,20 +286,34 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 let values = (0..=buff.most).filter(|&value| (buff.can_be)(value, &initial));
                 values.collect()
             }),
-            fewer: BUFFS.each_ref().map(|buff| {
-                // With `backload_progress`, the first progress takes these buffs away. A craft
-                // without them then loses less.
-                let one = (buff.with)(Effects::new(), 1);
-                let is_taken = settings.backload_progress && one.strip_quality_effects() != one;
-                !(is_taken && matches!(buff.enough, Enough::Last))
-            }),
+            fewer,
             used_fewer: [false; BUFFS.len()],
             uneven: [false; BUFFS.len()],
         }
     }
 
+    /// The node of the start of the craft.
+    pub(super) fn root(&self) -> State {
+        State {
+            buffs: self.constant(self.initial).buffs,
+            loss: 0,
+        }
+    }
+
     fn constant(&self, buffs: Effects) -> View {
         (self.view)(&Craft::empty(buffs))
+    }
+
+    /// The node after a step without an action.
+    pub(super) fn wait(&self, node: State, buffs: Effects) -> State {
+        let after = buffs.tick_down().with_combo(Combo::None);
+        let loss = if buffs.adversarial_guard_active() {
+            node.loss
+        } else {
+            0
+        };
+        let buffs = self.constant(after).buffs;
+        State { buffs, loss }
     }
 
     /// The sets of buffs that stand for all sets with the view `node`.
@@ -405,7 +430,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 
     /// Calls `expand` for each node that `root` can reach. It returns what to keep for the node, and where
     /// its moves lead.
-    fn explore<T: Send>(
+    pub(super) fn explore<T: Send>(
         &mut self,
         root: State,
         expand: impl Fn(&Self, State, &[Effects]) -> (T, Vec<State>) + Sync,
@@ -463,7 +488,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
-    fn edges(&self, step: &MergedStep) -> [Edge; 2] {
+    pub(super) fn edges(&self, step: &MergedStep) -> [Edge; 2] {
         let edge = |change| self.edge(step.from, step.to, change, step.can_end);
         let first = edge(&step.changes[0]);
         if step.is_pair() {
@@ -512,7 +537,12 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 
     /// Calls `add` for the steps of the crafts that `sources` stands for. It leaves out some that are the
     /// same as a step of the first source.
-    fn each_step(&self, node: State, sources: &[Effects], mut add: impl FnMut(MergedStep)) {
+    pub(super) fn each_step(
+        &self,
+        node: State,
+        sources: &[Effects],
+        mut add: impl FnMut(MergedStep),
+    ) {
         let first = sources[0];
         // The sources that differ from the first one only in Trained Perfection and Muscle Memory.
         let [perfection, muscle_memory] = [PERFECTION, MUSCLE_MEMORY].map(|i| self.fewer[i]);
@@ -537,11 +567,11 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                     continue;
                 }
                 let after = self.play(node, buffs, combo, &mut add);
-                if let (0, [action], Some(after)) = (i, &combo[..], after) {
+                if let (0, Some(after)) = (i, after) {
                     reads = [
-                        *action == Action::TrainedPerfection
+                        combo.contains(&Action::TrainedPerfection)
                             || i32::from(after.durability) < DURABILITY,
-                        after.progress > 0 || *action == Action::MuscleMemory,
+                        after.progress > 0 || combo.contains(&Action::MuscleMemory),
                     ];
                 }
             }
@@ -577,8 +607,10 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         let units = (i32::from(after.durability) - DURABILITY) / 5
             + i32::from(after.effects.manipulation());
         let step = MergedStep {
+            before: buffs,
             from: self.constant(buffs),
             to: self.constant(after_buffs),
+            after: after_buffs,
             losses: cases.map(|(loss, _)| loss),
             changes: cases.map(|(_, more)| {
                 let quality = (i32::from(after.quality) + more).min(u16::MAX.into());
@@ -605,12 +637,14 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 }
 
 #[derive(Clone, Copy)]
-struct MergedStep {
+pub(super) struct MergedStep {
+    pub(super) before: Effects,
     from: View,
-    to: View,
-    losses: [u8; 2],
-    changes: [Amounts; 2],
-    can_end: bool,
+    pub(super) to: View,
+    pub(super) after: Effects,
+    pub(super) losses: [u8; 2],
+    pub(super) changes: [Amounts; 2],
+    pub(super) can_end: bool,
 }
 
 impl MergedStep {
@@ -632,10 +666,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explored<'g, V> {
         let mut explorer = Explorer::new(setup, view);
         let settings = &setup.settings;
         let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
-        let root = State {
-            buffs: explorer.constant(start.buffs).buffs,
-            loss: 0,
-        };
+        let root = explorer.root();
         let nodes = explorer.explore(root, |explorer, node, sources| {
             let moves = explorer.moves(node, sources);
             let mut next = Vec::with_capacity(moves.len());

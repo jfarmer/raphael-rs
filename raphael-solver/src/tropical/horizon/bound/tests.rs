@@ -2,6 +2,7 @@ use super::*;
 use crate::SolverSettings;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::horizon::bound_next::{self, Axis as NextAxis};
+use crate::tropical::view::State;
 use crate::tropical::{
     CraftSettings,
     graph::{LossLevel, Node},
@@ -9,7 +10,6 @@ use crate::tropical::{
     tests::settings,
 };
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
-use dp_tables_next::Outcomes;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 pub(super) fn graph(s: SolverSettings, axis: Axis) -> Graph {
@@ -1020,60 +1020,6 @@ fn random_crafts(
     })
 }
 
-/// The graph for the new tables has the nodes and the moves of `Graph::compile`, in any order. The step
-/// without an action is its first move.
-#[test]
-fn bound_next_has_the_same_graph() {
-    let stop = AtomicFlag::new();
-    let [mut nodes, mut singles, mut pairs] = [0; 3];
-    for (s, axis, next_axis) in random_crafts(2, 100) {
-        let checked = CheckedSettings::new(s).unwrap();
-        let g = Graph::compile(checked, axis, &stop).unwrap();
-        let next = bound_next::PriceGraph::new(checked, next_axis, &stop).unwrap();
-        let node = |NodeId(id): NodeId| g.nodes.by_id()[id];
-        let edge = |e: &Edge| {
-            let steps = e.to.delay.get();
-            let end = if e.to.start == steps {
-                dp_tables_next::End::Allowed
-            } else {
-                dp_tables_next::End::Forbidden
-            };
-            let edge = bound_next::ActionEdge {
-                steps: steps.try_into().unwrap(),
-                gain: e.to.gain,
-                end,
-                cp: e.cp,
-                dur: e.dur,
-                limited: e.limited,
-                reward: e.reward,
-            };
-            (node(e.to.child), bound_next::Edge::Action(edge))
-        };
-        assert_eq!(next.graph.node_count(), g.nodes.by_id().len());
-        for (&found, moves) in next.graph.nodes() {
-            let NodeId(id) = g.nodes.find(found).expect("the base has the node");
-            let Moves { single: s, either } = &g.edges[id];
-            let tick = (node(g.tick[id]), bound_next::Edge::Tick);
-            let mut moves = moves.map(|outcomes| outcomes.map(|(&node, &edge)| (node, edge)));
-            assert_eq!(moves.next(), Some(Outcomes::Single(tick)));
-            let moves: Vec<_> = moves.collect();
-            let single = s.iter().map(|e| Outcomes::Single(edge(e)));
-            let either = either
-                .iter()
-                .map(|e| Outcomes::Worst(e.each_ref().map(edge)));
-            let expected: Vec<_> = single.chain(either).collect();
-            // Neither list has equal moves.
-            assert_eq!(moves.len(), expected.len());
-            assert!(expected.iter().all(|m| moves.contains(m)), "{axis:?} {id}");
-            nodes += 1;
-            singles += s.len();
-            pairs += g.edges[id].either.len();
-        }
-    }
-    println!("{nodes} nodes, {singles} single moves, {pairs} pairs");
-    assert!(pairs > 0);
-}
-
 /// Tables of the base with the prices and the lengths of the tables of `new`.
 fn tables_of_base(rows: &TableRows, new: &bound_next::Bound, stop: &AtomicFlag) -> Vec<PriceTable> {
     let tables = new.prices.tables.iter().map(|new_table| {
@@ -1112,10 +1058,8 @@ fn assert_same_tables(
             heart,
         } = new.price;
         assert_eq!(old.price.coordinates(), [cp, dur, tick, heart]);
-        assert_eq!(
-            old.table.work(old.table.values().count()),
-            new.table.update_count()
-        );
+        // The new graph merges moves that differ only in what they earn.
+        assert!(new.table.update_count() <= old.table.work(old.table.values().count()));
         let lengths = old.table.values().count();
         let filled: usize = (0..lengths)
             .map(|k| old.table.values().layout().filled_cells(k))
@@ -1123,7 +1067,15 @@ fn assert_same_tables(
         assert_eq!(filled, new.table.filled_cells());
         let table = new.table.table();
         for (id, node) in g.nodes.by_id().iter().enumerate() {
-            let place = table.place(table.find(node).unwrap()).unwrap();
+            // The view leaves out the specialist actions, and the base says that it has them.
+            let state = State {
+                buffs: (node.effects)
+                    .with_heart_and_soul_available(false)
+                    .with_quick_innovation_available(false)
+                    .with_stellar_steady_hand_charges(0),
+                loss: node.loss.index() as u8,
+            };
+            let place = table.place(table.find(&state).unwrap()).unwrap();
             for k in 0..lengths {
                 let row = old.row(k, NodeId(id));
                 let bounds = table.bounds(place, k as i32);

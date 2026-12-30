@@ -17,20 +17,21 @@ use crate::tropical::{
     TABLE_BYTES,
     bound_table::{BoundTable, Finished, FrozenBound},
     contour::PlannedBound,
-    graph::{
-        BoundError, LossLevel, LossSamples, Merging, Model, Node, Outcome, Outcomes, Step,
-        WorstCase,
-    },
+    graph::{BoundError, LossLevel, LossSamples, Merging, Model, Node, WorstCase},
     repair::{MANIPULATION_UNITS, Repair, durability_units},
     state_block::States,
+    view::{
+        self, Change, Counted, Craft, Edge, Setup, State,
+        horizon::{Goal, horizon},
+    },
 };
-use crate::{AtomicFlag, SolverException};
+use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
-use dp_tables::memory::SearchMemory;
+use dp_tables::memory::{SearchMemory, vec_bytes};
 use dp_tables_next::{
-    Bounds, BuildError, Complete, Cost, Cover, End, Graph, Growing, MoveStorage, Place, Points,
-    Position, Refusal, Scope, Scratch, Shape,
+    Bounds, BuildError, Complete, Graph, Growing, MoveStorage, Place, Points, Position, Refusal,
+    Scope, Scratch, Shape,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive};
@@ -63,6 +64,13 @@ pub(super) enum Axis {
 }
 
 impl Axis {
+    fn goal(self) -> Goal {
+        match self {
+            Self::Progress => Goal::Progress,
+            Self::Quality => Goal::Quality,
+        }
+    }
+
     // Policy only. A horizon of fully traited Basic Synthesis under
     // Veneration supplies 1.8 base units per step before rounding.
     // For larger demands, take the smaller normalized axis as the demand.
@@ -118,25 +126,6 @@ impl Terms {
     fn root(self, sim: &Settings) -> (i32, i32) {
         self.project(sim.max_progress.into(), sim.max_quality.into())
     }
-
-    fn edge(self, step: Step, quality: u16) -> Edge {
-        let (gain, reward) = self.project(step.progress, quality.into());
-        Edge::Action(ActionEdge {
-            steps: step.action.steps(),
-            // `PriceGraph::new` limits the demand, so `u16::MAX` covers all of it.
-            gain: gain.try_into().unwrap_or(u16::MAX),
-            // Even a demand of zero needs an action that finishes the craft.
-            end: if step.synthesis {
-                End::Allowed
-            } else {
-                End::Forbidden
-            },
-            cp: step.cp,
-            dur: step.dur,
-            limited: step.limited_use(),
-            reward,
-        })
-    }
 }
 
 impl Merging for Terms {
@@ -154,22 +143,66 @@ impl Merging for Terms {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Edge {
-    /// A step without an action. It cannot be the last one.
-    Tick,
-    Action(ActionEdge),
+/// What a step changes besides the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Way {
+    reward: i32,
+    cp: i16,
+    units: i16,
+    /// 1 for a step without an action. It pays for repairs and Trained Perfection.
+    ticks: i8,
+    heart_and_soul: i8,
+    quick_innovation: i8,
+    charges: i16,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ActionEdge {
-    pub(super) steps: u8,
-    pub(super) gain: u16,
-    pub(super) end: End,
-    pub(super) cp: i32,
-    pub(super) dur: i32,
-    pub(super) limited: Option<LimitedUse>,
-    pub(super) reward: i32,
+impl view::Way for Way {
+    const WAIT: Self = Self {
+        reward: 0,
+        cp: 0,
+        units: 0,
+        ticks: 1,
+        heart_and_soul: 0,
+        quick_innovation: 0,
+        charges: 0,
+    };
+}
+
+impl Way {
+    fn new(change: &Change, axis: Axis, muscle_memory: impl Fn(Effects) -> u16) -> Self {
+        let Change { before, after, .. } = *change;
+        let more = |amount: fn(Effects) -> i16| amount(after) - amount(before);
+        let reward = match axis {
+            Axis::Progress => change.quality,
+            Axis::Quality => change.progress + i32::from(muscle_memory(after)),
+        };
+        // With `backload_progress`, progress also takes Quick Innovation away. That is not a use.
+        let quick_innovation = if change.progress > 0 {
+            0
+        } else {
+            more(|e| e.quick_innovation_available().into())
+        };
+        Self {
+            reward,
+            cp: change.cp as i16,
+            units: change.durability as i16,
+            ticks: 0,
+            heart_and_soul: more(|e| e.heart_and_soul_available().into()) as i8,
+            quick_innovation: quick_innovation as i8,
+            charges: more(|e| e.stellar_steady_hand_charges().into()),
+        }
+    }
+
+    /// What the way spends and earns.
+    fn term(self) -> Term {
+        let powers = [
+            self.cp.into(),
+            self.units.into(),
+            self.ticks.into(),
+            self.heart_and_soul.into(),
+        ];
+        Term::new(self.reward, powers)
+    }
 }
 
 // Powers are signed balances of CP, five-point durability units, ticks
@@ -179,35 +212,6 @@ const C: Term = Term::variable(0);
 const D: Term = Term::variable(1);
 const T: Term = Term::variable(2);
 const H: Term = Term::variable(3);
-
-impl Edge {
-    fn cost(&self) -> Cost {
-        let (steps, end) = match self {
-            Self::Tick => (1, End::Forbidden),
-            Self::Action(action) => (action.steps.into(), action.end),
-        };
-        // A move that cannot end a walk needs a step after it.
-        Cost::new(steps).needs(steps + i32::from(end == End::Forbidden))
-    }
-
-    fn cover(&self) -> Cover {
-        match self {
-            Self::Tick => Cover::new(0, End::Forbidden),
-            Self::Action(action) => Cover::new(action.gain.into(), action.end),
-        }
-    }
-
-    /// What the move spends and earns.
-    fn term(&self) -> Term {
-        match self {
-            Self::Tick => T,
-            Self::Action(action) => {
-                let heart = i32::from(action.limited == Some(LimitedUse::HeartAndSoul));
-                Term::new(action.reward, [-action.cp, -action.dur, 0, -heart])
-            }
-        }
-    }
-}
 
 fn optional_perfection() -> Binomial<4> {
     Term::ONE + D.powi(PERFECTION_UNITS) / T
@@ -270,12 +274,14 @@ fn budget(state: SimulationState, k: u8) -> Term {
 /// The graph of a craft, and what the tables with all prices have in common.
 pub(super) struct PriceGraph {
     model: Model<Terms>,
-    pub(super) graph: Graph<Node, Edge>,
-    exact: Shape<Node, Edge>,
+    pub(super) graph: Graph<State, Edge>,
+    /// See `Edge::ways`.
+    ways: Vec<Way>,
+    exact: Shape<State, Edge>,
     /// The shape if durability is free. Waste Not only saves durability and prevents some actions, so
     /// a state without it has every move of the state with it at the same price. Its value is an upper
     /// bound for both.
-    free_durability: Shape<Node, Edge>,
+    free_durability: Shape<State, Edge>,
     /// The memory of these fields without the `NodeMap`. The search asks for it after every batch of
     /// labels.
     bytes: usize,
@@ -292,19 +298,38 @@ impl PriceGraph {
         let (demand, _) = terms.root(sim);
         let demand = u16::try_from(demand).map_err(|_| Refusal::TooLarge)?;
         let model = Model::new(terms, settings);
-        let graph = Graph::explore(model.start(), NODE_LIMIT, stop, |node, out| {
-            // `best_walk` takes the first of several best moves, and the prices of the next table come
-            // from that walk. With the step without an action first, a walk never uses Waste Not if
-            // durability is free.
-            out.to(model.tick(node), Edge::Tick);
-            model.for_each_action(node, |step, outcomes| {
-                let to = |Outcome { child, quality }| (child, terms.edge(step, quality));
-                match outcomes.map(to) {
-                    Outcomes::Single((child, edge)) => out.to(child, edge),
-                    Outcomes::Either(pair) => out.worst_of(pair),
-                }
-            });
-        })?;
+        // A wait pays for these. `Prices::perfection` counts what Trained Perfection saves.
+        let paid = [
+            Action::Observe,
+            Action::MasterMend,
+            Action::ImmaculateMend,
+            Action::Manipulation,
+            Action::TrainedPerfection,
+        ];
+        let combos = FULL_SEARCH_ACTIONS.iter().map(|combo| combo.actions());
+        let setup = Setup {
+            settings: Settings {
+                allowed_actions: sim.allowed_actions.remove(Action::TrainedPerfection),
+                ..*sim
+            },
+            actions: combos
+                .filter(|combo| !paid.iter().any(|&action| **combo == [action]))
+                .map(<[_]>::to_vec)
+                .collect(),
+            losses: vec![0, u16::MAX],
+        };
+        let muscle_memory = model.muscle_memory(Effects::new().with_muscle_memory(1));
+        let goal = axis.goal();
+        let Counted { graph, ways } = Counted::explore(
+            &setup,
+            terms.base,
+            NODE_LIMIT,
+            stop,
+            |craft| horizon(craft, goal, muscle_memory.into()),
+            // The view already counts the most progress that Muscle Memory can add.
+            |buffs| buffs.muscle_memory() == 0,
+            |change| Way::new(&change, axis, |effects| model.muscle_memory(effects)),
+        )?;
         let scratch = Scratch {
             bytes: TABLE_BYTES.0,
             stop,
@@ -313,28 +338,29 @@ impl PriceGraph {
             .costs(
                 Scope::Everything(MAX_HORIZON.into()),
                 Complete::Exactly,
-                |_, edge, _| edge.cost(),
+                |_, edge: &Edge, _| edge.cost(),
             )?
             .covers(demand, &scratch, Edge::cover)?
             .move_storage(MoveStorage::SharedShape);
-        let free_durability = exact.stand_in(|node| {
-            let mut other = *node;
-            other.effects.set_waste_not(0);
-            model.merged(other)
+        let free_durability = exact.stand_in(|node| State {
+            buffs: node.buffs.with_waste_not(0),
+            ..*node
         });
         Ok(Self {
             bytes: graph.bytes()
                 + exact.cost_and_cover_bytes()
                 + exact.bytes()
-                + free_durability.bytes(),
+                + free_durability.bytes()
+                + vec_bytes(&ways),
             model,
             graph,
+            ways,
             exact,
             free_durability,
         })
     }
 
-    pub(super) fn for_prices(&self, price: Prices) -> &Shape<Node, Edge> {
+    pub(super) fn for_prices(&self, price: Prices) -> &Shape<State, Edge> {
         if price.dur == 0 {
             &self.free_durability
         } else {
@@ -342,10 +368,21 @@ impl PriceGraph {
         }
     }
 
+    fn root(&self) -> State {
+        let (&root, _) = self.graph.nodes().next().expect("a graph has a root");
+        root
+    }
+
     /// `None` if the graph does not have the node. This hashes the node.
     #[inline]
     fn find(&self, node: Node) -> Option<Places> {
-        let node = self.graph.find(&self.model.merged(node))?;
+        let goal = self.model.relaxation.axis.goal();
+        // `budget` counts the turns of Manipulation.
+        let craft = Craft::empty(node.effects.with_manipulation(0));
+        let node = self.graph.find(&State {
+            buffs: horizon(&craft, goal, 0).buffs,
+            loss: node.loss.index() as u8,
+        })?;
         Some(Places {
             exact: self.exact.place(node)?,
             free_durability: self.free_durability.place(node)?,
@@ -400,6 +437,16 @@ impl Prices {
         }
     }
 }
+
+impl Prices {
+    /// The way that earns the most, and what it earns.
+    fn best_way(self, ways: &[Way]) -> (Way, i32) {
+        let ways = ways.iter().map(|&way| (way, self.value(way.term()).0));
+        ways.max_by_key(|&(_, worth)| worth)
+            .expect("every edge has a way")
+    }
+}
+
 struct PriceDomain {
     /// The constraints that hold for the prices of every table.
     constraints: Simplex<4>,
@@ -489,7 +536,7 @@ impl PricePlan {
     }
 
     /// The plan for tables with the values of `shape` for each length.
-    fn for_shape(shape: &Shape<Node, Edge>) -> Option<Self> {
+    fn for_shape(shape: &Shape<State, Edge>) -> Option<Self> {
         let bytes = shape.cells_per_budget().saturating_mul(size_of::<i32>());
         Self::new(TABLE_BYTES.0 / bytes)
     }
@@ -566,7 +613,9 @@ impl PriceTables {
         Ok(Self {
             root: Root {
                 state: SimulationState::new(sim),
-                places: graph.find(model.start()).expect("the graph has its root"),
+                places: graph
+                    .find(Node::initial(sim))
+                    .expect("the graph has its root"),
                 demand,
                 target: reward * UNIT,
             },
@@ -743,7 +792,7 @@ pub(super) struct PriceTable {
     pub(super) price: Prices,
     /// `Prices::perfection` for each `perfection_index`.
     perfection: [MaxPlus<i32>; 4],
-    pub(super) table: Growing<Node, Points>,
+    pub(super) table: Growing<State, Points>,
 }
 
 impl PriceTable {
@@ -751,7 +800,10 @@ impl PriceTable {
     pub(super) fn new(graph: &PriceGraph, price: Prices) -> Option<Self> {
         let shape = graph.for_prices(price);
         let plan = shape
-            .earns(Points, |edge| price.value(edge.term()).0)
+            .earns(Points, |edge| {
+                let (_, worth) = price.best_way(edge.ways(&graph.ways));
+                worth - UNIT * edge.less_value()
+            })
             .ok()?;
         let mut perfection = [MaxPlus(0); 4];
         for (available, active) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -820,13 +872,16 @@ impl PriceTable {
     // of which maximizing successor we take.
     fn witness(&self, graph: &PriceGraph, root: Root, k: u8) -> Option<Term> {
         let start = Position {
-            node: graph.model.start(),
+            node: graph.root(),
             budget: k.into(),
             demand: root.demand,
         };
         let walk = self.table.best_walk(start).ok()?;
         let edges = walk.edges(&graph.graph);
-        let term = edges.fold(budget(root.state, k), |term, edge| term * edge.term());
+        let term = edges.fold(budget(root.state, k), |term, edge| {
+            let (way, _) = self.price.best_way(edge.ways(&graph.ways));
+            term * way.term() * Term::new(-edge.less_value(), [0; 4])
+        });
         assert_eq!(
             term.widen()
                 .eval(self.price.coordinates().map(i64::from), i64::from(UNIT))

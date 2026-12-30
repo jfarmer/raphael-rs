@@ -7,13 +7,10 @@
 //! monomial after it divided by the monomial before it. A class has the moves of all its states,
 //! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
 //! nonnegative value, so the value at any prices is an upper bound.
-use super::{Edge, PERFECTION_UNITS, PriceGraph, budget};
+use super::{PERFECTION_UNITS, PriceGraph, Way, budget};
 use crate::{
     AtomicFlag,
-    tropical::{
-        graph::{LossLevel, Node},
-        repair::Repair,
-    },
+    tropical::{repair::Repair, view::State},
 };
 use dp_tables_next::Outcomes;
 use raphael_sim::*;
@@ -52,8 +49,8 @@ struct Key {
 }
 
 impl Key {
-    fn new(node: Node) -> Self {
-        let mut e = node.effects;
+    fn new(node: &State) -> Self {
+        let mut e = node.buffs;
         let bit = |turns, i| u8::from(turns > 0) << i;
         // The guard only decides whether Poor can hit.
         if e.quality_actions_allowed() {
@@ -89,7 +86,7 @@ impl<'a> Partition<'a> {
         let mut ids = FxHashMap::default();
         let mut keys = Vec::new();
         for (&node, _) in graph.graph.nodes() {
-            let key = Key::new(node);
+            let key = Key::new(&node);
             ids.entry(key).or_insert_with(|| {
                 keys.push(key);
                 keys.len() - 1
@@ -99,12 +96,12 @@ impl<'a> Partition<'a> {
     }
 
     /// The class of a node, and its turns.
-    fn class(&self, node: &Node) -> (usize, Holdings) {
-        let e = node.effects;
+    fn class(&self, node: &State) -> (usize, Holdings) {
+        let e = node.buffs;
         let turns = WASTE_NOT.powi(e.waste_not().into())
             * INNOVATION.powi(e.innovation().into())
             * VENERATION.powi(e.veneration().into());
-        (self.ids[&Key::new(*node)], turns)
+        (self.ids[&Key::new(node)], turns)
     }
 
     /// The moves of all nodes, each with its class.
@@ -115,40 +112,38 @@ impl<'a> Partition<'a> {
     /// outcomes can have a possible loss.
     fn moves(&self) -> impl Iterator<Item = (usize, Move)> {
         let nodes = self.graph.graph.nodes();
-        let nodes = nodes.filter(|(node, _)| node.loss == LossLevel::NONE);
+        let nodes = nodes.filter(|(node, _)| node.loss == 0);
         nodes.flat_map(move |(node, moves)| {
             let (class, before) = self.class(node);
             let before = before.powi(-1);
-            moves.map(move |outcomes| {
+            moves.flat_map(move |outcomes| {
                 let (Outcomes::Single((child, edge)) | Outcomes::Worst([(child, edge), _])) =
                     outcomes;
-                debug_assert_eq!(child.loss, LossLevel::NONE);
+                debug_assert_eq!(child.loss, 0);
                 let (child, after) = self.class(child);
-                let term = holdings(edge) * before * after;
-                (class, Move { child, term })
+                edge.ways(&self.graph.ways).iter().map(move |way| {
+                    let term = holdings(way, edge.needs_covered()) * before * after;
+                    (class, Move { child, term })
+                })
             })
         })
     }
 }
 
-/// What a move adds to the holdings of a state, without the turns.
-fn holdings(edge: &Edge) -> Holdings {
-    let Edge::Action(action) = edge else {
-        return Holdings::ONE;
-    };
-    let uses = |limited| i32::from(action.limited == Some(limited));
+/// What a way adds to the holdings of a state, without the turns.
+fn holdings(way: &Way, gain: u16) -> Holdings {
     let powers = [
-        -action.cp,
-        -action.dur,
-        action.gain.into(),
-        -uses(LimitedUse::StellarSteadyHand),
-        -uses(LimitedUse::HeartAndSoul),
-        -uses(LimitedUse::QuickInnovation),
+        way.cp.into(),
+        way.units.into(),
+        gain.into(),
+        way.charges.into(),
+        way.heart_and_soul.into(),
+        way.quick_innovation.into(),
         0,
         0,
         0,
     ];
-    Holdings::new(action.reward, powers)
+    Holdings::new(way.reward, powers)
 }
 
 /// Prices with a common denominator. `u32` makes formal verification easier, because the product
