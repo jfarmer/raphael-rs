@@ -127,14 +127,17 @@ impl Encoding for Points {
         score
     }
 
+    #[inline]
     fn earn(self, cell: i32, weight: i32) -> i32 {
         cell + weight
     }
 
+    #[inline]
     fn better(self, a: i32, b: i32) -> i32 {
         a.max(b)
     }
 
+    #[inline]
     fn worse(self, a: i32, b: i32) -> i32 {
         a.min(b)
     }
@@ -191,16 +194,19 @@ impl Encoding for Capped {
         score.clamp(0, i32::from(self.cap)) as u16
     }
 
+    #[inline]
     fn earn(self, cell: u16, weight: u16) -> u16 {
         // With an early return for 0, LLVM handles the cells one at a time.
         let earned = cell.saturating_add(weight);
         if cell == 0 { 0 } else { earned }
     }
 
+    #[inline]
     fn better(self, a: u16, b: u16) -> u16 {
         a.max(b)
     }
 
+    #[inline]
     fn worse(self, a: u16, b: u16) -> u16 {
         a.min(b)
     }
@@ -285,14 +291,17 @@ impl Encoding for FourPoints {
         score
     }
 
+    #[inline]
     fn earn(self, cell: [i32; 4], weight: [i32; 4]) -> [i32; 4] {
         std::array::from_fn(|i| cell[i] + weight[i])
     }
 
+    #[inline]
     fn better(self, a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
         std::array::from_fn(|i| a[i].max(b[i]))
     }
 
+    #[inline]
     fn worse(self, a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
         std::array::from_fn(|i| a[i].min(b[i]))
     }
