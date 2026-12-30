@@ -72,6 +72,30 @@ fn a_wait_covers_repairs_and_active_great_strides() {
 }
 
 #[test]
+fn each_row_reads_its_own_ways() {
+    use Action::{BasicSynthesis, CarefulSynthesis, MuscleMemory};
+    use view::Way as _;
+
+    // On the quality axis the three syntheses share an edge. Only the first row
+    // can use Muscle Memory. Its CP cost distinguishes it from Careful Synthesis.
+    let s = settings(&[BasicSynthesis, MuscleMemory, CarefulSynthesis]);
+    let g = graph(s, Axis::Quality);
+    let rows = g.graph.nodes().map(|(_, moves)| {
+        let mut edges = moves.map(|outcomes| {
+            let Outcomes::Single((_, edge)) = outcomes else {
+                panic!("each synthesis has one outcome");
+            };
+            edge.ways(&g.ways)
+        });
+        assert_eq!(edges.next().unwrap(), [Way::WAIT]);
+        let synthesis = edges.next().unwrap();
+        assert!(edges.next().is_none());
+        synthesis.iter().map(|way| way.cp).collect::<Vec<_>>()
+    });
+    assert_eq!(rows.collect::<Vec<_>>(), [vec![0, -6, -7], vec![0, -7]]);
+}
+
+#[test]
 fn find_ignores_effects_that_the_graph_leaves_out() {
     let g = graph(settings(&[Action::GreatStrides]), Axis::Progress);
     let find = |effects| {
