@@ -3,7 +3,7 @@ use super::{
     Amounts, CP, Craft, DURABILITY, State, Steps, View, Weights, cases, numbers, play, round_up,
     weigh, weights_at,
 };
-use crate::tropical::state_block::States;
+use crate::{tropical::state_block::States, utils::maximum_muscle_memory_utilization};
 use dp_tables::AtomicFlag;
 use dp_tables_next::{
     BuildError, Capped, Complete, Cost, Costed, Cover, End, Estimate, Graph, Place, Plan, Refusal,
@@ -35,6 +35,10 @@ enum Enough {
     MostTurnsIfHidden,
 }
 
+/// A table with more nodes is not built.
+const NODE_LIMIT: usize = 1 << 20;
+/// The most durability that a step costs, in units of 5 points.
+const MOST_COST: i32 = 4;
 /// Indices in `BUFFS`.
 const MUSCLE_MEMORY: usize = 5;
 const PERFECTION: usize = 6;
@@ -123,7 +127,7 @@ const BUFFS: [Buff; 15] = {
 };
 
 /// What a step does. The layer first explores without rounding, and each size rounds the result.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Edge {
     pub(super) cost: i32,
     pub(super) cover: i32,
@@ -216,6 +220,9 @@ pub(super) struct Explorer<'g, V> {
     values: [Vec<u8>; BUFFS.len()],
     /// For each buff, whether `sources` can leave out values.
     fewer: [bool; BUFFS.len()],
+    /// For each buff, whether the view already gives at least what one step can gain with it. A craft
+    /// without the buff then has steps that are at least as good.
+    paid: [bool; BUFFS.len()],
     used_fewer: [bool; BUFFS.len()],
     uneven: [bool; BUFFS.len()],
     /// How much more the view of the start has for each value of a buff than without the buff.
@@ -225,6 +232,11 @@ pub(super) struct Explorer<'g, V> {
 fn credit(with: View, without: View) -> [i32; 3] {
     let [with, without] = [with, without].map(numbers);
     std::array::from_fn(|k| with[k] - without[k])
+}
+
+/// Whether a craft with `credit` more in its view is at least as good as one with `gain` more.
+fn gives(credit: [i32; 3], gain: [i32; 3]) -> bool {
+    credit[0] >= gain[0] && credit[1] <= gain[1] && credit[2] >= gain[2]
 }
 
 /// What `Explorer::sources` found for one view.
@@ -256,7 +268,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         let credits: [Vec<_>; BUFFS.len()] = BUFFS.each_ref().map(|buff| {
             let view = |value| view(&Craft::empty((buff.with)(initial, value)));
             let none = view(0);
-            let uses = matches!(buff.enough, Enough::Last | Enough::Perfection);
+            let uses = !matches!(buff.enough, Enough::All | Enough::MostTurnsIfHidden);
             let most = if uses { buff.most } else { 0 };
             (0..=most).map(|value| credit(view(value), none)).collect()
         });
@@ -269,11 +281,28 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             let has_value = credits[i].iter().any(|credit| *credit != [0; 3]);
             !(is_taken && has_value && matches!(buff.enough, Enough::Last))
         });
+        let weights = weights_at(&view, initial);
+        let mut paid = [false; BUFFS.len()];
+        paid[MUSCLE_MEMORY] = {
+            let gain = i32::from(maximum_muscle_memory_utilization(settings));
+            let gain = weights[2].map(|weight| -weight * gain);
+            credits[MUSCLE_MEMORY]
+                .last()
+                .is_some_and(|&credit| gives(credit, gain))
+        };
+        paid[PERFECTION] = {
+            let [_, available, active] = credits[PERFECTION][..] else {
+                unreachable!("`BUFFS` has three values for Trained Perfection");
+            };
+            let gain = weights[1].map(|weight| weight * MOST_COST);
+            gives(available, active) && gives(active, gain)
+        };
         Self {
             setup,
             credits,
             initial,
-            weights: weights_at(&view, initial),
+            paid,
+            weights,
             view,
             // There is room for every cost. A repair cannot restore more than the real maximum allows.
             roomy: Settings {
@@ -345,7 +374,9 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             }
             // `each_step` plays fewer steps for the sources after the first one.
             used_fewer[i] = values.len() > 1 && !matches!(buff.enough, Enough::All);
-            if self.fewer[i] {
+            if self.fewer[i] && self.paid[i] && values.contains(&0) {
+                values.retain(|&value| value == 0);
+            } else if self.fewer[i] {
                 match buff.enough {
                     Enough::All => {}
                     Enough::Last => {
@@ -411,6 +442,8 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                     Enough::MostTurns | Enough::MostTurnsIfHidden => {
                         let most = view(buffs, buff.most);
                         (1..buff.most).all(|value| view(buffs, value) == most)
+                            && (!self.paid[i]
+                                || credit(most, none) == self.credits[i][usize::from(buff.most)])
                             && if most.buffs == none.buffs {
                                 most.budget >= none.budget
                                     && most.needs <= none.needs
@@ -433,8 +466,10 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     pub(super) fn explore<T: Send>(
         &mut self,
         root: State,
+        node_limit: usize,
+        stop: &AtomicFlag,
         expand: impl Fn(&Self, State, &[Effects]) -> (T, Vec<State>) + Sync,
-    ) -> Nodes<T> {
+    ) -> Result<Nodes<T>, BuildError> {
         'again: loop {
             let mut index = FxHashMap::from_iter([(root, 0)]);
             let mut items = Vec::new();
@@ -442,6 +477,12 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             let mut sources: FxHashMap<Effects, Sources> = FxHashMap::default();
             let mut level = vec![root];
             while !level.is_empty() {
+                if stop.is_set() {
+                    return Err(BuildError::Interrupted);
+                }
+                if index.len() > node_limit {
+                    return Err(Refusal::TooManyNodes.into());
+                }
                 let mut new: Vec<_> = level.iter().map(|node| node.buffs).collect();
                 new.retain(|buffs| !sources.contains_key(buffs));
                 new.sort_unstable_by_key(|buffs| buffs.into_bits());
@@ -480,11 +521,11 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                     }
                 }
             }
-            return Nodes {
+            return Ok(Nodes {
                 index,
                 order,
                 items,
-            };
+            });
         }
     }
 
@@ -662,12 +703,12 @@ pub struct Explored<'g, V> {
 }
 
 impl<'g, V: Fn(&Craft) -> View + Sync> Explored<'g, V> {
-    pub fn new(setup: &'g Setup, view: V) -> Self {
+    pub fn new(setup: &'g Setup, view: V, stop: &AtomicFlag) -> Result<Self, BuildError> {
         let mut explorer = Explorer::new(setup, view);
         let settings = &setup.settings;
         let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
         let root = explorer.root();
-        let nodes = explorer.explore(root, |explorer, node, sources| {
+        let nodes = explorer.explore(root, NODE_LIMIT, stop, |explorer, node, sources| {
             let moves = explorer.moves(node, sources);
             let mut next = Vec::with_capacity(moves.len());
             for to in moves.iter().flat_map(|m| m.to) {
@@ -676,13 +717,13 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explored<'g, V> {
                 }
             }
             ((moves, explorer.least_live(node.buffs, sources)), next)
-        });
-        Self {
+        })?;
+        Ok(Self {
             explorer,
             start,
             root,
             nodes,
-        }
+        })
     }
 
     fn rounded(&self, node: State, budget_step: i32) -> Vec<Move> {
@@ -747,7 +788,7 @@ impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
         let rounded: Vec<_> = (nodes.order.par_iter())
             .map(|&node| explored.rounded(node, budget_step))
             .collect();
-        let graph = Graph::explore(explored.root, 1 << 20, stop, |node, out| {
+        let graph = Graph::explore(explored.root, NODE_LIMIT, stop, |node, out| {
             for Move { to, edges, is_pair } in &rounded[nodes.index[&node] as usize] {
                 let (to, edges, is_pair) = (*to, *edges, *is_pair);
                 if is_pair {
@@ -757,6 +798,7 @@ impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
                 }
             }
         })?;
+        let graph = graph.merge_equal();
         let [budget, ..] = numbers((explored.explorer.view)(&explored.start));
         let budget =
             u16::try_from(budget.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
@@ -775,12 +817,12 @@ impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
         })
     }
 
-    /// The first whole table that fits in `bytes`. Each number in `shared` is how many amounts of budget
-    /// share their cells.
+    /// The first whole table that fits in `bytes`, if at most `most_shared` amounts of budget share their
+    /// cells.
     pub fn whole_table(
         &self,
         needs_step: i32,
-        shared: impl IntoIterator<Item = usize>,
+        most_shared: NonZeroUsize,
         bytes: usize,
         stop: &AtomicFlag,
     ) -> Result<Option<Planned<V>>, BuildError> {
@@ -808,13 +850,14 @@ impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
             };
             Cover::new(round_up(edge.cover, needs_step), end)
         };
-        let cells = self.costed.covers(needs, &scratch, covers)?.merge_equal();
+        let cells = self.costed.covers(needs, &scratch, covers)?;
+        if cells.cell_bytes::<Capped>(most_shared) > bytes {
+            return Ok(None);
+        }
         let cap = setup.settings.max_quality;
         let plan = cells.earns(Capped { cap }, |edge| edge.earns)?;
-        for shared in shared {
-            let plan = plan
-                .clone()
-                .share_budgets(NonZeroUsize::new(shared).expect("not 0"));
+        for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
+            let plan = plan.clone().share_budgets(shared);
             if plan.estimate().peak_bytes <= bytes {
                 return Ok(Some(Planned {
                     setup: setup.clone(),

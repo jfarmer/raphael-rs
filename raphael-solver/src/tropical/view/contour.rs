@@ -8,11 +8,12 @@ use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS, utils::maximum_muscle_memo
 use dp_tables::strip;
 use dp_tables_next::BuildError;
 use raphael_sim::{ImmaculateMend, Manipulation, MasterMend, Settings};
+use std::num::NonZeroUsize;
 
 /// The widths of a column in thousandths of the base progress, the best one first.
 const WIDTHS: [i32; 3] = [300, 625, 1250];
 /// The most amounts of budget that can share cells.
-const MOST_SHARED: usize = 3;
+const MOST_SHARED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 /// Half CP for one step of the budget.
 const BUDGET_STEP: i32 = 4;
 /// CP for each use, because the table does not count the uses.
@@ -137,7 +138,7 @@ pub fn first_table(
     let repair = Durability::new(settings);
     let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
     let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
-    let explored = Explored::new(&setup, view);
+    let explored = Explored::new(&setup, view, stop)?;
     let [.., widest] = WIDTHS;
     let wider = std::iter::successors(Some(widest), |width| {
         let covered = (strip::W as i32 - 1) * i32::from(settings.base_progress) * width;
@@ -146,7 +147,7 @@ pub fn first_table(
     let merged = Merged::new(&explored, BUDGET_STEP * repair.per, stop)?;
     for width in WIDTHS.into_iter().chain(wider.skip(1)) {
         let needs_step = width * i32::from(settings.base_progress);
-        if let Some(table) = merged.whole_table(needs_step, 1..=MOST_SHARED, bytes, stop)? {
+        if let Some(table) = merged.whole_table(needs_step, MOST_SHARED, bytes, stop)? {
             let table = table.boxed();
             return Ok(Some(PlannedContour { width, table }));
         }

@@ -17,6 +17,7 @@ use std::{
     collections::BinaryHeap,
     hash::{Hash, Hasher},
     iter::{once, repeat_n},
+    num::NonZeroUsize,
     sync::Arc,
 };
 
@@ -504,6 +505,14 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         self.rows.place(self.rows.node_map.id(node))
     }
 
+    /// The memory of only the cells of a table with `Plan::share_budgets(amounts)`. A solver can use this
+    /// to refuse a table before `earns`.
+    pub fn cell_bytes<C: Encoding>(&self, amounts: NonZeroUsize) -> usize {
+        let layout = self.layout.share(amounts);
+        let cells = layout.group_cells().fold(0, usize::saturating_add);
+        cells.saturating_mul(size_of::<C::Cell>())
+    }
+
     /// The number of moves that a fill reads for each amount of budget. A move with two outcomes counts
     /// twice.
     pub fn move_count(&self) -> usize {
@@ -782,7 +791,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
 
 /// The class of each node and the number of classes. The nodes of a class have equal keys, and
 /// `is_equal` holds for them.
-fn split<I: Iterator<Item: Eq + Hash>>(
+pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
     nodes: usize,
     key: impl Fn(usize) -> I + Sync,
     is_equal: impl Fn(usize, usize) -> bool,

@@ -154,27 +154,22 @@ impl<W: Way> NodeSteps<W> {
 }
 
 impl<W: Way> Counted<W> {
-    /// The budget of the function must be the steps. `way` gets every step of the crafts with buffs for
-    /// which `needed` is true. The others must have no better steps than those with the same view.
+    /// The budget of the function must be the steps. `way` gets every step.
     pub fn explore<V: Fn(&Craft) -> View + Sync>(
         setup: &Setup,
         needs_step: i32,
         node_limit: usize,
         stop: &AtomicFlag,
         view: V,
-        needed: impl Fn(Effects) -> bool + Sync,
         way: impl Fn(Change) -> W + Sync,
     ) -> Result<Self, BuildError> {
         let mut explorer = Explorer::new(setup, view);
         let root = explorer.root();
-        let nodes = explorer.explore(root, |explorer, node, sources| {
-            let sources: Vec<_> = (sources.iter().copied())
-                .filter(|&buffs| needed(buffs))
-                .collect();
-            let steps = NodeSteps::new(explorer, needs_step, node, &sources, &way);
+        let nodes = explorer.explore(root, node_limit, stop, |explorer, node, sources| {
+            let steps = NodeSteps::new(explorer, needs_step, node, sources, &way);
             let next = steps.edges.iter().flat_map(|(to, _)| *to).collect();
             (steps, next)
-        });
+        })?;
         let mut ways = Vec::with_capacity(nodes.items.iter().map(|steps| steps.ways.len()).sum());
         let graph = Graph::explore(root, node_limit, stop, |node, out| {
             let steps = nodes.get(&node);

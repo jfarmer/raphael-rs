@@ -326,8 +326,6 @@ impl PriceGraph {
             NODE_LIMIT,
             stop,
             |craft| horizon(craft, goal, muscle_memory.into()),
-            // The view already counts the most progress that Muscle Memory can add.
-            |buffs| buffs.muscle_memory() == 0,
             |change| Way::new(&change, axis, |effects| model.muscle_memory(effects)),
         )?;
         let scratch = Scratch {

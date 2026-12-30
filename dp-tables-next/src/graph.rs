@@ -1,5 +1,5 @@
 //! Nodes, and the moves between them, in the solver's own types.
-use crate::{BuildError, Refusal};
+use crate::{BuildError, Refusal, stages::split};
 use dp_tables::{
     AtomicFlag,
     memory::{map_bytes, vec_bytes},
@@ -7,6 +7,7 @@ use dp_tables::{
 use rustc_hash::FxHashMap;
 use std::{
     hash::Hash,
+    iter::once,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -213,6 +214,82 @@ impl<N: Node, E> Graph<N, E> {
         Ok(Self {
             parts: Arc::new(parts),
         })
+    }
+
+    /// Lever, speed and memory only. Nodes with equal edges to equal nodes become one node. The graph
+    /// still finds all of them, and `Graph::nodes` has the first one.
+    ///
+    /// `E` must have everything that the closures of the later stages read, also what `Graph::costs`
+    /// reads from the nodes.
+    #[must_use]
+    pub fn merge_equal(&self) -> Self
+    where
+        N: Send + Sync,
+        E: Clone + Eq + Hash + Send + Sync,
+    {
+        let Parts {
+            nodes,
+            node_map,
+            edges: _,
+            moves,
+        } = &*self.parts;
+        let targets = |node: usize| moves[node].iter().flat_map(Outcomes::as_slice);
+        // Split the nodes by everything except the nodes that their moves lead to.
+        let edges = |node: usize| {
+            let outcomes = moves[node].iter();
+            outcomes.map(|outcomes| outcomes.map(|(_, edge)| self.edge(edge)))
+        };
+        let (mut classes, mut count) = split(nodes.len(), edges, |_, _| true);
+        loop {
+            let key = |node| {
+                let children = targets(node).map(|&(NodeId(to), _)| classes[to as usize]);
+                once(classes[node]).chain(children)
+            };
+            let (next, next_count) = split(nodes.len(), key, |_, _| true);
+            let is_stable = next_count == count;
+            (classes, count) = (next, next_count);
+            if is_stable {
+                break;
+            }
+        }
+        // The number of a class is the number of classes before its first node.
+        let mut firsts: Vec<usize> = Vec::with_capacity(count as usize);
+        for (node, &class) in classes.iter().enumerate() {
+            if class as usize == firsts.len() {
+                firsts.push(node);
+            }
+        }
+        let mut edges = Vec::new();
+        let mut found = Moves(Vec::new());
+        let moves = firsts.iter().map(|&node| {
+            for &outcomes in &moves[node] {
+                found.push(outcomes.map(|(NodeId(to), edge)| {
+                    (NodeId(classes[to as usize]), self.edge(edge).clone())
+                }));
+            }
+            let mut add = |(to, edge)| {
+                edges.push(edge);
+                (to, EdgeId(edges.len() as u32 - 1))
+            };
+            let found = found.0.drain(..);
+            found.map(|outcomes| outcomes.map(&mut add)).collect()
+        });
+        let moves = moves.collect();
+        let ids = node_map.ids.iter();
+        let ids = ids.map(|(&node, &NodeId(id))| (node, NodeId(classes[id as usize])));
+        let node_map = NodeMap {
+            ids: ids.collect(),
+            graph: unique_number(),
+        };
+        let parts = Parts {
+            nodes: firsts.iter().map(|&node| nodes[node]).collect(),
+            node_map: Arc::new(node_map),
+            edges,
+            moves,
+        };
+        Self {
+            parts: Arc::new(parts),
+        }
     }
 
     /// See `NodeMap::find`.
