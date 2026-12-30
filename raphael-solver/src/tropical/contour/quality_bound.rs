@@ -109,7 +109,7 @@ impl PooledQualityBound {
     }
 
     pub(in crate::tropical) fn has_table(&self) -> bool {
-        !matches!(self.bound, BuiltBound::SearchWithoutTable)
+        matches!(self.bound, BuiltBound::Table(_))
     }
 
     pub(in crate::tropical) fn bytes(&self) -> usize {

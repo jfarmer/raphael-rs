@@ -9,7 +9,6 @@ workspace = true
 crate-type = ["rlib"]
 
 [dependencies]
-bytemuck = { workspace = true, features = ["derive"] }
 dp-tables = { workspace = true }
 raphael-sim = { workspace = true }
 tropical-algebra = { workspace = true }
