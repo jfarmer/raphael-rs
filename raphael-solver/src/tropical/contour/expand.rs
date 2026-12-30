@@ -5,9 +5,14 @@ use std::collections::TryReserveError;
 
 use super::{
     Candidate, CheckedSettings, ContourSolver, Label, LabelFields, PooledQualityBound, Recorded,
-    bound::FrozenBuilt, progress::Breakpoints,
+    progress::Breakpoints,
 };
-use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
+use crate::tropical::{
+    bound_table,
+    layer::PendingLabel,
+    shared_action::SharedAction,
+    view::{BoxedView, Frozen},
+};
 
 /// Labels that one task expands.
 const BATCH: usize = 128;
@@ -72,7 +77,7 @@ impl<'a> Expansion<'a> {
         self,
         source: &Label,
         parent: u32,
-        shared: &SharedAction<FrozenBuilt<'_>>,
+        shared: &SharedAction<Frozen<'_, BoxedView>>,
         upper: Option<i32>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;

@@ -3,7 +3,13 @@ use super::{
     Amounts, CP, Craft, DURABILITY, State, Steps, View, Weights, cases, numbers, play, round_up,
     weigh, weights_at,
 };
-use crate::{tropical::state_block::States, utils::maximum_muscle_memory_utilization};
+use crate::{
+    tropical::{
+        bound_table::{Finished, FrozenBound},
+        state_block::States,
+    },
+    utils::maximum_muscle_memory_utilization,
+};
 use dp_tables::AtomicFlag;
 use dp_tables_next::{
     BuildError, Capped, Complete, Cost, Costed, Cover, End, Estimate, Graph, Outcomes, Place, Plan,
@@ -798,15 +804,18 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         })
     }
 
-    /// The first whole table that fits in `bytes`, if at most `most_shared` amounts of budget share their
-    /// cells.
-    pub fn whole_table(
+    /// Offer `accept` each whole table that fits in `bytes`, until it takes one. At most `most_shared`
+    /// amounts of budget share their cells, and the first table shares none. `refusals` gets the
+    /// reason for each table that is refused.
+    pub fn whole_table<T>(
         &self,
         needs_step: i32,
         most_shared: NonZeroUsize,
         bytes: usize,
         stop: &AtomicFlag,
-    ) -> Result<Option<Planned<V>>, BuildError> {
+        refusals: &mut Vec<Refusal>,
+        mut accept: impl FnMut(Planned<V>) -> Result<T, BuildError>,
+    ) -> Result<Option<T>, BuildError> {
         let Explorer {
             setup,
             view,
@@ -819,10 +828,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         };
         let [_, needs, _] = numbers(view(&self.start));
         let needs = u16::try_from(round_up(needs, needs_step)).map_err(|_| Refusal::TooLarge)?;
-        let scratch = Scratch {
-            bytes: 1 << 30,
-            stop,
-        };
+        let scratch = Scratch { bytes, stop };
         let covers = |edge: &Edge| {
             let end = if edge.can_end {
                 End::Allowed
@@ -833,20 +839,25 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         };
         let cells = self.costed.covers(needs, &scratch, covers)?;
         if cells.cell_bytes::<Capped>(most_shared) > bytes {
-            return Ok(None);
+            return Err(Refusal::TooLarge.into());
         }
         let cap = setup.settings.max_quality;
         let plan = cells.earns(Capped { cap }, |edge| edge.earns)?;
         for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
-            let plan = plan.clone().share_budgets(shared);
-            if plan.estimate().peak_bytes <= bytes {
-                return Ok(Some(Planned {
-                    setup: setup.clone(),
-                    view,
-                    weights,
-                    size,
-                    cells: plan,
-                }));
+            let cells = plan.clone().share_budgets(shared);
+            if cells.estimate().peak_bytes > bytes {
+                refusals.push(Refusal::TooLarge);
+                continue;
+            }
+            let planned = Planned {
+                setup: setup.clone(),
+                view,
+                weights,
+                size,
+                cells,
+            };
+            if let Some(accepted) = accepted(accept(planned), refusals)? {
+                return Ok(Some(accepted));
             }
         }
         Ok(None)
@@ -859,6 +870,21 @@ impl<V: Fn(&Craft) -> View + Sync> Explorer<'_, V> {
         let budgets = sources.iter().copied().chain([node]);
         let least = budgets.map(|buffs| self.constant(buffs).budget).min();
         least.expect("not empty") + 2 * self.weights[1][0]
+    }
+}
+
+/// `None` if the table is refused. Another one may still work, so `refusals` gets the reason.
+pub fn accepted<T>(
+    result: Result<T, BuildError>,
+    refusals: &mut Vec<Refusal>,
+) -> Result<Option<T>, BuildError> {
+    match result {
+        Ok(accepted) => Ok(Some(accepted)),
+        Err(BuildError::Refused(refusal)) => {
+            refusals.push(refusal);
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -989,10 +1015,12 @@ impl<V: Fn(&Craft) -> View> Table<V> {
     }
 }
 
-impl<V: Fn(&Craft) -> View> Frozen<'_, V> {
+impl<V: Fn(&Craft) -> View> FrozenBound for Frozen<'_, V> {
+    const FINISHED: Finished = Finished::Keep;
+
     /// `Table::upper` for crafts with the buffs.
     #[inline]
-    pub fn upper(&self, states: States) -> i32x8 {
+    fn upper(&self, states: States) -> i32x8 {
         let Table {
             setup,
             weights,

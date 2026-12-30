@@ -6,7 +6,7 @@ mod counted;
 mod explore;
 pub(super) mod horizon;
 
-pub(super) use contour::{ContourTable, PlannedContour, first_table};
+pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
 pub(super) use counted::{Change, Counted, Edge, Way};
 pub(super) use explore::{BoxedView, Frozen, Setup};
 use raphael_sim::{Action, Combo, Condition, Effects, Settings, SimulationState};
