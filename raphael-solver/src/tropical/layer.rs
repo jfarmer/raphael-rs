@@ -5,8 +5,8 @@ use std::collections::TryReserveError;
 use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
 
-use super::label_list::{LabelList, append};
 use crate::actions::ActionCombo;
+use dp_tables::label_list::{LabelList, append};
 
 pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
@@ -129,11 +129,7 @@ impl<L: PendingLabel + Send> Layer<L> {
 
     pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
         let small = self.count() <= SMALL_LAYER;
-        let retain = |group: &mut LabelList<L>| {
-            for chunk in &mut group.chunks {
-                chunk.retain(&keep);
-            }
-        };
+        let retain = |group: &mut LabelList<L>| group.retain(&keep);
         if small {
             self.groups.iter_mut().for_each(retain);
         } else {
@@ -221,6 +217,11 @@ impl<L: PendingLabel + Send> Pending<L> {
 
     pub fn bytes(&self) -> usize {
         self.layers.iter().map(Layer::bytes).sum()
+    }
+
+    /// The size of the layer that `advance` returns next.
+    pub fn next_bytes(&self) -> usize {
+        self.layers[0].bytes()
     }
 
     pub fn waiting(&self) -> bool {

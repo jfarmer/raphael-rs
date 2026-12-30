@@ -1,11 +1,11 @@
 //! Remove the items that another item of the same run covers.
-use super::algebra::Monomial;
+use super::Monomial;
 use wide::{CmpGt, i32x8};
 
 const LANES: usize = 8;
 
 /// An item that `remove_covered` can compare. `same_run` must be an equivalence relation.
-pub(super) trait Skyline<const N: usize>: Copy {
+pub trait Skyline<const N: usize>: Copy {
     /// What `term` needs besides the item.
     type Context: Copy;
 
@@ -40,7 +40,7 @@ impl<const N: usize> Terms<N> {
     }
 
     /// `Monomial::covers` in each lane, as one bit for each.
-    #[inline(always)]
+    #[inline]
     fn covers(&self, other: &Self) -> u32 {
         let powers = self.powers.iter().zip(&other.powers);
         let fails = powers.fold(
@@ -51,11 +51,18 @@ impl<const N: usize> Terms<N> {
     }
 }
 
-/// The lanes after the last term hold terms that were kept earlier. Each of them is still kept or
-/// is covered by a kept term, so comparing with them does not change the result.
-pub(super) struct Kept<const N: usize> {
+/// Terms of which none covers another.
+pub struct Kept<const N: usize> {
+    /// The lanes after the last term hold terms that were kept earlier. Each of them is still kept
+    /// or is covered by a kept term, so comparing with them does not change the result.
     blocks: Vec<Terms<N>>,
     len: usize,
+}
+
+impl<const N: usize> Default for Kept<N> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<const N: usize> Kept<N> {
@@ -107,10 +114,8 @@ impl<const N: usize> Kept<N> {
 /// Move the items to keep to the front, and return their number. Each removed item is covered by a
 /// kept item of its run. If two items cover each other, only one is kept. The items of each run
 /// must be next to each other.
-pub(super) fn remove_covered<T: Skyline<N>, const N: usize>(
-    v: &mut [T],
-    context: T::Context,
-) -> usize {
+#[must_use = "the items after the kept ones must be removed"]
+pub fn remove_covered<T: Skyline<N>, const N: usize>(v: &mut [T], context: T::Context) -> usize {
     let mut kept = Kept::new();
     let mut start = 0;
     for i in 0..v.len() {

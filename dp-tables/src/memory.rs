@@ -1,46 +1,49 @@
-//! A limit on the memory of a search. The search frees memory to stay within it. This module does
-//! not depend on what is searched.
+//! A limit on the memory of a search. The search frees memory to stay within it.
+use std::collections::{HashMap, TryReserveError};
 
 /// The tables and labels of a search. Each search decides which part it can do without.
-pub(super) trait SearchMemory {
+pub trait SearchMemory {
     fn bytes(&self) -> usize;
 
-    /// Free the part that helps the search least. The search then can take longer, but its result
-    /// is the same. Return `None` if the search needs everything that is left.
+    /// Free the part that helps the search least. The search then can take longer, and it can find
+    /// another result that is equally good. Return `None` if the search needs everything that is
+    /// left.
     fn free_least_useful(&mut self) -> Option<()>;
 }
 
-/// The search needs more memory than its budget.
+/// There is no memory, or the search needs more than its budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct OutOfMemory;
+pub struct OutOfMemory;
 
-#[derive(Clone, Copy)]
-pub(super) struct Budget {
-    search: usize,
+impl From<TryReserveError> for OutOfMemory {
+    fn from(_: TryReserveError) -> Self {
+        Self
+    }
 }
 
-impl Budget {
-    /// `bytes` is the most memory for the whole application. The search gets nine tenths of it. The
-    /// rest is for what the search does not count, such as temporary copies.
-    pub const fn for_application(bytes: u64) -> Self {
-        Self {
-            search: (bytes / 10 * 9) as usize,
-        }
-    }
+/// The memory that `items` has allocated for its items, without what the items allocate.
+pub fn vec_bytes<T>(items: &Vec<T>) -> usize {
+    items.capacity() * size_of::<T>()
+}
 
-    /// The most memory for a table, with what is needed to fill it. How much the labels need is not
-    /// known in advance, so half is left for them.
-    pub const fn table(self) -> usize {
-        self.search / 2
-    }
+/// At least the memory that `map` has allocated for its entries, without what the entries allocate.
+pub fn map_bytes<K, V, S>(map: &HashMap<K, V, S>) -> usize {
+    // The map keeps an eighth of its places free, and has one more byte for each place.
+    map.capacity().div_ceil(7) * 8 * (size_of::<(K, V)>() + 1)
+}
 
+/// The most memory that a search can use, in bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct MemoryBudget(pub usize);
+
+impl MemoryBudget {
     /// Free parts of `memory` until it fits in the budget together with `other` bytes.
     pub fn make_room(
         self,
         other: usize,
         memory: &mut impl SearchMemory,
     ) -> Result<(), OutOfMemory> {
-        while other.saturating_add(memory.bytes()) > self.search {
+        while other.saturating_add(memory.bytes()) > self.0 {
             memory.free_least_useful().ok_or(OutOfMemory)?;
         }
         Ok(())
@@ -68,7 +71,7 @@ mod tests {
 
     #[test]
     fn parts_are_freed_only_until_there_is_room() {
-        let budget = Budget::for_application(100);
+        let budget = MemoryBudget(90);
         for (other, left, result) in [
             (84, &[1, 2, 3][..], Ok(())),
             (85, &[2, 3], Ok(())),

@@ -5,17 +5,12 @@
 //! If Horizon gives up at a length, Contour solves the whole craft from the start.
 mod bound;
 mod durability;
-mod length_table;
 mod settings;
 
 use super::{
-    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics,
-    algebra::Monomial,
-    best_quality,
+    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
-    graph::{BoundError, NodeId},
-    label_list::append,
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth},
     reversed,
     shared_action::SharedAction,
@@ -28,7 +23,9 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound, Child, ChildBound, Frozen, LayerBound, LengthCheck};
+use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
+use dp_tables::label_list::append;
+use durability::{DurabilityGraph, ProgressInSteps};
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use settings::{CapExcluded, HorizonSettings};
@@ -37,17 +34,17 @@ use std::cmp::Reverse;
 use std::collections::TryReserveError;
 use std::num::NonZeroU8;
 use std::ops::AddAssign;
+use tropical_algebra::Monomial;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 /// A bound with more nodes is not built.
 const NODE_LIMIT: usize = 24_000;
-const MAXIMUM_TABLE_BYTES: usize = 1300 << 20;
 const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this, unless
 /// the columns of its table are wide.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
-/// The number of cell updates (see `FittingPlan::work`) that filling Contour's table does in the
+/// The number of cell updates (see `Estimate::updates`) that filling Contour's table does in the
 /// time in which Horizon expands one label. This is the median of 476 crafts in a native build on
 /// a GitHub runner. `Bound::choose_prices` assumes that updates of Horizon's tables take as long.
 const UPDATES_PER_LABEL: u64 = 3_900;
@@ -201,7 +198,7 @@ struct Checks<'a> {
     settings: HorizonSettings,
     bound: LayerBound<'a>,
     quality_bound: Option<&'a PooledQualityBound>,
-    durability: Option<&'a durability::Table>,
+    durability: Option<&'a ProgressInSteps>,
 }
 
 impl Checks<'_> {
@@ -369,7 +366,9 @@ pub(super) struct HorizonSolver<'a> {
     query: &'a Query<'a>,
     settings: HorizonSettings,
     bound: Bound,
-    durability: OnceCell<Option<durability::Table>>,
+    /// The graph for `durability`, if it was explored before the table is needed.
+    durability_graph: Option<DurabilityGraph>,
+    durability: OnceCell<Option<ProgressInSteps>>,
 }
 
 impl<'a> HorizonSolver<'a> {
@@ -383,8 +382,17 @@ impl<'a> HorizonSolver<'a> {
         let stop = query.stop();
         let sim = &settings.simulator_settings;
         let axis = Axis::select(sim);
+        // If the cap is out of reach then Horizon's tables are wasted, and the table of Contour's
+        // bound can show it. After an error, `search` plans that bound again and handles the error.
+        let enough = |work| {
+            settings.allow_non_max_quality_solutions
+                && query.quality_bound_work().map_or(true, |table_work| {
+                    table_work.is_some_and(|table_work| work >= table_work)
+                })
+        };
         let timer = ScopedTimer::new("Tropical / Horizon / Bound");
-        let bound = BoundError::optional(Bound::build(horizon_settings, axis, stop, stats))?;
+        let bound = Bound::build(horizon_settings, axis, enough, stop, stats);
+        let bound = BoundError::optional(bound)?;
         drop(timer);
         let cap_required = settings.required_quality() == sim.max_quality;
         let bound = match bound {
@@ -399,12 +407,15 @@ impl<'a> HorizonSolver<'a> {
         let long = bound
             .as_ref()
             .is_none_or(|bound| *bound.candidate_lengths.start() > DEFAULT_HORIZON);
+        let mut durability_graph = None;
         if long && axis == Axis::Quality {
             let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
-            let upper =
-                BoundError::optional(durability::progress_upper_bound(settings, stop, stats))?;
-            if upper.is_some_and(|p| p < sim.max_progress) {
-                return Err(SolverException::NoSolution);
+            durability_graph = BoundError::optional(DurabilityGraph::explore(settings, stop))?;
+            if let Some(graph) = &durability_graph {
+                let verdict = BoundError::optional(graph.check_progress(stop, stats))?;
+                if verdict == Some(Verdict::Excluded) {
+                    return Err(SolverException::NoSolution);
+                }
             }
         }
         let Some(bound) = bound else {
@@ -414,6 +425,7 @@ impl<'a> HorizonSolver<'a> {
             query,
             settings: horizon_settings,
             bound,
+            durability_graph,
             durability: OnceCell::new(),
         };
         match solver.search(stats) {
@@ -429,13 +441,14 @@ impl<'a> HorizonSolver<'a> {
     // projection. The two admissible bounds intersect in any order.
     // Charging a layer per price is a performance choice.
     fn durability_bound<'b>(
-        settings: HorizonSettings,
+        settings: CraftSettings,
         stop: &AtomicFlag,
         bound: LayerBound<'_>,
-        durability: &'b OnceCell<Option<durability::Table>>,
+        graph: &mut Option<DurabilityGraph>,
+        durability: &'b OnceCell<Option<ProgressInSteps>>,
         incoming: usize,
         stats: &mut Statistics,
-    ) -> Result<Option<&'b durability::Table>, SolverException> {
+    ) -> Result<Option<&'b ProgressInSteps>, SolverException> {
         if bound.axis() != Axis::Quality
             || stats.expanded_labels + incoming <= 4 * bound.layer_size()
         {
@@ -445,7 +458,11 @@ impl<'a> HorizonSolver<'a> {
             Some(table) => table,
             None => {
                 let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
-                let built = durability::Table::build(settings, stop, stats);
+                let graph = match graph.take() {
+                    Some(graph) => Ok(graph),
+                    None => DurabilityGraph::explore(settings, stop),
+                };
+                let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
                 let built = BoundError::optional(built)?;
                 durability.get_or_init(|| built)
             }
@@ -497,9 +514,16 @@ impl<'a> HorizonSolver<'a> {
             {
                 timing = BoundTiming::AfterEqualWork;
             }
-            if untested && (stalled || expensive && timing == BoundTiming::BeforeLength) {
-                query.make_room_for_quality_bound(0, &mut self.bound)?;
-                let quality_bound = query.quality_bound(stats)?;
+            if untested
+                && (stalled
+                    || self.bound.stopped_early
+                    || expensive && timing == BoundTiming::BeforeLength)
+            {
+                let durability = self.durability.get().and_then(Option::as_ref);
+                let graph = self.durability_graph.as_ref();
+                let other = durability.map_or(0, ProgressInSteps::bytes)
+                    + graph.map_or(0, DurabilityGraph::bytes);
+                let quality_bound = query.build_quality_bound(other, &mut self.bound, stats)?;
                 // A bound without a table removes no labels, so the search would stay stalled.
                 let useless = stalled && !quality_bound.has_table();
                 if useless || !quality_bound.root_may_reach_cap() {
@@ -507,7 +531,7 @@ impl<'a> HorizonSolver<'a> {
                 }
             }
             let check = (self.bound).choose_prices(horizon, search_work(stats), stop, stats)?;
-            if check == LengthCheck::Excluded {
+            if check == Verdict::Excluded {
                 continue;
             }
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
@@ -531,16 +555,27 @@ impl<'a> HorizonSolver<'a> {
                 // The sum over all layers can exceed `usize` on the web.
                 written_bytes =
                     written_bytes.saturating_add(count.saturating_mul(size_of::<Label>()));
-                let durability =
-                    Self::durability_bound(settings, stop, bound, &self.durability, count, stats)?;
+                let durability = Self::durability_bound(
+                    query.settings(),
+                    stop,
+                    bound,
+                    &mut self.durability_graph,
+                    &self.durability,
+                    count,
+                    stats,
+                )?;
+                let durability_bytes = durability.map_or(0, ProgressInSteps::bytes)
+                    + (self.durability_graph.as_ref()).map_or(0, DurabilityGraph::bytes);
+                let other_bytes = |labels: usize, pending: &Pending<Label>, trace: &Trace| {
+                    durability_bytes + labels * size_of::<Label>() + pending.bytes() + trace.bytes()
+                };
+                let mut left = count;
                 // Bound transient storage even when one layer fans out widely.
                 for input in current {
                     if stop.is_set() {
                         return Err(SolverException::Interrupted);
                     }
-                    let labels = count * size_of::<Label>() + pending.bytes() + trace.bytes();
-                    let other = durability.map_or(0, durability::Table::bytes) + labels;
-                    query.make_room(other, layers.tables())?;
+                    query.make_room(other_bytes(left, &pending, &trace), &mut layers)?;
                     let bound = layers.current();
                     let checks = Checks {
                         settings,
@@ -577,8 +612,8 @@ impl<'a> HorizonSolver<'a> {
                             || timing == BoundTiming::AfterEqualWork
                                 && quality_bound_is_due(query, bound, stats)?)
                     {
-                        query.make_room_for_quality_bound(other, layers.tables())?;
-                        let quality_bound = query.quality_bound(stats)?;
+                        let other = other_bytes(left, &pending, &trace);
+                        let quality_bound = query.build_quality_bound(other, &mut layers, stats)?;
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(HorizonResult::Handoff);
                         }
@@ -592,6 +627,7 @@ impl<'a> HorizonSolver<'a> {
                         // A later batch cannot revive a dominated label.
                         pending.prune(())?;
                     }
+                    left -= input.labels().len();
                 }
                 query.report(stats.expanded_labels);
             }

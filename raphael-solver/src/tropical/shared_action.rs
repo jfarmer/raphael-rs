@@ -1,8 +1,9 @@
-use super::{CheckedSettings, bound_table::BoundTable, number::Number};
+use super::{CheckedSettings, bound_table::BoundTable};
 use std::num::NonZeroU8;
 
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo};
 use raphael_sim::{Action, ActionError, Effects, SimulationState};
+use tropical_algebra::number::Number;
 
 const MIN_SHARED_RUN: usize = 6;
 

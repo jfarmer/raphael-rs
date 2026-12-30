@@ -4,7 +4,6 @@ mod beam;
 mod bound;
 mod expand;
 mod layers;
-mod policy;
 mod progress;
 mod quality_bound;
 
@@ -15,6 +14,10 @@ use std::num::NonZeroUsize;
 
 use raphael_sim::*;
 use rayon::prelude::*;
+use tropical_algebra::{
+    Monomial,
+    skyline::{self, Skyline},
+};
 
 #[cfg(test)]
 use crate::{
@@ -26,11 +29,8 @@ use crate::{
     actions::ActionCombo,
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics,
-        algebra::Monomial,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
-        reversed,
-        skyline::{self, Skyline},
-        sort_key,
+        reversed, sort_key,
         trace::{Entry, Recorded, Trace},
     },
     utils::ScopedTimer,
@@ -333,11 +333,12 @@ mod feasibility {
 #[cfg(test)]
 mod stellar {
     use super::{independent::Rank, *};
-    use crate::tropical::ProgressReporter;
+    use crate::tropical::{ProgressReporter, view::ContourTable};
+    use dp_tables::memory::SearchMemory;
 
     // In this alphabet every action consumes CP, durability or a charge.
     // Enumerate without dominance, progress classes or a time horizon.
-    fn exact(settings: &SolverSettings, s: SimulationState, bound: &bound::Bound) -> Option<Rank> {
+    fn exact(settings: &SolverSettings, s: SimulationState, bound: &ContourTable) -> Option<Rank> {
         if s.is_final(&settings.simulator_settings) {
             return (s.progress >= settings.max_progress()).then_some((
                 s.quality.min(settings.max_quality()),
@@ -360,7 +361,7 @@ mod stellar {
             }
         }
         if let Some((q, ..)) = best {
-            assert!(bound.upper(s) >= Some(u32::from(q)), "{s:?}");
+            assert!(bound.upper(s) >= i32::from(q), "{s:?}");
         }
         best
     }
@@ -401,12 +402,11 @@ mod stellar {
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
                 let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let table = bound::Bound::build(&query, &mut stats).unwrap();
-                let value = exact(&settings, SimulationState::new(sim), &table);
-                for &scale in &policy::WIDTHS[1..] {
-                    let coarse = bound::Bound::coarse(&query, scale, &mut stats).unwrap();
-                    assert_eq!(value, exact(&settings, SimulationState::new(sim), &coarse));
-                }
+                let bound = query.quality_bound(&mut stats).unwrap().table();
+                let value = exact(&settings, SimulationState::new(sim), bound);
+                bound::tests::for_each_table(&settings, |table| {
+                    assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
+                });
                 let actions = ContourSolver::solve(&query, &mut stats).unwrap().actions;
                 let s = SimulationState::from_macro(sim, &actions).unwrap();
                 assert!(s.progress >= progress);
@@ -464,11 +464,12 @@ mod stellar {
                     continue;
                 };
                 let solver = ContourSolver::new(&query, &mut stats).unwrap();
-                for first in 1..5 {
+                for (first, forget) in (1..5).flat_map(|first| [(first, false), (first, true)]) {
                     let mut beam = Beam::new(&solver);
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
                         beam.run(&solver, width, &mut stats).unwrap();
+                        while forget && beam.free_least_useful().is_some() {}
                         let found = beam.incumbent.as_ref();
                         let optimal = found.is_some_and(|x| x.score.rank(sim.max_quality) == best);
                         if beam.is_finished() {

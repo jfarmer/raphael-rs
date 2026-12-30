@@ -1,0 +1,96 @@
+//! Dynamic programming tables of upper bounds, and what a search needs to build and use them. Nothing
+//! here depends on crafting.
+//!
+//! A graph has nodes, and moves between them. A move spends budget, covers demand and earns score. A
+//! position is a node with the budget and the demand that are left. A walk is a series of moves that
+//! stays within the budget, and it is complete when it covers the demand. A table has a bound for each
+//! position: no complete walk from there earns more.
+//!
+//! `Graph::plan` goes from a graph of `Move`s to a `Plan` in one call. The stages can do more:
+//!
+//! `Graph` -> `Costed` -> `Shape` -> `Plan` -> `Reserved` -> `Table`
+
+mod atomic_flag;
+mod buffers;
+mod cells;
+mod fill;
+mod graph;
+pub mod label_list;
+mod layout;
+pub mod memory;
+mod most_cover;
+#[cfg(test)]
+mod plain;
+mod reach;
+mod short;
+mod stages;
+mod table;
+#[cfg(test)]
+mod tests;
+
+pub use atomic_flag::AtomicFlag;
+pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
+pub use graph::{Graph, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk};
+pub use reach::MayHaveWalk;
+pub use short::Move;
+pub use stages::{Complete, Cost, Costed, Cover, End, MoveStorage, Scope, Scratch, Shape, Time};
+pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};
+
+/// One number for each of eight positions.
+pub type X8 = [i32; 8];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interrupted;
+
+/// A proof that a position has no complete walk. Only this crate can create one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoWalk(());
+
+/// Why there is no table. Every stage returns this type, so a solver needs one `match`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildError {
+    Interrupted,
+    /// The root has no complete walk.
+    NoWalk(NoWalk),
+    /// Another plan may still work.
+    Refused(Refusal),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    TooManyNodes,
+    /// A move does not lead to an earlier `Time`. These are the places of its nodes in `Graph::nodes`.
+    WrongOrder {
+        from: usize,
+        to: usize,
+    },
+    /// `Graph::may_have_walk` found a cycle that gives budget back.
+    CheapCycle,
+    /// `Complete::Exactly` with a move that costs nothing or gives budget back.
+    RefundWithExactBudget,
+    /// `Complete::Exactly` with a `Time` that is not the budget. The fill ends such a walk in layer 0,
+    /// which is budget 0 only if the key is 0.
+    KeyWithExactBudget,
+    /// The scores are so large that the cell of a position without a walk could look like a score.
+    NoHeadroom,
+    TooLarge,
+    OutOfMemory,
+}
+
+impl From<Interrupted> for BuildError {
+    fn from(Interrupted: Interrupted) -> Self {
+        Self::Interrupted
+    }
+}
+
+impl From<NoWalk> for BuildError {
+    fn from(proof: NoWalk) -> Self {
+        Self::NoWalk(proof)
+    }
+}
+
+impl From<Refusal> for BuildError {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}

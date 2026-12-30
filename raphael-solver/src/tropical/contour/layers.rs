@@ -1,11 +1,9 @@
 //! The labels of one depth and the history of expanded ones.
 use super::{Label, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling};
-use crate::tropical::{
-    layer::{EffectsKey, GROUPS, SMALL_LAYER},
-    skyline::{Kept, Skyline},
-};
+use crate::tropical::layer::{EffectsKey, GROUPS, SMALL_LAYER};
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::Arc};
+use tropical_algebra::skyline::{Kept, Skyline};
 
 /// Labels sorted by `Label::key`.
 #[derive(Default)]
@@ -162,7 +160,10 @@ fn into_sources(
         &[]
     };
     let row = |depth| (expanded.rows.get(usize::from(depth))).map_or(&[][..], |row| row.as_slice());
-    let shorter = depth.checked_sub(1).map_or(&[][..], row);
+    // If the row was freed, `last` still has the labels that this pass expanded.
+    let shorter = (depth.checked_sub(1).map(row))
+        .filter(|row| !row.is_empty())
+        .unwrap_or(last);
     let same = row(depth);
     let steps = Steps::Same(ceiling);
     // An earlier pass compared the waiting labels with each other and with the labels that were
@@ -239,9 +240,11 @@ impl Expanded {
         rows + if shared { 0 } else { last.bytes() }
     }
 
-    /// Free the row of the least depth. Return `None` if all rows are empty.
+    /// Free the row of the least depth. Return `None` if this would free no memory.
     fn free_first(&mut self) -> Option<()> {
-        let row = self.rows.iter_mut().find(|row| !row.is_empty())?;
+        let (_, last) = &self.last;
+        let mut rows = self.rows.iter_mut();
+        let row = rows.find(|row| !row.is_empty() && !Arc::ptr_eq(row, last))?;
         *row = Arc::default();
         Some(())
     }
@@ -271,8 +274,14 @@ impl Layers {
         self.waiting.iter().map(SortedLabels::bytes).sum::<usize>() + self.expanded.bytes()
     }
 
+    /// The size of the labels that wait at `depth`.
+    pub fn waiting_bytes(&self, depth: u16) -> usize {
+        (self.waiting.get(usize::from(depth))).map_or(0, SortedLabels::bytes)
+    }
+
     /// Forget the expanded labels of the least depth. A later pass can then expand labels that they
-    /// cover, but `last` still covers those of the next depth. Return `None` if none are left.
+    /// cover, but `last` still covers those of the next depth. Return `None` if this would free no
+    /// memory.
     pub fn forget_expanded(&mut self) -> Option<()> {
         self.expanded.free_first()
     }
@@ -568,10 +577,19 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
     let slow = || sources(3, 9, &Expanded::default());
     let mut last = Expanded::default();
     last.add(3, slow()).unwrap();
+    // The row is the same allocation as `last`.
+    assert_eq!(last.bytes(), slow().bytes());
+    assert!(last.free_first().is_none());
     let mut row = Expanded::default();
     row.add(3, slow()).unwrap();
     row.add(9, SortedLabels::default()).unwrap();
-    for expanded in [&last, &row] {
+    let mut freed = Expanded::default();
+    freed.add(3, slow()).unwrap();
+    // This copies the row, so it is not the same allocation as `last` any more.
+    freed.add(3, slow()).unwrap();
+    freed.free_first().unwrap();
+    assert!(freed.rows[3].is_empty());
+    for expanded in [&last, &row, &freed] {
         for (depth, left) in [(2, 1), (3, 1), (4, 0), (5, 1)] {
             assert_eq!(sources(depth, 6, expanded).len(), left, "{depth}");
         }

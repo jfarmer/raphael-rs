@@ -1,33 +1,31 @@
 //! Try full quality at successive fixed lengths, then resolve any remaining
 //! query with Contour's all-length search.
-mod algebra;
 mod bound_table;
 mod contour;
-mod graph;
 mod horizon;
-mod label_list;
 mod layer;
-mod memory;
-mod number;
 mod query;
-mod reach;
 mod repair;
 mod shared_action;
-mod skyline;
 mod state_block;
-mod strip;
 mod trace;
+mod view;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;
+use dp_tables::memory::MemoryBudget;
 use horizon::HorizonSolver;
-use memory::Budget;
 use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
 use raphael_sim::{Action, SimulationState};
 
-/// A web page cannot have more than 4 GiB. The budget is the same on all platforms, so that a craft
-/// has the same tables everywhere.
-const MEMORY: Budget = Budget::for_application(1 << 32);
+/// A web page cannot have more than 4 GiB. The search gets nine tenths of it. The rest is for what
+/// the search does not count, such as temporary copies. The budget is the same on all platforms, so
+/// that a craft has the same tables everywhere.
+const MEMORY: MemoryBudget = MemoryBudget(((1u64 << 32) / 10 * 9) as usize);
+const _: () = assert!(MEMORY.0 as u64 == (1 << 32) / 10 * 9);
+/// The most memory for the tables of one search. The rest of the budget is for the states that the
+/// search keeps, because their number is not known in advance.
+const TABLE_BYTES: MemoryBudget = MemoryBudget(MEMORY.0 / 3);
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Statistics {
@@ -93,7 +91,8 @@ impl<'a> TropicalSolver<'a> {
     /// - [SolverException::Interrupted] for cancellation.
     /// - [SolverException::SearchQueueCapacityExceeded] if the search expands more labels
     ///   than a `u32` can index, or goes past 21,842 steps.
-    /// - [SolverException::OutOfMemory] if there is no memory left for the search.
+    /// - [SolverException::OutOfMemory] if there is no memory left for the search, or if it needs
+    ///   more than its budget, which is the same on all platforms.
     /// - [SolverException::InternalError] if the simulator rejects the macro that was found.
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = Statistics::default();

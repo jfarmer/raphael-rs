@@ -1,18 +1,20 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
     Effects, SimulationState, Statistics,
-    bound::{BuiltBound, Frozen, PlannedBound, Refusals},
+    bound::{BuiltBound, PlannedBound},
 };
 use crate::tropical::bound_table::BoundTable;
+use crate::tropical::view::{BoxedView, Frozen};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
+use dp_tables::Refusal;
 use std::num::NonZeroU8;
 
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
     bound: BuiltBound,
     /// Why better tables were not built.
-    refusals: Refusals,
+    refusals: Vec<Refusal>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,7 +55,7 @@ impl Ceiling {
 
 /// This only writes to the log. Formal verification treats it as a function without a body, so
 /// keep the logging out of `PooledQualityBound::build`.
-fn warn_unavailable(refusals: &Refusals) {
+fn warn_unavailable(refusals: &[Refusal]) {
     log::warn!("Searching without a pooled bound: {refusals:?}");
 }
 
@@ -69,8 +71,8 @@ impl PooledQualityBound {
         let (bound, refusals) = planned.build(stop, stats)?;
         let target = sim.max_quality;
         let ceiling = match &bound {
-            BuiltBound::Table(bound) => {
-                let root = bound.upper(SimulationState::new(&sim));
+            BuiltBound::Table(table) => {
+                let root = u32::try_from(table.upper(SimulationState::new(&sim))).ok();
                 Ceiling::from_root(target, root).ok_or(SolverException::NoSolution)?
             }
             BuiltBound::SearchWithoutTable => {
@@ -86,7 +88,7 @@ impl PooledQualityBound {
     }
 
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
-        self.refusals.out_of_memory()
+        self.refusals.contains(&Refusal::OutOfMemory)
     }
 
     #[cfg(test)]
@@ -94,14 +96,14 @@ impl PooledQualityBound {
         Self {
             ceiling: Ceiling::without_table(target),
             bound: BuiltBound::SearchWithoutTable,
-            refusals: Refusals::table_too_large(),
+            refusals: vec![Refusal::TooLarge],
         }
     }
 
     #[cfg(test)]
-    pub(super) fn table(&self) -> &super::bound::Bound {
+    pub(super) fn table(&self) -> &crate::tropical::view::ContourTable {
         match &self.bound {
-            BuiltBound::Table(bound) => bound,
+            BuiltBound::Table(table) => table,
             BuiltBound::SearchWithoutTable => panic!("test requires a pooled table"),
         }
     }
@@ -112,7 +114,7 @@ impl PooledQualityBound {
 
     pub(in crate::tropical) fn bytes(&self) -> usize {
         match &self.bound {
-            BuiltBound::Table(bound) => bound.bytes(),
+            BuiltBound::Table(table) => table.bytes(),
             BuiltBound::SearchWithoutTable => 0,
         }
     }
@@ -125,7 +127,7 @@ impl PooledQualityBound {
     #[inline]
     pub(super) fn upper(&self, state: SimulationState) -> Option<u32> {
         match &self.bound {
-            BuiltBound::Table(bound) => bound.upper(state),
+            BuiltBound::Table(table) => u32::try_from(table.upper(state)).ok(),
             BuiltBound::SearchWithoutTable => Some(u32::from(self.ceiling.target)),
         }
     }
@@ -141,11 +143,11 @@ impl PooledQualityBound {
 }
 
 impl<'a> BoundTable for &'a PooledQualityBound {
-    type Frozen = Frozen<'a>;
+    type Frozen = Frozen<'a, BoxedView>;
 
-    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a>> {
+    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a, BoxedView>> {
         match &self.bound {
-            BuiltBound::Table(bound) => bound.freeze(effects),
+            BuiltBound::Table(table) => table.freeze(effects),
             BuiltBound::SearchWithoutTable => None,
         }
     }

@@ -1,5 +1,5 @@
 //! Exact prices for a growing set of cuts, by the dual simplex method.
-use crate::tropical::algebra::{MaxPlus, Monomial};
+use super::{MaxPlus, Monomial};
 use std::num::TryFromIntError;
 
 /// The least `level` such that some nonnegative prices satisfy all constraints added so far.
@@ -7,8 +7,8 @@ use std::num::TryFromIntError;
 /// The variables are `level`, the prices and the slack of each constraint. All are nonnegative.
 /// The free variables are zero at the current solution, and the others are affine functions of
 /// them. All numbers are integers over one common denominator.
-#[derive(Clone)]
-pub(super) struct Simplex<const N: usize> {
+#[derive(Clone, Debug)]
+pub struct Simplex<const N: usize> {
     denominator: i64,
     free: Vec<usize>,
     /// For each variable, the coefficients of the free variables and then the constant.
@@ -16,8 +16,8 @@ pub(super) struct Simplex<const N: usize> {
 }
 
 /// The least level and the prices that attain it. All are over `denominator`, which is positive.
-#[derive(Clone, Copy)]
-pub(super) struct Solution<const N: usize> {
+#[derive(Clone, Copy, Debug)]
+pub struct Solution<const N: usize> {
     pub level: i64,
     pub prices: [i64; N],
     pub denominator: i64,
@@ -25,7 +25,7 @@ pub(super) struct Solution<const N: usize> {
 
 impl<const N: usize> Solution<N> {
     /// Whether the value of `term` is below the level at these prices.
-    pub(super) fn is_slack(&self, term: Monomial<N>) -> bool {
+    pub fn is_slack(&self, term: Monomial<N>) -> bool {
         let prices = self.prices.map(i128::from);
         term.widen::<i128>().eval(prices, self.denominator.into()).0 < self.level.into()
     }
@@ -36,7 +36,7 @@ const LEVEL: usize = 0;
 
 /// No prices satisfy the constraints, or the numbers became too large.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Unsolved;
+pub struct Unsolved;
 
 impl From<TryFromIntError> for Unsolved {
     fn from(_: TryFromIntError) -> Self {
@@ -44,11 +44,17 @@ impl From<TryFromIntError> for Unsolved {
     }
 }
 
+impl<const N: usize> Default for Simplex<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const N: usize> Simplex<N> {
     /// The column of the constants. The columns before it are in the order of `free`.
     const CONSTANT: usize = N + 1;
 
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         let unit = |i| (0..N + 2).map(|j| i64::from(j == i)).collect();
         Self {
             denominator: 1,
@@ -57,7 +63,7 @@ impl<const N: usize> Simplex<N> {
         }
     }
 
-    pub(super) fn solution(&self) -> Solution<N> {
+    pub fn solution(&self) -> Solution<N> {
         Solution {
             level: self.rows[LEVEL][Self::CONSTANT],
             prices: std::array::from_fn(|i| self.rows[LEVEL + 1 + i][Self::CONSTANT]),
@@ -65,13 +71,15 @@ impl<const N: usize> Simplex<N> {
         }
     }
 
-    /// Require that the value of `term` is at most the level.
-    pub(super) fn bound(&mut self, term: Monomial<N>) -> Result<(), Unsolved> {
+    /// Require that the value of `term` is at most the level. After an error, the simplex must not
+    /// be used again.
+    pub fn bound(&mut self, term: Monomial<N>) -> Result<(), Unsolved> {
         self.require(1, term)
     }
 
-    /// Require that the value of `term` is not positive.
-    pub(super) fn forbid(&mut self, term: Monomial<N>) -> Result<(), Unsolved> {
+    /// Require that the value of `term` is not positive. After an error, the simplex must not be
+    /// used again.
+    pub fn forbid(&mut self, term: Monomial<N>) -> Result<(), Unsolved> {
         self.require(0, term)
     }
 

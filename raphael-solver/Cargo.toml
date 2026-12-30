@@ -9,14 +9,16 @@ workspace = true
 crate-type = ["rlib"]
 
 [dependencies]
+dp-tables = { workspace = true }
 raphael-sim = { workspace = true }
+tropical-algebra = { workspace = true }
 rustc-hash = "2.1.1"
 bitfield-struct = "0.12.1"
 rayon = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true, optional = true }
 web-time = { workspace = true }
-wide = "0.8.2"
+wide = { workspace = true }
 strum = "0.27"
 smallvec = { version = "1.15.1", features = ["const_generics", "union"] }
 bump-scope = "2.2.0"
