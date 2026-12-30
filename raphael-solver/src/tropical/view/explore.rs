@@ -191,8 +191,8 @@ impl Move {
 }
 
 /// `moves` must be sorted by `Move::key` and then by cost.
-fn without_beaten(moves: impl Iterator<Item = Move>) -> Vec<Move> {
-    let mut kept: Vec<Move> = Vec::new();
+fn without_beaten(moves: Vec<Move>) -> Vec<Move> {
+    let mut kept: Vec<Move> = Vec::with_capacity(moves.len());
     let mut group = 0;
     for new in moves {
         if kept.last().is_some_and(|last| last.to != new.to) {
@@ -594,8 +594,8 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 moves.push(Move { to, edges, is_pair });
             }
         });
-        moves.sort_by_key(|m| (m.key(), m.edges[0].cost));
-        let kept = without_beaten(moves.into_iter()).into_iter();
+        moves.sort_unstable_by_key(|m| (m.key(), m.edges[0].cost));
+        let kept = without_beaten(moves).into_iter();
         let outcomes = kept.map(|Move { to, edges, is_pair }| {
             let [a, b] = std::array::from_fn(|i| (to[i], edges[i]));
             if is_pair {
@@ -627,10 +627,11 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 && (perfection || Self::perfection(buffs) == Self::perfection(first))
                 && (muscle_memory || buffs.muscle_memory() == first.muscle_memory())
         };
+        let views: Vec<_> = sources.iter().map(|&buffs| self.constant(buffs)).collect();
         for combo in &self.setup.actions {
             // Whether the combo reads Trained Perfection and Muscle Memory.
             let mut reads = [true; 2];
-            for (i, &buffs) in sources.iter().enumerate() {
+            for (i, (&buffs, &from)) in sources.iter().zip(&views).enumerate() {
                 if i > 0
                     && like_first(buffs)
                     && (!reads[0] || Self::perfection(buffs) == Self::perfection(first))
@@ -638,7 +639,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 {
                     continue;
                 }
-                let after = self.play(node, buffs, combo, &mut add);
+                let after = self.play(node, buffs, from, combo, &mut add);
                 if let (0, Some(after)) = (i, after) {
                     reads = [
                         combo.contains(&Action::TrainedPerfection)
@@ -661,6 +662,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         &self,
         node: State,
         buffs: Effects,
+        from: View,
         combo: &[Action],
         mut add: impl FnMut(MergedStep),
     ) -> Option<SimulationState> {
@@ -685,7 +687,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         let units = restored + i32::from(after.effects.manipulation());
         let step = MergedStep {
             before: buffs,
-            from: self.constant(buffs),
+            from,
             to: self.constant(after_buffs),
             after: after_buffs,
             losses: cases.map(|(loss, _)| loss),
@@ -1112,7 +1114,8 @@ mod tests {
                     let after = play(&settings, state, &[action]).unwrap();
                     let mut found = None;
                     let node = explorer.root();
-                    explorer.play(node, state.effects, &[action], |step| {
+                    let from = explorer.constant(state.effects);
+                    explorer.play(node, state.effects, from, &[action], |step| {
                         found = Some(step.changes[0][1]);
                     });
                     let restored = units(&after) - units(&state);
