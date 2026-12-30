@@ -36,6 +36,8 @@ pub(crate) struct MoveList<W> {
     /// Where the moves of each row end in `singles` and `pairs`. The first entry is for the moves
     /// before row 0.
     ends: Vec<[usize; 2]>,
+    /// The highest cost of a move.
+    most_cost: usize,
 }
 
 impl<W> MoveList<W> {
@@ -46,6 +48,7 @@ impl<W> MoveList<W> {
             pairs: Vec::new(),
             pair_edges: Vec::new(),
             ends: vec![[0; 2]],
+            most_cost: 0,
         };
         for moves in rows {
             for outcomes in moves {
@@ -62,6 +65,8 @@ impl<W> MoveList<W> {
             }
             all.ends.push([all.singles.len(), all.pairs.len()]);
         }
+        let packed = all.singles.iter().chain(all.pairs.iter().flatten());
+        all.most_cost = packed.map(|m| m.cost.into()).max().unwrap_or(0);
         all.singles.shrink_to_fit();
         all.single_edges.shrink_to_fit();
         all.pairs.shrink_to_fit();
@@ -83,6 +88,7 @@ impl<W> MoveList<W> {
             pairs,
             pair_edges,
             ends,
+            most_cost: _,
         } = self;
         vec_bytes(singles)
             + vec_bytes(single_edges)
@@ -128,6 +134,13 @@ impl<W: Copy> Moves<W> {
         };
         let singles = singles.map(move |i| Outcomes::Single(single(i)));
         singles.chain(pairs.map(move |i| Outcomes::Worst(pair(i))))
+    }
+
+    fn most_cost(&self) -> usize {
+        match self {
+            Self::Own(list) => list.most_cost,
+            Self::Shared { list, .. } => list.most_cost,
+        }
     }
 
     /// The number of moves of `row`. A move with two outcomes counts twice.
@@ -295,7 +308,8 @@ impl<'a, C: Encoding> Earlier<'a, C> {
 
 impl<N: Node, C: Encoding> Plan<N, C> {
     /// Write the first `rows` rows of layer `t` into `layer`, which can have the values of another
-    /// layer. `earlier` has the layers before it, the newest one first, as far back as a move reads.
+    /// layer. `earlier` has the layers before it, the newest one first, at least as far back as a move
+    /// reads.
     pub(crate) fn fill_layer<'a>(
         &self,
         t: usize,
@@ -306,7 +320,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         C: 'a,
     {
         let to = self.layout.layers[t].needed;
-        let earlier = (0..t).rev().zip(earlier).map(|(left, cells)| {
+        let layers = (0..t).rev().take(self.moves.most_cost());
+        let earlier = layers.zip(earlier).map(|(left, cells)| {
             let from = self.layout.layers[left].needed;
             let can_end = match self.complete {
                 Complete::WithLeftovers => true,

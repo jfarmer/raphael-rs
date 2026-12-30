@@ -49,7 +49,7 @@ impl PlannedBound {
     /// The memory that `build` needs for the table and for filling it.
     pub(in crate::tropical) fn bytes(&self) -> usize {
         let accepted = self.first.accepted.as_ref();
-        accepted.map_or(0, |planned| planned.table.estimate().peak_bytes)
+        accepted.map_or(0, |planned| planned.table.peak_bytes())
     }
 
     /// Return `None` if no table fits.

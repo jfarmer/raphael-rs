@@ -358,6 +358,10 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             .collect()
     }
 
+    pub fn node_map(&self) -> &NodeMap<N> {
+        &self.rows.node_map
+    }
+
     /// The value of a cell to which no move leads.
     pub(crate) fn nothing(&self) -> C::Cell {
         match self.complete {

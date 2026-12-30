@@ -946,6 +946,11 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
         self.cells.estimate()
     }
 
+    /// The most memory while the table is filled.
+    pub fn peak_bytes(&self) -> usize {
+        self.estimate().peak_bytes + self.cells.node_map().bytes()
+    }
+
     pub fn fill(self, stop: &AtomicFlag) -> Result<Table<V>, BuildError> {
         Ok(Table {
             setup: self.setup,
@@ -981,7 +986,7 @@ pub const NO_WALK: i32 = -1;
 
 impl<V: Fn(&Craft) -> View> Table<V> {
     pub fn bytes(&self) -> usize {
-        self.cells.own_bytes() + self.cells.shared_bytes()
+        self.cells.own_bytes() + self.cells.shared_bytes() + self.cells.node_map().bytes()
     }
 
     /// Return `None` if the table has no crafts with these buffs.
