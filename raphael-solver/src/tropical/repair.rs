@@ -15,7 +15,7 @@ pub(super) struct Repair {
 impl Repair {
     pub fn options(sim: &Settings) -> [Option<Self>; 3] {
         let units = i32::from(sim.max_durability.div_ceil(5).saturating_sub(1));
-        // `Budget::new` computes both its price and its credit from these numbers. Horizon and
+        // `view::contour::Durability` has a price and a credit from these numbers. Horizon and
         // `Classes` use them for the constraints on their prices.
         [
             sim.is_action_allowed::<MasterMend>().then_some(Self {

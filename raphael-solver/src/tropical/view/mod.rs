@@ -114,7 +114,7 @@ const CP: i32 = 2000;
 const DURABILITY: i32 = 100;
 
 /// The one or two losses next to `loss`, and the quality of each case above that of the craft.
-fn cases(losses: &[u16], loss: u16) -> [(u8, i32); 2] {
+pub(super) fn cases(losses: &[u16], loss: u16) -> [(u8, i32); 2] {
     let level = losses.partition_point(|&p| p < loss);
     if losses[level] == loss {
         return [(level as u8, 0); 2];

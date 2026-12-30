@@ -3,22 +3,14 @@
 //! For each length the real simulator determines legality. Relaxed remaining
 //! rewards can reject a prefix, but only an exhausted layer can win.
 //! If Horizon gives up at a length, Contour solves the whole craft from the start.
-/// The base's tables, to compare `bound_next` with them.
-#[cfg(test)]
-#[allow(dead_code)]
 mod bound;
-mod bound_next;
-/// The base's table, to compare `durability_next` with it.
-#[cfg(test)]
 mod durability;
-mod durability_next;
 mod settings;
 
 use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
-    graph::BoundError,
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth},
     reversed,
     shared_action::SharedAction,
@@ -31,9 +23,9 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo},
     utils::ScopedTimer,
 };
-use bound_next::{Axis, Bound, Child, ChildBound, Frozen, LayerBound, Verdict};
+use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
 use dp_tables::label_list::append;
-use durability_next::{DurabilityGraph, ProgressInSteps};
+use durability::{DurabilityGraph, ProgressInSteps};
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use settings::{CapExcluded, HorizonSettings};
@@ -52,7 +44,7 @@ const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this, unless
 /// the columns of its table are wide.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
-/// The number of cell updates (see `Layout::work`) that filling Contour's table does in the
+/// The number of cell updates (see `Estimate::updates`) that filling Contour's table does in the
 /// time in which Horizon expands one label. This is the median of 476 crafts in a native build on
 /// a GitHub runner. `Bound::choose_prices` assumes that updates of Horizon's tables take as long.
 const UPDATES_PER_LABEL: u64 = 3_900;

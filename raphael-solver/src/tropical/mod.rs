@@ -2,7 +2,6 @@
 //! query with Contour's all-length search.
 mod bound_table;
 mod contour;
-mod graph;
 mod horizon;
 mod layer;
 mod query;

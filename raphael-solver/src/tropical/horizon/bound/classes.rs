@@ -7,14 +7,12 @@
 //! monomial after it divided by the monomial before it. A class has the moves of all its states,
 //! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
 //! nonnegative value, so the value at any prices is an upper bound.
-use super::{Graph, PERFECTION_UNITS, budget};
+use super::{PERFECTION_UNITS, PriceGraph, Way, budget};
 use crate::{
     AtomicFlag,
-    tropical::{
-        graph::{LossLevel, Node, NodeId},
-        repair::Repair,
-    },
+    tropical::{repair::Repair, view::State},
 };
+use dp_tables_next::Outcomes;
 use raphael_sim::*;
 use rustc_hash::FxHashMap;
 use tropical_algebra::{
@@ -26,7 +24,7 @@ use tropical_algebra::{
 type Holdings = Monomial<9>;
 const CP: Holdings = Holdings::variable(0);
 const DURABILITY: Holdings = Holdings::variable(1);
-/// Columns of the grid covered beyond the demand.
+/// The demand that is covered beyond that of the craft.
 const GAIN: Holdings = Holdings::variable(2);
 const STEADY_HAND: Holdings = Holdings::variable(3);
 const HEART: Holdings = Holdings::variable(4);
@@ -51,8 +49,8 @@ struct Key {
 }
 
 impl Key {
-    fn new(node: Node) -> Self {
-        let mut e = node.effects;
+    fn new(node: &State) -> Self {
+        let mut e = node.buffs;
         let bit = |turns, i| u8::from(turns > 0) << i;
         // The guard only decides whether Poor can hit.
         if e.quality_actions_allowed() {
@@ -78,81 +76,74 @@ impl Key {
 }
 
 struct Partition<'a> {
-    g: &'a Graph,
+    graph: &'a PriceGraph,
     ids: FxHashMap<Key, usize>,
     keys: Vec<Key>,
-    /// The class of each node, and its turns.
-    nodes: Vec<(usize, Holdings)>,
 }
 
 impl<'a> Partition<'a> {
-    fn new(g: &'a Graph) -> Self {
+    fn new(graph: &'a PriceGraph) -> Self {
         let mut ids = FxHashMap::default();
         let mut keys = Vec::new();
-        let nodes = g
-            .nodes
-            .by_id()
-            .iter()
-            .map(|&node| {
-                let key = Key::new(node);
-                let class = *ids.entry(key).or_insert_with(|| {
-                    keys.push(key);
-                    keys.len() - 1
-                });
-                let e = node.effects;
-                let turns = WASTE_NOT.powi(e.waste_not().into())
-                    * INNOVATION.powi(e.innovation().into())
-                    * VENERATION.powi(e.veneration().into());
-                (class, turns)
-            })
-            .collect();
-        Self {
-            g,
-            ids,
-            keys,
-            nodes,
+        for (&node, _) in graph.graph.nodes() {
+            let key = Key::new(&node);
+            ids.entry(key).or_insert_with(|| {
+                keys.push(key);
+                keys.len() - 1
+            });
         }
+        Self { graph, ids, keys }
+    }
+
+    /// The class of a node, and its turns.
+    fn class(&self, node: &State) -> (usize, Holdings) {
+        let e = node.buffs;
+        let turns = WASTE_NOT.powi(e.waste_not().into())
+            * INNOVATION.powi(e.innovation().into())
+            * VENERATION.powi(e.veneration().into());
+        (self.ids[&Key::new(node)], turns)
     }
 
     /// The moves of all nodes, each with its class.
     ///
     /// A touch that Poor can hit is worth the smaller of its two outcomes. The move for Normal alone
     /// therefore gives an upper bound. Only Poor leads to the nodes with a possible loss, so
-    /// their moves are left out. This needs `LossSamples::NONE_AND_ANY`: with more samples both
-    /// outcomes can have a possible loss.
+    /// their moves are left out. This needs `LOSSES` with only two losses: with more, both outcomes can
+    /// have a possible loss.
     fn moves(&self) -> impl Iterator<Item = (usize, Move)> {
-        let g = self.g;
-        let rows = self.nodes.iter().zip(&g.edges).zip(&g.tick);
-        let rows = rows
-            .zip(g.nodes.by_id())
-            .filter(|(_, node)| node.loss == LossLevel::NONE);
-        rows.flat_map(move |(((&(class, before), row), &tick), _)| {
+        let nodes = self.graph.graph.nodes();
+        let nodes = nodes.filter(|(node, _)| node.loss == 0);
+        nodes.flat_map(move |(node, moves)| {
+            let (class, before) = self.class(node);
             let before = before.powi(-1);
-            let to = move |NodeId(id): NodeId, term: Holdings| {
-                debug_assert_eq!(g.nodes.by_id()[id].loss, LossLevel::NONE);
-                let (child, after) = self.nodes[id];
-                let term = term * before * after;
-                (class, Move { child, term })
-            };
-            let normal = row.either.iter().map(|[normal, _]| normal);
-            let moves = row.single.iter().chain(normal).map(move |e| {
-                let uses = |limited| i32::from(e.limited == Some(limited));
-                let powers = [
-                    -e.cp,
-                    -e.dur,
-                    e.to.gain.into(),
-                    -uses(LimitedUse::StellarSteadyHand),
-                    -uses(LimitedUse::HeartAndSoul),
-                    -uses(LimitedUse::QuickInnovation),
-                    0,
-                    0,
-                    0,
-                ];
-                to(e.to.child, Holdings::new(e.reward, powers))
-            });
-            std::iter::once(to(tick, Holdings::ONE)).chain(moves)
+            moves.flat_map(move |outcomes| {
+                let (Outcomes::Single((child, edge)) | Outcomes::Worst([(child, edge), _])) =
+                    outcomes;
+                debug_assert_eq!(child.loss, 0);
+                let (child, after) = self.class(child);
+                edge.ways(&self.graph.ways).iter().map(move |way| {
+                    let term = holdings(way, edge.needs_covered()) * before * after;
+                    (class, Move { child, term })
+                })
+            })
         })
     }
+}
+
+/// What a way adds to the holdings of a state, without the turns.
+fn holdings(way: &Way, gain: u16) -> Holdings {
+    let powers = [
+        way.cp.into(),
+        way.units.into(),
+        gain.into(),
+        way.charges.into(),
+        way.heart_and_soul.into(),
+        way.quick_innovation.into(),
+        0,
+        0,
+        0,
+    ];
+    Holdings::new(way.reward, powers)
 }
 
 /// Prices with a common denominator. `u32` makes formal verification easier, because the product
@@ -212,13 +203,13 @@ pub(super) enum CapCheck {
 }
 
 pub(super) struct Classes<'a> {
-    g: &'a Graph,
+    graph: &'a PriceGraph,
     moves: Vec<Vec<Move>>,
 }
 
 impl<'a> Classes<'a> {
-    pub(super) fn new(g: &'a Graph) -> Self {
-        let partition = Partition::new(g);
+    pub(super) fn new(graph: &'a PriceGraph) -> Self {
+        let partition = Partition::new(graph);
         let keys = &partition.keys;
         let free = |child| Move {
             child,
@@ -258,7 +249,7 @@ impl<'a> Classes<'a> {
             let weaker = key.weaker().filter_map(|key| partition.ids.get(&key));
             moves.extend(weaker.map(|&child| free(child)));
         }
-        Self { g, moves }
+        Self { graph, moves }
     }
 
     /// Look for prices that show that no macro reaches the progress and the quality cap.
@@ -271,12 +262,10 @@ impl<'a> Classes<'a> {
         self.search(stop).unwrap_or(CapCheck::Unknown)
     }
 
-    pub(super) fn search(&self, stop: &AtomicFlag) -> Result<CapCheck, Unsolved> {
-        let nodes = &self.g.nodes;
-        let sim = &nodes.settings.simulator_settings;
-        let (demand, reward) = nodes
-            .relaxation
-            .project(sim.max_progress.into(), sim.max_quality.into());
+    fn search(&self, stop: &AtomicFlag) -> Result<CapCheck, Unsolved> {
+        let model = &self.graph.model;
+        let sim = &model.settings.simulator_settings;
+        let (demand, reward) = model.terms.root(sim);
         let mut cuts = Simplex::new();
         // The graph has no moves for repairs, so `value` is an upper bound only if no repair gains
         // anything at the prices.

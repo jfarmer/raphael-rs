@@ -16,9 +16,9 @@ pub struct Edge {
     /// An index into `Counted::ways`.
     ways: u32,
     way_count: u32,
-    steps: u8,
+    pub steps: u8,
     cover: u16,
-    can_end: bool,
+    pub can_end: bool,
     /// How much less value the step gives than with the first outcome.
     less_value: i32,
 }

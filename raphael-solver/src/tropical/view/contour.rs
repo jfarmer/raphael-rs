@@ -3,9 +3,12 @@ use super::{
     Craft, View,
     explore::{BoxedView, Merged, Planned, Setup, Table, accepted},
 };
-use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS, utils::maximum_muscle_memory_utilization};
+use crate::{
+    AtomicFlag, actions::FULL_SEARCH_ACTIONS, tropical::repair::Repair,
+    utils::maximum_muscle_memory_utilization,
+};
 use dp_tables_next::{BLOCK, BuildError, Refusal};
-use raphael_sim::{ImmaculateMend, Manipulation, MasterMend, Settings, TricksOfTheTrade};
+use raphael_sim::{Settings, TricksOfTheTrade};
 use std::num::NonZeroUsize;
 
 // The widths of a column in thousandths of the base progress, the best one first. Most actions are a
@@ -43,23 +46,18 @@ pub struct Durability {
 
 impl Durability {
     pub fn new(settings: &Settings) -> Self {
-        let most = i32::from(settings.max_durability.div_ceil(5)) - 1;
-        let repairs = [
-            (settings.is_action_allowed::<MasterMend>(), 88, most.min(6)),
-            (settings.is_action_allowed::<Manipulation>(), 96, 8),
-            (settings.is_action_allowed::<ImmaculateMend>(), 112, most),
-        ];
-        let repairs = repairs.into_iter().filter(|r| r.0 && r.2 > 0);
-        let repairs: Vec<_> = repairs.map(|(_, cp, units)| (cp, units)).collect();
-        let mut cheapest = (100, 1);
-        for &(cp, units) in &repairs {
-            if cp * cheapest.1 < cheapest.0 * units {
-                cheapest = (cp, units);
+        let repairs = Repair::options(settings).into_iter().flatten();
+        let repairs: Vec<_> = repairs.filter(|repair| repair.units > 0).collect();
+        let mut cheapest = Repair { cp: 100, units: 1 };
+        for &repair in &repairs {
+            if repair.cp * cheapest.units < cheapest.cp * repair.units {
+                cheapest = repair;
             }
         }
-        let price = (UNITS_PER_CP * cheapest.0 + cheapest.1 / 2) / cheapest.1;
+        let Repair { cp, units } = cheapest;
+        let price = (UNITS_PER_CP * cp + units / 2) / units;
         let (mut extra, mut per) = (0, 1);
-        for (cp, units) in repairs {
+        for Repair { cp, units } in repairs {
             let gain = units * price - UNITS_PER_CP * cp;
             if gain * per > cp * extra {
                 (extra, per) = (gain, cp);

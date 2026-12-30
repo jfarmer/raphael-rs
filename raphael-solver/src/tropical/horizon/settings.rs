@@ -1,5 +1,5 @@
 //! The settings of Horizon, and what a proof for them shows about the craft.
-use super::{CheckedSettings, CraftSettings, MAX_HORIZON, bound_next::Excluded};
+use super::{CheckedSettings, CraftSettings, MAX_HORIZON, bound::Excluded};
 use std::ops::Deref;
 
 /// The settings with only the CP and durability that `MAX_HORIZON` steps can use. The search
