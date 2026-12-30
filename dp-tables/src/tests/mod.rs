@@ -864,6 +864,31 @@ fn shared_budgets_are_the_best_of_their_group() {
 }
 
 #[test]
+fn task_cells_change_no_bound() {
+    for_random_shapes(12, 50, |graph, shape| {
+        let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+        let expected = fill(&plan);
+        for (cells, rows) in [
+            (0, 0),
+            (1, 1),
+            (64, 7),
+            (usize::MAX, usize::MAX.div_ceil(10)),
+        ] {
+            let plan = plan.clone().task_cells(cells);
+            assert_eq!(plan.rows_per_task(10), rows);
+            let table = fill(&plan);
+            for position in all_positions(graph) {
+                assert_eq!(
+                    table.bound(position),
+                    expected.bound(position),
+                    "{position:?}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn growing_with_buffers() {
     let stop = AtomicFlag::new();
     let stopped = AtomicFlag::new();

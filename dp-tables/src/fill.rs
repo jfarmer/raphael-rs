@@ -9,9 +9,9 @@ use crate::{
 use rayon::prelude::*;
 use std::{ops::Range, sync::Arc};
 
-/// The fewest cells that a thread fills. Every layer waits for all of its rows, so waking threads
+/// The default of `Plan::task_cells`. Every layer waits for all of its rows, so waking threads
 /// for less would cost more than it saves.
-pub(crate) const LEAST_CELLS: usize = 1024;
+pub(crate) const TASK_CELLS: usize = 1024;
 
 /// The moves of the rows of a plan.
 pub(crate) enum Moves<W> {
@@ -377,7 +377,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             .par_chunks_exact_mut(width)
             .zip(&self.rows.last)
             .enumerate()
-            .with_min_len(LEAST_CELLS.div_ceil(width))
+            .with_min_len(self.rows_per_task(width))
             // No move from a needed cell leads to the rows that are left out.
             .filter(|&(_, (_, &last))| t <= last.into())
             .for_each(|(row, (cells, _))| {

@@ -3,7 +3,7 @@ use crate::{
     AtomicFlag, BuildError, Complete, Encoding, Interrupted, NoWalk, Node, OneScore, Outcomes,
     Position, Refusal, Walk, X8,
     buffers::{Buffers, Window},
-    fill::{LEAST_CELLS, Moves},
+    fill::Moves,
     graph::{KnownNode, NodeId, NodeMap, unique_number},
     layout::{Layer, Layout, Strip},
     memory::vec_bytes,
@@ -202,6 +202,8 @@ pub struct Plan<N, C: Encoding> {
     pub(crate) most_demand: usize,
     /// See `Plan::window`. It does not depend on `layout`, so the clones of a plan share it.
     pub(crate) window: Arc<OnceLock<Window>>,
+    /// See `Plan::task_cells`.
+    pub(crate) task_cells: usize,
 }
 
 // `derive` would ask for `N: Clone`.
@@ -216,6 +218,7 @@ impl<N, C: Encoding> Clone for Plan<N, C> {
             layout: self.layout.clone(),
             most_demand: self.most_demand,
             window: Arc::clone(&self.window),
+            task_cells: self.task_cells,
         }
     }
 }
@@ -231,8 +234,13 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 
     /// Lever, speed only. The fewest cells that a thread fills.
     #[must_use]
-    pub fn task_cells(self, _cells: usize) -> Self {
-        self
+    pub fn task_cells(self, task_cells: usize) -> Self {
+        Self { task_cells, ..self }
+    }
+
+    /// The fewest rows of `width` cells that a thread fills.
+    pub(crate) fn rows_per_task(&self, width: usize) -> usize {
+        self.task_cells.div_ceil(width)
     }
 
     pub fn estimate(&self) -> Estimate {
@@ -604,7 +612,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
                     cells.par_extend(rayon::iter::repeat_n(plan.nothing(), size));
                     self.groups.push(cells);
                 }
-                self.raise(t, &layer);
+                self.raise(t, &layer, plan);
                 buffers.push(layer, t, &self.layout);
             } else {
                 let mut layer = next_group();
@@ -624,7 +632,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
 
     /// Raise the cells of layer `t` to the values in `layer`, which has all rows in the order in which
     /// they are filled.
-    fn raise(&mut self, t: usize, layer: &[C::Cell]) {
+    fn raise(&mut self, t: usize, layer: &[C::Cell], plan: &Plan<N, C>) {
         let Layer {
             needed,
             rows,
@@ -634,7 +642,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
         let width = needed.width();
         (self.groups[group].par_chunks_exact_mut(stored.width()))
             .zip(&self.rows.stored[..rows])
-            .with_min_len(LEAST_CELLS.div_ceil(width))
+            .with_min_len(plan.rows_per_task(width))
             .for_each(|(cells, &row)| {
                 let cells = &mut cells[needed.lo() - stored.lo()..][..width];
                 let values = &layer[row as usize * width..][..width];

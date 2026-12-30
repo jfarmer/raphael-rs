@@ -3,7 +3,7 @@
 use crate::{
     AtomicFlag, BuildError, Encoding, Graph, NoWalk, Node, Refusal,
     buffers::long_reads,
-    fill::{MoveList, Moves},
+    fill::{MoveList, Moves, TASK_CELLS},
     graph::{EdgeId, KnownNode, Map, NodeId, Outcomes},
     layout::{Layout, Strip},
     memory::vec_bytes,
@@ -789,6 +789,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             layout: self.layout.clone(),
             most_demand: self.demand.into(),
             window: Arc::default(),
+            task_cells: TASK_CELLS,
         })
     }
 
