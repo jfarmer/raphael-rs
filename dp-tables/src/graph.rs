@@ -6,6 +6,7 @@ use crate::{
 };
 use rustc_hash::FxHashMap;
 use std::{
+    collections::hash_map::Entry,
     hash::Hash,
     sync::{
         Arc,
@@ -168,6 +169,10 @@ impl NodeMoves {
     /// Add the moves of the next node.
     fn push(&mut self, moves: impl Iterator<Item = Outcomes<(NodeId, EdgeId)>>) {
         self.all.extend(moves);
+        self.finish_node();
+    }
+
+    fn finish_node(&mut self) {
         self.ends.push(self.all.len());
     }
 
@@ -195,6 +200,107 @@ impl NodeMoves {
     }
 }
 
+// Later stages store the counts as u32 too, so the largest ID is u32::MAX - 1.
+fn next_id(len: usize) -> Result<u32, Refusal> {
+    match u32::try_from(len) {
+        Ok(id) if id < u32::MAX => Ok(id),
+        _ => Err(Refusal::TooLarge),
+    }
+}
+
+/// The nodes in discovery order double as the queue of nodes left to expand.
+struct GraphBuilder<N, E> {
+    nodes: Vec<N>,
+    ids: Map<N, NodeId>,
+    edges: Vec<E>,
+    moves: NodeMoves,
+    // Consecutive outcomes often lead to the same node. Skip the second lookup.
+    last: (N, NodeId),
+    limit: usize,
+}
+
+impl<N: Node, E> GraphBuilder<N, E> {
+    fn new(root: N, limit: usize) -> Result<Self, Refusal> {
+        if limit == 0 {
+            return Err(Refusal::TooManyNodes);
+        }
+        let first = (root, NodeId(0));
+        Ok(Self {
+            nodes: vec![root],
+            ids: Map::from_iter([first]),
+            edges: Vec::new(),
+            moves: NodeMoves::new(),
+            last: first,
+            limit,
+        })
+    }
+
+    fn pending(&self) -> &[N] {
+        &self.nodes[self.moves.len()..]
+    }
+
+    // Keep the cached destination in the row loop, even for moves with two outcomes.
+    #[inline(always)]
+    fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
+        if self.last.0 != to {
+            let id = match self.ids.entry(to) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    if self.nodes.len() >= self.limit {
+                        return Err(Refusal::TooManyNodes);
+                    }
+                    let id = NodeId(next_id(self.nodes.len())?);
+                    self.nodes.push(to);
+                    entry.insert(id);
+                    id
+                }
+            };
+            self.last = (to, id);
+        }
+        let id = EdgeId(next_id(self.edges.len())?);
+        self.edges.push(edge);
+        Ok((self.last.1, id))
+    }
+
+    fn push_row(&mut self, row: impl Iterator<Item = Outcomes<(N, E)>>) -> Result<(), Refusal> {
+        for outcomes in row {
+            let numbered = match outcomes {
+                Outcomes::Single(a) => Outcomes::Single(self.add_edge(a)?),
+                Outcomes::Worst([a, b]) => Outcomes::Worst([self.add_edge(a)?, self.add_edge(b)?]),
+            };
+            self.moves.all.push(numbered);
+        }
+        self.moves.finish_node();
+        Ok(())
+    }
+
+    fn finish(mut self) -> Graph<N, E> {
+        self.nodes.shrink_to_fit();
+        self.edges.shrink_to_fit();
+        self.moves.shrink_to_fit();
+        let node_map = NodeMap {
+            ids: self.ids,
+            graph: unique_number(),
+        };
+        let parts = Parts {
+            nodes: self.nodes,
+            node_map: Arc::new(node_map),
+            edges: self.edges,
+            moves: self.moves,
+        };
+        Graph {
+            parts: Arc::new(parts),
+        }
+    }
+}
+
+fn check_stop(stop: &AtomicFlag) -> Result<(), BuildError> {
+    if stop.is_set() {
+        return Err(BuildError::Interrupted);
+    }
+    Ok(())
+}
+
 impl<N, E> Clone for Graph<N, E> {
     fn clone(&self) -> Self {
         Self {
@@ -210,6 +316,12 @@ impl<N: Node, E> Graph<N, E> {
     /// If two moves of a node are equal, the graph has only the first one. `E` must have everything that
     /// the closures of the later stages read, because moves with equal edges get equal costs, covers
     /// and scores.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::Interrupted`] if `stop` is set before exploration or after any node.
+    /// The graph is refused with [`Refusal::TooManyNodes`] on discovering more than `limit` nodes
+    /// including the root, or [`Refusal::TooLarge`] if the node or edge count would exceed `u32::MAX`.
     pub fn explore(
         root: N,
         limit: usize,
@@ -219,48 +331,26 @@ impl<N: Node, E> Graph<N, E> {
     where
         E: PartialEq,
     {
-        let mut nodes = vec![root];
-        let mut ids = Map::from_iter([(root, NodeId(0))]);
-        let mut edges = Vec::new();
-        let mut moves = NodeMoves::new();
+        check_stop(stop)?;
+        let mut graph = GraphBuilder::new(root, limit)?;
         let mut found = Moves(Vec::new());
-        while let Some(&node) = nodes.get(moves.len()) {
-            if stop.is_set() {
-                return Err(BuildError::Interrupted);
-            }
-            if nodes.len() > limit {
-                return Err(Refusal::TooManyNodes.into());
-            }
+        while let Some(&node) = graph.pending().first() {
             expand(node, &mut found);
-            let mut add = |(to, edge)| {
-                let next = NodeId(nodes.len() as u32);
-                let id = *ids.entry(to).or_insert(next);
-                if id == next {
-                    nodes.push(to);
-                }
-                edges.push(edge);
-                (id, EdgeId(edges.len() as u32 - 1))
-            };
-            let found = found.0.drain(..);
-            moves.push(found.map(|outcomes| outcomes.map(&mut add)));
+            graph.push_row(found.0.drain(..))?;
+            check_stop(stop)?;
         }
-        nodes.shrink_to_fit();
-        edges.shrink_to_fit();
-        moves.shrink_to_fit();
-        let graph = unique_number();
-        let parts = Parts {
-            nodes,
-            node_map: Arc::new(NodeMap { ids, graph }),
-            edges,
-            moves,
-        };
-        Ok(Self {
-            parts: Arc::new(parts),
-        })
+        Ok(graph.finish())
     }
 
-    /// Expand the nodes of a level in parallel. In discovery order, `append` gives the
-    /// distinct moves of one node and may append its extra data to the solver's storage.
+    /// Expand one level at a time, calling `expand` in parallel. Then call `append` serially in
+    /// discovery order. It may store extra data and must return distinct moves for each node.
+    /// As in [`Self::explore`], move order decides ties.
+    ///
+    /// # Errors
+    ///
+    /// The same limits and errors apply as in [`Self::explore`]. The graph checks `stop` before
+    /// exploration, after expanding each level and after each appended row, including the last.
+    /// An error leaves any changes the callbacks made to external storage in place.
     pub fn explore_levels<R: Send, I: Iterator<Item = Outcomes<(N, E)>>>(
         root: N,
         limit: usize,
@@ -269,52 +359,22 @@ impl<N: Node, E> Graph<N, E> {
         mut append: impl FnMut(R) -> I,
     ) -> Result<Self, BuildError> {
         use rayon::prelude::*;
-        let mut nodes = vec![root];
-        let mut ids = Map::from_iter([(root, NodeId(0))]);
-        let mut edges = Vec::new();
-        let mut moves = NodeMoves::new();
+        check_stop(stop)?;
+        let mut graph = GraphBuilder::new(root, limit)?;
         let mut level = Vec::new();
-        let mut last = (root, NodeId(0));
-        while moves.len() < nodes.len() {
-            if stop.is_set() {
-                return Err(BuildError::Interrupted);
-            }
-            if nodes.len() > limit {
-                return Err(Refusal::TooManyNodes.into());
-            }
-            nodes[moves.len()..]
+        while !graph.pending().is_empty() {
+            graph
+                .pending()
                 .par_iter()
                 .map(|&node| expand(node))
                 .collect_into_vec(&mut level);
-            let mut add = |(to, edge)| {
-                if last.0 != to {
-                    let next = NodeId(nodes.len() as u32);
-                    let id = *ids.entry(to).or_insert(next);
-                    if id == next {
-                        nodes.push(to);
-                    }
-                    last = (to, id);
-                }
-                edges.push(edge);
-                (last.1, EdgeId(edges.len() as u32 - 1))
-            };
+            check_stop(stop)?;
             for row in level.drain(..) {
-                moves.push(append(row).map(|outcomes| outcomes.map(&mut add)));
+                graph.push_row(append(row))?;
+                check_stop(stop)?;
             }
         }
-        nodes.shrink_to_fit();
-        edges.shrink_to_fit();
-        moves.shrink_to_fit();
-        let graph = unique_number();
-        let parts = Parts {
-            nodes,
-            node_map: Arc::new(NodeMap { ids, graph }),
-            edges,
-            moves,
-        };
-        Ok(Self {
-            parts: Arc::new(parts),
-        })
+        Ok(graph.finish())
     }
 
     /// A graph that the solver has explored itself, for example with several threads. The first node is
@@ -470,5 +530,20 @@ impl<N: Node, E> Graph<N, E> {
             moves,
         } = &*self.parts;
         vec_bytes(nodes) + vec_bytes(edges) + moves.bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EdgeId, GraphBuilder, NodeId, Refusal};
+
+    #[test]
+    fn the_edge_count_must_fit_after_insertion() {
+        let mut graph = GraphBuilder::new((), 1).unwrap();
+        // Unit edges let us exercise the actual limit without allocating storage for them.
+        graph.edges = vec![(); u32::MAX as usize - 1];
+        let edge = ((), ());
+        assert_eq!(graph.add_edge(edge), Ok((NodeId(0), EdgeId(u32::MAX - 1))));
+        assert_eq!(graph.add_edge(edge), Err(Refusal::TooLarge));
     }
 }
