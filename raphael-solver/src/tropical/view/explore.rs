@@ -237,17 +237,31 @@ pub(super) struct Explorer<'g, V> {
     initial: Effects,
     weights: Weights,
     roomy: Settings,
-    /// The values that each buff can have in this craft.
-    values: [Vec<u8>; BUFFS.len()],
-    /// For each buff, whether `sources` can leave out values.
-    fewer: [bool; BUFFS.len()],
-    /// For each buff, whether the view already gives at least what one step can gain with it. A craft
-    /// without the buff then has steps that are at least as good.
-    paid: [bool; BUFFS.len()],
-    used_fewer: [bool; BUFFS.len()],
-    uneven: [bool; BUFFS.len()],
-    /// How much more the view of the start has for each value of a buff than without the buff.
-    credits: [Vec<[i32; 3]>; BUFFS.len()],
+    /// In the order of `BUFFS`.
+    buffs: [BuffUse; BUFFS.len()],
+}
+
+/// How the function uses a buff in this craft.
+struct BuffUse {
+    /// The values that the buff can have.
+    values: Vec<u8>,
+    /// How much more the view of the start has for each value than without the buff.
+    credits: Vec<[i32; 3]>,
+    /// Whether `sources` can leave out values.
+    fewer: bool,
+    /// Whether the view already gives at least what one step can gain with the buff. A craft without
+    /// it then has steps that are at least as good.
+    paid: bool,
+    /// What `sources` found in all views so far.
+    found: Found,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Found {
+    /// Whether the sources do not have all values of the buff.
+    used_fewer: bool,
+    /// Whether the function does not treat the buff everywhere as for the start of the craft.
+    uneven: bool,
 }
 
 fn credit(with: View, without: View) -> [i32; 3] {
@@ -263,10 +277,8 @@ fn gives(credit: [i32; 3], gain: [i32; 3]) -> bool {
 /// What `Explorer::sources` found for one view.
 struct Sources {
     buffs: Vec<Effects>,
-    /// The buffs of which `buffs` does not have all values.
-    used_fewer: [bool; BUFFS.len()],
-    /// The buffs that the function does not treat here as for the start of the craft.
-    uneven: [bool; BUFFS.len()],
+    /// In the order of `BUFFS`.
+    found: [Found; BUFFS.len()],
 }
 
 /// The nodes that the start of the craft can reach. The first one is its own node.
@@ -282,33 +294,35 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     pub(super) fn new(setup: &'g Setup, view: V) -> Self {
         let settings = &setup.settings;
         let initial = Effects::initial(settings);
-        let credits: [Vec<_>; BUFFS.len()] = BUFFS.each_ref().map(|buff| {
+        let mut buffs = BUFFS.each_ref().map(|buff| {
             let view = |value| view(&Craft::empty((buff.with)(initial, value)));
             let none = view(0);
             let uses = !matches!(buff.enough, Enough::All | Enough::MostTurnsIfHidden);
             let most = if uses { buff.most } else { 0 };
-            (0..=most).map(|value| credit(view(value), none)).collect()
-        });
-        let fewer = std::array::from_fn(|i| {
+            let credits: Vec<_> = (0..=most).map(|value| credit(view(value), none)).collect();
             // With `backload_progress`, the first progress takes these buffs away. A craft
             // without them then loses less, if the function values them.
-            let buff = &BUFFS[i];
             let one = (buff.with)(Effects::new(), 1);
             let is_taken = settings.backload_progress && one.strip_quality_effects() != one;
-            let has_value = credits[i].iter().any(|credit| *credit != [0; 3]);
-            !(is_taken && has_value && matches!(buff.enough, Enough::Last))
+            let has_value = credits.iter().any(|credit| *credit != [0; 3]);
+            let values = (0..=buff.most).filter(|&value| (buff.can_be)(value, &initial));
+            BuffUse {
+                values: values.collect(),
+                credits,
+                fewer: !(is_taken && has_value && matches!(buff.enough, Enough::Last)),
+                paid: false,
+                found: Found::default(),
+            }
         });
         let weights = weights_at(&view, initial);
-        let mut paid = [false; BUFFS.len()];
-        paid[MUSCLE_MEMORY] = {
+        buffs[MUSCLE_MEMORY].paid = {
             let gain = i32::from(maximum_muscle_memory_utilization(settings));
             let gain = weights.progress_left.map(|weight| -weight * gain);
-            credits[MUSCLE_MEMORY]
-                .last()
-                .is_some_and(|&credit| gives(credit, gain))
+            let credit = buffs[MUSCLE_MEMORY].credits.last();
+            credit.is_some_and(|&credit| gives(credit, gain))
         };
-        paid[PERFECTION] = {
-            let [_, available, active] = credits[PERFECTION][..] else {
+        buffs[PERFECTION].paid = {
+            let [_, available, active] = buffs[PERFECTION].credits[..] else {
                 unreachable!("`BUFFS` has three values for Trained Perfection");
             };
             let gain = weights.durability.map(|weight| weight * MOST_COST);
@@ -316,9 +330,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         };
         Self {
             setup,
-            credits,
             initial,
-            paid,
             weights,
             view,
             // There is room for every cost. A repair cannot restore more than the real maximum allows,
@@ -329,13 +341,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 max_progress: u16::MAX,
                 ..*settings
             },
-            values: BUFFS.each_ref().map(|buff| {
-                let values = (0..=buff.most).filter(|&value| (buff.can_be)(value, &initial));
-                values.collect()
-            }),
-            fewer,
-            used_fewer: [false; BUFFS.len()],
-            uneven: [false; BUFFS.len()],
+            buffs,
         }
     }
 
@@ -372,16 +378,21 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     /// - The last turn of Waste Not, Innovation or Veneration is the same as any other one if the view
     ///   never has them.
     ///
-    /// The first rule does not hold for Quick Innovation with `backload_progress`, see `fewer`.
+    /// The first rule does not hold for Quick Innovation with `backload_progress`, see `BuffUse::fewer`.
     ///
     /// This needs a function that treats the buff the same everywhere. `explore` starts again if it finds another one.
     fn sources(&self, node: Effects) -> Sources {
-        let mut used_fewer = [false; BUFFS.len()];
+        // One place where the function is uneven is enough.
+        let mut found = self.buffs.each_ref().map(|buff| Found {
+            used_fewer: false,
+            ..buff.found
+        });
         let mut sources = vec![node];
         let mut values = Vec::new();
-        for (i, buff) in BUFFS.iter().enumerate() {
+        let uses = self.buffs.iter().zip(&mut found);
+        for (buff, (of_buff, found)) in BUFFS.iter().zip(uses) {
             values.clear();
-            values.extend(self.values[i].iter().copied().filter(|&value| {
+            values.extend(of_buff.values.iter().copied().filter(|&value| {
                 let buffs = (buff.with)(node, value);
                 buffs == node || self.constant(buffs).buffs == node
             }));
@@ -391,10 +402,10 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 continue;
             }
             // `each_step` plays fewer steps for the sources after the first one.
-            used_fewer[i] = values.len() > 1 && !matches!(buff.enough, Enough::All);
-            if self.fewer[i] && self.paid[i] && values.contains(&0) {
+            found.used_fewer = values.len() > 1 && !matches!(buff.enough, Enough::All);
+            if of_buff.fewer && of_buff.paid && values.contains(&0) {
                 values.retain(|&value| value == 0);
-            } else if self.fewer[i] {
+            } else if of_buff.fewer {
                 match buff.enough {
                     Enough::All => {}
                     Enough::Last => {
@@ -421,22 +432,20 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
         // The function can leave out a buff only together with another one.
         sources.retain(|&source| self.constant(source).buffs == node);
-        // One place where the function is uneven is enough.
-        let mut uneven = self.uneven;
-        self.note_uneven(&sources, &mut uneven);
+        self.note_uneven(&sources, &mut found);
         Sources {
             buffs: sources,
-            used_fewer,
-            uneven,
+            found,
         }
     }
 
     /// Notes the buffs of which `sources` needs all values, because the function does not treat them the
     /// same way for `sources` as for the start of the craft.
-    fn note_uneven(&self, sources: &[Effects], uneven: &mut [bool; BUFFS.len()]) {
+    fn note_uneven(&self, sources: &[Effects], found: &mut [Found; BUFFS.len()]) {
         let mut others = Vec::new();
-        for (i, buff) in BUFFS.iter().enumerate() {
-            if uneven[i] || matches!(buff.enough, Enough::All) {
+        let uses = self.buffs.iter().zip(found);
+        for (buff, (of_buff, found)) in BUFFS.iter().zip(uses) {
+            if found.uneven || matches!(buff.enough, Enough::All) {
                 continue;
             }
             let view = |buffs, value| self.constant((buff.with)(buffs, value));
@@ -449,19 +458,20 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 let none = view(buffs, 0);
                 match buff.enough {
                     Enough::All => true,
-                    Enough::Last | Enough::Perfection => self.values[i]
+                    Enough::Last | Enough::Perfection => of_buff
+                        .values
                         .iter()
                         .filter(|&&value| value > 0)
                         .all(|&value| {
                             let here = view(buffs, value);
                             here.buffs == none.buffs
-                                && credit(here, none) == self.credits[i][usize::from(value)]
+                                && credit(here, none) == of_buff.credits[usize::from(value)]
                         }),
                     Enough::MostTurns | Enough::MostTurnsIfHidden => {
                         let most = view(buffs, buff.most);
                         (1..buff.most).all(|value| view(buffs, value) == most)
-                            && (!self.paid[i]
-                                || credit(most, none) == self.credits[i][usize::from(buff.most)])
+                            && (!of_buff.paid
+                                || credit(most, none) == of_buff.credits[usize::from(buff.most)])
                             && if most.buffs == none.buffs {
                                 most.budget >= none.budget
                                     && most.needs <= none.needs
@@ -474,7 +484,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 }
             });
             if !same {
-                uneven[i] = true;
+                found.uneven = true;
             }
         }
     }
@@ -509,15 +519,14 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 sources.par_extend(new.par_iter().map(|&buffs| (buffs, self.sources(buffs))));
                 let mut needs_more = false;
                 for buffs in &new {
-                    let found = &sources[buffs];
-                    for i in 0..BUFFS.len() {
-                        self.uneven[i] |= found.uneven[i];
-                        self.used_fewer[i] |= found.used_fewer[i];
+                    for (buff, found) in self.buffs.iter_mut().zip(&sources[buffs].found) {
+                        buff.found.uneven |= found.uneven;
+                        buff.found.used_fewer |= found.used_fewer;
                     }
                 }
-                for i in 0..BUFFS.len() {
-                    if self.fewer[i] && self.used_fewer[i] && self.uneven[i] {
-                        self.fewer[i] = false;
+                for buff in &mut self.buffs {
+                    if buff.fewer && buff.found.used_fewer && buff.found.uneven {
+                        buff.fewer = false;
                         needs_more = true;
                     }
                 }
@@ -616,7 +625,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     ) {
         let first = sources[0];
         // The sources that differ from the first one only in Trained Perfection and Muscle Memory.
-        let [perfection, muscle_memory] = [PERFECTION, MUSCLE_MEMORY].map(|i| self.fewer[i]);
+        let [perfection, muscle_memory] = [PERFECTION, MUSCLE_MEMORY].map(|i| self.buffs[i].fewer);
         let like_first = |buffs: Effects| {
             let same = buffs.with_muscle_memory(first.muscle_memory());
             let same = same
