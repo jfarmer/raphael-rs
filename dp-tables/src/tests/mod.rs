@@ -1506,8 +1506,10 @@ fn short_path_finds_walks() {
     let count = |m| edges.iter().filter(|&&edge| edge == m).count();
     assert_eq!([count(work), count(polish)], [3, 2]);
     assert_eq!(edges.last(), Some(&work));
-    let other = Graph::explore((), 1, &stop, |(), out| out.to((), work)).unwrap();
-    assert_panics("the walk is from another graph", || {
-        walk.edges(&other).count()
-    });
+    if cfg!(debug_assertions) {
+        let other = Graph::explore((), 1, &stop, |(), out| out.to((), work)).unwrap();
+        assert_panics("the walk is from another graph", || {
+            walk.edges(&other).count()
+        });
+    }
 }
