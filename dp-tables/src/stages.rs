@@ -500,13 +500,9 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             let from = shape.rows.row_layers(node);
             let moves = shape.possible_moves(node, from);
             let outcomes = moves.flat_map(Outcomes::as_slice);
-            outcomes.map(move |&(to, EdgeId(edge))| {
-                let child = shape.child(to);
-                let spends = shape.limits[edge as usize].0.spends + i32::from(from.shift);
-                (
-                    shape.rows.fill_row(child),
-                    (spends - i32::from(child.layers.shift)) as u16,
-                )
+            outcomes.map(move |&outcome| {
+                let packed = shape.pack(from, outcome, |_| ());
+                (packed.child.row(), packed.cost)
             })
         };
         let reads = highest_costs(self.rows.nodes.len(), costs);
