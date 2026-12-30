@@ -102,10 +102,7 @@ fn compare(sim: Settings) {
             } else {
                 query.without_table()
             };
-            let best = ContourSolver::new(&query, &mut stats)
-                .unwrap()
-                .solve(&mut stats)
-                .unwrap();
+            let best = super::solve(&query, &mut stats).unwrap();
             let answer = best.map(|w| {
                 let replayed = score(&sim, &w.actions);
                 assert_eq!(replayed, w.score.rank(sim.max_quality));
@@ -431,8 +428,9 @@ fn no_table_still_decides_the_threshold_and_allows_interruption() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let run = |s, st: &mut Statistics| {
-        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?.without_table();
-        query.replay(ContourSolver::best_at_any_length(&query, st)?)
+        let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?.without_table();
+        let winner = best_at_any_length(&mut query, st)?;
+        query.replay(winner)
     };
     assert_eq!(run(s, &mut stats), Ok(vec![Action::BasicSynthesis]));
     s.allow_non_max_quality_solutions = false;
@@ -454,9 +452,7 @@ fn a_macro_too_long_for_its_duration_is_an_error() {
     let stop = AtomicFlag::new();
     let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
-    let result = ContourSolver::new(&query, &mut stats)
-        .unwrap()
-        .solve(&mut stats);
+    let result = super::solve(&query, &mut stats);
     assert_eq!(
         result.err(),
         Some(SolverException::SearchQueueCapacityExceeded)

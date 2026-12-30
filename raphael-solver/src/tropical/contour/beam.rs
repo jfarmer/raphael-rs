@@ -3,10 +3,11 @@
 //! macro is optimal when no label waits.
 use std::{collections::TryReserveError, num::NonZeroUsize};
 
-use crate::{SolverException, actions::ActionCombo, tropical::trace::Recorded};
+use crate::{SolverException, actions::ActionCombo};
 
 use super::{
-    Candidate, ContourSolver, Label, Pending, Score, Statistics, Trace,
+    Breakpoints, Candidate, Label, Pending, PooledQualityBound, Query, QueuedLayer, Score,
+    Statistics, Trace,
     expand::{Cut, Expansion},
     layers::Layers,
 };
@@ -20,14 +21,17 @@ const MAX_STEPS: u16 = u16::MAX / 3;
 /// between two blocks whether it was cancelled or `pending` exceeds its limit.
 const BLOCK: usize = 32_768;
 
-pub(super) struct Beam {
+pub(super) struct Beam<'a> {
+    query: &'a Query<'a>,
+    breakpoints: Breakpoints,
+    quality_bound: &'a PooledQualityBound,
     layers: Layers,
     pending: Pending<Label>,
-    pub incumbent: Option<Candidate>,
+    pub best_finish: Option<Candidate>,
     trace: Trace,
 }
 
-impl SearchMemory for Beam {
+impl SearchMemory for Beam<'_> {
     fn bytes(&self) -> usize {
         self.layers.bytes() + self.pending.bytes() + self.trace.bytes()
     }
@@ -37,35 +41,68 @@ impl SearchMemory for Beam {
     }
 }
 
-impl Beam {
-    pub fn new(solver: &ContourSolver<'_>) -> Self {
+impl<'a> Beam<'a> {
+    pub fn from_root(query: &'a Query<'a>, quality_bound: &'a PooledQualityBound) -> Self {
         Self {
-            layers: Layers::new(solver.root()),
+            query,
+            quality_bound,
+            breakpoints: Breakpoints::new(*query.settings()),
+            layers: Layers::new(Label::root(query, quality_bound.ceiling())),
             pending: Pending::new(),
-            incumbent: None,
+            best_finish: None,
             trace: Trace::new(),
         }
     }
 
-    pub fn is_finished(&self) -> bool {
-        self.layers.is_finished()
+    pub fn initial_width(&self) -> NonZeroUsize {
+        // An early finish below the cap only prunes other prefixes if a table can bound them.
+        if self.query.settings().allow_non_max_quality_solutions && self.quality_bound.has_table() {
+            NonZeroUsize::MIN
+        } else {
+            NonZeroUsize::MAX
+        }
     }
 
-    fn accept(
+    pub fn has_waiting_prefixes(&self) -> bool {
+        self.layers.has_waiting_prefixes()
+    }
+
+    pub fn search_pass(
         &mut self,
-        expansion: Expansion<'_>,
-        children: Vec<Label>,
-    ) -> Result<(), TryReserveError> {
-        let sim = &expansion.settings().simulator_settings;
+        width: NonZeroUsize,
+        stats: &mut Statistics,
+    ) -> Result<(), SolverException> {
+        self.pending = Pending::new();
+        let ceiling = self.quality_bound.ceiling();
+        while let Some(layer) = self.next_length()? {
+            let depth = layer.depth();
+            let cut = self.score_to_beat();
+            let best = self.layers.take_best(layer, width, cut, ceiling)?;
+            self.expand(best.as_slice(), depth, cut, stats)?;
+        }
+        Ok(())
+    }
+
+    fn score_to_beat(&self) -> Cut {
+        let settings = self.query.settings();
+        Cut::new(
+            self.best_finish.as_ref(),
+            settings.required_quality(),
+            settings.max_quality(),
+        )
+    }
+
+    fn accept(&mut self, depth: u16, children: Vec<Label>) -> Result<(), TryReserveError> {
+        let sim = &self.query.settings().simulator_settings;
         for child in children {
             if child.progress >= sim.max_progress {
                 let steps = child.action.map_or(0, ActionCombo::steps);
                 let score = Score {
                     quality: child.quality,
-                    steps: expansion.depth() + u16::from(steps),
+                    steps: depth + u16::from(steps),
                     duration: child.duration,
                 };
-                (self.trace).consider(&mut self.incumbent, sim.max_quality, score, child.entry());
+                (self.trace).consider(&mut self.best_finish, sim.max_quality, score, child.entry());
             } else {
                 self.pending.push(child)?;
             }
@@ -77,101 +114,76 @@ impl Beam {
     /// `expand`.
     fn accept_all(
         &mut self,
-        expansion: Expansion<'_>,
+        depth: u16,
         batches: Vec<Vec<Label>>,
         stats: &mut Statistics,
     ) -> Result<(), TryReserveError> {
         for batch in batches {
             stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
-            self.accept(expansion, batch)?;
+            self.accept(depth, batch)?;
         }
         Ok(())
     }
 
     fn expand(
         &mut self,
-        solver: &ContourSolver<'_>,
-        expansion: Expansion<'_>,
-        sources: &Recorded<'_, Label>,
+        prefixes: &[Label],
+        depth: u16,
+        cut: Cut,
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
-        for block in sources.chunks(BLOCK) {
-            if solver.query.stop().is_set() {
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        let recorded = self.trace.record(prefixes, |label| label.entry())?;
+        for block in recorded.chunks(BLOCK) {
+            if self.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
-            solver.query.make_room(0, self)?;
+            self.query.make_room(0, self)?;
+            let expansion = Expansion::new(
+                *self.query.settings(),
+                &self.breakpoints,
+                self.quality_bound,
+                depth,
+                cut,
+            );
             let batches = expansion.block(&block)?;
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
-            self.accept_all(expansion, batches, stats)?;
+            self.accept_all(depth, batches, stats)?;
             if self.pending.exceeds_limit() {
                 // A label that is dominated now cannot lead to a better result than the label
                 // that dominates it, so it does not have to wait until its layer is taken.
-                self.pending.prune(solver.quality_bound.ceiling())?;
+                self.pending.prune(self.quality_bound.ceiling())?;
             }
         }
+        self.query.report(stats.expanded_labels);
         Ok(())
     }
 
-    fn step(
-        &mut self,
-        solver: &ContourSolver<'_>,
-        width: NonZeroUsize,
-        stats: &mut Statistics,
-    ) -> Result<(), SolverException> {
-        let settings = solver.query.settings();
-        let cut = Cut::new(
-            self.incumbent.as_ref(),
-            settings.required_quality(),
-            settings.max_quality(),
-        );
+    fn next_length(&mut self) -> Result<Option<QueuedLayer<Label>>, SolverException> {
+        let depth = self.pending.next_depth();
+        if !self.pending.waiting() && usize::from(depth) >= self.layers.depths() {
+            return Ok(None);
+        }
+        if self.query.stop().is_set() {
+            return Err(SolverException::Interrupted);
+        }
         // The longest action combo has 3 steps. Keep this check before `advance`. It makes formal
         // verification easier, because the depth then cannot overflow in `advance`.
-        if self.pending.next_depth() > MAX_STEPS - 3 {
+        if depth > MAX_STEPS - 3 {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
-        // `Layers::advance` copies the labels of this depth. Ignore an error, because the copies can
-        // still fit in the part of the memory that is left for them.
-        let copies =
-            self.pending.next_bytes() + self.layers.waiting_bytes(self.pending.next_depth());
-        let _ = solver.query.make_room(copies, self);
-        let queued = self.pending.advance();
-        let expansion = Expansion::new(solver, queued.depth(), cut);
-        let sources = (self.layers).advance(queued, width, cut, solver.quality_bound.ceiling())?;
-        // The closure makes formal verification easier than a method path does.
-        #[expect(clippy::redundant_closure_for_method_calls)]
-        let recorded = self
-            .trace
-            .record(sources.as_slice(), |label| label.entry())?;
-        self.expand(solver, expansion, &recorded, stats)
-    }
-
-    pub fn search_pass(
-        &mut self,
-        solver: &ContourSolver<'_>,
-        width: NonZeroUsize,
-        stats: &mut Statistics,
-    ) -> Result<(), SolverException> {
-        self.pending = Pending::new();
-        while self.pending.waiting()
-            || usize::from(self.pending.next_depth()) < self.layers.depths()
-        {
-            if solver.query.stop().is_set() {
-                return Err(SolverException::Interrupted);
-            }
-            self.step(solver, width, stats)?;
-            solver.query.report(stats.expanded_labels);
-        }
-        Ok(())
+        // This is an estimate. The selected labels can still fit if the estimate is too high.
+        let copies = self.pending.next_bytes() + self.layers.waiting_bytes(depth);
+        let _ = self.query.make_room(copies, self);
+        Ok(Some(self.pending.advance()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{super::tests::synthesis_only, *};
-    use crate::{
-        AtomicFlag,
-        tropical::{ProgressReporter, Query},
-    };
+    use crate::{AtomicFlag, tropical::ProgressReporter};
 
     #[test]
     fn labels_beyond_the_width_wait_for_the_next_pass() {
@@ -182,25 +194,25 @@ mod tests {
         let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
             .unwrap()
             .without_table();
-        let solver = ContourSolver::new(&query, &mut Statistics::default()).unwrap();
+        let quality = query.quality_bound(&mut Statistics::default()).unwrap();
         // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
         // is expanded.
         let labels: Vec<_> = (0..10)
             .map(|progress| Label {
                 progress,
-                ..solver.root()
+                ..Label::root(&query, quality.ceiling())
             })
             .collect();
         let mut beam = Beam {
-            layers: Layers::with_waiting(labels, solver.quality_bound.ceiling()),
-            ..Beam::new(&solver)
+            layers: Layers::with_waiting(labels, quality.ceiling()),
+            ..Beam::from_root(&query, quality)
         };
         let mut stats = Statistics::default();
         for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
             let width = NonZeroUsize::new(width).unwrap();
-            beam.search_pass(&solver, width, &mut stats).unwrap();
+            beam.search_pass(width, &mut stats).unwrap();
             assert_eq!(
-                (stats.expanded_labels, beam.is_finished()),
+                (stats.expanded_labels, !beam.has_waiting_prefixes()),
                 (expanded, finished)
             );
         }

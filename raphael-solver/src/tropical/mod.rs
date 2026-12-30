@@ -12,7 +12,6 @@ mod trace;
 mod view;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
-use contour::ContourSolver;
 use dp_tables::memory::MemoryBudget;
 use horizon::{HorizonResult, HorizonSolver};
 use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
@@ -107,10 +106,7 @@ impl<'a> TropicalSolver<'a> {
         let stats = &mut self.last_solve_runtime_stats;
         let winner = match HorizonSolver::shortest_at_full_quality(&query, stats)? {
             HorizonResult::Solved(candidate) => candidate,
-            HorizonResult::Handoff => {
-                query.drop_bound_if_out_of_memory();
-                ContourSolver::best_at_any_length(&query, stats)?
-            }
+            HorizonResult::Handoff => contour::best_at_any_length(&mut query, stats)?,
         };
         let actions = query.replay(winner)?;
         (self.solution_callback)(&actions);

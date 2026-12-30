@@ -286,8 +286,8 @@ impl Layers {
         self.expanded.free_first()
     }
 
-    pub fn is_finished(&self) -> bool {
-        self.waiting.iter().all(SortedLabels::is_empty)
+    pub fn has_waiting_prefixes(&self) -> bool {
+        self.waiting.iter().any(|labels| !labels.is_empty())
     }
 
     /// Labels can wait only at depths below this number.
@@ -296,7 +296,7 @@ impl Layers {
     }
 
     /// Return the labels of the next depth that this pass expands. The others wait.
-    pub fn advance(
+    pub fn take_best(
         &mut self,
         queued: QueuedLayer<Label>,
         width: NonZeroUsize,
@@ -749,7 +749,7 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
     let mut advance = |depth, labels: &[Label], width| {
         let width = NonZeroUsize::new(width).unwrap();
         let sources = layers
-            .advance(
+            .take_best(
                 QueuedLayer::new(depth, labels.iter().copied()),
                 width,
                 Cut::new(None, 0, 100),

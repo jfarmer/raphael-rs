@@ -45,13 +45,6 @@ pub(super) use quality_bound::PooledQualityBound;
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
-/// Start from the original state, even if Horizon has already built the bound.
-pub(super) struct ContourSolver<'a> {
-    query: &'a Query<'a>,
-    quality_bound: &'a PooledQualityBound,
-    breakpoints: Breakpoints,
-}
-
 /// Maximize quality while completing progress with CP and durability in one budget.
 pub(super) fn quality_with_budget(
     graph: &Graph<State, PooledEdge>,
@@ -72,46 +65,28 @@ pub(super) fn quality_with_budget(
         })
 }
 
-impl<'a> ContourSolver<'a> {
-    fn solve(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-        let mut beam = Beam::new(self);
-        let mut width = self.initial_width();
-        while !beam.is_finished() {
-            beam.search_pass(self, width, stats)?;
-            width = width.saturating_mul(TWICE);
-        }
-        Ok(beam.incumbent)
+fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
+    let quality_with_budget = query.quality_bound(stats)?;
+    let mut beam = Beam::from_root(query, quality_with_budget);
+    let mut width = beam.initial_width();
+    while beam.has_waiting_prefixes() {
+        beam.search_pass(width, stats)?;
+        width = width.saturating_mul(TWICE);
     }
+    Ok(beam.best_finish)
+}
 
-    fn initial_width(&self) -> NonZeroUsize {
-        // An early finish below the cap only prunes other prefixes if a table can bound them.
-        if self.query.settings().allow_non_max_quality_solutions && self.quality_bound.has_table() {
-            NonZeroUsize::MIN
-        } else {
-            NonZeroUsize::MAX
-        }
+pub(super) fn best_at_any_length(
+    query: &mut Query<'_>,
+    stats: &mut Statistics,
+) -> Result<Candidate, SolverException> {
+    let _timer = ScopedTimer::new("Tropical / Contour");
+    query.drop_bound_if_out_of_memory();
+    let best = solve(query, stats)?;
+    if query.stop().is_set() {
+        return Err(SolverException::Interrupted);
     }
-
-    fn new(query: &'a Query<'a>, stats: &mut Statistics) -> Result<Self, SolverException> {
-        Ok(Self {
-            query,
-            quality_bound: query.quality_bound(stats)?,
-            breakpoints: Breakpoints::new(*query.settings()),
-        })
-    }
-
-    pub(super) fn best_at_any_length(
-        query: &'a Query<'a>,
-        stats: &mut Statistics,
-    ) -> Result<Candidate, SolverException> {
-        let _timer = ScopedTimer::new("Tropical / Contour");
-        let solver = Self::new(query, stats)?;
-        let best = solver.solve(stats)?;
-        if query.stop().is_set() {
-            return Err(SolverException::Interrupted);
-        }
-        best.ok_or(SolverException::NoSolution)
-    }
+    best.ok_or(SolverException::NoSolution)
 }
 
 /// A search holds millions of labels. The fields of the state are stored directly, because
@@ -264,12 +239,12 @@ fn order_labels(v: &mut [Label]) {
     v.par_sort_unstable_by_key(|label| (label.key(), label.upper, label.parent));
 }
 
-impl ContourSolver<'_> {
-    fn root(&self) -> Label {
-        Label::from(LabelFields {
-            state: SimulationState::new(&self.query.settings().simulator_settings),
+impl Label {
+    fn root(query: &Query<'_>, ceiling: Ceiling) -> Self {
+        Self::from(LabelFields {
+            state: SimulationState::new(&query.settings().simulator_settings),
             duration: 0,
-            upper: self.quality_bound.ceiling().upper(),
+            upper: ceiling.upper(),
             parent: 0,
             action: None,
         })
@@ -344,11 +319,9 @@ mod feasibility {
         };
         let stop = AtomicFlag::new();
         let run = |s| {
-            let query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?;
-            query.replay(ContourSolver::best_at_any_length(
-                &query,
-                &mut Statistics::default(),
-            )?)
+            let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?;
+            let winner = best_at_any_length(&mut query, &mut Statistics::default())?;
+            query.replay(winner)
         };
         assert_eq!(run(settings), Ok(vec![Action::BasicSynthesis]));
         settings.simulator_settings.max_progress += 1;
@@ -427,15 +400,14 @@ mod stellar {
                 settings.simulator_settings.max_progress = progress;
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
-                let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+                let mut query =
+                    Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
                 let bound = query.quality_bound(&mut stats).unwrap().table();
                 let value = exact(&settings, SimulationState::new(sim), bound);
                 bound::tests::for_each_table(&settings, |table| {
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
                 });
-                let actions = ContourSolver::best_at_any_length(&query, &mut stats)
-                    .unwrap()
-                    .actions;
+                let actions = best_at_any_length(&mut query, &mut stats).unwrap().actions;
                 let s = SimulationState::from_macro(sim, &actions).unwrap();
                 assert!(s.progress >= progress);
                 assert_eq!(
@@ -487,25 +459,25 @@ mod stellar {
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
                 let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let bound = query.quality_bound(&mut stats).unwrap().table();
-                let Some(best) = exact(&settings, SimulationState::new(sim), bound) else {
+                let quality = query.quality_bound(&mut stats).unwrap();
+                let Some(best) = exact(&settings, SimulationState::new(sim), quality.table())
+                else {
                     continue;
                 };
-                let solver = ContourSolver::new(&query, &mut stats).unwrap();
                 for (first, forget) in (1..5).flat_map(|first| [(first, false), (first, true)]) {
-                    let mut beam = Beam::new(&solver);
+                    let mut beam = Beam::from_root(&query, quality);
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
-                        beam.search_pass(&solver, width, &mut stats).unwrap();
+                        beam.search_pass(width, &mut stats).unwrap();
                         while forget && beam.free_least_useful().is_some() {}
-                        let found = beam.incumbent.as_ref();
+                        let found = beam.best_finish.as_ref();
                         let optimal = found.is_some_and(|x| x.score.rank(sim.max_quality) == best);
-                        if beam.is_finished() {
+                        if !beam.has_waiting_prefixes() {
                             break;
                         }
                         improved += usize::from(!optimal);
                     }
-                    let winner = beam.incumbent.unwrap();
+                    let winner = beam.best_finish.unwrap();
                     assert_eq!(winner.score.rank(sim.max_quality), best);
                     assert!(crate::tropical::query::replay_valid(
                         query.settings(),

@@ -789,7 +789,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         view: V,
         budget_step: i32,
         stop: &AtomicFlag,
-        quality: QualityRule,
+        quality_with_budget: QualityRule,
     ) -> Result<Self, BuildError> {
         let mut explorer = Explorer::new(setup, view);
         let settings = &setup.settings;
@@ -806,7 +806,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         let [budget, needs, _] = numbers(view(&start));
         let budget =
             u16::try_from(budget.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
-        let quality = quality(&graph, budget, needs)?
+        let quality = quality_with_budget(&graph, budget, needs)?
             .reach_group(|state| state.buffs.strip_quality_effects())
             .node_order(|state| (state.loss, state.buffs.into_bits()));
         Ok(Self {
