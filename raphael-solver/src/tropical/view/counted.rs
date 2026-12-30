@@ -204,6 +204,7 @@ impl<W: Way> Counted<W> {
                 })
             },
         )?;
+        ways.shrink_to_fit();
         Ok(Self { graph, ways })
     }
 }
