@@ -240,7 +240,7 @@ impl<N: Node, E> GraphBuilder<N, E> {
     }
 
     // Keep the cached destination in the row loop, even for moves with two outcomes.
-    #[inline(always)]
+    #[inline]
     fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
         if self.last.0 != to {
             let id = match self.ids.entry(to) {
