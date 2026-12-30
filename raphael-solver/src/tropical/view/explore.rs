@@ -11,8 +11,8 @@ use crate::{
     utils::maximum_muscle_memory_utilization,
 };
 use dp_tables::{
-    AtomicFlag, BuildError, Capped, Estimate, Graph, Outcomes, Place, Plan, Recurrence, Refusal,
-    Scratch, Table as Filled, one_if,
+    AtomicFlag, BuildError, Capped, Estimate, Graph, Outcomes, Place, Plan, Position, Recurrence,
+    Refusal, Scratch, Table as Filled, one_if,
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -1011,7 +1011,12 @@ impl<V: Fn(&Craft) -> View> Table<V> {
             let Some(place) = node.and_then(|node| self.cells.place(node)) else {
                 return most;
             };
-            match self.cells.row(place, budget).bound(demand, NO_WALK) {
+            let position = Position {
+                node: place,
+                budget,
+                demand,
+            };
+            match self.cells.bound_at(position, NO_WALK) {
                 NO_WALK => NO_WALK,
                 earns => most.min(value + more + earns),
             }
@@ -1069,7 +1074,12 @@ impl<V: Fn(&Craft) -> View> FrozenBound for Frozen<'_, V> {
             let Some(place) = place else {
                 return most;
             };
-            match cells.row(place, budget[i]).bound(demand[i], NO_WALK) {
+            let position = Position {
+                node: place,
+                budget: budget[i],
+                demand: demand[i],
+            };
+            match cells.bound_at(position, NO_WALK) {
                 NO_WALK => NO_WALK,
                 earns => most.min(value[i] + more + earns),
             }

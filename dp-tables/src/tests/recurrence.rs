@@ -315,6 +315,37 @@ fn mixed_lanes_distinguish_missing_positions_from_impossible_walks() {
 }
 
 #[test]
+fn independent_lookups_match_rows_across_shared_budgets() {
+    let cap = 60;
+    for_random_shapes(34, 24, |graph, shape| {
+        let plan = shape.earns(Capped { cap }, |e| e.scores[0]).unwrap();
+        let table = fill(&plan.share_budgets(NonZeroUsize::new(3).unwrap()));
+        for (&node, _) in graph.nodes() {
+            let Some(place) = table.place(graph.find(&node).unwrap()) else {
+                continue;
+            };
+            for offset in -1..=i32::from(BUDGET) {
+                let budgets = std::array::from_fn(|i| offset + i as i32);
+                for need in -1..=i32::from(4 * TARGET) {
+                    let demands = std::array::from_fn(|i| need + i as i32);
+                    let actual = table.upper8([place; 8], budgets, demands, -1);
+                    for ((budget, demand), got) in budgets.into_iter().zip(demands).zip(actual) {
+                        let pos = at(node, budget, demand);
+                        let expected = match table.bound(pos) {
+                            Bound::AtMost(score) => score,
+                            Bound::NoWalk => -1,
+                            Bound::Unknown => i32::from(cap),
+                        };
+                        assert_eq!(got, expected, "{pos:?}");
+                        assert_eq!(got, table.row(place, budget).bound(demand, -1), "{pos:?}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn exact_spending_does_not_need_a_demand() {
     let stop = AtomicFlag::new();
     let graph = Graph::explore((), 1, &stop, |(), out| {

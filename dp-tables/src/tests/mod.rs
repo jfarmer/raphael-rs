@@ -973,7 +973,7 @@ fn all_positions(graph: &Graph<usize, Edge>) -> impl Iterator<Item = Position<us
     })
 }
 
-fn fill(plan: &Plan<usize, Points>) -> Table<usize, Points> {
+fn fill<C: Encoding>(plan: &Plan<usize, C>) -> Table<usize, C> {
     plan.reserve().unwrap().fill(&AtomicFlag::new()).unwrap()
 }
 

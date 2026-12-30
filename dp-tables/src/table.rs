@@ -488,15 +488,18 @@ impl<N: Node, C: Encoding> Table<N, C> {
         let Some(place) = self.rows.find(&node) else {
             return Bound::Unknown;
         };
-        let Some(layer) = place.layers.layer(budget) else {
-            return Bound::Unknown;
-        };
-        self.assert_filled(layer, budget);
-        let demand = usize::try_from(demand).unwrap_or(0).min(self.most_demand);
-        let Some(cell) = self.cell(layer, place.index, demand) else {
+        let Some(cell) = self.cell_at(place, budget, demand) else {
             return Bound::Unknown;
         };
         (self.cells.score(cell)).map_or(Bound::NoWalk, Bound::AtMost)
+    }
+
+    #[inline]
+    fn cell_at(&self, place: Place, budget: usize, demand: i32) -> Option<C::Cell> {
+        let layer = place.layers.layer(budget)?;
+        self.assert_filled(layer, budget);
+        let demand = usize::try_from(demand).unwrap_or(0).min(self.most_demand);
+        self.cell(layer, place.index, demand)
     }
 
     /// See `NodeMap::find`.
@@ -522,7 +525,17 @@ impl<N: Node, C: Encoding> Table<N, C> {
             budget,
             demand,
         } = position;
-        self.row(place, budget).bound(demand, no_walk)
+        debug_assert_eq!(
+            place.shape, self.rows.shape,
+            "the place is from another shape"
+        );
+        let Ok(budget) = usize::try_from(budget) else {
+            return no_walk;
+        };
+        let cell = self
+            .cell_at(place, budget, demand)
+            .unwrap_or_else(|| self.cells.most());
+        self.cells.score(cell).unwrap_or(no_walk)
     }
 
     /// Read eight independently addressed positions with the same conventions as [Self::bound_at].
@@ -534,7 +547,14 @@ impl<N: Node, C: Encoding> Table<N, C> {
         demands: X8,
         no_walk: C::Score,
     ) -> [C::Score; 8] {
-        std::array::from_fn(|i| self.row(places[i], budgets[i]).bound(demands[i], no_walk))
+        std::array::from_fn(|i| {
+            let position = Position {
+                node: places[i],
+                budget: budgets[i],
+                demand: demands[i],
+            };
+            self.bound_at(position, no_walk)
+        })
     }
 
     /// See [Self::row].
