@@ -10,7 +10,9 @@ use crate::actions::finish_combo;
 pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
 pub(super) use counted::{Change, Counted, Edge, Way};
 pub(super) use explore::{BoxedView, Frozen, Setup};
-use raphael_sim::{Action, Condition, Effects, Settings, SimulationState};
+use raphael_sim::{
+    Action, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
+};
 use tropical_algebra::number::Number;
 
 /// What a table sees when it looks at a craft.
@@ -176,6 +178,29 @@ impl Craft {
 pub struct State {
     pub buffs: Effects,
     pub loss: u8,
+}
+
+impl State {
+    /// The key of `dp_tables::Time`. A move that costs nothing or gives budget back uses up a turn, a
+    /// combo, the loss or a charge of Stellar Steady Hand. A charge counts as more than the three
+    /// turns that it gives.
+    pub fn turns_left(&self) -> u16 {
+        let buffs = self.buffs;
+        let guard = match buffs.special_quality_state() {
+            SpecialQualityState::AdversarialGuard2 => 2,
+            SpecialQualityState::AdversarialGuard => 1,
+            SpecialQualityState::Normal | SpecialQualityState::Forbidden => 0,
+        };
+        let turns = (buffs.waste_not())
+            .max(buffs.innovation())
+            .max(buffs.veneration())
+            .max(buffs.stellar_steady_hand());
+        u16::from(turns)
+            + u16::from(buffs.combo() != Combo::None)
+            + guard
+            + u16::from(self.loss > 0)
+            + 4 * u16::from(buffs.stellar_steady_hand_charges())
+    }
 }
 
 const CP: i32 = 2000;

@@ -48,7 +48,7 @@ pub struct Place {
 /// The layers of a node.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NodeLayers {
-    /// The layer of budget 0. See `Graph::costs`.
+    /// The layer of budget 0. This is the key of the node, see `Time`.
     pub shift: u16,
     /// The highest layer that the table has for the node.
     pub last: u16,

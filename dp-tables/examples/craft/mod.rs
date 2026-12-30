@@ -61,6 +61,11 @@ impl Effects {
         tricks: true,
     };
 
+    /// The key of `Time` for a budget in units of 2 CP. Tricks of the Trade gives back 10 of them.
+    pub fn refund_left(&self) -> u16 {
+        if self.tricks { 11 } else { 0 }
+    }
+
     fn tick(self) -> Self {
         Self {
             veneration: self.veneration.saturating_sub(1),

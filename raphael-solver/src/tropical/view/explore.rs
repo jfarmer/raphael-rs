@@ -12,7 +12,7 @@ use crate::{
 };
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Complete, Cost, Costed, Cover, End, Estimate, Graph, Outcomes,
-    Place, Plan, Refusal, Scope, Scratch, Table as Filled,
+    Place, Plan, Refusal, Scope, Scratch, Table as Filled, Time,
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -807,6 +807,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
             .costs(
                 Scope::FromRoot(budget),
                 Complete::WithLeftovers,
+                Time::budget_plus(State::turns_left),
                 |_, edge: &Edge, _| Cost::new(edge.cost).needs(edge.needs),
             )?
             .reach_group(|state| state.buffs.strip_quality_effects())

@@ -7,7 +7,7 @@ use craft::{
 };
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Complete, Cost, Cover, Place, Position, Refusal, Reserved,
-    Scope, Scratch, Table, X8,
+    Scope, Scratch, Table, Time, X8,
 };
 use std::num::NonZeroUsize;
 
@@ -74,6 +74,7 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
         .costs(
             Scope::FromRoot(budget),
             Complete::WithLeftovers,
+            Time::budget_plus(Effects::refund_left),
             |_, action, _| Terms::cost(action),
         )?
         .reach_group(|effects| Effects {

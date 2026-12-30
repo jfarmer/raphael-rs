@@ -4,7 +4,7 @@ mod craft;
 use craft::{Action, Effects, SETTINGS};
 use dp_tables::{
     AtomicFlag, Bound, BuildError, Complete, Cost, Cover, FourPoints, Graph, MayHaveWalk, Position,
-    Scope, Scratch, Table,
+    Scope, Scratch, Table, Time,
 };
 
 /// Quality is left out, so Innovation does not matter.
@@ -71,6 +71,7 @@ impl ProgressInSteps {
             .costs(
                 Scope::Everything(most_steps),
                 Complete::Whenever,
+                Time::budget(),
                 |_, _, _| Cost::new(1),
             )?
             .without_demand()

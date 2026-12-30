@@ -5,7 +5,7 @@ mod craft;
 use craft::{Action, Crafts, Effects, OVERDRAW, SETTINGS};
 use dp_tables::{
     AtomicFlag, BuildError, Complete, Cost, Cover, Graph, Growing, MoveStorage, Place, Points,
-    Position, Refusal, Scope, Scratch, Shape, X8,
+    Position, Refusal, Scope, Scratch, Shape, Time, X8,
 };
 
 const MOST_STEPS: u16 = 60;
@@ -85,6 +85,7 @@ fn build(steps: u16, stop: &AtomicFlag) -> Result<Option<Horizon>, BuildError> {
         .costs(
             Scope::Everything(MOST_STEPS),
             Complete::Exactly,
+            Time::budget(),
             |_, _, _| Cost::new(1),
         )?
         .covers(most_demand, &scratch, |action| {

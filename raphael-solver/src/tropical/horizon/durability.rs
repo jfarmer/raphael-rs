@@ -7,7 +7,7 @@ use super::*;
 use crate::tropical::TABLE_BYTES;
 use dp_tables::{
     Bound, BuildError, Complete, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scope,
-    Scratch, Table,
+    Scratch, Table, Time,
 };
 use raphael_sim::{Effects, Settings, SpecialQualityState, TricksOfTheTrade};
 
@@ -201,7 +201,7 @@ impl ProgressInSteps {
         let steps = Scope::Everything(DEFAULT_HORIZON.into());
         // The actions of a craft can stop at any time.
         let table = graph
-            .costs(steps, Complete::Whenever, |_, edge, _| {
+            .costs(steps, Complete::Whenever, Time::budget(), |_, edge, _| {
                 StepTerms::cost(edge)
             })?
             .without_demand()

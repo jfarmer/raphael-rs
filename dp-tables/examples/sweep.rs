@@ -5,7 +5,7 @@ mod craft;
 use craft::{Effects, SETTINGS};
 use dp_tables::{
     AtomicFlag, Bound, BuildError, Capped, Complete, Cost, Cover, Plan, Position, Scope, Scratch,
-    Table,
+    Table, Time,
 };
 use std::{num::NonZeroUsize, time::Instant};
 
@@ -39,6 +39,7 @@ fn main() -> Result<(), BuildError> {
         .costs(
             Scope::Everything(BUDGET),
             Complete::WithLeftovers,
+            Time::budget_plus(Effects::refund_left),
             |_, action, _| Cost::new((action.cp + 2 * action.durability).div_euclid(2)),
         )?
         .covers(DEMAND, &scratch, |action| {

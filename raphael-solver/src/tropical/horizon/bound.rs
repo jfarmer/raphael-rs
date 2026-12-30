@@ -28,7 +28,7 @@ use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
 use dp_tables::{
     Bounds, BuildError, Complete, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position,
-    Refusal, Scope, Scratch, Shape,
+    Refusal, Scope, Scratch, Shape, Time,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive};
@@ -317,6 +317,7 @@ impl PriceGraph {
             .costs(
                 Scope::Everything(MAX_HORIZON.into()),
                 Complete::Exactly,
+                Time::budget(),
                 |_, edge: &Edge, _| edge.cost(),
             )?
             .covers(demand, &scratch, Edge::cover)?

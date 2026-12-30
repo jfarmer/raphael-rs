@@ -99,6 +99,28 @@ pub enum Scope {
     Everything(u16),
 }
 
+/// The order in which a table is filled. The time of a position is its budget plus a key of its node,
+/// and every move must lead to an earlier time. `Graph::costs` checks this for every move.
+///
+/// The table has a layer for each time, so small keys keep it small.
+#[derive(Clone, Copy, Debug)]
+pub struct Time<K> {
+    key: K,
+}
+
+impl Time<()> {
+    /// The time is the budget. Every move must spend some.
+    pub fn budget<N>() -> Time<impl Fn(&N) -> u16> {
+        Self::budget_plus(|_: &N| 0)
+    }
+
+    /// For a graph with moves that cost nothing or give budget back. `key` must fall by more than such
+    /// a move gives back (e.g., the turns that a buff has left, if the move uses up a turn).
+    pub fn budget_plus<N, K: Fn(&N) -> u16>(key: K) -> Time<K> {
+        Time { key }
+    }
+}
+
 /// The limits for work that is thrown away again. This does not limit the table.
 pub struct Scratch<'a> {
     pub bytes: usize,
@@ -123,22 +145,20 @@ impl<N: Node, E> Graph<N, E> {
     /// Fix the budget of a table. `cost` gets the node before the move, the edge and the node
     /// after it.
     ///
-    /// If a move costs nothing or gives budget back, the crate shifts the layers of each node so that
-    /// every move leads to an earlier layer. Lookups apply the same shift, so a solver never sees it.
-    /// The shifts are the least ones that work, so nodes with equal moves have equal shifts. They
-    /// cancel in a cycle, so this returns `Refusal::CheapCycle` if a cycle of `k` moves
-    /// costs less than `k`.
+    /// The table is filled in the order of `time`. If a move does not lead to an earlier time, this
+    /// returns `Refusal::WrongOrder`.
     pub fn costs(
         &self,
         scope: Scope,
         complete: Complete,
+        time: Time<impl Fn(&N) -> u16>,
         cost: impl Fn(&N, &E, &N) -> Cost,
     ) -> Result<Costed<N, E>, BuildError> {
         let costs = read_edges(self, cost);
         if complete == Complete::Exactly && costs.iter().any(|cost| cost.spends <= 0) {
             return Err(Refusal::RefundWithExactBudget.into());
         }
-        let shifts = least_shifts(self, &costs).ok_or(Refusal::CheapCycle)?;
+        let shifts = self.shifts(time, &costs)?;
         let (budget, shift) = match scope {
             Scope::FromRoot(budget) => (budget, shifts[0]),
             Scope::Everything(budget) => {
@@ -177,52 +197,21 @@ impl<N: Node, E> Graph<N, E> {
     }
 }
 
-/// See `Graph::costs`. Return `None` if a cycle of `k` moves costs less than `k`.
-fn least_shifts<N, E>(graph: &Graph<N, E>, costs: &[Cost]) -> Option<Vec<i64>> {
-    let mut shifts = vec![0; graph.parts.moves.len()];
-    if costs.iter().all(|cost| cost.spends > 0) {
-        return Some(shifts);
-    }
-    // Moves next to each other often lead to the same node. The one that spends the least decides.
-    let mut cheapest: Vec<(u32, u32, i32)> = Vec::new();
-    for (from, moves) in (0..).zip(graph.parts.moves.iter()) {
-        for &(NodeId(to), EdgeId(edge)) in moves.iter().flat_map(Outcomes::as_slice) {
-            let spends = costs[edge as usize].spends;
-            match cheapest.last_mut() {
-                Some((a, b, least)) if (*a, *b) == (from, to) => *least = spends.min(*least),
-                _ => cheapest.push((from, to, spends)),
-            }
-        }
-    }
-    // Most moves lead to a later node.
-    cheapest.reverse();
-    let mut most = 0;
-    loop {
-        // A move that spends more than the largest shift needs no shift.
-        let relevant = cheapest.iter().filter(|m| i64::from(m.2) <= most);
-        let relevant: Vec<_> = relevant.copied().collect();
-        // Without such a cycle, the walk that decides a shift visits no node twice.
-        let mut rounds = 0..=shifts.len();
-        loop {
-            rounds.next()?;
-            let mut changed = false;
-            for &(from, to, spends) in &relevant {
-                let least = 1 - i64::from(spends) + shifts[to as usize];
-                let shift = &mut shifts[from as usize];
-                if least > *shift {
-                    *shift = least;
-                    changed = true;
+impl<N: Node, E> Graph<N, E> {
+    /// The key of each node in `time`.
+    fn shifts(&self, time: Time<impl Fn(&N) -> u16>, costs: &[Cost]) -> Result<Vec<i64>, Refusal> {
+        let nodes = self.parts.nodes.iter();
+        let shifts: Vec<_> = nodes.map(|node| i64::from((time.key)(node))).collect();
+        for (from, moves) in self.parts.moves.iter().enumerate() {
+            for &(NodeId(to), EdgeId(edge)) in moves.iter().flat_map(Outcomes::as_slice) {
+                let to = to as usize;
+                let spends = i64::from(costs[edge as usize].spends);
+                if shifts[to] - spends >= shifts[from] {
+                    return Err(Refusal::WrongOrder { from, to });
                 }
             }
-            if !changed {
-                break;
-            }
         }
-        let next = shifts.iter().copied().max().unwrap_or(0);
-        if next == most {
-            return Some(shifts);
-        }
-        most = next;
+        Ok(shifts)
     }
 }
 
@@ -597,7 +586,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     /// have the same rows. `E` should have only what the closures read, because any other difference
     /// keeps rows apart.
     ///
-    /// The nodes of a row have the same shift, see `Graph::costs`. Their last layers can differ, and
+    /// The nodes of a row have the same shift, see `equal_nodes`. Their last layers can differ, and
     /// each `Place` keeps the one of its node.
     #[must_use]
     pub fn merge_equal(&self) -> Self
@@ -620,7 +609,8 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         self.with_owners(owners.collect(), &self.rows.node_layers())
     }
 
-    /// The class of each node. The nodes of a class have equal moves to nodes of the same classes.
+    /// The class of each node. The nodes of a class have the same shift, and equal moves to nodes of the
+    /// same classes.
     fn equal_nodes(&self) -> Vec<u32>
     where
         E: Eq,
@@ -638,9 +628,11 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
                 })
             })
         };
+        let shift = |node: usize| self.rows.places[node].map(|place| place.layers.shift);
         let classes = split(nodes, limits, |a, b| {
             let mut pairs = edges(a).zip(edges(b));
-            pairs.all(|(&(_, a), &(_, b))| self.graph.edge(a) == self.graph.edge(b))
+            shift(a) == shift(b)
+                && pairs.all(|(&(_, a), &(_, b))| self.graph.edge(a) == self.graph.edge(b))
         });
         let (classes, _) = split_by_children(classes, |node| edges(node).map(|&(to, _)| to));
         classes
@@ -649,7 +641,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     /// CLAIM by the solver: `stand_in(s)` is worth at least as much as `s`. The row of `s` is
     /// dropped, and its lookups read the row of `stand_in(s)`. If the claim is wrong, the bound is too
     /// low and the solver can lose the best walk. A node keeps its row if the graph does not have
-    /// its stand-in, or if the stand-in has another shift, see `Graph::costs`.
+    /// its stand-in, or if the stand-in has another key, see `Time`.
     ///
     /// The claim can depend on the weights. In a debug build `earns` checks that a move of the
     /// stand-in beats each move of `s`. It compares the costs before the shifts, and the children

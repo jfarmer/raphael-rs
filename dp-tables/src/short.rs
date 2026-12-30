@@ -1,6 +1,7 @@
 //! A short way from a graph to a plan, for a solver that needs one table with one score.
 use crate::{
     AtomicFlag, BuildError, Complete, Cost, Cover, End, Graph, Node, Plan, Points, Scope, Scratch,
+    Time,
 };
 
 /// An edge that has its own cost, cover and score, so that `Graph::plan` needs no closures.
@@ -50,11 +51,11 @@ impl Move {
 
 impl<N: Node> Graph<N, Move> {
     /// The plan of a table that has every node with every amount of budget up to `budget`, and every
-    /// demand up to `demand`. For example, `graph.plan(5, Complete::WithLeftovers, 8)` has a budget of 5
+    /// demand up to `demand`. Every move must spend budget. For example, `graph.plan(5, Complete::WithLeftovers, 8)` has a budget of 5
     /// and a demand of 8.
     ///
     /// The stages from `Graph::costs` to `Shape::earns` can do more: several tables from one graph,
-    /// `Scope::FromRoot`, and other encodings than `Points`.
+    /// moves that cost nothing, `Scope::FromRoot`, and other encodings than `Points`.
     pub fn plan(
         &self,
         budget: u16,
@@ -66,8 +67,13 @@ impl<N: Node> Graph<N, Move> {
             bytes: 0,
             stop: &AtomicFlag::new(),
         };
-        self.costs(Scope::Everything(budget), complete, |_, m, _| m.cost)?
-            .covers(demand, &scratch, |m| m.cover)?
-            .earns(Points, |m| m.score)
+        self.costs(
+            Scope::Everything(budget),
+            complete,
+            Time::budget(),
+            |_, m, _| m.cost,
+        )?
+        .covers(demand, &scratch, |m| m.cover)?
+        .earns(Points, |m| m.score)
     }
 }

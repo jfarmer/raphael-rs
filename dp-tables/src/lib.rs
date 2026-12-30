@@ -33,7 +33,7 @@ pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
 pub use graph::{Graph, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk};
 pub use reach::MayHaveWalk;
 pub use short::Move;
-pub use stages::{Complete, Cost, Costed, Cover, End, MoveStorage, Scope, Scratch, Shape};
+pub use stages::{Complete, Cost, Costed, Cover, End, MoveStorage, Scope, Scratch, Shape, Time};
 pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};
 
 /// One number for each of eight positions.
@@ -59,7 +59,12 @@ pub enum BuildError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     TooManyNodes,
-    /// Some cycle of `k` moves costs less than `k` layers. See `Graph::costs`.
+    /// A move does not lead to an earlier `Time`. These are the places of its nodes in `Graph::nodes`.
+    WrongOrder {
+        from: usize,
+        to: usize,
+    },
+    /// `Graph::may_have_walk` found a cycle that gives budget back.
     CheapCycle,
     /// `Complete::Exactly` with a move that costs nothing or gives budget back.
     RefundWithExactBudget,
