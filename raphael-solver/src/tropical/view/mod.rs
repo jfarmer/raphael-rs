@@ -221,14 +221,23 @@ impl Losses {
         &self.values[..self.count]
     }
 
+    /// The first of the losses that is at least `loss`. A search would be hard to predict.
+    #[inline]
+    fn level(&self, loss: i32) -> usize {
+        let lower = self
+            .values
+            .map(|other| usize::from(i32::from(other) < loss));
+        lower.into_iter().sum()
+    }
+
     /// The one or two losses next to `loss`, and the quality of each case above that of the craft.
+    #[inline]
     pub fn cases(&self, loss: u16) -> [(u8, i32); 2] {
-        let losses = self.values();
-        let level = losses.partition_point(|&p| p < loss);
-        if losses[level] == loss {
+        let level = self.level(loss.into());
+        if self.values[level] == loss {
             return [(level as u8, 0); 2];
         }
-        let more = i32::from(loss - losses[level - 1]);
+        let more = i32::from(loss - self.values[level - 1]);
         [(level as u8 - 1, more), (level as u8, 0)]
     }
 }

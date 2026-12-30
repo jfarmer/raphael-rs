@@ -1091,12 +1091,7 @@ impl<V: Fn(&Craft) -> View> FrozenBound for Frozen<'_, V> {
         }
         let losses = states.unreliable_quality.to_array();
         i32x8::new(std::array::from_fn(|i| {
-            // The first level with at least this loss. A search would be hard to predict.
-            let level = self
-                .losses
-                .values
-                .map(|other| usize::from(i32::from(other) < losses[i]));
-            let level: usize = level.into_iter().sum();
+            let level = self.losses.level(losses[i]);
             let upper = read(i, self.places[level], 0);
             if i32::from(self.losses.values[level]) == losses[i] {
                 return upper;
