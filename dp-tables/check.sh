@@ -2,7 +2,7 @@
 # The `crate` check of the runbook.
 set -e
 cd "$(dirname "$0")/.."
-crate=dp-tables-next
+crate=dp-tables
 cargo fmt -p $crate -- --check
 cargo clippy -p $crate --all-targets -- -Dwarnings
 cargo clippy -p $crate --config .cargo/config_wasm.toml -- -Dwarnings

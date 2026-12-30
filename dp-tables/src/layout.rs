@@ -1,6 +1,5 @@
 //! Which cells a table has, and how they are stored.
-use crate::BLOCK;
-use dp_tables::memory::vec_bytes;
+use crate::{BLOCK, memory::vec_bytes};
 use std::num::NonZeroUsize;
 
 /// The demands of one layer. Strips from `covering` have whole blocks that line up.

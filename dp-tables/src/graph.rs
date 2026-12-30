@@ -1,8 +1,8 @@
 //! Nodes, and the moves between them, in the solver's own types.
-use crate::{BuildError, Refusal, stages::split};
-use dp_tables::{
-    AtomicFlag,
+use crate::{
+    AtomicFlag, BuildError, Refusal,
     memory::{map_bytes, vec_bytes},
+    stages::split,
 };
 use rustc_hash::FxHashMap;
 use std::{

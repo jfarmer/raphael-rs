@@ -1,6 +1,5 @@
 //! The example of `dp-tables/README.md`: 5 steps, 8 progress, no buffs.
-use dp_tables::AtomicFlag;
-use dp_tables_next::{Bound, BuildError, Complete, Graph, Move, Position};
+use dp_tables::{AtomicFlag, Bound, BuildError, Complete, Graph, Move, Position};
 
 fn main() -> Result<(), BuildError> {
     let stop = AtomicFlag::new();

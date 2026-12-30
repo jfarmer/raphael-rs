@@ -3,10 +3,9 @@
 mod craft;
 
 use craft::{Action, Crafts, Effects, OVERDRAW, SETTINGS};
-use dp_tables::AtomicFlag;
-use dp_tables_next::{
-    BuildError, Complete, Cost, Cover, Graph, Growing, MoveStorage, Place, Points, Position,
-    Refusal, Scope, Scratch, Shape, X8,
+use dp_tables::{
+    AtomicFlag, BuildError, Complete, Cost, Cover, Graph, Growing, MoveStorage, Place, Points,
+    Position, Refusal, Scope, Scratch, Shape, X8,
 };
 
 const MOST_STEPS: u16 = 60;

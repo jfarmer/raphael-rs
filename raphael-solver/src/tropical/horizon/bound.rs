@@ -31,7 +31,7 @@ use crate::{
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
-use dp_tables_next::{
+use dp_tables::{
     Bounds, BuildError, Complete, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position,
     Refusal, Scope, Scratch, Shape,
 };

@@ -5,7 +5,7 @@
 //! CP.
 use super::*;
 use crate::tropical::TABLE_BYTES;
-use dp_tables_next::{
+use dp_tables::{
     Bound, BuildError, Complete, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scope,
     Scratch, Table,
 };

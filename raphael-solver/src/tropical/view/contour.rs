@@ -7,7 +7,7 @@ use crate::{
     AtomicFlag, actions::FULL_SEARCH_ACTIONS, tropical::repair::Repair,
     utils::maximum_muscle_memory_utilization,
 };
-use dp_tables_next::{BLOCK, BuildError, Refusal};
+use dp_tables::{BLOCK, BuildError, Refusal};
 use raphael_sim::{Settings, TricksOfTheTrade};
 use std::num::NonZeroUsize;
 

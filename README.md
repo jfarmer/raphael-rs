@@ -102,12 +102,12 @@ If the first search requested a quality bound, the second reuses the
 lengths and search frontiers are discarded.
 
 Both searches fill their tables with the same
-[update](dp-tables/src/row.rs). In `best + child * edge`, multiplication
+[update](dp-tables/src/fill.rs). In `best + child * edge`, multiplication
 adds the edge's value to the child's score and addition keeps the better
 alternative. [Horizon](raphael-solver/src/tropical/horizon/bound.rs) prices CP, durability
 and turns available for repairs. [Contour](raphael-solver/src/tropical/contour/bound.rs)
-prices elapsed ticks for progress and uses saturating addition for packed
-quality scores.
+puts CP and durability into one budget and uses saturating addition for
+quality.
 
 The CLI example above reaches 96 of 120 quality in four lines. Set
 `RUST_LOG=info` to see the `Tropical / Horizon` and `Tropical / Contour` timers.

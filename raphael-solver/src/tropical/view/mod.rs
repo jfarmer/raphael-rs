@@ -1,5 +1,5 @@
 //! A table of bounds from one function, which says what the table sees when it looks at a craft.
-//! `dp_tables_next` knows no game. This layer plays the actions, merges the crafts with equal views
+//! `dp_tables` knows no game. This layer plays the actions, merges the crafts with equal views
 //! and builds the graph.
 pub(super) mod contour;
 mod counted;

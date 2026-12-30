@@ -3,9 +3,9 @@ use crate::{
     BLOCK, Complete, Encoding, Node, Outcomes, Plan,
     graph::EdgeId,
     layout::Strip,
+    memory::vec_bytes,
     stages::{Move, Packed},
 };
-use dp_tables::memory::vec_bytes;
 use rayon::prelude::*;
 use std::{ops::Range, sync::Arc};
 

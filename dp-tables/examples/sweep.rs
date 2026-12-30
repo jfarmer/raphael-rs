@@ -3,9 +3,9 @@
 mod craft;
 
 use craft::{Effects, SETTINGS};
-use dp_tables::AtomicFlag;
-use dp_tables_next::{
-    Bound, BuildError, Capped, Complete, Cost, Cover, Plan, Position, Scope, Scratch, Table,
+use dp_tables::{
+    AtomicFlag, Bound, BuildError, Capped, Complete, Cost, Cover, Plan, Position, Scope, Scratch,
+    Table,
 };
 use std::{num::NonZeroUsize, time::Instant};
 

@@ -12,7 +12,7 @@ use crate::{
     AtomicFlag,
     tropical::{repair::Repair, view::State},
 };
-use dp_tables_next::Outcomes;
+use dp_tables::Outcomes;
 use raphael_sim::*;
 use rustc_hash::FxHashMap;
 use tropical_algebra::{

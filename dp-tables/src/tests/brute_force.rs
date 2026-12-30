@@ -1,7 +1,6 @@
 //! A search that plays every walk from its first move to its last one. It uses only the types of the
 //! API, and it does not store values of nodes.
-use crate::{Complete, Cost, Cover, End, Graph, Outcomes};
-use dp_tables::AtomicFlag;
+use crate::{AtomicFlag, Complete, Cost, Cover, End, Graph, Outcomes};
 use rand::{Rng, rngs::StdRng};
 use std::{collections::HashSet, sync::Arc};
 

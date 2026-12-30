@@ -1,15 +1,15 @@
 //! From a graph to a plan. Each stage fixes one part of a move, so a solver that tries several
 //! values of a later part does the earlier work once.
 use crate::{
-    BuildError, Encoding, Graph, NoWalk, Node, Refusal,
+    AtomicFlag, BuildError, Encoding, Graph, NoWalk, Node, Refusal,
     buffers::long_reads,
     fill::{MoveList, Moves},
     graph::{EdgeId, KnownNode, Map, NodeId, Outcomes},
     layout::{Layout, Strip},
+    memory::vec_bytes,
     most_cover::{self, Merged, Reach},
     table::{NodeLayers, Place, Plan, Rows},
 };
-use dp_tables::{AtomicFlag, memory::vec_bytes};
 use rayon::prelude::*;
 use rustc_hash::FxHasher;
 use std::{
@@ -350,7 +350,7 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
                 packed.extend(outcomes.as_slice().iter().map(|&outcome| {
                     let packed = shape.pack(layers, outcome, |_| ());
                     most_cover::Move {
-                        child: dp_tables::NodeId(packed.child.row() as usize),
+                        child: most_cover::RowId(packed.child.row() as usize),
                         cover: packed.cover,
                         cost: packed.cost,
                         needs: packed.needs,
@@ -363,7 +363,7 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
         let merged = Merged::new(rows.iter().zip(moves).map(|(&row, moves)| {
             let NodeId(node) = nodes[row];
             let group = self.reach_groups[node as usize];
-            (dp_tables::NodeId(row), group, moves.into_iter())
+            (most_cover::RowId(row), group, moves.into_iter())
         }));
         let reach = Reach::new(&merged, self.layers.count - 1, scratch)?;
         let strips = reach.strips(shape.demand.into());

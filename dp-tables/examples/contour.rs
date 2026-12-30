@@ -5,10 +5,9 @@ mod craft;
 use craft::{
     Action, CANNOT_FINISH, Crafts, Effects, LEAST_DURABILITY, OVERDRAW, SETTINGS, Settings,
 };
-use dp_tables::AtomicFlag;
-use dp_tables_next::{
-    BuildError, Capped, Complete, Cost, Cover, Place, Position, Refusal, Reserved, Scope, Scratch,
-    Table, X8,
+use dp_tables::{
+    AtomicFlag, BuildError, Capped, Complete, Cost, Cover, Place, Position, Refusal, Reserved,
+    Scope, Scratch, Table, X8,
 };
 use std::num::NonZeroUsize;
 

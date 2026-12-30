@@ -1,6 +1,7 @@
 //! A short way from a graph to a plan, for a solver that needs one table with one score.
-use crate::{BuildError, Complete, Cost, Cover, End, Graph, Node, Plan, Points, Scope, Scratch};
-use dp_tables::AtomicFlag;
+use crate::{
+    AtomicFlag, BuildError, Complete, Cost, Cover, End, Graph, Node, Plan, Points, Scope, Scratch,
+};
 
 /// An edge that has its own cost, cover and score, so that `Graph::plan` needs no closures.
 #[derive(Clone, Copy, Debug, PartialEq)]

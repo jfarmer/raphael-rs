@@ -1792,19 +1792,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dp-tables-next"
-version = "0.0.0"
-dependencies = [
- "bytemuck",
- "dp-tables",
- "rand 0.9.2",
- "rayon",
- "rustc-hash 2.1.1",
- "tropical-algebra",
- "wide",
-]
-
-[[package]]
 name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4830,7 +4817,6 @@ dependencies = [
  "bump-scope",
  "bytemuck",
  "dp-tables",
- "dp-tables-next",
  "env_logger",
  "expect-test",
  "log",

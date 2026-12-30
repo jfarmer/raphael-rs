@@ -7,7 +7,7 @@ use crate::tropical::bound_table::BoundTable;
 use crate::tropical::view::{BoxedView, Frozen};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
-use dp_tables_next::Refusal;
+use dp_tables::Refusal;
 use std::num::NonZeroU8;
 
 pub(in crate::tropical) struct PooledQualityBound {

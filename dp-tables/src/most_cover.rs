@@ -2,9 +2,8 @@
 //!
 //! The nodes of a group are merged into one row. The row has the moves of all of them, so the result
 //! can be too high but never too low.
-use crate::{BLOCK as W, BuildError, Refusal, Scratch, layout::Strip};
+use crate::{AtomicFlag, BLOCK as W, BuildError, Refusal, Scratch, layout::Strip};
 use bytemuck::allocation::try_zeroed_vec;
-use dp_tables::{AtomicFlag, NodeId};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
@@ -14,10 +13,14 @@ use tropical_algebra::{
 };
 use wide::u16x8;
 
+/// The number of a row.
+#[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
+pub struct RowId(pub usize);
+
 /// A move without its score. Unlike a move that fills a table, it can have no cost.
 #[derive(Clone, Copy, Debug)]
 pub struct Move {
-    pub child: NodeId,
+    pub child: RowId,
     pub cover: u16,
     pub cost: u16,
     /// The least budget with this move.
@@ -73,26 +76,26 @@ fn near(moves: &[Move]) -> &[Move] {
 }
 
 impl Merged {
-    /// Merge the rows with the same group. `rows` has the node, the group and the moves of every
-    /// row, and begins with the root. The nodes are the numbers from 0, each of them once.
+    /// Merge the rows with the same group. `rows` has the number, the group and the moves of every
+    /// row, and begins with the root. The numbers begin at 0, and each occurs once.
     pub fn new<G: Eq + Hash, M: Iterator<Item = Move>>(
-        rows: impl ExactSizeIterator<Item = (NodeId, G, M)> + Clone,
+        rows: impl ExactSizeIterator<Item = (RowId, G, M)> + Clone,
     ) -> Self {
         let mut index = FxHashMap::default();
         let mut ids = vec![usize::MAX; rows.len()];
-        for (NodeId(row), group, _) in rows.clone() {
+        for (RowId(row), group, _) in rows.clone() {
             let next = index.len();
             ids[row] = *index.entry(group).or_insert(next);
         }
         let mut merged = vec![Vec::new(); index.len()];
-        for (NodeId(row), _, moves) in rows {
+        for (RowId(row), _, moves) in rows {
             let id = ids[row];
             for m in moves {
                 let child = ids[m.child.0];
                 // Skip a move that covers nothing and stays in the same row.
                 if m.cover != 0 || child != id {
                     merged[id].push(Move {
-                        child: NodeId(child),
+                        child: RowId(child),
                         ..m
                     });
                 }
@@ -351,7 +354,7 @@ mod tests {
 
     fn a_move(child: usize, cover: u16, cost: u16, needs: u16) -> Move {
         Move {
-            child: NodeId(child),
+            child: RowId(child),
             cover,
             cost,
             needs,
@@ -361,7 +364,7 @@ mod tests {
     fn reach<G: Eq + Hash>(rows: &[Vec<Move>], group: impl Fn(usize) -> G, h: usize) -> Reach {
         let numbered = rows.iter().enumerate();
         let merged =
-            Merged::new(numbered.map(|(row, m)| (NodeId(row), group(row), m.iter().copied())));
+            Merged::new(numbered.map(|(row, m)| (RowId(row), group(row), m.iter().copied())));
         Reach::new(&merged, h, &scratch(usize::MAX, &AtomicFlag::new())).unwrap()
     }
 
@@ -419,7 +422,7 @@ mod tests {
             let separate = Merged::new(
                 rows.iter()
                     .enumerate()
-                    .map(|(i, m)| (NodeId(i), i, m.iter().copied())),
+                    .map(|(i, m)| (RowId(i), i, m.iter().copied())),
             );
             let most = usize::from(of_whole_walk.0);
             for (target, expected) in [(0, true), (most, true), (most + 1, false)] {
@@ -449,7 +452,7 @@ mod tests {
 
     #[test]
     fn the_largest_budget_is_too_large() {
-        let rows = [(NodeId(0), (), [a_move(0, 1, 1, 1)].into_iter())];
+        let rows = [(RowId(0), (), [a_move(0, 1, 1, 1)].into_iter())];
         let merged = Merged::new(rows.into_iter());
         let reaches = |h| merged.reaches(1, h, &scratch(64, &AtomicFlag::new()));
         assert_eq!(reaches(1), Ok(true));

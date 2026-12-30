@@ -10,10 +10,9 @@ use crate::{
     },
     utils::maximum_muscle_memory_utilization,
 };
-use dp_tables::AtomicFlag;
-use dp_tables_next::{
-    BuildError, Capped, Complete, Cost, Costed, Cover, End, Estimate, Graph, Outcomes, Place, Plan,
-    Refusal, Scope, Scratch, Table as Filled,
+use dp_tables::{
+    AtomicFlag, BuildError, Capped, Complete, Cost, Costed, Cover, End, Estimate, Graph, Outcomes,
+    Place, Plan, Refusal, Scope, Scratch, Table as Filled,
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;

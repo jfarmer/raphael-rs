@@ -1,12 +1,11 @@
 mod brute_force;
 
 use crate::{
-    Bound, Bounds, BuildError, Capped, Complete, Cost, Costed, Cover, Encoding, End, FourPoints,
-    Graph, MayHaveWalk, Move, MoveStorage, NoWalk, Outcomes, Plan, Points, Position, Refusal,
-    Scope, Scratch, Shape, Table, buffers::Buffers, stages,
+    AtomicFlag, Bound, Bounds, BuildError, Capped, Complete, Cost, Costed, Cover, Encoding, End,
+    FourPoints, Graph, MayHaveWalk, Move, MoveStorage, NoWalk, Outcomes, Plan, Points, Position,
+    Refusal, Scope, Scratch, Shape, Table, buffers::Buffers, stages,
 };
 use brute_force::{Edge, Problem, Question};
-use dp_tables::AtomicFlag;
 use rand::{SeedableRng, rngs::StdRng};
 use std::cmp::Reverse;
 use std::collections::HashSet;

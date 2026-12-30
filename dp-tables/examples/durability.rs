@@ -2,10 +2,9 @@
 mod craft;
 
 use craft::{Action, Effects, SETTINGS};
-use dp_tables::AtomicFlag;
-use dp_tables_next::{
-    Bound, BuildError, Complete, Cost, Cover, FourPoints, Graph, MayHaveWalk, Position, Scope,
-    Scratch, Table,
+use dp_tables::{
+    AtomicFlag, Bound, BuildError, Complete, Cost, Cover, FourPoints, Graph, MayHaveWalk, Position,
+    Scope, Scratch, Table,
 };
 
 /// Quality is left out, so Innovation does not matter.

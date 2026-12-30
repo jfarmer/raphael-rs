@@ -1,6 +1,5 @@
 //! The last layers that were filled, for a table that does not store them as the fill reads them.
-use crate::{Refusal, layout::Layout};
-use dp_tables::memory::vec_bytes;
+use crate::{Refusal, layout::Layout, memory::vec_bytes};
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::VecDeque};
 

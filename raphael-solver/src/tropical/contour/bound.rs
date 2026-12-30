@@ -5,7 +5,7 @@ use crate::tropical::view::{self, ContourTable, PlannedContour, Selection, conto
 use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
-use dp_tables_next::{BLOCK, BuildError, Refusal};
+use dp_tables::{BLOCK, BuildError, Refusal};
 use raphael_sim::Settings;
 
 pub(in crate::tropical) use view::ColumnWidth;
@@ -30,7 +30,7 @@ impl PlannedBound {
         self.settings
     }
 
-    /// See `Estimate::updates` in `dp_tables_next`. Return `None` if no table fits.
+    /// See `Estimate::updates` in `dp_tables`. Return `None` if no table fits.
     pub(in crate::tropical) fn work(&self) -> Option<u64> {
         let accepted = self.first.accepted.as_ref();
         accepted.map(|planned| planned.table.estimate().updates)

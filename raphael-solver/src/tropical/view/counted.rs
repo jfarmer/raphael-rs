@@ -6,7 +6,7 @@ use super::{
     round_up,
 };
 use crate::AtomicFlag;
-use dp_tables_next::{BuildError, Cost, Cover, End, Graph, Outcomes};
+use dp_tables::{BuildError, Cost, Cover, End, Graph, Outcomes};
 use raphael_sim::Effects;
 
 /// Steps that spend and cover the same and lead to the same nodes are one edge, which is worth as much

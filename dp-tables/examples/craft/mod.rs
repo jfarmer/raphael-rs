@@ -1,8 +1,7 @@
 //! A small version of the game for the examples. The numbers only look like the real ones. It has no
 //! action that restores durability.
 #![allow(dead_code)]
-use dp_tables::AtomicFlag;
-use dp_tables_next::{BuildError, End, Graph, X8};
+use dp_tables::{AtomicFlag, BuildError, End, Graph, X8};
 
 /// What a macro has to reach, and what the crafter starts with.
 pub struct Settings {
