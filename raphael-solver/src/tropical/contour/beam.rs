@@ -145,7 +145,7 @@ impl Beam {
         self.expand(solver, expansion, &recorded, stats)
     }
 
-    pub fn run(
+    pub fn search_pass(
         &mut self,
         solver: &ContourSolver<'_>,
         width: NonZeroUsize,
@@ -198,7 +198,7 @@ mod tests {
         let mut stats = Statistics::default();
         for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
             let width = NonZeroUsize::new(width).unwrap();
-            beam.run(&solver, width, &mut stats).unwrap();
+            beam.search_pass(&solver, width, &mut stats).unwrap();
             assert_eq!(
                 (stats.expanded_labels, beam.is_finished()),
                 (expanded, finished)

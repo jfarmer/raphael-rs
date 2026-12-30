@@ -103,11 +103,11 @@ impl<'a> TropicalSolver<'a> {
             ProgressReporter::new(&*self.progress_callback),
         )?;
         let stats = &mut self.last_solve_runtime_stats;
-        let winner = match HorizonSolver::solve(&query, stats)? {
+        let winner = match HorizonSolver::shortest_at_full_quality(&query, stats)? {
             horizon::HorizonResult::Solved(candidate) => candidate,
             horizon::HorizonResult::Handoff => {
                 query.drop_bound_if_out_of_memory();
-                ContourSolver::solve(&query, stats)?
+                ContourSolver::best_at_any_length(&query, stats)?
             }
         };
         let actions = query.replay(winner)?;

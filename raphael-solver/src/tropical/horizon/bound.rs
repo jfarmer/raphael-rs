@@ -911,6 +911,10 @@ impl SearchMemory for Bound {
 }
 
 impl Bound {
+    pub(super) fn candidate_lengths(&self) -> impl Iterator<Item = NonZeroU8> + use<> {
+        self.candidate_lengths.clone().filter_map(NonZeroU8::new)
+    }
+
     /// The number of values for one length in a table where every node has its own values.
     pub(super) fn layer_size(&self) -> usize {
         self.prices.graph.exact.cells_per_budget()

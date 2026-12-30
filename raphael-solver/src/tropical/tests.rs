@@ -69,11 +69,11 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     assert!(matches!(
-        HorizonSolver::solve(&query, &mut stats),
+        HorizonSolver::shortest_at_full_quality(&query, &mut stats),
         Ok(horizon::HorizonResult::Handoff)
     ));
     assert!(query.cached_quality_bound().is_none());
-    let winner = ContourSolver::solve(&query, &mut stats).unwrap();
+    let winner = ContourSolver::best_at_any_length(&query, &mut stats).unwrap();
     assert!(query.cached_quality_bound().is_some());
     let answers = RefCell::new(Vec::new());
     let mut solver = TropicalSolver::new(
@@ -130,7 +130,7 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     assert!(matches!(
-        HorizonSolver::solve(&query, &mut stats),
+        HorizonSolver::shortest_at_full_quality(&query, &mut stats),
         Ok(horizon::HorizonResult::Handoff)
     ));
     assert!(query.cached_quality_bound().is_some());
@@ -138,11 +138,11 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
 
     let mut fresh = Statistics::default();
     let fresh_query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let cold = ContourSolver::solve(&fresh_query, &mut fresh).unwrap();
+    let cold = ContourSolver::best_at_any_length(&fresh_query, &mut fresh).unwrap();
     assert!(fresh.bound_values > 0);
     let expanded = stats.expanded_labels;
     let generated = stats.generated_labels;
-    let warm = ContourSolver::solve(&query, &mut stats).unwrap();
+    let warm = ContourSolver::best_at_any_length(&query, &mut stats).unwrap();
     assert_eq!(stats.expanded_labels, expanded + fresh.expanded_labels);
     assert_eq!(stats.generated_labels, generated + fresh.generated_labels);
     assert_eq!(stats.bound_values, built);
@@ -287,7 +287,8 @@ fn replay_rejects_an_inconsistent_witness() {
     s.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut candidate = ContourSolver::solve(&query, &mut Statistics::default()).unwrap();
+    let mut candidate =
+        ContourSolver::best_at_any_length(&query, &mut Statistics::default()).unwrap();
     candidate.score.duration += 1;
     assert!(matches!(
         query.replay(candidate),

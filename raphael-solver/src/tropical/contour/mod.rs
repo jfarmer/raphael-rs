@@ -209,37 +209,36 @@ impl<'a> ContourSolver<'a> {
         })
     }
 
-    pub(super) fn solve(
+    pub(super) fn best_at_any_length(
         query: &'a Query<'a>,
         stats: &mut Statistics,
     ) -> Result<Candidate, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Contour");
         let solver = Self::new(query, stats)?;
-        let best = solver.search(stats)?;
+        let best = solver.solve(stats)?;
         if query.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
         best.ok_or(SolverException::NoSolution)
     }
 
-    fn search(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-        let settings = self.query.settings();
-        // A narrow pass finds a good macro, which excludes labels of the next pass. If full
-        // quality is required then a pass without a limit stops at the length of the first macro
-        // that it finds. Without a table, all labels have the same upper bound, so no macro below
-        // full quality excludes any.
-        let narrow = settings.allow_non_max_quality_solutions && self.quality_bound.has_table();
-        let mut width = if narrow {
-            NonZeroUsize::MIN
-        } else {
-            NonZeroUsize::MAX
-        };
+    fn solve(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
         let mut beam = Beam::new(self);
+        let mut width = self.initial_width();
         while !beam.is_finished() {
-            beam.run(self, width, stats)?;
+            beam.search_pass(self, width, stats)?;
             width = width.saturating_mul(TWICE);
         }
         Ok(beam.incumbent)
+    }
+
+    fn initial_width(&self) -> NonZeroUsize {
+        // An early finish below the cap only prunes other prefixes if a table can bound them.
+        if self.query.settings().allow_non_max_quality_solutions && self.quality_bound.has_table() {
+            NonZeroUsize::MIN
+        } else {
+            NonZeroUsize::MAX
+        }
     }
 
     fn root(&self) -> Label {
@@ -322,7 +321,10 @@ mod feasibility {
         let stop = AtomicFlag::new();
         let run = |s| {
             let query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?;
-            query.replay(ContourSolver::solve(&query, &mut Statistics::default())?)
+            query.replay(ContourSolver::best_at_any_length(
+                &query,
+                &mut Statistics::default(),
+            )?)
         };
         assert_eq!(run(settings), Ok(vec![Action::BasicSynthesis]));
         settings.simulator_settings.max_progress += 1;
@@ -407,7 +409,9 @@ mod stellar {
                 bound::tests::for_each_table(&settings, |table| {
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
                 });
-                let actions = ContourSolver::solve(&query, &mut stats).unwrap().actions;
+                let actions = ContourSolver::best_at_any_length(&query, &mut stats)
+                    .unwrap()
+                    .actions;
                 let s = SimulationState::from_macro(sim, &actions).unwrap();
                 assert!(s.progress >= progress);
                 assert_eq!(
@@ -468,7 +472,7 @@ mod stellar {
                     let mut beam = Beam::new(&solver);
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
-                        beam.run(&solver, width, &mut stats).unwrap();
+                        beam.search_pass(&solver, width, &mut stats).unwrap();
                         while forget && beam.free_least_useful().is_some() {}
                         let found = beam.incumbent.as_ref();
                         let optimal = found.is_some_and(|x| x.score.rank(sim.max_quality) == best);

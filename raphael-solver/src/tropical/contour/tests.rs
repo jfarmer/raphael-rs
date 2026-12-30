@@ -37,7 +37,9 @@ fn consecutive_targets_have_independent_tables() {
         );
         let allocated = stats.bound_values;
         assert!(allocated > 0);
-        let actions = ContourSolver::solve(&query, &mut stats).unwrap().actions;
+        let actions = ContourSolver::best_at_any_length(&query, &mut stats)
+            .unwrap()
+            .actions;
         assert_eq!(actions, [Action::BasicTouch, Action::BasicSynthesis]);
         // The all-length pass also needs the table. It should already be present.
         assert_eq!(stats.bound_values, allocated);
@@ -57,7 +59,7 @@ fn progress_and_quality_use_different_targets() {
     assert_eq!(quality_bound.upper(root), Some(100));
     assert!(quality_bound.may_reach_cap(root));
     assert_eq!(
-        ContourSolver::solve(&query, &mut stats)
+        ContourSolver::best_at_any_length(&query, &mut stats)
             .unwrap()
             .actions
             .len(),
@@ -89,7 +91,7 @@ fn a_craft_that_cannot_finish_is_not_searched() {
             let mut stats = Statistics::default();
             settings.simulator_settings.max_quality = target;
             let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-            let result = ContourSolver::solve(&query, &mut stats);
+            let result = ContourSolver::best_at_any_length(&query, &mut stats);
             assert_eq!(result.err(), Some(SolverException::NoSolution));
             assert_eq!(stats.expanded_labels, 0);
         }
@@ -151,7 +153,7 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
     let cancel = |_| stop.set();
     let query = Query::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
     assert!(matches!(
-        ContourSolver::solve(&query, &mut stats),
+        ContourSolver::best_at_any_length(&query, &mut stats),
         Err(SolverException::Interrupted)
     ));
 }
