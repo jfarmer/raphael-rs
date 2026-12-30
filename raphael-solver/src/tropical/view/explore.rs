@@ -1,0 +1,912 @@
+//! Explores each view once instead of each set of buffs.
+use super::{
+    Amounts, CP, Craft, DURABILITY, State, Steps, View, Weights, cases, numbers, play, round_up,
+    weigh, weights_at,
+};
+use dp_tables::AtomicFlag;
+use dp_tables_next::{
+    BuildError, Capped, Complete, Cost, Cover, End, Graph, Place, Refusal, Scope, Scratch,
+    Shape as Cells, Table as Filled,
+};
+use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use std::num::NonZeroUsize;
+
+#[derive(Clone)]
+pub struct Setup {
+    pub settings: Settings,
+    pub actions: Vec<Vec<Action>>,
+    pub losses: Vec<u16>,
+}
+
+/// Which values of a buff are enough if the view leaves it out. See `Explorer::sources`.
+enum Enough {
+    All,
+    Last,
+    /// Available and active.
+    Perfection,
+    /// None, and the most turns.
+    MostTurns,
+    /// The same, but only if the view leaves out all values.
+    MostTurnsIfHidden,
+}
+
+/// Indices in `BUFFS`.
+const MUSCLE_MEMORY: usize = 5;
+const PERFECTION: usize = 6;
+
+struct Buff {
+    most: u8,
+    with: fn(Effects, u8) -> Effects,
+    /// Whether a craft that starts with these buffs can get the value.
+    can_be: fn(u8, &Effects) -> bool,
+    enough: Enough,
+}
+
+/// Every buff except Manipulation, which is part of the durability.
+const BUFFS: [Buff; 15] = {
+    const fn turns(most: u8, with: fn(Effects, u8) -> Effects) -> Buff {
+        Buff {
+            most,
+            with,
+            can_be: |_, _| true,
+            enough: Enough::All,
+        }
+    }
+    [
+        turns(10, |b, n| b.with_inner_quiet(n)),
+        Buff {
+            enough: Enough::MostTurnsIfHidden,
+            ..turns(8, |b, n| b.with_waste_not(n))
+        },
+        Buff {
+            enough: Enough::MostTurnsIfHidden,
+            ..turns(4, |b, n| b.with_innovation(n))
+        },
+        Buff {
+            enough: Enough::MostTurnsIfHidden,
+            ..turns(4, |b, n| b.with_veneration(n))
+        },
+        Buff {
+            enough: Enough::MostTurns,
+            ..turns(3, |b, n| b.with_great_strides(n))
+        },
+        Buff {
+            enough: Enough::MostTurns,
+            ..turns(5, |b, n| b.with_muscle_memory(n))
+        },
+        Buff {
+            most: 2,
+            with: |b, n| {
+                b.with_trained_perfection_available(n == 1)
+                    .with_trained_perfection_active(n == 2)
+            },
+            can_be: |n, initial| n == 0 || initial.trained_perfection_available(),
+            enough: Enough::Perfection,
+        },
+        Buff {
+            most: 1,
+            with: |b, n| b.with_heart_and_soul_available(n == 1),
+            can_be: |n, initial| n == 0 || initial.heart_and_soul_available(),
+            enough: Enough::Last,
+        },
+        Buff {
+            most: 1,
+            with: |b, n| b.with_quick_innovation_available(n == 1),
+            can_be: |n, initial| n == 0 || initial.quick_innovation_available(),
+            enough: Enough::Last,
+        },
+        Buff {
+            can_be: |n, initial| n == 0 || initial.heart_and_soul_available(),
+            ..turns(1, |b, n| b.with_heart_and_soul_active(n == 1))
+        },
+        Buff {
+            enough: Enough::Last,
+            can_be: |n, initial| n <= initial.stellar_steady_hand_charges(),
+            ..turns(u8::MAX, |b, n| b.with_stellar_steady_hand_charges(n))
+        },
+        turns(3, |b, n| b.with_stellar_steady_hand(n)),
+        turns(1, |b, n| b.with_expedience(n == 1)),
+        turns(3, |b, n| {
+            b.with_special_quality_state(SpecialQualityState::from_bits(n))
+        }),
+        Buff {
+            // `play` ends every other combo.
+            can_be: |n, _| n == Combo::None.into_bits() || n == Combo::SynthesisBegin.into_bits(),
+            ..turns(3, |b, n| b.with_combo(Combo::from_bits(n)))
+        },
+    ]
+};
+
+/// What a step does. The layer first explores without rounding, and each size rounds the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Edge {
+    cost: i32,
+    cover: i32,
+    earns: i32,
+    can_end: bool,
+    /// The least budget with which a table has the step.
+    needs: i32,
+}
+
+impl Edge {
+    /// `live` is the least budget with which a craft is still alive before the step.
+    fn round(self, size: Steps, live: i32) -> Self {
+        let cost = self.cost.div_euclid(size.budget);
+        Self {
+            cost,
+            needs: cost.max(live.div_euclid(size.budget)),
+            cover: round_up(self.cover, size.needs),
+            ..self
+        }
+    }
+
+    /// Whether a walk never needs `other` if both lead to the same node.
+    fn beats(&self, other: &Self) -> bool {
+        self.cost <= other.cost
+            && self.cover >= other.cover
+            && self.earns >= other.earns
+            && self.can_end >= other.can_end
+    }
+}
+
+/// The buffs do not use the bits from this one on.
+const LOSS_BITS: u32 = 48;
+
+/// One or two equal or different outcomes.
+#[derive(Clone, Copy, Debug)]
+struct Move {
+    to: [State; 2],
+    edges: [Edge; 2],
+    is_pair: bool,
+}
+
+impl Move {
+    /// Equal for the moves that lead to the same nodes. The outcomes differ only in the loss.
+    fn key(&self) -> u64 {
+        let [a, b] = self.to;
+        debug_assert!(a.buffs == b.buffs && a.buffs.into_bits() >> LOSS_BITS == 0);
+        a.buffs.into_bits() | u64::from(a.loss) << LOSS_BITS | u64::from(b.loss) << (LOSS_BITS + 8)
+    }
+
+    fn beats(&self, other: &Self) -> bool {
+        self.is_pair == other.is_pair
+            && self.to == other.to
+            && self.edges[0].beats(&other.edges[0])
+            && self.edges[1].beats(&other.edges[1])
+    }
+}
+
+/// `moves` must be sorted as in `Explorer::moves`.
+fn without_beaten(moves: impl Iterator<Item = Move>) -> Vec<Move> {
+    let mut kept: Vec<Move> = Vec::new();
+    let mut group = 0;
+    for new in moves {
+        if kept.last().is_some_and(|last| last.to != new.to) {
+            group = kept.len();
+        }
+        if kept[group..].iter().any(|old| old.beats(&new)) {
+            continue;
+        }
+        // Moves with the same cost come in any order.
+        let mut i = group;
+        while i < kept.len() {
+            if new.beats(&kept[i]) {
+                kept.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        kept.push(new);
+    }
+    kept
+}
+
+struct Explorer<'g, V> {
+    setup: &'g Setup,
+    view: V,
+    weights: Weights,
+    roomy: Settings,
+    /// The values that each buff can have in this craft.
+    values: [Vec<u8>; BUFFS.len()],
+    /// For each buff, whether `sources` can leave out values.
+    fewer: [bool; BUFFS.len()],
+    used_fewer: [bool; BUFFS.len()],
+    uneven: [bool; BUFFS.len()],
+    /// How much more the view of the start has for each value of a buff than without the buff.
+    credits: [Vec<[i32; 3]>; BUFFS.len()],
+}
+
+fn credit(with: View, without: View) -> [i32; 3] {
+    let [with, without] = [with, without].map(numbers);
+    std::array::from_fn(|k| with[k] - without[k])
+}
+
+/// What `Explorer::sources` found for one view.
+struct Sources {
+    buffs: Vec<Effects>,
+    /// The buffs of which `buffs` does not have all values.
+    used_fewer: [bool; BUFFS.len()],
+    /// The buffs that the function does not treat here as for the start of the craft.
+    uneven: [bool; BUFFS.len()],
+}
+
+/// Something for each node, and the index of each node in it.
+struct Nodes<T> {
+    index: FxHashMap<State, u32>,
+    order: Vec<State>,
+    items: Vec<T>,
+}
+
+impl<T> Nodes<T> {
+    fn get(&self, node: &State) -> &T {
+        &self.items[self.index[node] as usize]
+    }
+}
+
+impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
+    fn new(setup: &'g Setup, view: V) -> Self {
+        let settings = &setup.settings;
+        let initial = Effects::initial(settings);
+        let credits = BUFFS.each_ref().map(|buff| {
+            let view = |value| view(&Craft::empty((buff.with)(initial, value)));
+            let none = view(0);
+            let uses = matches!(buff.enough, Enough::Last | Enough::Perfection);
+            let most = if uses { buff.most } else { 0 };
+            (0..=most).map(|value| credit(view(value), none)).collect()
+        });
+        Self {
+            setup,
+            credits,
+            weights: weights_at(&view, initial),
+            view,
+            // There is room for every cost. A repair cannot restore more than the real maximum allows.
+            roomy: Settings {
+                max_cp: (CP + 20) as u16,
+                max_durability: DURABILITY as u16 + settings.max_durability.saturating_sub(5),
+                max_progress: u16::MAX,
+                ..*settings
+            },
+            values: BUFFS.each_ref().map(|buff| {
+                let values = (0..=buff.most).filter(|&value| (buff.can_be)(value, &initial));
+                values.collect()
+            }),
+            fewer: [true; BUFFS.len()],
+            used_fewer: [false; BUFFS.len()],
+            uneven: [false; BUFFS.len()],
+        }
+    }
+
+    fn constant(&self, buffs: Effects) -> View {
+        (self.view)(&Craft::empty(buffs))
+    }
+
+    /// The sets of buffs that stand for all sets with the view `node`.
+    ///
+    /// These are all values of the buffs that the view leaves out. For some buffs fewer are enough:
+    /// - A craft that can still use Heart and Soul, Quick Innovation, Trained Perfection or more charges
+    ///   of Stellar Steady Hand has every move of one that cannot.
+    /// - More turns of Muscle Memory or Great Strides are never worse.
+    /// - The last turn of Waste Not, Innovation or Veneration is the same as any other one if the view
+    ///   never has them.
+    ///
+    /// This needs a function that treats the buff the same everywhere. `explore` starts again if it finds another one.
+    fn sources(&self, node: Effects) -> Sources {
+        let mut used_fewer = [false; BUFFS.len()];
+        let mut sources = vec![node];
+        let mut values = Vec::new();
+        for (i, buff) in BUFFS.iter().enumerate() {
+            values.clear();
+            values.extend(self.values[i].iter().copied().filter(|&value| {
+                let buffs = (buff.with)(node, value);
+                buffs == node || self.constant(buffs).buffs == node
+            }));
+            if let [value] = values[..]
+                && (buff.with)(node, value) == node
+            {
+                continue;
+            }
+            // `each_step` plays fewer steps for the sources after the first one.
+            used_fewer[i] = values.len() > 1 && !matches!(buff.enough, Enough::All);
+            if self.fewer[i] {
+                match buff.enough {
+                    Enough::All => {}
+                    Enough::Last => {
+                        values.drain(..values.len().saturating_sub(1));
+                    }
+                    Enough::Perfection => {
+                        if values.len() == 3 {
+                            values.remove(0);
+                        }
+                    }
+                    Enough::MostTurnsIfHidden if values.len() <= usize::from(buff.most) => {}
+                    Enough::MostTurns | Enough::MostTurnsIfHidden => {
+                        let most = values.last().copied();
+                        values.retain(|&n| n == 0 || Some(n) == most);
+                    }
+                }
+            }
+            let count = sources.len();
+            for source in 0..count {
+                let source = sources[source];
+                sources.extend(values.iter().map(|&value| (buff.with)(source, value)));
+            }
+            sources.drain(..count);
+        }
+        // The function can leave out a buff only together with another one.
+        sources.retain(|&source| self.constant(source).buffs == node);
+        // One place where the function is uneven is enough.
+        let mut uneven = self.uneven;
+        self.note_uneven(&sources, &mut uneven);
+        Sources {
+            buffs: sources,
+            used_fewer,
+            uneven,
+        }
+    }
+
+    /// Notes the buffs of which `sources` needs all values, because the function does not treat them the
+    /// same way for `sources` as for the start of the craft.
+    fn note_uneven(&self, sources: &[Effects], uneven: &mut [bool; BUFFS.len()]) {
+        let mut others = Vec::new();
+        for (i, buff) in BUFFS.iter().enumerate() {
+            if uneven[i] || matches!(buff.enough, Enough::All) {
+                continue;
+            }
+            let view = |buffs, value| self.constant((buff.with)(buffs, value));
+            // The value of this buff in a source does not matter.
+            others.clear();
+            others.extend(sources.iter().map(|&buffs| (buff.with)(buffs, 0)));
+            others.sort_unstable_by_key(|buffs| buffs.into_bits());
+            others.dedup();
+            let same = others.iter().all(|&buffs| {
+                let none = view(buffs, 0);
+                match buff.enough {
+                    Enough::All => true,
+                    Enough::Last | Enough::Perfection => self.values[i]
+                        .iter()
+                        .filter(|&&value| value > 0)
+                        .all(|&value| {
+                            let here = view(buffs, value);
+                            here.buffs == none.buffs
+                                && credit(here, none) == self.credits[i][usize::from(value)]
+                        }),
+                    Enough::MostTurns | Enough::MostTurnsIfHidden => {
+                        let most = view(buffs, buff.most);
+                        (1..buff.most).all(|value| view(buffs, value) == most)
+                            && if most.buffs == none.buffs {
+                                most.budget >= none.budget
+                                    && most.needs <= none.needs
+                                    && most.value >= none.value
+                            } else {
+                                matches!(buff.enough, Enough::MostTurns)
+                                    && numbers(most) == numbers(none)
+                            }
+                    }
+                }
+            });
+            if !same {
+                uneven[i] = true;
+            }
+        }
+    }
+
+    /// Calls `expand` for each node that `root` can reach. It returns what to keep for the node, and where
+    /// its moves lead.
+    fn explore<T: Send>(
+        &mut self,
+        root: State,
+        expand: impl Fn(&Self, State, &[Effects]) -> (T, Vec<State>) + Sync,
+    ) -> Nodes<T> {
+        'again: loop {
+            let mut index = FxHashMap::from_iter([(root, 0)]);
+            let mut items = Vec::new();
+            let mut order = Vec::new();
+            let mut sources: FxHashMap<Effects, Sources> = FxHashMap::default();
+            let mut level = vec![root];
+            while !level.is_empty() {
+                let mut new: Vec<_> = level.iter().map(|node| node.buffs).collect();
+                new.retain(|buffs| !sources.contains_key(buffs));
+                new.sort_unstable_by_key(|buffs| buffs.into_bits());
+                new.dedup();
+                sources.par_extend(new.par_iter().map(|&buffs| (buffs, self.sources(buffs))));
+                let mut needs_more = false;
+                for buffs in &new {
+                    let found = &sources[buffs];
+                    for i in 0..BUFFS.len() {
+                        self.uneven[i] |= found.uneven[i];
+                        self.used_fewer[i] |= found.used_fewer[i];
+                    }
+                }
+                for i in 0..BUFFS.len() {
+                    if self.fewer[i] && self.used_fewer[i] && self.uneven[i] {
+                        self.fewer[i] = false;
+                        needs_more = true;
+                    }
+                }
+                if needs_more {
+                    continue 'again;
+                }
+                let expanded: Vec<_> = level
+                    .par_iter()
+                    .map(|&node| expand(self, node, &sources[&node.buffs].buffs))
+                    .collect();
+                order.append(&mut level);
+                for (item, next) in expanded {
+                    items.push(item);
+                    for node in next {
+                        let id = index.len() as u32;
+                        index.entry(node).or_insert_with(|| {
+                            level.push(node);
+                            id
+                        });
+                    }
+                }
+            }
+            return Nodes {
+                index,
+                order,
+                items,
+            };
+        }
+    }
+
+    fn edges(&self, step: &MergedStep) -> [Edge; 2] {
+        let edge = |change| self.edge(step.from, step.to, change, step.can_end);
+        let first = edge(&step.changes[0]);
+        if step.is_pair() {
+            [first, edge(&step.changes[1])]
+        } else {
+            [first; 2]
+        }
+    }
+
+    fn edge(&self, from: View, to: View, change: &Amounts, can_end: bool) -> Edge {
+        let weighed = weigh(&self.weights, change);
+        let [from, to] = [from, to].map(numbers);
+        let [budget, needs, earns] = std::array::from_fn(|k| to[k] - from[k] + weighed[k]);
+        Edge {
+            cost: -budget,
+            cover: -needs,
+            earns,
+            can_end,
+            needs: 0,
+        }
+    }
+
+    /// The moves of `node` that no other one beats, sorted by where they lead and by their cost.
+    fn moves(&self, node: State, sources: &[Effects]) -> Vec<Move> {
+        let mut moves = Vec::new();
+        self.each_step(node, sources, |step| {
+            let edges = self.edges(&step);
+            let to = step.losses.map(|loss| State {
+                buffs: step.to.buffs,
+                loss,
+            });
+            let is_pair = step.is_pair();
+            moves.push(Move { to, edges, is_pair });
+        });
+        let mut order: Vec<_> = (0..)
+            .zip(&moves)
+            .map(|(i, m)| (m.key(), m.edges[0].cost, i))
+            .collect();
+        order.sort_unstable();
+        without_beaten(
+            order
+                .into_iter()
+                .map(|(_, _, i): (_, _, u32)| moves[i as usize]),
+        )
+    }
+
+    /// Calls `add` for the steps of the crafts that `sources` stands for. It leaves out some that are the
+    /// same as a step of the first source.
+    fn each_step(&self, node: State, sources: &[Effects], mut add: impl FnMut(MergedStep)) {
+        let first = sources[0];
+        // The sources that differ from the first one only in Trained Perfection and Muscle Memory.
+        let [perfection, muscle_memory] = [PERFECTION, MUSCLE_MEMORY].map(|i| self.fewer[i]);
+        let like_first = |buffs: Effects| {
+            let same = buffs.with_muscle_memory(first.muscle_memory());
+            let same = same
+                .with_trained_perfection_active(first.trained_perfection_active())
+                .with_trained_perfection_available(first.trained_perfection_available());
+            same == first
+                && (perfection || Self::perfection(buffs) == Self::perfection(first))
+                && (muscle_memory || buffs.muscle_memory() == first.muscle_memory())
+        };
+        for combo in &self.setup.actions {
+            // Whether the combo reads Trained Perfection and Muscle Memory.
+            let mut reads = [true; 2];
+            for (i, &buffs) in sources.iter().enumerate() {
+                if i > 0
+                    && like_first(buffs)
+                    && (!reads[0] || Self::perfection(buffs) == Self::perfection(first))
+                    && (!reads[1] || buffs.muscle_memory() == first.muscle_memory())
+                {
+                    continue;
+                }
+                let after = self.play(node, buffs, combo, &mut add);
+                if let (0, [action], Some(after)) = (i, &combo[..], after) {
+                    reads = [
+                        *action == Action::TrainedPerfection
+                            || i32::from(after.durability) < DURABILITY,
+                        after.progress > 0 || *action == Action::MuscleMemory,
+                    ];
+                }
+            }
+        }
+    }
+
+    fn perfection(buffs: Effects) -> (bool, bool) {
+        (
+            buffs.trained_perfection_available(),
+            buffs.trained_perfection_active(),
+        )
+    }
+
+    fn play(
+        &self,
+        node: State,
+        buffs: Effects,
+        combo: &[Action],
+        mut add: impl FnMut(MergedStep),
+    ) -> Option<SimulationState> {
+        let before = SimulationState {
+            cp: CP as u16,
+            durability: DURABILITY as u16,
+            progress: 0,
+            quality: 0,
+            unreliable_quality: self.setup.losses[usize::from(node.loss)],
+            effects: buffs,
+        };
+        let after = play(&self.roomy, before, combo)?;
+        let after_buffs = after.effects.with_manipulation(0);
+        let cases = cases(&self.setup.losses, after.unreliable_quality);
+        let progress = i32::from(after.progress);
+        let units = (i32::from(after.durability) - DURABILITY) / 5
+            + i32::from(after.effects.manipulation());
+        let step = MergedStep {
+            from: self.constant(buffs),
+            to: self.constant(after_buffs),
+            losses: cases.map(|(loss, _)| loss),
+            changes: cases.map(|(_, more)| {
+                let quality = (i32::from(after.quality) + more).min(u16::MAX.into());
+                let cp = i32::from(after.cp) - CP;
+                let steps = -(combo.len() as i32);
+                [cp, units, -progress, quality, -quality, steps]
+            }),
+            can_end: after.progress > 0,
+        };
+        add(step);
+        // Without enough durability, Groundwork makes half the progress and spends what is left.
+        if combo[..] == [Action::Groundwork] && buffs.waste_not() == 0 {
+            let mut short = step;
+            for change in &mut short.changes {
+                change[1] = -2;
+                if after.progress != u16::MAX {
+                    change[2] = -(progress / 2);
+                }
+            }
+            add(short);
+        }
+        Some(after)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MergedStep {
+    from: View,
+    to: View,
+    losses: [u8; 2],
+    changes: [Amounts; 2],
+    can_end: bool,
+}
+
+impl MergedStep {
+    fn is_pair(&self) -> bool {
+        self.losses[0] != self.losses[1]
+    }
+}
+
+/// Everything that a craft can do, as the function sees it. All sizes of tables share it.
+pub struct Explored<'g, V> {
+    explorer: Explorer<'g, V>,
+    start: Craft,
+    root: State,
+    nodes: Nodes<(Vec<Move>, i32)>,
+}
+
+impl<'g, V: Fn(&Craft) -> View + Sync> Explored<'g, V> {
+    pub fn new(setup: &'g Setup, view: V) -> Self {
+        let mut explorer = Explorer::new(setup, view);
+        let settings = &setup.settings;
+        let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
+        let root = State {
+            buffs: explorer.constant(start.buffs).buffs,
+            loss: 0,
+        };
+        let nodes = explorer.explore(root, |explorer, node, sources| {
+            let moves = explorer.moves(node, sources);
+            let mut next = Vec::with_capacity(moves.len());
+            for to in moves.iter().flat_map(|m| m.to) {
+                if next.last() != Some(&to) {
+                    next.push(to);
+                }
+            }
+            ((moves, explorer.least_live(node.buffs, sources)), next)
+        });
+        Self {
+            explorer,
+            start,
+            root,
+            nodes,
+        }
+    }
+
+    fn rounded(&self, node: State, size: Steps) -> Vec<Move> {
+        let (moves, live) = self.nodes.get(&node);
+        let rounded = moves.iter().map(|m| Move {
+            edges: m.edges.map(|edge| edge.round(size, *live)),
+            ..*m
+        });
+        // A repair can cost nothing. If it also changes nothing that the view shows then a walk does
+        // not need it.
+        let useful = rounded.filter(|m| {
+            let Edge {
+                cost, cover, earns, ..
+            } = m.edges[0];
+            m.is_pair || m.to[0] != node || cost < 0 || cover > 0 || earns > 0
+        });
+        without_beaten(useful)
+    }
+}
+
+pub struct Merged<'e, 'g, V> {
+    explored: &'e Explored<'g, V>,
+    size: Steps,
+    cells: Cells<State, Edge>,
+}
+
+const NOTHING: SimulationState = SimulationState {
+    cp: 0,
+    durability: 0,
+    progress: 0,
+    quality: 0,
+    unreliable_quality: 0,
+    effects: Effects::new(),
+};
+
+/// More steps than any craft takes, for a table that does not count them.
+const UNCOUNTED: i32 = 1000;
+
+/// `steps_left` counts only for a table that counts steps.
+fn craft(settings: &Settings, state: &SimulationState, steps_left: i32) -> Craft {
+    // Manipulation cannot restore durability on the last step.
+    let turns = i32::from(state.effects.manipulation()).min((steps_left - 1).max(0));
+    Craft {
+        buffs: state.effects.with_manipulation(0),
+        cp: state.cp.into(),
+        durability: i32::from(state.durability.div_ceil(5)) + 1 + turns,
+        progress_left: i32::from(settings.max_progress) - i32::from(state.progress),
+        quality: state.quality.into(),
+        quality_left: i32::from(settings.max_quality) - i32::from(state.quality),
+        steps_left,
+    }
+}
+
+impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
+    pub fn new(
+        explored: &'e Explored<'g, V>,
+        size: Steps,
+        stop: &AtomicFlag,
+    ) -> Result<Self, BuildError> {
+        let nodes = &explored.nodes;
+        let rounded: Vec<_> = (nodes.order.par_iter())
+            .map(|&node| explored.rounded(node, size))
+            .collect();
+        let graph = Graph::explore(explored.root, 1 << 20, stop, |node, out| {
+            for Move { to, edges, is_pair } in &rounded[nodes.index[&node] as usize] {
+                let (to, edges, is_pair) = (*to, *edges, *is_pair);
+                if is_pair {
+                    out.worst_of([(to[0], edges[0]), (to[1], edges[1])]);
+                } else {
+                    out.to(to[0], edges[0]);
+                }
+            }
+        })?;
+        let scratch = Scratch {
+            bytes: 1 << 30,
+            stop,
+        };
+        let [budget, needs, _] = numbers((explored.explorer.view)(&explored.start));
+        let needs = u16::try_from(round_up(needs, size.needs)).map_err(|_| Refusal::TooLarge)?;
+        let budget =
+            u16::try_from(budget.div_euclid(size.budget)).map_err(|_| Refusal::TooLarge)?;
+        let cells = graph
+            .costs(
+                Scope::FromRoot(budget),
+                Complete::WithLeftovers,
+                |_, edge: &Edge, _| Cost::new(edge.cost).needs(edge.needs),
+            )?
+            .reach_group(|state| state.buffs.strip_quality_effects())
+            .node_order(|state| (state.loss, state.buffs.into_bits()))
+            .covers(needs, &scratch, |edge| {
+                let end = if edge.can_end {
+                    End::Allowed
+                } else {
+                    End::Forbidden
+                };
+                Cover::new(edge.cover, end)
+            })?
+            .merge_equal();
+        Ok(Self {
+            explored,
+            size,
+            cells,
+        })
+    }
+
+    /// The first whole table that fits in `bytes`. Each number in `shared` is how many amounts of budget
+    /// share their cells.
+    pub fn whole_table(
+        &self,
+        shared: impl IntoIterator<Item = usize>,
+        bytes: usize,
+        stop: &AtomicFlag,
+    ) -> Result<Option<Table<V>>, BuildError> {
+        let Explorer {
+            setup,
+            view,
+            weights,
+            ..
+        } = self.explored.explorer;
+        let size = self.size;
+        let cap = setup.settings.max_quality;
+        let plan = self.cells.earns(Capped { cap }, |edge| edge.earns)?;
+        for shared in shared {
+            let plan = plan
+                .clone()
+                .share_budgets(NonZeroUsize::new(shared).expect("not 0"));
+            let peak_bytes = plan.estimate().peak_bytes;
+            if peak_bytes <= bytes {
+                return Ok(Some(Table {
+                    setup: setup.clone(),
+                    view,
+                    weights,
+                    size,
+                    cells: plan.reserve()?.fill(stop)?,
+                }));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<V: Fn(&Craft) -> View + Sync> Explorer<'_, V> {
+    /// The least budget of a craft that can go on: 5 durability, and 5 that the last action overdraws.
+    fn least_live(&self, node: Effects, sources: &[Effects]) -> i32 {
+        let budgets = sources.iter().copied().chain([node]);
+        let least = budgets.map(|buffs| self.constant(buffs).budget).min();
+        least.expect("not empty") + 2 * self.weights[1][0]
+    }
+}
+
+pub type BoxedView = Box<dyn Fn(&Craft) -> View + Send + Sync>;
+
+/// A filled table and what a lookup needs.
+pub struct Table<V> {
+    setup: Setup,
+    view: V,
+    weights: Weights,
+    size: Steps,
+    cells: Filled<State, Capped>,
+}
+
+/// A table with everything that is the same for all crafts with some buffs.
+pub struct Frozen<'t, V> {
+    table: &'t Table<V>,
+    /// The view of a craft that has only the buffs.
+    constants: [i32; 3],
+    /// The place of each of `Setup::losses`, or `None` if the table does not have it.
+    places: [Option<Place>; MOST_LOSSES],
+}
+
+/// The most possible losses that a table can tell apart.
+const MOST_LOSSES: usize = 5;
+/// Less than every bound.
+pub const NO_WALK: i32 = -1;
+
+impl<V: Fn(&Craft) -> View> Table<V> {
+    /// The same table with a type that has a name.
+    pub fn boxed(self) -> Table<BoxedView>
+    where
+        V: Send + Sync + 'static,
+    {
+        Table {
+            setup: self.setup,
+            view: Box::new(self.view),
+            weights: self.weights,
+            size: self.size,
+            cells: self.cells,
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.cells.own_bytes() + self.cells.shared_bytes()
+    }
+
+    /// Return `None` if the table has no crafts with these buffs.
+    pub fn freeze(&self, effects: Effects) -> Option<Frozen<'_, V>> {
+        let settings = &self.setup.settings;
+        // `craft` adds the turns of Manipulation to the durability.
+        let craft = craft(settings, &SimulationState { effects, ..NOTHING }, UNCOUNTED);
+        let View { buffs, .. } = (self.view)(&craft);
+        let node_map = self.cells.node_map();
+        let mut places = [None; MOST_LOSSES];
+        for (loss, place) in (0..self.setup.losses.len()).zip(&mut places) {
+            let loss = loss as u8;
+            *place =
+                (node_map.find(&State { buffs, loss })).and_then(|node| self.cells.place(node));
+        }
+        places.iter().any(Option::is_some).then(|| Frozen {
+            table: self,
+            constants: numbers((self.view)(&craft)),
+            places,
+        })
+    }
+
+    /// The most quality that the craft can finish with, at most the maximum, or `NO_WALK`.
+    pub fn upper(&self, state: SimulationState) -> i32 {
+        let frozen = self.freeze(state.effects);
+        frozen.map_or(self.setup.settings.max_quality.into(), |frozen| {
+            frozen.upper([
+                state.cp.into(),
+                state.durability.into(),
+                state.progress.into(),
+                state.quality.into(),
+                state.unreliable_quality.into(),
+            ])
+        })
+    }
+}
+
+impl<V: Fn(&Craft) -> View> Frozen<'_, V> {
+    /// `Table::upper` for a craft with the buffs. The amounts are its CP, durability, progress, quality and
+    /// unreliable quality.
+    #[inline]
+    pub fn upper(&self, [cp, durability, progress, quality, unreliable]: [i32; 5]) -> i32 {
+        let Table {
+            setup,
+            weights,
+            size,
+            cells,
+            ..
+        } = self.table;
+        let most = i32::from(setup.settings.max_quality);
+        // The view is linear in these amounts, and `constants` has the rest.
+        let amounts = [
+            cp,
+            (durability + 4).div_euclid(5),
+            -progress,
+            quality,
+            -quality,
+            0,
+        ];
+        let weighed = weigh(weights, &amounts);
+        let [budget, needs, value] = std::array::from_fn(|k| self.constants[k] + weighed[k]);
+        let budget = budget.div_euclid(size.budget);
+        let demand = round_up(needs, size.needs);
+        let loss = unreliable.clamp(0, u16::MAX.into()) as u16;
+        let mut upper = most;
+        for (loss, more) in cases(&setup.losses, loss) {
+            if let Some(place) = self.places[usize::from(loss)] {
+                let earns = cells.bounds(place, budget).bound(demand, i32::MIN);
+                if earns == i32::MIN {
+                    return NO_WALK;
+                }
+                upper = upper.min(value + more + earns);
+            }
+        }
+        upper
+    }
+}

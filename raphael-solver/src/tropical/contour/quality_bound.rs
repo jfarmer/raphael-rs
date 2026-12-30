@@ -1,7 +1,7 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
     Effects, SimulationState, Statistics,
-    bound::{BuiltBound, Frozen, PlannedBound, Refusals},
+    bound::{BuiltBound, FrozenBuilt, PlannedBound, Refusals},
 };
 use crate::tropical::bound_table::BoundTable;
 use crate::utils::ScopedTimer;
@@ -73,6 +73,10 @@ impl PooledQualityBound {
                 let root = bound.upper(SimulationState::new(&sim));
                 Ceiling::from_root(target, root).ok_or(SolverException::NoSolution)?
             }
+            BuiltBound::View(table) => {
+                let root = u32::try_from(table.upper(SimulationState::new(&sim))).ok();
+                Ceiling::from_root(target, root).ok_or(SolverException::NoSolution)?
+            }
             BuiltBound::SearchWithoutTable => {
                 warn_unavailable(&refusals);
                 Ceiling::without_table(target)
@@ -102,17 +106,18 @@ impl PooledQualityBound {
     pub(super) fn table(&self) -> &super::bound::Bound {
         match &self.bound {
             BuiltBound::Table(bound) => bound,
-            BuiltBound::SearchWithoutTable => panic!("test requires a pooled table"),
+            _ => panic!("test requires a pooled table"),
         }
     }
 
     pub(in crate::tropical) fn has_table(&self) -> bool {
-        matches!(self.bound, BuiltBound::Table(_))
+        !matches!(self.bound, BuiltBound::SearchWithoutTable)
     }
 
     pub(in crate::tropical) fn bytes(&self) -> usize {
         match &self.bound {
             BuiltBound::Table(bound) => bound.bytes(),
+            BuiltBound::View(table) => table.bytes(),
             BuiltBound::SearchWithoutTable => 0,
         }
     }
@@ -126,6 +131,7 @@ impl PooledQualityBound {
     pub(super) fn upper(&self, state: SimulationState) -> Option<u32> {
         match &self.bound {
             BuiltBound::Table(bound) => bound.upper(state),
+            BuiltBound::View(table) => u32::try_from(table.upper(state)).ok(),
             BuiltBound::SearchWithoutTable => Some(u32::from(self.ceiling.target)),
         }
     }
@@ -141,11 +147,12 @@ impl PooledQualityBound {
 }
 
 impl<'a> BoundTable for &'a PooledQualityBound {
-    type Frozen = Frozen<'a>;
+    type Frozen = FrozenBuilt<'a>;
 
-    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a>> {
+    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<FrozenBuilt<'a>> {
         match &self.bound {
-            BuiltBound::Table(bound) => bound.freeze(effects),
+            BuiltBound::Table(bound) => bound.freeze(effects).map(FrozenBuilt::Table),
+            BuiltBound::View(table) => table.freeze(effects).map(FrozenBuilt::View),
             BuiltBound::SearchWithoutTable => None,
         }
     }

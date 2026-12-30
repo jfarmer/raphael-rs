@@ -5,7 +5,7 @@ use std::collections::TryReserveError;
 
 use super::{
     Candidate, CheckedSettings, ContourSolver, Label, LabelFields, PooledQualityBound, Recorded,
-    bound::Frozen, progress::Breakpoints,
+    bound::FrozenBuilt, progress::Breakpoints,
 };
 use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
 
@@ -72,7 +72,7 @@ impl<'a> Expansion<'a> {
         self,
         source: &Label,
         parent: u32,
-        shared: &SharedAction<Frozen<'_>>,
+        shared: &SharedAction<FrozenBuilt<'_>>,
         upper: Option<i32>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;

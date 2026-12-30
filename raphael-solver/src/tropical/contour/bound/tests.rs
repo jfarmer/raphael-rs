@@ -34,7 +34,7 @@ impl BuiltBound {
     pub(super) fn table(self) -> Option<Bound> {
         match self {
             Self::Table(bound) => Some(bound),
-            Self::SearchWithoutTable => None,
+            Self::View(_) | Self::SearchWithoutTable => None,
         }
     }
 }

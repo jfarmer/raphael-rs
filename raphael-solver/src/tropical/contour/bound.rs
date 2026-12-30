@@ -12,10 +12,12 @@ use crate::tropical::bound_table::{Finished, FrozenBound};
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{LossLevel, Node, NodeId, WorstCase};
 use crate::tropical::state_block::States;
-use crate::tropical::{CraftSettings, Statistics};
+use crate::tropical::view::{self, BoxedView, ContourTable};
+use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use dp_tables::strip;
+use dp_tables_next::BuildError;
 pub(in crate::tropical) use model::ColumnWidth;
 use model::{Account, Potential};
 use plan::{EstimatedPlan, Selection, select};
@@ -83,6 +85,17 @@ impl PlannedBound {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<(BuiltBound, Refusals), SolverException> {
+        if std::env::var_os("DP_TABLES_VIEW").is_some() {
+            let settings = &self.settings.simulator_settings;
+            return match view::first_table(settings, TABLE_BYTES.0, stop) {
+                Ok(Some(table)) => Ok((BuiltBound::View(table), Refusals::default())),
+                Ok(None) | Err(BuildError::Refused(_)) => {
+                    Ok((BuiltBound::SearchWithoutTable, Refusals::default()))
+                }
+                Err(BuildError::Interrupted) => Err(SolverException::Interrupted),
+                Err(BuildError::NoWalk(_)) => Err(SolverException::NoSolution),
+            };
+        }
         let Selection { accepted, refusals } = self.first;
         let Some((nodes, plan)) = accepted else {
             return Ok((BuiltBound::SearchWithoutTable, refusals));
@@ -115,6 +128,8 @@ impl PlannedBound {
 #[allow(clippy::large_enum_variant)]
 pub(super) enum BuiltBound {
     Table(Bound),
+    /// The same bound from the function `view::contour`, with the variable `DP_TABLES_VIEW`.
+    View(ContourTable),
     /// No table fits. The craft may still have a solution, so the search continues with the quality
     /// cap as the upper bound of every state.
     SearchWithoutTable,
@@ -242,6 +257,37 @@ impl FrozenBound for Frozen<'_> {
         i32x8::new(std::array::from_fn(|i| {
             WorstCase::split(unreliable_quality[i] as u32, samples).least(|case| read_case(i, case))
         }))
+    }
+}
+
+/// `BuiltBound` for the states after one action.
+pub(in crate::tropical) enum FrozenBuilt<'a> {
+    Table(Frozen<'a>),
+    View(view::Frozen<'a, BoxedView>),
+}
+
+impl FrozenBound for FrozenBuilt<'_> {
+    const FINISHED: Finished = Finished::Keep;
+
+    #[inline]
+    fn upper(&self, states: States) -> i32x8 {
+        match self {
+            Self::Table(frozen) => frozen.upper(states),
+            Self::View(frozen) => {
+                let States {
+                    cp,
+                    durability,
+                    progress,
+                    quality,
+                    unreliable_quality,
+                } = states;
+                let fields = [cp, durability, progress, quality, unreliable_quality];
+                let fields = fields.map(i32x8::to_array);
+                i32x8::new(std::array::from_fn(|i| {
+                    frozen.upper(fields.map(|field| field[i]))
+                }))
+            }
+        }
     }
 }
 

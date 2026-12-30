@@ -1,0 +1,153 @@
+//! The function of Contour's table.
+use super::{
+    Craft, Steps, View,
+    explore::{BoxedView, Explored, Merged, Setup, Table},
+};
+use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS, utils::maximum_muscle_memory_utilization};
+use dp_tables::strip;
+use dp_tables_next::BuildError;
+use raphael_sim::{ImmaculateMend, Manipulation, MasterMend, Settings};
+
+/// The widths of a column in thousandths of the base progress, the best one first.
+const WIDTHS: [i32; 3] = [300, 625, 1250];
+/// The most amounts of budget that can share cells.
+const MOST_SHARED: usize = 3;
+/// Half CP for one step of the budget.
+const BUDGET_STEP: i32 = 4;
+/// CP for each use, because the table does not count the uses.
+const HEART_AND_SOUL: i32 = 34;
+const QUICK_INNOVATION: i32 = 8;
+const TRICKS_CP: i32 = 20;
+
+/// What 5 points of durability cost if the cheapest repair restores them.
+#[derive(Clone, Copy, Debug)]
+pub struct Durability {
+    /// In half CP, rounded.
+    pub price: i32,
+    /// At the rounded price, a repair can restore more than it costs. `extra / per` half CP for each CP
+    /// make up for that.
+    pub extra: i32,
+    pub per: i32,
+}
+
+impl Durability {
+    pub fn new(settings: &Settings) -> Self {
+        let most = i32::from(settings.max_durability.div_ceil(5)) - 1;
+        let repairs = [
+            (settings.is_action_allowed::<MasterMend>(), 88, most.min(6)),
+            (settings.is_action_allowed::<Manipulation>(), 96, 8),
+            (settings.is_action_allowed::<ImmaculateMend>(), 112, most),
+        ];
+        let repairs = repairs.into_iter().filter(|r| r.0 && r.2 > 0);
+        let repairs: Vec<_> = repairs.map(|(_, cp, units)| (cp, units)).collect();
+        let mut cheapest = (100, 1);
+        for &(cp, units) in &repairs {
+            if cp * cheapest.1 < cheapest.0 * units {
+                cheapest = (cp, units);
+            }
+        }
+        let price = (2 * cheapest.0 + cheapest.1 / 2) / cheapest.1;
+        let (mut extra, mut per) = (0, 1);
+        for (cp, units) in repairs {
+            let gain = units * price - 2 * cp;
+            if gain * per > cp * extra {
+                (extra, per) = (gain, cp);
+            }
+        }
+        Self { price, extra, per }
+    }
+}
+
+pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> View {
+    let mut buffs = craft.buffs;
+    let mut durability = craft.durability;
+    let mut progress_left = craft.progress_left;
+    // Half CP.
+    let mut credit = 0;
+    let mut tricks = 0;
+
+    // These buffs are worth a fixed amount, so crafts with and without them can share cells.
+    if buffs.trained_perfection_available() || buffs.trained_perfection_active() {
+        durability += 4;
+    }
+    if buffs.muscle_memory() > 0 {
+        progress_left -= muscle_memory;
+    }
+    if buffs.heart_and_soul_available() {
+        credit += 2 * HEART_AND_SOUL;
+    }
+    if buffs.quick_innovation_available() {
+        credit += 2 * QUICK_INNOVATION;
+    }
+    if buffs.heart_and_soul_available() || buffs.heart_and_soul_active() {
+        tricks = TRICKS_CP;
+    }
+    // Most touches spend 10 durability and add a stack, so this keeps their costs on whole steps.
+    credit += (2 * repair.price * i32::from(buffs.inner_quiet())) % BUDGET_STEP;
+
+    buffs = buffs
+        .with_trained_perfection_available(false)
+        .with_trained_perfection_active(false)
+        .with_muscle_memory(0)
+        .with_heart_and_soul_available(false)
+        .with_quick_innovation_available(false);
+    // More turns of Great Strides are never worse.
+    if buffs.great_strides() > 0 {
+        buffs.set_great_strides(3);
+    }
+
+    let half_cp = 2 * craft.cp + repair.price * durability + credit;
+    View {
+        buffs,
+        budget: repair.per * half_cp + repair.extra * (craft.cp + tricks),
+        needs: 1000 * progress_left,
+        value: craft.quality,
+    }
+}
+
+pub fn steps(settings: &Settings, repair: Durability, width: i32) -> Steps {
+    Steps {
+        budget: BUDGET_STEP * repair.per,
+        needs: width * i32::from(settings.base_progress),
+    }
+}
+
+pub type ContourTable = Table<BoxedView>;
+
+/// The first table that fits in `bytes`.
+pub fn first_table(
+    settings: &Settings,
+    bytes: usize,
+    stop: &AtomicFlag,
+) -> Result<Option<ContourTable>, BuildError> {
+    let step = settings.base_quality.saturating_mul(2);
+    let mut losses = vec![0, u16::MAX];
+    if settings.adversarial {
+        losses.extend([1, 2, 3].map(|i| step.saturating_mul(i)));
+        losses.sort_unstable();
+        losses.dedup();
+    }
+    let setup = Setup {
+        settings: *settings,
+        actions: FULL_SEARCH_ACTIONS
+            .map(|combo| combo.actions().to_vec())
+            .to_vec(),
+        losses,
+    };
+    let repair = Durability::new(settings);
+    let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
+    let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
+    let explored = Explored::new(&setup, view);
+    let [.., widest] = WIDTHS;
+    let wider = std::iter::successors(Some(widest), |width| {
+        let covered = (strip::W as i32 - 1) * i32::from(settings.base_progress) * width;
+        (covered < 1000 * i32::from(settings.max_progress)).then_some(2 * width)
+    });
+    for width in WIDTHS.into_iter().chain(wider.skip(1)) {
+        let merged = Merged::new(&explored, steps(settings, repair, width), stop)?;
+        if let Some(table) = merged.whole_table(1..=MOST_SHARED, bytes, stop)? {
+            return Ok(Some(table.boxed()));
+        }
+    }
+    Ok(None)
+}

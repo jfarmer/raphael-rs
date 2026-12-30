@@ -10,6 +10,7 @@ mod repair;
 mod shared_action;
 mod state_block;
 mod trace;
+mod view;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;
