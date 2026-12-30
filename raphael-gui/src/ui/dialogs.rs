@@ -269,6 +269,12 @@ fn SolverDialogs() -> Element {
                         }
                     },
                 ),
+                SolverException::OutOfMemory => (
+                    t!(locale, "Out of Memory"),
+                    rsx! {
+                        p { {t!(locale, "The search needs more memory than is available.")} }
+                    },
+                ),
                 SolverException::InternalError(message) => (
                     t!(locale, "Internal Solver Error"),
                     rsx! {

@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 
+use dp_tables::{Graph, Outcomes};
 use rustc_hash::FxHashMap;
 
-use crate::actions::FULL_SEARCH_ACTIONS;
+use crate::{SolverException, actions::FULL_SEARCH_ACTIONS};
 
 use super::{
     solver::QualityUbSolverContext,
@@ -12,18 +13,17 @@ use super::{
 /// An action that turns one template into another.
 #[derive(Debug, Clone, Copy)]
 pub struct Edge {
-    pub child: usize,
     pub cp_change: i16,
     pub progress: u16,
     pub quality: u16,
 }
 
 #[derive(Debug)]
-pub struct Node {
-    pub template: Template,
+struct Node {
+    template: Template,
     /// The highest CP that a reachable state with this template can have.
-    pub max_cp: u16,
-    pub edges: Vec<Edge>,
+    max_cp: u16,
+    edges: Vec<Outcomes<(u32, Edge)>>,
 }
 
 /// All reachable templates, connected by actions.
@@ -31,78 +31,78 @@ pub struct Node {
 pub struct TemplateGraph {
     nodes: Vec<Node>,
     ids: FxHashMap<Template, usize>,
+    pending: BinaryHeap<([u8; 4], u16, usize)>,
 }
 
 impl TemplateGraph {
-    pub fn new(initial_state: ReducedState, context: &QualityUbSolverContext) -> Self {
+    pub fn explore(
+        initial_state: ReducedState,
+        context: &QualityUbSolverContext,
+    ) -> Result<Self, SolverException> {
         let mut graph = Self::default();
-        let initial_id = graph.get_id_or_insert(initial_state.template);
-        let mut queue = BinaryHeap::from([(
-            initial_state.template.group_id(),
-            initial_state.cp,
-            initial_id,
-        )]);
-
-        while let Some((_, cp, id)) = queue.pop() {
-            if cp <= graph.nodes[id].max_cp {
+        graph.reach(initial_state)?;
+        while let Some((_, cp, id)) = graph.pending.pop() {
+            if context.interrupt_signal.is_set() {
+                return Err(SolverException::Interrupted);
+            }
+            if cp < graph.nodes[id].max_cp {
                 continue;
             }
             let template = graph.nodes[id].template;
             let state = ReducedState { cp, template };
 
             let mut edges = Vec::new();
-            let mut children = vec![context.use_virtual_ticker(state)];
+            graph.reach(context.use_virtual_ticker(state))?;
             for action in FULL_SEARCH_ACTIONS {
                 if let Some((child, progress, quality)) = context.use_action(state, action) {
-                    edges.push(Edge {
-                        child: graph.get_id_or_insert(child.template),
+                    let edge = Edge {
                         cp_change: child.cp as i16 - cp as i16,
                         progress,
                         quality,
-                    });
-                    children.push(child);
+                    };
+                    edges.push(Outcomes::Single((graph.reach(child)?, edge)));
                 }
             }
-            graph.nodes[id].max_cp = cp;
             graph.nodes[id].edges = edges;
-
-            for child in children {
-                let child_cp = child.cp.next_multiple_of(2);
-                for template in child.template.rounding_variants() {
-                    let child_id = graph.get_id_or_insert(template);
-                    if child_cp > graph.nodes[child_id].max_cp {
-                        queue.push((template.group_id(), child_cp, child_id));
-                    }
-                }
-            }
         }
-        graph
+        Ok(graph)
     }
 
-    pub fn nodes(&self) -> &[Node] {
-        &self.nodes
+    pub fn into_graph(self) -> (Graph<Template, Edge>, impl Fn(Template) -> u16) {
+        let mut templates = Vec::with_capacity(self.nodes.len());
+        let mut limits = Vec::with_capacity(self.nodes.len());
+        let mut moves = Vec::with_capacity(self.nodes.len());
+        for node in self.nodes {
+            templates.push(node.template);
+            limits.push(node.max_cp / 2);
+            moves.push(node.edges);
+        }
+        let limit = move |template: Template| limits[self.ids[&template]];
+        (Graph::from_moves(templates, moves), limit)
     }
 
-    pub fn get_id(&self, template: Template) -> Option<usize> {
-        self.ids.get(&template).copied()
+    fn reach(&mut self, child: ReducedState) -> Result<u32, SolverException> {
+        let cp = child.cp.next_multiple_of(2);
+        let id = self.offer(child.template, cp);
+        if let Some(other) = child.template.rounded_down() {
+            self.offer(other, cp);
+        }
+        u32::try_from(id).map_err(|_| SolverException::SearchQueueCapacityExceeded)
     }
 
-    fn get_id_or_insert(&mut self, template: Template) -> usize {
-        *self.ids.entry(template).or_insert_with(|| {
+    fn offer(&mut self, template: Template, cp: u16) -> usize {
+        let id = *self.ids.entry(template).or_insert_with(|| {
             self.nodes.push(Node {
                 template,
                 max_cp: 0,
                 edges: Vec::new(),
             });
             self.nodes.len() - 1
-        })
-    }
-
-    pub fn groups(&self) -> Vec<Vec<usize>> {
-        let mut groups = BTreeMap::<_, Vec<usize>>::new();
-        for (id, node) in self.nodes.iter().enumerate() {
-            groups.entry(node.template.group_id()).or_default().push(id);
+        });
+        if cp > self.nodes[id].max_cp {
+            self.nodes[id].max_cp = cp;
+            self.pending.push((template.group_id(), cp, id));
         }
-        groups.into_values().collect()
+        id
     }
 }

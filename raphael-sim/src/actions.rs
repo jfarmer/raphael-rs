@@ -173,6 +173,9 @@ impl ActionImpl for Observe {
 }
 
 pub struct TricksOfTheTrade {}
+impl TricksOfTheTrade {
+    pub const CP_RESTORE: u16 = 20;
+}
 impl ActionImpl for TricksOfTheTrade {
     const ACTION: Action = Action::TricksOfTheTrade;
     const LEVEL_REQUIREMENT: u8 = 13;
@@ -195,7 +198,7 @@ impl ActionImpl for TricksOfTheTrade {
     }
 
     fn transform(state: &mut SimulationState, settings: &Settings, condition: Condition) {
-        state.cp = std::cmp::min(settings.max_cp, state.cp + 20);
+        state.cp = std::cmp::min(settings.max_cp, state.cp + Self::CP_RESTORE);
         if condition != Condition::Good && condition != Condition::Excellent {
             state.effects.set_heart_and_soul_active(false);
         }

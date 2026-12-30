@@ -1,10 +1,9 @@
-mod atomic_flag;
 mod min_quality_lut;
-mod quality_curve;
+mod progress_scale;
 
-pub use atomic_flag::AtomicFlag;
+pub use dp_tables::AtomicFlag;
 pub use min_quality_lut::MinQualityLut;
-pub use quality_curve::{ProgressScale, QualityCurve, QualityCurveBuilder};
+pub use progress_scale::ProgressScale;
 use raphael_sim::*;
 
 pub struct ScopedTimer {

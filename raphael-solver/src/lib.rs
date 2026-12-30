@@ -30,7 +30,21 @@ pub enum SolverException {
     /// On 64-bit platforms, the index is a 56-bit integer, so this error is realistically
     /// never raised on 64-bit platforms.
     SearchQueueCapacityExceeded,
+    /// The solver could not reserve memory for a bound.
+    OutOfMemory,
     InternalError(String),
+}
+
+impl From<dp_tables::BuildError> for SolverException {
+    fn from(error: dp_tables::BuildError) -> Self {
+        use dp_tables::{BuildError, Refusal};
+        match error {
+            BuildError::Interrupted => Self::Interrupted,
+            BuildError::NoWalk(_) => Self::NoSolution,
+            BuildError::Refused(Refusal::OutOfMemory) => Self::OutOfMemory,
+            BuildError::Refused(refusal) => Self::InternalError(format!("{refusal:?}")),
+        }
+    }
 }
 
 impl std::fmt::Debug for SolverException {
@@ -39,6 +53,7 @@ impl std::fmt::Debug for SolverException {
             Self::NoSolution => write!(f, "NoSolution"),
             Self::Interrupted => write!(f, "Interrupted"),
             Self::SearchQueueCapacityExceeded => write!(f, "SearchQueueCapacityExceeded"),
+            Self::OutOfMemory => write!(f, "OutOfMemory"),
             Self::InternalError(message) => f.write_str(message),
         }
     }

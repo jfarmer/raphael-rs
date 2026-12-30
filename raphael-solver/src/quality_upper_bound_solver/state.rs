@@ -16,8 +16,13 @@ pub struct Template {
 }
 
 impl Template {
-    /// Actions that do not cost CP always lead to an earlier group.
-    /// The sum of the uses would also ensure this, but larger groups make worse use of the cache.
+    /// Each budget unit is two CP. Spending Heart and Soul can refund ten units.
+    pub fn offset(self) -> u16 {
+        let [perfection, heart, quick, charges] = self.group_id().map(u16::from);
+        perfection + (1 + TricksOfTheTrade::CP_RESTORE / 2) * heart + quick + charges
+    }
+
+    /// Free actions and refunds consume a use, so their children enter the queue in a lower group.
     pub fn group_id(self) -> [u8; 4] {
         [
             LimitedUse::TrainedPerfection,
@@ -28,14 +33,12 @@ impl Template {
         .map(|limited_use| self.effects.remaining_uses(limited_use))
     }
 
-    /// Rounding can make `compressed_unreliable_quality` too high by one.
-    pub fn rounding_variants(self) -> impl Iterator<Item = Self> {
-        let rounded_down =
-            (self.compressed_unreliable_quality.checked_sub(1)).map(|rounded_down| Self {
-                compressed_unreliable_quality: rounded_down,
-                ..self
-            });
-        std::iter::once(self).chain(rounded_down)
+    /// The search can round unreliable quality one unit lower than the table.
+    pub fn rounded_down(self) -> Option<Self> {
+        Some(Self {
+            compressed_unreliable_quality: self.compressed_unreliable_quality.checked_sub(1)?,
+            ..self
+        })
     }
 }
 
