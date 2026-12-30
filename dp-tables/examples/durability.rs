@@ -3,8 +3,8 @@ mod craft;
 
 use craft::{Action, Effects, SETTINGS};
 use dp_tables::{
-    AtomicFlag, Bound, BuildError, Complete, Cost, Cover, FourPoints, Graph, MayHaveWalk, Position,
-    Scope, Scratch, Table, Time,
+    AtomicFlag, Bound, BuildError, Cost, Cover, FourPoints, Graph, MayHaveWalk, Position, Scratch,
+    Table, one,
 };
 
 /// Quality is left out, so Innovation does not matter.
@@ -67,14 +67,12 @@ impl ProgressInSteps {
     const CP_PRICES: [i32; 4] = [0, 11, 22, 45];
 
     fn build(graph: &Durability, most_steps: u16, stop: &AtomicFlag) -> Result<Self, BuildError> {
-        let table = graph
-            .costs(
-                Scope::Everything(most_steps),
-                Complete::Whenever,
-                Time::budget(),
-                |_, _, _| Cost::new(1),
-            )?
-            .without_demand()
+        let table = dp_tables::all(graph)
+            .budget(most_steps)
+            .max_plus(|moves, steps, progress| {
+                one() + moves.best(|a| a.weight * progress(a.to, steps - 1))
+            })?
+            .layout(&Scratch { bytes: 0, stop })?
             .earns(FourPoints, |action| {
                 Self::CP_PRICES.map(|price| action.progress - price * action.cp)
             })?

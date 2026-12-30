@@ -61,7 +61,7 @@ impl Effects {
         tricks: true,
     };
 
-    /// The key of `Time` for a budget in units of 2 CP. Tricks of the Trade gives back 10 of them.
+    /// Tricks of the Trade gives back 10 units of 2 CP, so the fill offset must fall by at least 11.
     pub fn refund_left(&self) -> u16 {
         if self.tricks { 11 } else { 0 }
     }
@@ -95,8 +95,12 @@ fn action(cp: i32, durability: i32, progress: i32, quality: i32) -> Action {
 
 impl Action {
     /// Only an action that adds progress can finish a craft.
+    pub fn can_end(&self) -> bool {
+        self.progress > 0
+    }
+
     pub fn end(&self) -> End {
-        if self.progress > 0 {
+        if self.can_end() {
             End::Allowed
         } else {
             End::Forbidden

@@ -6,8 +6,7 @@ use craft::{
     Action, CANNOT_FINISH, Crafts, Effects, LEAST_DURABILITY, OVERDRAW, SETTINGS, Settings,
 };
 use dp_tables::{
-    AtomicFlag, BuildError, Capped, Complete, Cost, Cover, Place, Position, Refusal, Reserved,
-    Scope, Scratch, Table, Time, X8,
+    AtomicFlag, BuildError, Capped, Place, Refusal, Reserved, Scratch, Table, X8, one_if,
 };
 use std::num::NonZeroUsize;
 
@@ -42,10 +41,13 @@ impl Terms {
         (pooled + Self::CP_STEP - 1).div_euclid(Self::CP_STEP)
     }
 
-    fn cost(action: &Action) -> Cost {
+    fn cost(action: &Action) -> (i32, i32) {
         let spends = Self::pooled(action.cp, action.durability);
         let needs = Self::pooled(action.cp.max(0), LEAST_DURABILITY + OVERDRAW);
-        Cost::new(spends.div_euclid(Self::CP_STEP)).needs(needs.div_euclid(Self::CP_STEP))
+        (
+            spends.div_euclid(Self::CP_STEP),
+            needs.div_euclid(Self::CP_STEP),
+        )
     }
 
     fn demand(self, progress: i32) -> i32 {
@@ -70,13 +72,20 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
     let scratch = Scratch { bytes: LIMIT, stop };
     let budget = Terms::budget(settings.max_cp, settings.max_durability);
     let budget = u16::try_from(budget).map_err(|_| Refusal::TooLarge)?;
-    let costed = craft::graph(stop)?
-        .costs(
-            Scope::FromRoot(budget),
-            Complete::WithLeftovers,
-            Time::budget_plus(Effects::refund_left),
-            |_, action, _| Terms::cost(action),
-        )?
+    let graph = craft::graph(stop)?;
+    let quality = dp_tables::from_root(&graph)
+        .budget(budget)
+        .fill_order(|effects, cp| cp + effects.refund_left())
+        .demand(settings.max_progress)
+        .max_plus(|moves, cp, need, quality| {
+            moves.best(|a| {
+                let (cost, required) = Terms::cost(a.edge);
+                let left = cp.require(required) - cost;
+                let need = need.saturating_sub(a.edge.progress);
+                let finish = need.is_zero() & a.edge.can_end();
+                a.weight * (quality(a.to, left, need) + one_if(finish))
+            })
+        })?
         .reach_group(|effects| Effects {
             innovation: 0,
             ..*effects
@@ -88,14 +97,8 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
         let cells = Capped {
             cap: settings.max_quality,
         };
-        let Ok(demand) = u16::try_from(terms.demand(settings.max_progress)) else {
-            refused.push(Refusal::TooLarge);
-            continue;
-        };
-        let plan = costed
-            .covers(demand, &scratch, |action| {
-                Cover::new(terms.demand(action.progress), action.end())
-            })
+        let plan = quality
+            .layout_at(terms.progress_step, &scratch)
             .and_then(|shape| shape.merge_equal().earns(cells, |action| action.quality));
         let plan = match plan {
             Ok(plan) => plan,
@@ -152,16 +155,14 @@ impl Frozen<'_> {
         let Some(place) = self.place else {
             return [most; 8];
         };
-        std::array::from_fn(|i| {
-            let position = Position {
-                node: place,
-                budget: Terms::budget(crafts.cp[i], crafts.durability[i]),
-                demand: terms.demand(SETTINGS.max_progress - crafts.progress[i]),
-            };
-            match table.bound_at(position, CANNOT_FINISH) {
-                CANNOT_FINISH => CANNOT_FINISH,
-                more => most.min(crafts.quality[i] + more),
-            }
+        let budgets = std::array::from_fn(|i| Terms::budget(crafts.cp[i], crafts.durability[i]));
+        let demands = crafts
+            .progress
+            .map(|p| terms.demand(SETTINGS.max_progress - p));
+        let earns = table.upper8([place; 8], budgets, demands, CANNOT_FINISH);
+        std::array::from_fn(|i| match earns[i] {
+            CANNOT_FINISH => CANNOT_FINISH,
+            more => most.min(crafts.quality[i] + more),
         })
     }
 }

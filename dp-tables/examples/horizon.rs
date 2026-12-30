@@ -4,8 +4,8 @@ mod craft;
 
 use craft::{Action, Crafts, Effects, OVERDRAW, SETTINGS};
 use dp_tables::{
-    AtomicFlag, BuildError, Complete, Cost, Cover, Graph, Growing, MoveStorage, Place, Points,
-    Position, Refusal, Scope, Scratch, Shape, Time, X8,
+    AtomicFlag, BuildError, Graph, Growing, MoveStorage, Place, Points, Position, Refusal, Scratch,
+    Shape, X8, one_if,
 };
 
 const MOST_STEPS: u16 = 60;
@@ -80,17 +80,18 @@ fn build(steps: u16, stop: &AtomicFlag) -> Result<Option<Horizon>, BuildError> {
         budget: steps.into(),
         demand: most_demand,
     };
-    let most_demand = u16::try_from(most_demand).map_err(|_| Refusal::TooLarge)?;
-    let exact = graph
-        .costs(
-            Scope::Everything(MOST_STEPS),
-            Complete::Exactly,
-            Time::budget(),
-            |_, _, _| Cost::new(1),
-        )?
-        .covers(most_demand, &scratch, |action| {
-            Cover::new(demand(action.progress), action.end())
+    let exact = dp_tables::all(&graph)
+        .budget(MOST_STEPS)
+        .demand(most_demand)
+        .max_plus(|moves, steps, need, quality| {
+            moves.best(|a| {
+                let left = steps - 1;
+                let need = need.saturating_sub(demand(a.edge.progress));
+                let finish = left.is_zero() & need.is_zero() & a.edge.can_end();
+                a.weight * (quality(a.to, left, need) + one_if(finish))
+            })
         })?
+        .layout(&scratch)?
         .move_storage(MoveStorage::SharedShape);
     // Waste Not only saves durability. If durability is free, a craft without it is worth as much.
     let free_durability = exact.stand_in(|effects| Effects {
@@ -171,10 +172,7 @@ impl Frozen<'_> {
             };
             // Low enough to stay negative with the credit, and far enough from `i32::MIN`.
             let cannot_finish = i32::MIN / 2;
-            let scores = table
-                .table()
-                .bounds(place, steps)
-                .bounds_x8(demands, cannot_finish);
+            let scores = table.row(place, steps).upper8(demands, cannot_finish);
             for i in 0..8 {
                 let credit = prices.credit(crafts.cp[i], crafts.durability[i]);
                 least[i] = least[i].min(crafts.quality[i] + scores[i] + credit);
