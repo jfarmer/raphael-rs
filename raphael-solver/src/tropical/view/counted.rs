@@ -6,7 +6,7 @@ use super::{
     round_up,
 };
 use crate::AtomicFlag;
-use dp_tables_next::{BuildError, Cost, Cover, End, Graph};
+use dp_tables_next::{BuildError, Cost, Cover, End, Graph, Outcomes};
 use raphael_sim::Effects;
 
 /// Steps that spend and cover the same and lead to the same nodes are one edge, which is worth as much
@@ -76,81 +76,91 @@ pub struct Counted<W> {
     pub ways: Vec<W>,
 }
 
-struct NodeSteps<W> {
-    /// The ways are sorted by the index of their edge.
-    edges: Vec<([State; 2], [Edge; 2])>,
-    ways: Vec<(u32, W)>,
-}
-
-impl<W: Way> NodeSteps<W> {
-    fn new<V: Fn(&Craft) -> View + Sync>(
-        explorer: &Explorer<'_, V>,
-        needs_step: i32,
-        node: State,
-        sources: &[Effects],
-        way: &impl Fn(Change) -> W,
-    ) -> Self {
-        let waited = explorer.wait(node, sources[0]);
-        let wait_edge = Edge {
+/// The moves of `node` with their ways. `Edge::ways` counts from the first way of the node.
+fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
+    explorer: &Explorer<'_, V>,
+    needs_step: i32,
+    node: State,
+    sources: &[Effects],
+    way: &impl Fn(Change) -> W,
+) -> (Vec<Outcomes<(State, Edge)>>, Vec<W>) {
+    let waited = explorer.wait(node, sources[0]);
+    let wait_edge = Edge {
+        ways: 0,
+        way_count: 0,
+        steps: 1,
+        cover: 0,
+        can_end: false,
+        less_value: 0,
+    };
+    // `best_walk` takes the first of several best moves, so it prefers to wait.
+    let combos = explorer.setup.actions.len();
+    let mut edges = Vec::with_capacity(combos);
+    edges.push(([waited; 2], [wait_edge; 2]));
+    let mut ways = Vec::with_capacity(combos);
+    ways.push((0, W::WAIT));
+    explorer.each_step(node, sources, |step: MergedStep| {
+        let seen = explorer.edges(&step);
+        let to = step.losses.map(|loss| State {
+            buffs: step.to.buffs,
+            loss,
+        });
+        let [cp, durability, progress_left, quality, _, steps] = step.changes[0];
+        if to == [waited; 2] && steps == -1 && cp <= 0 && progress_left == 0 && quality == 0 {
+            return;
+        }
+        let edge = |seen: explore::Edge, less_value| Edge {
             ways: 0,
             way_count: 0,
-            steps: 1,
-            cover: 0,
-            can_end: false,
-            less_value: 0,
+            steps: seen.cost as u8,
+            // `PriceGraph::new` limits the needs of a craft, so `u16::MAX` covers all of them.
+            cover: round_up(seen.cover.max(0), needs_step)
+                .try_into()
+                .unwrap_or(u16::MAX),
+            can_end: step.can_end,
+            less_value,
         };
-        // `best_walk` takes the first of several best moves, so it prefers to wait.
-        let combos = explorer.setup.actions.len();
-        let mut edges = Vec::with_capacity(combos);
-        edges.push(([waited; 2], [wait_edge; 2]));
-        let mut ways = Vec::with_capacity(combos);
-        ways.push((0, W::WAIT));
-        explorer.each_step(node, sources, |step: MergedStep| {
-            let seen = explorer.edges(&step);
-            let to = step.losses.map(|loss| State {
-                buffs: step.to.buffs,
-                loss,
-            });
-            let [cp, durability, progress_left, quality, _, steps] = step.changes[0];
-            if to == [waited; 2] && steps == -1 && cp <= 0 && progress_left == 0 && quality == 0 {
-                return;
-            }
-            let edge = |seen: explore::Edge, less_value| Edge {
-                ways: 0,
-                way_count: 0,
-                steps: seen.cost as u8,
-                // `PriceGraph::new` limits the needs of a craft, so `u16::MAX` covers all of them.
-                cover: round_up(seen.cover.max(0), needs_step)
-                    .try_into()
-                    .unwrap_or(u16::MAX),
-                can_end: step.can_end,
-                less_value,
-            };
-            let both = [
-                edge(seen[0], 0),
-                edge(seen[1], seen[0].earns - seen[1].earns),
-            ];
-            // A node has few edges, so a search is faster than a map.
-            let found = edges.iter().position(|other| *other == (to, both));
-            let index = found.unwrap_or_else(|| {
-                edges.push((to, both));
-                edges.len() - 1
-            });
-            let change = Change {
-                before: step.before,
-                after: step.after,
-                cp,
-                durability,
-                progress: -progress_left,
-                quality,
-            };
-            ways.push((index as u32, way(change)));
+        let both = [
+            edge(seen[0], 0),
+            edge(seen[1], seen[0].earns - seen[1].earns),
+        ];
+        // A node has few edges, so a search is faster than a map.
+        let found = edges.iter().position(|other| *other == (to, both));
+        let index = found.unwrap_or_else(|| {
+            edges.push((to, both));
+            edges.len() - 1
         });
-        // `Classes` looks at the ways in the order of the actions.
-        ways.sort_by_key(|&(edge, _)| edge);
-        ways.dedup();
-        Self { edges, ways }
-    }
+        let change = Change {
+            before: step.before,
+            after: step.after,
+            cp,
+            durability,
+            progress: -progress_left,
+            quality,
+        };
+        ways.push((index as u32, way(change)));
+    });
+    // `Classes` looks at the ways in the order of the actions.
+    ways.sort_by_key(|&(edge, _)| edge);
+    ways.dedup();
+    let mut found = ways.chunk_by(|(a, _), (b, _)| a == b);
+    let mut first = 0;
+    let moves = edges.into_iter().map(|(to, both)| {
+        let of_edge = found.next().expect("every edge has a way");
+        let ways = first;
+        first += of_edge.len() as u32;
+        let [a, b] = both.map(|edge| Edge {
+            ways,
+            way_count: of_edge.len() as u32,
+            ..edge
+        });
+        if to[0] == to[1] {
+            Outcomes::Single((to[0], a))
+        } else {
+            Outcomes::Worst([(to[0], a), (to[1], b)])
+        }
+    });
+    (moves.collect(), ways.iter().map(|&(_, way)| way).collect())
 }
 
 impl<W: Way> Counted<W> {
@@ -164,32 +174,25 @@ impl<W: Way> Counted<W> {
         way: impl Fn(Change) -> W + Sync,
     ) -> Result<Self, BuildError> {
         let mut explorer = Explorer::new(setup, view);
-        let root = explorer.root();
-        let nodes = explorer.explore(root, node_limit, stop, |explorer, node, sources| {
-            let steps = NodeSteps::new(explorer, needs_step, node, sources, &way);
-            let next = steps.edges.iter().flat_map(|(to, _)| *to).collect();
-            (steps, next)
+        let explore::Explored {
+            nodes,
+            moves: mut all,
+            others,
+        } = explorer.explore(node_limit, stop, |explorer, node, sources| {
+            moves(explorer, needs_step, node, sources, &way)
         })?;
-        let mut ways = Vec::with_capacity(nodes.items.iter().map(|steps| steps.ways.len()).sum());
-        let graph = Graph::explore(root, node_limit, stop, |node, out| {
-            let steps = nodes.get(&node);
-            let mut found = steps.ways.chunk_by(|(a, _), (b, _)| a == b);
-            for &(to, both) in &steps.edges {
-                let of_edge = found.next().expect("every edge has a way");
-                let first = ways.len() as u32;
-                ways.extend(of_edge.iter().map(|&(_, way)| way));
-                let [a, b] = both.map(|edge| Edge {
-                    ways: first,
-                    way_count: of_edge.len() as u32,
-                    ..edge
+        let mut ways = Vec::with_capacity(others.iter().map(Vec::len).sum());
+        for (moves, of_node) in all.iter_mut().zip(others) {
+            let first = ways.len() as u32;
+            for outcomes in moves {
+                *outcomes = outcomes.map(|(to, edge)| {
+                    let ways = first + edge.ways;
+                    (to, Edge { ways, ..edge })
                 });
-                if to[0] == to[1] {
-                    out.to(to[0], a);
-                } else {
-                    out.worst_of([(to[0], a), (to[1], b)]);
-                }
             }
-        })?;
+            ways.extend(of_node);
+        }
+        let graph = Graph::from_moves(nodes, all);
         Ok(Self { graph, ways })
     }
 }

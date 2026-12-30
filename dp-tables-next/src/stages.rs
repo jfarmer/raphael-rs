@@ -344,15 +344,20 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
         rows.sort_by_key(|&row| Reverse(shape.rows.last[row]));
         let moves = |row: usize| {
             let layers = shape.rows.row_layers(nodes[row]);
-            let moves = shape.moves_of(nodes[row], layers, |_| ());
-            let packed = moves.iter().flat_map(Outcomes::as_slice);
-            let packed = packed.map(|(packed, _)| most_cover::Move {
-                child: dp_tables::NodeId(packed.child.row() as usize),
-                cover: packed.cover,
-                cost: packed.cost,
-                needs: packed.needs,
-            });
-            packed.collect::<Vec<_>>()
+            let all = &shape.graph.parts.moves[nodes[row].0 as usize];
+            let mut packed = Vec::with_capacity(2 * all.len());
+            for outcomes in shape.possible_moves(nodes[row], layers) {
+                packed.extend(outcomes.as_slice().iter().map(|&outcome| {
+                    let packed = shape.pack(layers, outcome, |_| ());
+                    most_cover::Move {
+                        child: dp_tables::NodeId(packed.child.row() as usize),
+                        cover: packed.cover,
+                        cost: packed.cost,
+                        needs: packed.needs,
+                    }
+                }));
+            }
+            packed
         };
         let moves: Vec<_> = rows.par_iter().map(|&row| moves(row)).collect();
         let merged = Merged::new(rows.iter().zip(moves).map(|(&row, moves)| {
@@ -767,25 +772,34 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         from: NodeLayers,
         weight: impl Fn(&E) -> W,
     ) -> Vec<Move<W>> {
-        let pack = |(to, id): (NodeId, EdgeId)| {
-            let edge = id.0 as usize;
-            let (cost, cover) = self.limits[edge];
-            let child = self.child(to);
-            let spends = cost.spends + i32::from(from.shift) - i32::from(child.layers.shift);
-            let packed = Packed {
-                child: Child::new(self.rows.fill_row(child), cover.end == End::Allowed),
-                cost: spends as u16,
-                needs: cost.needs as u16 + from.shift,
-                cover: cover.demand.clamp(0, self.demand.into()) as u16,
-                weight: weight(&self.graph.parts.edges[edge]),
-            };
-            (packed, id)
-        };
+        let pack = |outcome: (NodeId, EdgeId)| (self.pack(from, outcome, &weight), outcome.1);
         let moves = self.possible_moves(node, from);
         let is_single = |outcomes: &&Outcomes<_>| matches!(outcomes, Outcomes::Single(_));
         let single = moves.clone().filter(is_single);
         let moves = single.chain(moves.filter(|outcomes| !is_single(outcomes)));
-        moves.map(|outcomes| outcomes.map(pack)).collect()
+        // The number of possible moves is not known, and a vector that grows is slow here.
+        let mut packed = Vec::with_capacity(self.graph.parts.moves[node.0 as usize].len());
+        packed.extend(moves.map(|outcomes| outcomes.map(pack)));
+        packed
+    }
+
+    /// A move as the fill reads it, from a node with the layers `from`.
+    fn pack<W>(
+        &self,
+        from: NodeLayers,
+        (to, EdgeId(edge)): (NodeId, EdgeId),
+        weight: impl Fn(&E) -> W,
+    ) -> Packed<W> {
+        let (cost, cover) = self.limits[edge as usize];
+        let child = self.child(to);
+        let spends = cost.spends + i32::from(from.shift) - i32::from(child.layers.shift);
+        Packed {
+            child: Child::new(self.rows.fill_row(child), cover.end == End::Allowed),
+            cost: spends as u16,
+            needs: cost.needs as u16 + from.shift,
+            cover: cover.demand.clamp(0, self.demand.into()) as u16,
+            weight: weight(&self.graph.parts.edges[edge as usize]),
+        }
     }
 }
 
@@ -854,17 +868,19 @@ fn without_beaten<C: Encoding>(
     complete: Complete,
     cells: C,
 ) -> Vec<Move<C::Weight>> {
-    let first_child = |i: usize| moves[i].as_slice()[0].0.child.row();
-    let mut by_child: Vec<_> = (0..moves.len()).collect();
-    by_child.sort_by_key(|&i| first_child(i));
+    // The row that each move leads to first, and the index of the move.
+    let mut by_child: Vec<_> = (moves.iter().zip(0..))
+        .map(|(m, i): (_, usize)| (m.as_slice()[0].0.child.row(), i))
+        .collect();
+    by_child.sort_unstable();
     // Only a move that leads to a child of `moves[i]` can beat it.
     let is_beaten = |i: usize| {
         let children = moves[i].as_slice().iter();
         let mut others = children.flat_map(|(packed, _)| {
             let row = packed.child.row();
-            let start = by_child.partition_point(|&j| first_child(j) < row);
-            let others = by_child[start..].iter().copied();
-            others.take_while(move |&j| first_child(j) == row)
+            let start = by_child.partition_point(|&(child, _)| child < row);
+            let others = by_child[start..].iter();
+            (others.take_while(move |&&(child, _)| child == row)).map(|&(_, j)| j)
         });
         others.any(|j| {
             j != i
@@ -872,8 +888,13 @@ fn without_beaten<C: Encoding>(
                 && (j < i || !moves[i].beats(&moves[j], complete, cells))
         })
     };
-    let kept = (0..moves.len()).filter(|&i| !is_beaten(i));
-    kept.map(|i| moves[i]).collect()
+    let mut kept = Vec::with_capacity(moves.len());
+    kept.extend(
+        (0..moves.len())
+            .filter(|&i| !is_beaten(i))
+            .map(|i| moves[i]),
+    );
+    kept
 }
 
 /// A move as the fill reads it. Every row reads its moves again in each layer, so this has nothing

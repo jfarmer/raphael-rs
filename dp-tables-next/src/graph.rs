@@ -216,6 +216,37 @@ impl<N: Node, E> Graph<N, E> {
         })
     }
 
+    /// A graph that the solver has explored itself, for example with several threads. The first node is
+    /// the root. A move leads to the node with its number. The moves of a node must all be different.
+    pub fn from_moves(nodes: Vec<N>, all: Vec<Vec<Outcomes<(u32, E)>>>) -> Self {
+        assert_eq!(nodes.len(), all.len());
+        let outcomes = all.iter().flatten().flat_map(Outcomes::as_slice);
+        let mut edges = Vec::with_capacity(outcomes.count());
+        let mut add = |(to, edge)| {
+            assert!((to as usize) < nodes.len(), "a move leads to no node");
+            edges.push(edge);
+            (NodeId(to), EdgeId(edges.len() as u32 - 1))
+        };
+        let moves = all.into_iter().map(|moves| {
+            let moves = moves.into_iter().map(|outcomes| outcomes.map(&mut add));
+            moves.collect()
+        });
+        let moves = moves.collect();
+        let node_map = NodeMap {
+            ids: nodes.iter().copied().zip((0..).map(NodeId)).collect(),
+            graph: unique_number(),
+        };
+        let parts = Parts {
+            nodes,
+            node_map: Arc::new(node_map),
+            edges,
+            moves,
+        };
+        Self {
+            parts: Arc::new(parts),
+        }
+    }
+
     /// Lever, speed and memory only. Nodes with equal edges to equal nodes become one node. The graph
     /// still finds all of them, and `Graph::nodes` has the first one.
     ///

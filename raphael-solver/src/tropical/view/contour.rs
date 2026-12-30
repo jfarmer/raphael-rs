@@ -2,7 +2,7 @@
 use super::{
     Craft, View,
     explore::Planned,
-    explore::{BoxedView, Explored, Merged, Setup, Table},
+    explore::{BoxedView, Merged, Setup, Table},
 };
 use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS, utils::maximum_muscle_memory_utilization};
 use dp_tables::strip;
@@ -138,13 +138,12 @@ pub fn first_table(
     let repair = Durability::new(settings);
     let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
     let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
-    let explored = Explored::new(&setup, view, stop)?;
     let [.., widest] = WIDTHS;
     let wider = std::iter::successors(Some(widest), |width| {
         let covered = (strip::W as i32 - 1) * i32::from(settings.base_progress) * width;
         (covered < 1000 * i32::from(settings.max_progress)).then_some(2 * width)
     });
-    let merged = Merged::new(&explored, BUDGET_STEP * repair.per, stop)?;
+    let merged = Merged::new(&setup, view, BUDGET_STEP * repair.per, stop)?;
     for width in WIDTHS.into_iter().chain(wider.skip(1)) {
         let needs_step = width * i32::from(settings.base_progress);
         if let Some(table) = merged.whole_table(needs_step, MOST_SHARED, bytes, stop)? {

@@ -6,8 +6,8 @@ use super::{
 use crate::{tropical::state_block::States, utils::maximum_muscle_memory_utilization};
 use dp_tables::AtomicFlag;
 use dp_tables_next::{
-    BuildError, Capped, Complete, Cost, Costed, Cover, End, Estimate, Graph, Place, Plan, Refusal,
-    Scope, Scratch, Table as Filled,
+    BuildError, Capped, Complete, Cost, Costed, Cover, End, Estimate, Graph, Outcomes, Place, Plan,
+    Refusal, Scope, Scratch, Table as Filled,
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -185,7 +185,7 @@ impl Move {
     }
 }
 
-/// `moves` must be sorted as in `Explorer::moves`.
+/// `moves` must be sorted by `Move::key` and then by cost.
 fn without_beaten(moves: impl Iterator<Item = Move>) -> Vec<Move> {
     let mut kept: Vec<Move> = Vec::new();
     let mut group = 0;
@@ -248,17 +248,13 @@ struct Sources {
     uneven: [bool; BUFFS.len()],
 }
 
-/// Something for each node, and the index of each node in it.
-pub(super) struct Nodes<T> {
-    index: FxHashMap<State, u32>,
-    order: Vec<State>,
-    pub(super) items: Vec<T>,
-}
-
-impl<T> Nodes<T> {
-    pub(super) fn get(&self, node: &State) -> &T {
-        &self.items[self.index[node] as usize]
-    }
+/// The nodes that the start of the craft can reach. The first one is its own node.
+pub(super) struct Explored<E, T> {
+    pub(super) nodes: Vec<State>,
+    /// The moves of each node. They lead to the node with the number.
+    pub(super) moves: Vec<Vec<Outcomes<(u32, E)>>>,
+    /// What else `expand` returned for each node.
+    pub(super) others: Vec<T>,
 }
 
 impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
@@ -461,26 +457,27 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
-    /// Calls `expand` for each node that `root` can reach. It returns what to keep for the node, and where
-    /// its moves lead.
-    pub(super) fn explore<T: Send>(
+    /// Calls `expand` for each node that the start of the craft can reach. It returns the moves of the
+    /// node and what else to keep for it.
+    pub(super) fn explore<E: Send, T: Send>(
         &mut self,
-        root: State,
         node_limit: usize,
         stop: &AtomicFlag,
-        expand: impl Fn(&Self, State, &[Effects]) -> (T, Vec<State>) + Sync,
-    ) -> Result<Nodes<T>, BuildError> {
+        expand: impl Fn(&Self, State, &[Effects]) -> (Vec<Outcomes<(State, E)>>, T) + Sync,
+    ) -> Result<Explored<E, T>, BuildError> {
+        let root = self.root();
         'again: loop {
             let mut index = FxHashMap::from_iter([(root, 0)]);
-            let mut items = Vec::new();
-            let mut order = Vec::new();
+            let mut nodes = vec![root];
+            let mut moves = Vec::new();
+            let mut others = Vec::new();
             let mut sources: FxHashMap<Effects, Sources> = FxHashMap::default();
-            let mut level = vec![root];
-            while !level.is_empty() {
+            while moves.len() < nodes.len() {
+                let level = &nodes[moves.len()..];
                 if stop.is_set() {
                     return Err(BuildError::Interrupted);
                 }
-                if index.len() > node_limit {
+                if nodes.len() > node_limit {
                     return Err(Refusal::TooManyNodes.into());
                 }
                 let mut new: Vec<_> = level.iter().map(|node| node.buffs).collect();
@@ -509,22 +506,30 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                     .par_iter()
                     .map(|&node| expand(self, node, &sources[&node.buffs].buffs))
                     .collect();
-                order.append(&mut level);
-                for (item, next) in expanded {
-                    items.push(item);
-                    for node in next {
-                        let id = index.len() as u32;
-                        index.entry(node).or_insert_with(|| {
-                            level.push(node);
-                            id
+                // Most moves lead to the same node as the one before them.
+                let mut last = (root, 0);
+                let mut number = |node| {
+                    if node != last.0 {
+                        let id = *index.entry(node).or_insert_with(|| {
+                            nodes.push(node);
+                            nodes.len() as u32 - 1
                         });
+                        last = (node, id);
                     }
+                    last.1
+                };
+                for (found, other) in expanded {
+                    let found = found.into_iter();
+                    let numbered =
+                        found.map(|outcomes| outcomes.map(|(node, edge)| (number(node), edge)));
+                    moves.push(numbered.collect());
+                    others.push(other);
                 }
             }
-            return Ok(Nodes {
-                index,
-                order,
-                items,
+            return Ok(Explored {
+                nodes,
+                moves,
+                others,
             });
         }
     }
@@ -552,28 +557,42 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
-    /// The moves of `node` that no other one beats, sorted by where they lead and by their cost.
-    fn moves(&self, node: State, sources: &[Effects]) -> Vec<Move> {
-        let mut moves = Vec::new();
+    /// The moves of `node` that no other one beats, with their budgets in steps of `budget_step`.
+    fn moves(
+        &self,
+        node: State,
+        sources: &[Effects],
+        budget_step: i32,
+    ) -> Vec<Outcomes<(State, Edge)>> {
+        let live = self.least_live(node.buffs, sources);
+        let mut moves = Vec::with_capacity(self.setup.actions.len());
         self.each_step(node, sources, |step| {
-            let edges = self.edges(&step);
+            let edges = self.edges(&step).map(|edge| edge.round(budget_step, live));
             let to = step.losses.map(|loss| State {
                 buffs: step.to.buffs,
                 loss,
             });
             let is_pair = step.is_pair();
-            moves.push(Move { to, edges, is_pair });
+            // A repair can cost nothing. If it also changes nothing that the view shows then a walk does
+            // not need it.
+            let Edge {
+                cost, cover, earns, ..
+            } = edges[0];
+            if is_pair || to[0] != node || cost < 0 || cover > 0 || earns > 0 {
+                moves.push(Move { to, edges, is_pair });
+            }
         });
-        let mut order: Vec<_> = (0..)
-            .zip(&moves)
-            .map(|(i, m)| (m.key(), m.edges[0].cost, i))
-            .collect();
-        order.sort_unstable();
-        without_beaten(
-            order
-                .into_iter()
-                .map(|(_, _, i): (_, _, u32)| moves[i as usize]),
-        )
+        moves.sort_by_key(|m| (m.key(), m.edges[0].cost));
+        let kept = without_beaten(moves.into_iter()).into_iter();
+        let outcomes = kept.map(|Move { to, edges, is_pair }| {
+            let [a, b] = std::array::from_fn(|i| (to[i], edges[i]));
+            if is_pair {
+                Outcomes::Worst([a, b])
+            } else {
+                Outcomes::Single(a)
+            }
+        });
+        outcomes.collect()
     }
 
     /// Calls `add` for the steps of the crafts that `sources` stands for. It leaves out some that are the
@@ -694,59 +713,10 @@ impl MergedStep {
     }
 }
 
-/// Everything that a craft can do, as the function sees it. All sizes of tables share it.
-pub struct Explored<'g, V> {
+/// The graph with its budgets. The tables of all progress steps use the same one.
+pub struct Merged<'g, V> {
     explorer: Explorer<'g, V>,
     start: Craft,
-    root: State,
-    nodes: Nodes<(Vec<Move>, i32)>,
-}
-
-impl<'g, V: Fn(&Craft) -> View + Sync> Explored<'g, V> {
-    pub fn new(setup: &'g Setup, view: V, stop: &AtomicFlag) -> Result<Self, BuildError> {
-        let mut explorer = Explorer::new(setup, view);
-        let settings = &setup.settings;
-        let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
-        let root = explorer.root();
-        let nodes = explorer.explore(root, NODE_LIMIT, stop, |explorer, node, sources| {
-            let moves = explorer.moves(node, sources);
-            let mut next = Vec::with_capacity(moves.len());
-            for to in moves.iter().flat_map(|m| m.to) {
-                if next.last() != Some(&to) {
-                    next.push(to);
-                }
-            }
-            ((moves, explorer.least_live(node.buffs, sources)), next)
-        })?;
-        Ok(Self {
-            explorer,
-            start,
-            root,
-            nodes,
-        })
-    }
-
-    fn rounded(&self, node: State, budget_step: i32) -> Vec<Move> {
-        let (moves, live) = self.nodes.get(&node);
-        let rounded = moves.iter().map(|m| Move {
-            edges: m.edges.map(|edge| edge.round(budget_step, *live)),
-            ..*m
-        });
-        // A repair can cost nothing. If it also changes nothing that the view shows then a walk does
-        // not need it.
-        let useful = rounded.filter(|m| {
-            let Edge {
-                cost, cover, earns, ..
-            } = m.edges[0];
-            m.is_pair || m.to[0] != node || cost < 0 || cover > 0 || earns > 0
-        });
-        without_beaten(useful)
-    }
-}
-
-/// The graph with its budgets. The tables of all progress steps use the same one.
-pub struct Merged<'e, 'g, V> {
-    explored: &'e Explored<'g, V>,
     budget_step: i32,
     costed: Costed<State, Edge>,
 }
@@ -778,28 +748,26 @@ fn craft(settings: &Settings, state: &SimulationState, steps_left: i32) -> Craft
     }
 }
 
-impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
+impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
     pub fn new(
-        explored: &'e Explored<'g, V>,
+        setup: &'g Setup,
+        view: V,
         budget_step: i32,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
-        let nodes = &explored.nodes;
-        let rounded: Vec<_> = (nodes.order.par_iter())
-            .map(|&node| explored.rounded(node, budget_step))
-            .collect();
-        let graph = Graph::explore(explored.root, NODE_LIMIT, stop, |node, out| {
-            for Move { to, edges, is_pair } in &rounded[nodes.index[&node] as usize] {
-                let (to, edges, is_pair) = (*to, *edges, *is_pair);
-                if is_pair {
-                    out.worst_of([(to[0], edges[0]), (to[1], edges[1])]);
-                } else {
-                    out.to(to[0], edges[0]);
-                }
-            }
-        })?;
-        let graph = graph.merge_equal();
-        let [budget, ..] = numbers((explored.explorer.view)(&explored.start));
+        let mut explorer = Explorer::new(setup, view);
+        let settings = &setup.settings;
+        let Explored { nodes, moves, .. } =
+            explorer.explore(NODE_LIMIT, stop, |explorer, node, sources| {
+                (explorer.moves(node, sources, budget_step), ())
+            })?;
+        let mut graph = Graph::from_moves(nodes, moves);
+        // Only nodes that differ in their loss are often equal.
+        if settings.adversarial {
+            graph = graph.merge_equal();
+        }
+        let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
+        let [budget, ..] = numbers(view(&start));
         let budget =
             u16::try_from(budget.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
         let costed = graph
@@ -811,7 +779,8 @@ impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
             .reach_group(|state| state.buffs.strip_quality_effects())
             .node_order(|state| (state.loss, state.buffs.into_bits()));
         Ok(Self {
-            explored,
+            explorer,
+            start,
             budget_step,
             costed,
         })
@@ -831,12 +800,12 @@ impl<'e, 'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'e, 'g, V> {
             view,
             weights,
             ..
-        } = self.explored.explorer;
+        } = self.explorer;
         let size = Steps {
             budget: self.budget_step,
             needs: needs_step,
         };
-        let [_, needs, _] = numbers(view(&self.explored.start));
+        let [_, needs, _] = numbers(view(&self.start));
         let needs = u16::try_from(round_up(needs, needs_step)).map_err(|_| Refusal::TooLarge)?;
         let scratch = Scratch {
             bytes: 1 << 30,
