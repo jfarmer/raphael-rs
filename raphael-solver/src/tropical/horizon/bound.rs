@@ -27,8 +27,8 @@ pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
 use dp_tables::{
-    Bounds, BuildError, Complete, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position,
-    Refusal, Scope, Scratch, Shape, Time,
+    Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
+    Scratch, Shape,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive};
@@ -59,25 +59,21 @@ const LOSSES: Losses = Losses::NONE_AND_ANY;
 const NO_LOSS: u8 = 0;
 const ANY_LOSS: u8 = 1;
 
-/// Why a search has no bound of some kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum BoundError {
     Interrupted,
+    CapExcluded(CapExcluded),
     /// The settings do not support the bound, its table is too large or does not fit its
     /// types, or it excludes every length that Horizon tries. A search can continue without it.
     Unavailable,
 }
 
-impl BoundError {
-    /// Replace an unavailable bound with `None`.
-    pub(super) fn optional<T>(
-        result: Result<T, impl Into<Self>>,
-    ) -> Result<Option<T>, SolverException> {
-        match result.map_err(Into::into) {
-            Ok(bound) => Ok(Some(bound)),
-            Err(Self::Unavailable) => Ok(None),
-            Err(Self::Interrupted) => Err(SolverException::Interrupted),
-        }
+/// Losing an optional table costs pruning power. Cancellation stops the search.
+pub(super) fn optional<T>(table: Result<T, BuildError>) -> Result<Option<T>, SolverException> {
+    match table {
+        Ok(value) => Ok(Some(value)),
+        Err(BuildError::NoWalk(_) | BuildError::Refused(_)) => Ok(None),
+        Err(BuildError::Interrupted) => Err(SolverException::Interrupted),
     }
 }
 
@@ -273,12 +269,13 @@ impl PriceGraph {
     pub(super) fn new(
         settings: CheckedSettings,
         axis: Axis,
+        reward_in_exact_steps: super::RewardRule,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
         let sim = &settings.simulator_settings;
         let model = Model::new(settings, axis);
-        let (demand, _) = model.terms.root(sim);
-        let demand = u16::try_from(demand).map_err(|_| Refusal::TooLarge)?;
+        let (target, _) = model.terms.root(sim);
+        let target = u16::try_from(target).map_err(|_| Refusal::TooLarge)?;
         // A wait pays for these. `Prices::perfection` counts what Trained Perfection saves.
         let paid = [
             Action::Observe,
@@ -313,14 +310,8 @@ impl PriceGraph {
             bytes: TABLE_BYTES.0,
             stop,
         };
-        let exact = graph
-            .costs(
-                Scope::Everything(MAX_HORIZON.into()),
-                Complete::Exactly,
-                Time::budget(),
-                |_, edge: &Edge, _| edge.cost(),
-            )?
-            .covers(demand, &scratch, Edge::cover)?
+        let exact = reward_in_exact_steps(&graph, target)?
+            .layout(&scratch)?
             .move_storage(MoveStorage::SharedShape);
         let free_durability = exact.stand_in(|node| State {
             buffs: node.buffs.with_waste_not(0),
@@ -672,13 +663,13 @@ impl PriceTables {
         proposal: &Proposal,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<(), BoundError> {
+    ) -> Result<(), BuildError> {
         let &Proposal {
             length,
             price,
             lower,
         } = proposal;
-        let mut added = PriceTable::new(&self.graph, price).ok_or(BoundError::Unavailable)?;
+        let mut added = PriceTable::new(&self.graph, price)?;
         // Drop the old table before filling the new one, which can then use its memory.
         if self.tables.len() >= self.least_tables {
             let indices = 0..self.tables.len();
@@ -713,9 +704,9 @@ impl PriceTables {
         self.tables.iter().rev()
     }
 
-    fn add(&mut self, price: Prices) -> Option<()> {
+    fn add(&mut self, price: Prices) -> Result<(), BuildError> {
         self.tables.push(PriceTable::new(&self.graph, price)?);
-        Some(())
+        Ok(())
     }
 
     /// The memory without the `NodeMap`.
@@ -786,15 +777,12 @@ pub(super) struct PriceTable {
 }
 
 impl PriceTable {
-    /// Return `None` if the prices are too large.
-    pub(super) fn new(graph: &PriceGraph, price: Prices) -> Option<Self> {
+    pub(super) fn new(graph: &PriceGraph, price: Prices) -> Result<Self, BuildError> {
         let shape = graph.for_prices(price);
-        let plan = shape
-            .earns(Points, |edge| {
-                let worths = edge.ways(&graph.ways).iter().map(|&way| price.worth(way));
-                worths.max().expect("every edge has a way") - UNIT * edge.less_value()
-            })
-            .ok()?;
+        let plan = shape.earns(Points, |edge| {
+            let worths = edge.ways(&graph.ways).iter().map(|&way| price.worth(way));
+            worths.max().expect("every edge has a way") - UNIT * edge.less_value()
+        })?;
         let mut perfection = [MaxPlus(0); 4];
         for (available, active) in [(false, false), (true, false), (false, true), (true, true)] {
             let effects = Effects::new()
@@ -802,7 +790,7 @@ impl PriceTable {
                 .with_trained_perfection_active(active);
             perfection[perfection_index(effects)] = price.perfection(effects);
         }
-        Some(Self {
+        Ok(Self {
             price,
             perfection,
             table: plan.into_growing(),
@@ -837,7 +825,7 @@ impl PriceTable {
     #[inline]
     fn bounds(&self, k: u8, places: Places) -> Bounds<'_, Points> {
         let place = places.for_prices(self.price);
-        self.table.table().bounds(place, k.into())
+        self.table.row(place, k.into())
     }
 
     fn upper(&self, s: SimulationState, k: u8, places: Places, demand: i32) -> i32 {
@@ -914,6 +902,10 @@ impl SearchMemory for Bound {
 }
 
 impl Bound {
+    pub(super) fn candidate_lengths(&self) -> impl Iterator<Item = NonZeroU8> + use<> {
+        self.candidate_lengths.clone().filter_map(NonZeroU8::new)
+    }
+
     /// The number of values for one length in a table where every node has its own values.
     pub(super) fn layer_size(&self) -> usize {
         self.prices.graph.exact.cells_per_budget()
@@ -928,11 +920,12 @@ impl Bound {
     pub(super) fn build(
         settings: HorizonSettings,
         axis: Axis,
+        reward_in_exact_steps: super::RewardRule,
         enough: impl Fn(u64) -> bool,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<Result<Self, CapExcluded>, BoundError> {
-        let graph = PriceGraph::new(*settings, axis, stop)?;
+    ) -> Result<Self, BoundError> {
+        let graph = PriceGraph::new(*settings, axis, reward_in_exact_steps, stop)?;
         let plan = PricePlan::for_shape(&graph.exact).ok_or(BoundError::Unavailable)?;
         let mut horizon = DEFAULT_HORIZON;
         let mut prices = PriceTables::new(graph, plan)?;
@@ -944,8 +937,10 @@ impl Bound {
             PlannedBound::small_work(&settings.simulator_settings, prices.graph.way_count());
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
-            if prices.add(price).is_none() {
-                break;
+            match prices.add(price) {
+                Ok(()) => {}
+                Err(BuildError::Interrupted) => return Err(BoundError::Interrupted),
+                Err(_) => break,
             }
             // A length excluded at any price never becomes feasible again.
             // Only the first surviving length supplies the next price cuts.
@@ -989,10 +984,8 @@ impl Bound {
             if first_price {
                 match Classes::new(&prices.graph).check_cap(stop) {
                     CapCheck::Excluded(proof) => {
-                        return settings
-                            .exclude_cap(proof)
-                            .map(Err)
-                            .ok_or(BoundError::Unavailable);
+                        let proof = settings.exclude_cap(proof).ok_or(BoundError::Unavailable)?;
+                        return Err(BoundError::CapExcluded(proof));
                     }
                     CapCheck::Interrupted => return Err(BoundError::Interrupted),
                     CapCheck::Unknown => {}
@@ -1008,12 +1001,12 @@ impl Bound {
         } else {
             horizon
         };
-        Ok(Ok(Self {
+        Ok(Self {
             prices,
             chosen_work: 0,
             stopped_early,
             candidate_lengths: current..=last_candidate_length,
-        }))
+        })
     }
 
     /// Check whether a macro of `steps` steps can reach the cap.
@@ -1038,7 +1031,7 @@ impl Bound {
         }
         prices.least_tables = LARGE_SEARCH_PRICES;
         // If a bound is unavailable then the search can continue with the tables that are left.
-        if BoundError::optional(prices.extend_all_to(k, stop, stats))?.is_none() {
+        if optional(prices.extend_all_to(k, stop, stats))?.is_none() {
             return Ok(Verdict::Unknown);
         }
         let mut cuts = RootCuts::new(k);
@@ -1050,7 +1043,7 @@ impl Bound {
                 return Ok(Verdict::Unknown);
             };
             self.chosen_work += work;
-            if BoundError::optional(prices.replace(&proposal, stop, stats))?.is_none() {
+            if optional(prices.replace(&proposal, stop, stats))?.is_none() {
                 return Ok(Verdict::Unknown);
             }
         }
@@ -1062,7 +1055,7 @@ impl Bound {
         horizon: NonZeroU8,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<RemainingLayers<'_>, BoundError> {
+    ) -> Result<RemainingLayers<'_>, BuildError> {
         // The first transition spends at least one step. No live successor
         // can ask for the whole horizon.
         self.prices.extend_all_to(horizon.get() - 1, stop, stats)?;

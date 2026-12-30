@@ -1,7 +1,7 @@
 //! The oracle has no search combos, bounds, passes or dominance.
 use super::*;
 use crate::tropical::ProgressReporter;
-use crate::tropical::horizon::{HorizonResult, HorizonSolver};
+use crate::tropical::horizon::{self, HorizonResult};
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator;
 
@@ -71,7 +71,7 @@ fn compare(sim: Settings) {
         settings.allow_non_max_quality_solutions = allow;
         let expected = if allow { optimum } else { full };
         let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let fixed = match HorizonSolver::solve(&query, &mut stats) {
+        let fixed = match horizon::shortest_at_full_quality(&query, &mut stats) {
             Ok(HorizonResult::Solved(winner)) => {
                 let replayed = score(&sim, &winner.actions);
                 assert_eq!(replayed, winner.score.rank(sim.max_quality));
@@ -90,7 +90,7 @@ fn compare(sim: Settings) {
             let query = if use_table {
                 // The table does not support the largest budgets.
                 let supported = sim.max_cp <= 10_000 && sim.max_durability <= 1000;
-                match query.quality_bound(&mut stats) {
+                match query.quality_with_cp_and_durability(&mut stats) {
                     Ok(bound) => assert!(bound.has_table() || !supported),
                     Err(SolverException::NoSolution) => {
                         assert_eq!(optimum, None, "incorrect bound for {sim:?}");
@@ -102,10 +102,7 @@ fn compare(sim: Settings) {
             } else {
                 query.without_table()
             };
-            let best = ContourSolver::new(&query, &mut stats)
-                .unwrap()
-                .search(&mut stats)
-                .unwrap();
+            let best = super::solve(&query, &mut stats).unwrap();
             let answer = best.map(|w| {
                 let replayed = score(&sim, &w.actions);
                 assert_eq!(replayed, w.score.rank(sim.max_quality));
@@ -431,8 +428,9 @@ fn no_table_still_decides_the_threshold_and_allows_interruption() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let run = |s, st: &mut Statistics| {
-        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?.without_table();
-        query.replay(ContourSolver::solve(&query, st)?)
+        let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?.without_table();
+        let winner = best_at_any_length(&mut query, st)?;
+        query.replay(winner)
     };
     assert_eq!(run(s, &mut stats), Ok(vec![Action::BasicSynthesis]));
     s.allow_non_max_quality_solutions = false;
@@ -454,9 +452,7 @@ fn a_macro_too_long_for_its_duration_is_an_error() {
     let stop = AtomicFlag::new();
     let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
-    let result = ContourSolver::new(&query, &mut stats)
-        .unwrap()
-        .search(&mut stats);
+    let result = super::solve(&query, &mut stats);
     assert_eq!(
         result.err(),
         Some(SolverException::SearchQueueCapacityExceeded)

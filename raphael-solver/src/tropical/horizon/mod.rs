@@ -5,6 +5,7 @@
 //! If Horizon gives up at a length, Contour solves the whole craft from the start.
 mod bound;
 mod durability;
+mod length;
 mod settings;
 
 use super::{
@@ -17,6 +18,7 @@ use super::{
     sort_key,
     state_block::{StateBlock, States},
     trace::{Entry, Recorded, Trace},
+    view::{Edge, State},
 };
 use crate::{
     AtomicFlag, SolverException,
@@ -24,8 +26,9 @@ use crate::{
     utils::ScopedTimer,
 };
 use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
-use dp_tables::label_list::append;
+use dp_tables::{BuildError, Graph, Recurrence, Transition, label_list::append, one_if as done_if};
 use durability::{DurabilityGraph, ProgressInSteps};
+use length::FixedLength;
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use settings::{CapExcluded, HorizonSettings};
@@ -50,6 +53,103 @@ const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
 const UPDATES_PER_LABEL: u64 = 3_900;
 
 const PART: usize = CHUNK * 512;
+
+pub(super) enum HorizonResult {
+    Solved(Candidate),
+    /// Only the query's plan or bound and the counters survive a handoff.
+    Handoff,
+}
+
+enum AtLength {
+    Fastest(Candidate),
+    Exhausted(LabelCounts),
+    Handoff,
+}
+
+pub(super) type RewardRule =
+    fn(&Graph<State, Edge>, u16) -> Result<Recurrence<State, Edge>, BuildError>;
+
+struct HorizonSolver<'a> {
+    query: &'a Query<'a>,
+    settings: HorizonSettings,
+    bound: Bound,
+    timing: BoundTiming,
+    /// The graph for `durability`, if it was explored before the table is needed.
+    durability_graph: Option<DurabilityGraph>,
+    durability: OnceCell<Option<ProgressInSteps>>,
+}
+
+/// Bound quality for the remaining progress, or progress for the remaining quality.
+/// Charge each action for the CP and durability it spends.
+pub(super) fn reward_in_exact_steps(
+    graph: &Graph<State, Edge>,
+    target: u16,
+) -> Result<Recurrence<State, Edge>, BuildError> {
+    dp_tables::all(graph)
+        .budget(MAX_HORIZON.into())
+        .demand(target)
+        .max_plus(|actions, steps, target_left, reward| {
+            actions.best(|Transition { to, edge, gain }| {
+                let steps = steps - edge.steps;
+                let target_left = target_left.saturating_sub(edge.toward_target);
+                let can_stop = steps.is_zero() & target_left.is_zero() & edge.can_end;
+                gain * (reward(to, steps, target_left) + done_if(can_stop))
+            })
+        })
+}
+
+impl<'a> HorizonSolver<'a> {
+    fn solve(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
+        let mut previous = None;
+        for steps in self.bound.candidate_lengths() {
+            if self.should_switch_to_contour(steps, previous.take(), stats)? {
+                break;
+            }
+            if self.prices_rule_out(steps, stats)? {
+                continue;
+            }
+            match self.fastest_finish(steps, stats)? {
+                AtLength::Fastest(winner) => return Ok(HorizonResult::Solved(winner)),
+                AtLength::Exhausted(counts) => previous = Some(counts),
+                AtLength::Handoff => break,
+            }
+        }
+        Ok(HorizonResult::Handoff)
+    }
+
+    fn fastest_finish(
+        &mut self,
+        steps: NonZeroU8,
+        stats: &mut Statistics,
+    ) -> Result<AtLength, SolverException> {
+        let Some(mut search) = FixedLength::from_root(self, steps, stats)? else {
+            return Ok(AtLength::Handoff);
+        };
+        while let Some(prefixes) = search.next_prefixes()? {
+            if search.expand(prefixes, stats)? == Verdict::Excluded {
+                return Ok(AtLength::Handoff);
+            }
+        }
+        search.finish()
+    }
+}
+
+pub(super) fn shortest_at_full_quality(
+    query: &Query<'_>,
+    stats: &mut Statistics,
+) -> Result<HorizonResult, SolverException> {
+    let _timer = ScopedTimer::new("Tropical / Horizon");
+    let Some(mut solver) = HorizonSolver::with_exact_step_bounds(query, stats)? else {
+        return Ok(HorizonResult::Handoff);
+    };
+    match solver.solve(stats) {
+        // Contour can use the memory released by this search.
+        Err(SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded) => {
+            Ok(HorizonResult::Handoff)
+        }
+        result => result,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Label {
@@ -356,85 +456,131 @@ impl LabelCounts {
     }
 }
 
-pub(super) enum HorizonResult {
-    Solved(Candidate),
-    /// Only the query's plan or bound and the counters survive a handoff.
-    Handoff,
-}
-
-pub(super) struct HorizonSolver<'a> {
-    query: &'a Query<'a>,
-    settings: HorizonSettings,
-    bound: Bound,
-    /// The graph for `durability`, if it was explored before the table is needed.
-    durability_graph: Option<DurabilityGraph>,
-    durability: OnceCell<Option<ProgressInSteps>>,
-}
-
 impl<'a> HorizonSolver<'a> {
-    pub(super) fn solve(
+    fn prices_rule_out(
+        &mut self,
+        steps: NonZeroU8,
+        stats: &mut Statistics,
+    ) -> Result<bool, SolverException> {
+        let verdict =
+            self.bound
+                .choose_prices(steps, search_work(stats), self.query.stop(), stats)?;
+        Ok(verdict == Verdict::Excluded)
+    }
+
+    fn should_switch_to_contour(
+        &mut self,
+        steps: NonZeroU8,
+        previous: Option<LabelCounts>,
+        stats: &mut Statistics,
+    ) -> Result<bool, SolverException> {
+        let stalled = previous.is_some_and(LabelCounts::stalled);
+        if self.query.cached_quality_bound().is_some() {
+            return Ok(stalled);
+        }
+        if !self.settings.allow_non_max_quality_solutions {
+            return Ok(false);
+        }
+
+        const MISSES: u8 = 4;
+        let first = *self.bound.candidate_lengths.start();
+        let expensive = steps.get() - first >= MISSES
+            || stats.expanded_labels > self.bound.layer_size()
+            || previous.is_some_and(LabelCounts::forecast_large);
+        // Wide columns seldom rule out full quality. Wait until the search justifies the cost.
+        if expensive
+            && self.timing == BoundTiming::BeforeLength
+            && self.query.quality_bound_column_width()? == Some(ColumnWidth::Wide)
+        {
+            self.timing = BoundTiming::AfterEqualWork;
+        }
+        let due = expensive && self.timing == BoundTiming::BeforeLength;
+        if !stalled && !self.bound.stopped_early && !due {
+            return Ok(false);
+        }
+        let durability = self.durability.get().and_then(Option::as_ref);
+        let graph = self.durability_graph.as_ref();
+        let other =
+            durability.map_or(0, ProgressInSteps::bytes) + graph.map_or(0, DurabilityGraph::bytes);
+        let quality = self
+            .query
+            .build_quality_bound(other, &mut self.bound, stats)?;
+        Ok(!quality.root_may_reach_cap() || stalled && !quality.has_table())
+    }
+
+    fn with_exact_step_bounds(
         query: &'a Query<'a>,
         stats: &mut Statistics,
-    ) -> Result<HorizonResult, SolverException> {
-        let _timer = ScopedTimer::new("Tropical / Horizon");
-        let settings = query.settings();
-        let horizon_settings = HorizonSettings::new(settings);
-        let stop = query.stop();
-        let sim = &settings.simulator_settings;
-        let axis = Axis::select(sim);
-        // If the cap is out of reach then Horizon's tables are wasted, and the table of Contour's
-        // bound can show it. After an error, `search` plans that bound again and handles the error.
-        let enough = |work| {
-            settings.allow_non_max_quality_solutions
-                && query.quality_bound_work().map_or(true, |table_work| {
-                    table_work.is_some_and(|table_work| work >= table_work)
-                })
-        };
-        let timer = ScopedTimer::new("Tropical / Horizon / Bound");
-        let bound = Bound::build(horizon_settings, axis, enough, stop, stats);
-        let bound = BoundError::optional(bound)?;
-        drop(timer);
-        let cap_required = settings.required_quality() == sim.max_quality;
-        let bound = match bound {
-            Some(Err(CapExcluded { .. })) if cap_required => {
-                return Err(SolverException::NoSolution);
-            }
-            Some(Err(CapExcluded { .. })) | None => None,
-            Some(Ok(bound)) => Some(bound),
-        };
-        // If no length up to the default horizon can finish, the required
-        // progress may be out of reach at every length.
-        let long = bound
-            .as_ref()
-            .is_none_or(|bound| *bound.candidate_lengths.start() > DEFAULT_HORIZON);
+    ) -> Result<Option<Self>, SolverException> {
+        let craft = query.settings();
+        let settings = HorizonSettings::new(craft);
+        let axis = Axis::select(&craft.simulator_settings);
+        let bound = Self::price_bound(query, settings, axis, stats)?;
+        let first = bound.as_ref().map(|b| *b.candidate_lengths.start());
         let mut durability_graph = None;
-        if long && axis == Axis::Quality {
-            let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
-            durability_graph = BoundError::optional(DurabilityGraph::explore(settings, stop))?;
-            if let Some(graph) = &durability_graph {
-                let verdict = BoundError::optional(graph.check_progress(stop, stats))?;
-                if verdict == Some(Verdict::Excluded) {
-                    return Err(SolverException::NoSolution);
-                }
-            }
+        if axis == Axis::Quality && first.is_none_or(|steps| steps > DEFAULT_HORIZON) {
+            // Even when Horizon has no candidate length, a progress proof can settle the craft.
+            durability_graph = Self::check_progress(query, stats)?;
         }
-        let Some(bound) = bound else {
-            return Ok(HorizonResult::Handoff);
-        };
-        let mut solver = Self {
+        Ok(bound.map(|bound| Self {
             query,
-            settings: horizon_settings,
+            settings,
             bound,
+            timing: if settings.allow_non_max_quality_solutions {
+                BoundTiming::BeforeLength
+            } else {
+                BoundTiming::AfterEqualWork
+            },
             durability_graph,
             durability: OnceCell::new(),
+        }))
+    }
+
+    fn price_bound(
+        query: &Query<'_>,
+        settings: HorizonSettings,
+        axis: Axis,
+        stats: &mut Statistics,
+    ) -> Result<Option<Bound>, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
+        let craft = query.settings();
+        // The search retries a failed estimate when it needs Contour's bound.
+        let contour_is_cheaper = |work| {
+            craft.allow_non_max_quality_solutions
+                && query
+                    .quality_bound_work()
+                    .map_or(true, |cost| cost.is_some_and(|cost| cost <= work))
         };
-        match solver.search(stats) {
-            // Contour can still solve the query once this search has freed its memory.
-            Err(SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded) => {
-                Ok(HorizonResult::Handoff)
+        match Bound::build(
+            settings,
+            axis,
+            query.reward_rule(),
+            contour_is_cheaper,
+            query.stop(),
+            stats,
+        ) {
+            Ok(bound) => Ok(Some(bound)),
+            Err(BoundError::Interrupted) => Err(SolverException::Interrupted),
+            Err(BoundError::CapExcluded(_)) if craft.required_quality() == craft.max_quality() => {
+                Err(SolverException::NoSolution)
             }
-            result => result,
+            Err(BoundError::CapExcluded(_) | BoundError::Unavailable) => Ok(None),
         }
+    }
+
+    fn check_progress(
+        query: &Query<'_>,
+        stats: &mut Statistics,
+    ) -> Result<Option<DurabilityGraph>, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
+        let stop = query.stop();
+        let graph = bound::optional(DurabilityGraph::explore(query.settings(), stop))?;
+        if let Some(graph) = &graph
+            && bound::optional(graph.check_progress(stop, stats))? == Some(Verdict::Excluded)
+        {
+            return Err(SolverException::NoSolution);
+        }
+        Ok(graph)
     }
 
     // Schedule only after enough work to justify the extra
@@ -463,191 +609,11 @@ impl<'a> HorizonSolver<'a> {
                     None => DurabilityGraph::explore(settings, stop),
                 };
                 let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
-                let built = BoundError::optional(built)?;
+                let built = bound::optional(built)?;
                 durability.get_or_init(|| built)
             }
         };
         Ok(table.as_ref())
-    }
-
-    fn search(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
-        let query = self.query;
-        let settings = self.settings;
-        let stop = query.stop();
-        let sim = &settings.simulator_settings;
-        let initial = Label {
-            state: SimulationState::new(sim),
-            slow_steps: 0,
-            parent: 0,
-            action: None,
-        };
-        // Both budgets are empirical. Only work at shorter, exhausted
-        // lengths counts. Rejections require the actual bound.
-        const MISSES: u8 = 4;
-        // The counts of the last length, unless its tables excluded it.
-        let mut last_counts: Option<LabelCounts> = None;
-        let lengths = self.bound.candidate_lengths.clone();
-        let first = *lengths.start();
-        // If lower quality is allowed and the cap is out of reach then Contour needs the bound
-        // anyway, so building it early saves the rest of this search.
-        let mut timing = if settings.allow_non_max_quality_solutions {
-            BoundTiming::BeforeLength
-        } else {
-            BoundTiming::AfterEqualWork
-        };
-        for horizon in lengths.filter_map(NonZeroU8::new) {
-            let previous = last_counts.take();
-            let stalled = previous.is_some_and(LabelCounts::stalled);
-            let built_quality_bound = query.cached_quality_bound().is_some();
-            if stalled && built_quality_bound {
-                return Ok(HorizonResult::Handoff);
-            }
-            let untested = !built_quality_bound && settings.allow_non_max_quality_solutions;
-            let expensive = horizon.get() - first >= MISSES
-                || stats.expanded_labels > self.bound.layer_size()
-                || previous.is_some_and(LabelCounts::forecast_large);
-            // A table with wide columns seldom shows that the cap is out of reach.
-            if untested
-                && expensive
-                && timing == BoundTiming::BeforeLength
-                && query.quality_bound_column_width()? == Some(ColumnWidth::Wide)
-            {
-                timing = BoundTiming::AfterEqualWork;
-            }
-            if untested
-                && (stalled
-                    || self.bound.stopped_early
-                    || expensive && timing == BoundTiming::BeforeLength)
-            {
-                let durability = self.durability.get().and_then(Option::as_ref);
-                let graph = self.durability_graph.as_ref();
-                let other = durability.map_or(0, ProgressInSteps::bytes)
-                    + graph.map_or(0, DurabilityGraph::bytes);
-                let quality_bound = query.build_quality_bound(other, &mut self.bound, stats)?;
-                // A bound without a table removes no labels, so the search would stay stalled.
-                let useless = stalled && !quality_bound.has_table();
-                if useless || !quality_bound.root_may_reach_cap() {
-                    return Ok(HorizonResult::Handoff);
-                }
-            }
-            let check = (self.bound).choose_prices(horizon, search_work(stats), stop, stats)?;
-            if check == Verdict::Excluded {
-                continue;
-            }
-            let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
-            let Some(mut layers) = prepared else {
-                return Ok(HorizonResult::Handoff);
-            };
-            let mut pending = Pending::new();
-            let mut trace = Trace::new();
-            pending.push(initial)?;
-            stats.generated_labels += 1;
-            let mut best: Option<Label> = None;
-            let mut written_bytes = 0;
-            let mut total = LabelCounts::default();
-            while let Some(bound) = layers.next_layer(written_bytes) {
-                if stop.is_set() {
-                    return Err(SolverException::Interrupted);
-                }
-                let (_, layer) = pending.advance().into_depth_and_layer();
-                let current = into_parts(layer.prune(())?)?;
-                let count = current.iter().map(Vec::len).sum::<usize>();
-                // The sum over all layers can exceed `usize` on the web.
-                written_bytes =
-                    written_bytes.saturating_add(count.saturating_mul(size_of::<Label>()));
-                let durability = Self::durability_bound(
-                    query.settings(),
-                    stop,
-                    bound,
-                    &mut self.durability_graph,
-                    &self.durability,
-                    count,
-                    stats,
-                )?;
-                let durability_bytes = durability.map_or(0, ProgressInSteps::bytes)
-                    + (self.durability_graph.as_ref()).map_or(0, DurabilityGraph::bytes);
-                let other_bytes = |labels: usize, pending: &Pending<Label>, trace: &Trace| {
-                    durability_bytes + labels * size_of::<Label>() + pending.bytes() + trace.bytes()
-                };
-                let mut left = count;
-                // Bound transient storage even when one layer fans out widely.
-                for input in current {
-                    if stop.is_set() {
-                        return Err(SolverException::Interrupted);
-                    }
-                    query.make_room(other_bytes(left, &pending, &trace), &mut layers)?;
-                    let bound = layers.current();
-                    let checks = Checks {
-                        settings,
-                        bound,
-                        quality_bound: query.cached_quality_bound(),
-                        durability,
-                    };
-                    // The closure makes formal verification easier than a method path does.
-                    #[expect(clippy::redundant_closure_for_method_calls)]
-                    let input = trace.record(&input, |label| label.entry())?;
-                    let siblings = input
-                        .par_chunks(CHUNK)
-                        .map(|chunk| Ok((checks.expand(&chunk)?, checks.count(chunk.labels()))))
-                        .collect::<Result<Vec<_>, TryReserveError>>()?;
-                    for (out, counts) in siblings {
-                        total += counts;
-                        stats.expanded_labels += counts.expanded;
-                        stats.generated_labels += out.len();
-                        for v in out {
-                            if v.state.progress >= sim.max_progress {
-                                if best.is_none_or(|best| v.faster_than(&best)) {
-                                    best = Some(v);
-                                }
-                            } else if best.is_none_or(|best| v.may_improve(&best)) {
-                                pending.push(v)?;
-                            }
-                        }
-                    }
-                    // A solution proves that the cap can be reached. The bound could still remove
-                    // labels, but do not build it only for that.
-                    if best.is_none()
-                        && checks.quality_bound.is_none()
-                        && (pending.exceeds_limit()
-                            || timing == BoundTiming::AfterEqualWork
-                                && quality_bound_is_due(query, bound, stats)?)
-                    {
-                        let other = other_bytes(left, &pending, &trace);
-                        let quality_bound = query.build_quality_bound(other, &mut layers, stats)?;
-                        if !quality_bound.root_may_reach_cap() {
-                            return Ok(HorizonResult::Handoff);
-                        }
-                        pending.retain(|v| quality_bound.may_reach_cap(v.state));
-                    }
-                    if pending.exceeds_limit() {
-                        // Remove the labels that were added before `best` was found and are slower.
-                        if let Some(best) = best {
-                            pending.retain(|v| v.may_improve(&best));
-                        }
-                        // A later batch cannot revive a dominated label.
-                        pending.prune(())?;
-                    }
-                    left -= input.labels().len();
-                }
-                query.report(stats.expanded_labels);
-            }
-            if stop.is_set() {
-                return Err(SolverException::Interrupted);
-            }
-            if let Some(last) = best {
-                let candidate = Candidate {
-                    actions: trace.actions(last.entry()),
-                    score: Score {
-                        quality: last.state.quality,
-                        steps: u16::from(horizon.get()),
-                        duration: duration(horizon.get(), last.slow_steps),
-                    },
-                };
-                return Ok(HorizonResult::Solved(candidate));
-            }
-            last_counts = Some(total);
-        }
-        Ok(HorizonResult::Handoff)
     }
 }
 

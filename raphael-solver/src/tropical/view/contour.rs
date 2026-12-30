@@ -1,7 +1,7 @@
 //! The function of Contour's table.
 use super::{
     Craft, Losses, View,
-    explore::{BoxedView, Merged, Planned, Setup, Table, accepted},
+    explore::{BoxedView, Merged, Planned, QualityRule, Setup, Table, accepted},
 };
 use crate::{
     AtomicFlag, actions::FULL_SEARCH_ACTIONS, tropical::repair::Repair,
@@ -175,6 +175,7 @@ pub fn select<T>(
     settings: &Settings,
     bytes: usize,
     stop: &AtomicFlag,
+    quality: QualityRule,
     mut accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, BuildError> {
     let setup = setup(settings);
@@ -182,7 +183,7 @@ pub fn select<T>(
     let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
     let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
     let mut refusals = Vec::new();
-    let merged = Merged::new(&setup, view, BUDGET_STEP * repair.per, stop);
+    let merged = Merged::new(&setup, view, BUDGET_STEP * repair.per, stop, quality);
     if let Some(merged) = accepted(merged, &mut refusals)? {
         for (step, width) in widths(settings) {
             let needs_step = step * i32::from(settings.base_progress);
@@ -210,6 +211,7 @@ pub fn select<T>(
 mod tests {
     use super::*;
     use crate::actions::use_action_combo;
+    use crate::tropical::contour::quality_with_cp_and_durability;
     use crate::tropical::{
         TropicalSolver, bound_table::FrozenBound, state_block::States, tests::settings,
     };
@@ -237,9 +239,13 @@ mod tests {
             settings(true, true),
         ] {
             let stop = AtomicFlag::new();
-            let table = select(&settings, usize::MAX, &stop, |planned| {
-                planned.table.fill(&stop)
-            });
+            let table = select(
+                &settings,
+                usize::MAX,
+                &stop,
+                quality_with_cp_and_durability,
+                |planned| planned.table.fill(&stop),
+            );
             let table = table.unwrap().accepted.unwrap();
             let solver = crate::SolverSettings {
                 simulator_settings: settings,
@@ -279,10 +285,16 @@ mod tests {
         (settings.base_progress, settings.max_progress) = (100, 1_500);
         settings.max_durability = 200;
         let mut tried = Vec::new();
-        let selection = select(&settings, usize::MAX, &AtomicFlag::new(), |planned| {
-            tried.push((planned.width, planned.table.estimate().budget_rounding));
-            Err::<(), _>(Refusal::OutOfMemory.into())
-        })
+        let selection = select(
+            &settings,
+            usize::MAX,
+            &AtomicFlag::new(),
+            quality_with_cp_and_durability,
+            |planned| {
+                tried.push((planned.width, planned.table.estimate().budget_rounding));
+                Err::<(), _>(Refusal::OutOfMemory.into())
+            },
+        )
         .unwrap();
         let widths = [ColumnWidth::Narrow; 3]
             .into_iter()
@@ -298,7 +310,14 @@ mod tests {
     #[test]
     fn a_table_without_memory_is_too_large() {
         let settings = settings(&[Action::BasicSynthesis]).simulator_settings;
-        let selection = select(&settings, 1, &AtomicFlag::new(), Ok).unwrap();
+        let selection = select(
+            &settings,
+            1,
+            &AtomicFlag::new(),
+            quality_with_cp_and_durability,
+            Ok,
+        )
+        .unwrap();
         assert!(selection.accepted.is_none());
         assert!(selection.refusals.iter().all(|&r| r == Refusal::TooLarge));
     }

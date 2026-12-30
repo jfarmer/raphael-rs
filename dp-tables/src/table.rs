@@ -167,6 +167,10 @@ impl<N: Node> Rows<N> {
         self.stored[place.index as usize]
     }
 
+    pub(crate) fn owns(&self, place: Place) -> bool {
+        place.shape == self.shape
+    }
+
     /// The layers of each node.
     pub fn node_layers(&self) -> Vec<Option<NodeLayers>> {
         let places = self.places.iter();
@@ -488,15 +492,18 @@ impl<N: Node, C: Encoding> Table<N, C> {
         let Some(place) = self.rows.find(&node) else {
             return Bound::Unknown;
         };
-        let Some(layer) = place.layers.layer(budget) else {
-            return Bound::Unknown;
-        };
-        self.assert_filled(layer, budget);
-        let demand = usize::try_from(demand).unwrap_or(0).min(self.most_demand);
-        let Some(cell) = self.cell(layer, place.index, demand) else {
+        let Some(cell) = self.cell_at(place, budget, demand) else {
             return Bound::Unknown;
         };
         (self.cells.score(cell)).map_or(Bound::NoWalk, Bound::AtMost)
+    }
+
+    #[inline]
+    fn cell_at(&self, place: Place, budget: usize, demand: i32) -> Option<C::Cell> {
+        let layer = place.layers.layer(budget)?;
+        self.assert_filled(layer, budget);
+        let demand = usize::try_from(demand).unwrap_or(0).min(self.most_demand);
+        self.cell(layer, place.index, demand)
     }
 
     /// See `NodeMap::find`.
@@ -522,7 +529,39 @@ impl<N: Node, C: Encoding> Table<N, C> {
             budget,
             demand,
         } = position;
-        self.bounds(place, budget).bound(demand, no_walk)
+        debug_assert!(self.rows.owns(place), "the place is from another shape");
+        let Ok(budget) = usize::try_from(budget) else {
+            return no_walk;
+        };
+        let cell = self
+            .cell_at(place, budget, demand)
+            .unwrap_or_else(|| self.cells.most());
+        self.cells.score(cell).unwrap_or(no_walk)
+    }
+
+    /// Read eight independently addressed positions with the same conventions as [Self::bound_at].
+    #[inline]
+    pub fn upper8(
+        &self,
+        places: [Place; 8],
+        budgets: X8,
+        demands: X8,
+        no_walk: C::Score,
+    ) -> [C::Score; 8] {
+        std::array::from_fn(|i| {
+            let position = Position {
+                node: places[i],
+                budget: budgets[i],
+                demand: demands[i],
+            };
+            self.bound_at(position, no_walk)
+        })
+    }
+
+    /// See [Self::row].
+    #[inline]
+    pub fn bounds(&self, place: Place, budget: i32) -> Bounds<'_, C> {
+        self.row(place, budget)
     }
 
     /// The positions with one node and one budget, for a search that reads several of them together.
@@ -531,10 +570,9 @@ impl<N: Node, C: Encoding> Table<N, C> {
     ///
     /// Panics if a `Growing` table does not have this budget yet, and in a debug build if `place` is
     /// from another shape.
-    #[inline]
-    pub fn bounds(&self, place: Place, budget: i32) -> Bounds<'_, C> {
-        let is_same = place.shape == self.rows.shape;
-        debug_assert!(is_same, "the place is from another shape");
+    #[inline(always)]
+    pub fn row(&self, place: Place, budget: i32) -> Bounds<'_, C> {
+        debug_assert!(self.rows.owns(place), "the place is from another shape");
         let empty = |above| Bounds {
             cells: self.cells,
             most_demand: self.most_demand,
@@ -695,9 +733,16 @@ impl<C: Encoding> Bounds<'_, C> {
         self.cells.score(cell).unwrap_or(no_walk)
     }
 
+    /// Read eight demands in this row. Unknown lanes return the largest bound.
+    #[inline]
+    pub fn upper8(&self, demand: X8, no_walk: C::Score) -> [C::Score; 8] {
+        demand.map(|demand| self.bound(demand, no_walk))
+    }
+
+    /// See [Self::upper8].
     #[inline]
     pub fn bounds_x8(&self, demand: X8, no_walk: C::Score) -> [C::Score; 8] {
-        demand.map(|demand| self.bound(demand, no_walk))
+        self.upper8(demand, no_walk)
     }
 }
 
@@ -769,6 +814,12 @@ impl<N: Node, C: Encoding> Growing<N, C> {
 
     pub fn table(&self) -> &Table<N, C> {
         &self.table
+    }
+
+    /// Read a row of the filled part of the table. See [Table::row].
+    #[inline]
+    pub fn row(&self, place: Place, budget: i32) -> Bounds<'_, C> {
+        self.table.row(place, budget)
     }
 
     /// The updates of the budgets that are filled, as in `Estimate::updates`.

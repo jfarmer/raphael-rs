@@ -6,7 +6,7 @@ use super::{
     round_up,
 };
 use crate::AtomicFlag;
-use dp_tables::{BuildError, Cost, Cover, End, Graph, Outcomes};
+use dp_tables::{BuildError, Graph, Outcomes};
 use raphael_sim::Effects;
 
 /// Steps that spend and cover the same and lead to the same nodes are one edge, which is worth as much
@@ -17,32 +17,14 @@ pub struct Edge {
     ways: u32,
     way_count: u32,
     pub steps: u8,
-    cover: u16,
+    /// Progress or quality in the units of the selected target.
+    pub toward_target: u16,
     pub can_end: bool,
     /// How much less value the step gives than with the first outcome.
     less_value: i32,
 }
 
 impl Edge {
-    pub fn cost(&self) -> Cost {
-        // A step that cannot be the last one needs another one after it.
-        let steps = i32::from(self.steps);
-        Cost::new(steps).needs(steps + i32::from(!self.can_end))
-    }
-
-    pub fn cover(&self) -> Cover {
-        let end = if self.can_end {
-            End::Allowed
-        } else {
-            End::Forbidden
-        };
-        Cover::new(self.cover.into(), end)
-    }
-
-    pub fn needs_covered(&self) -> u16 {
-        self.cover
-    }
-
     pub fn less_value(&self) -> i32 {
         self.less_value
     }
@@ -89,7 +71,7 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
         ways: 0,
         way_count: 0,
         steps: 1,
-        cover: 0,
+        toward_target: 0,
         can_end: false,
         less_value: 0,
     };
@@ -121,7 +103,7 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
             way_count: 0,
             steps: seen.cost as u8,
             // `PriceGraph::new` limits the needs of a craft, so `u16::MAX` covers all of them.
-            cover: round_up(seen.cover.max(0), needs_step)
+            toward_target: round_up(seen.cover.max(0), needs_step)
                 .try_into()
                 .unwrap_or(u16::MAX),
             can_end: step.can_end,

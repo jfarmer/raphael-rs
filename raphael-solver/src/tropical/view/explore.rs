@@ -11,8 +11,8 @@ use crate::{
     utils::maximum_muscle_memory_utilization,
 };
 use dp_tables::{
-    AtomicFlag, BuildError, Capped, Complete, Cost, Costed, Cover, End, Estimate, Graph, Outcomes,
-    Place, Plan, Refusal, Scope, Scratch, Table as Filled, Time,
+    AtomicFlag, BuildError, Capped, Estimate, Graph, Outcomes, Place, Plan, Position, Recurrence,
+    Refusal, Scratch, Table as Filled,
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -131,34 +131,43 @@ const BUFFS: [Buff; 15] = {
     ]
 };
 
-/// What a step does. The layer first explores without rounding, and each size rounds the result.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// A step in the units of the view, before rounding.
+#[derive(Clone, Copy)]
 pub(super) struct Edge {
-    pub(super) cost: i32,
-    pub(super) cover: i32,
-    pub(super) earns: i32,
-    can_end: bool,
-    /// The least budget with which a table has the step.
-    needs: i32,
+    pub cost: i32,
+    pub cover: i32,
+    pub earns: i32,
+    pub can_end: bool,
+}
+
+/// A Contour action. Cost and minimum CP include the value of durability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PooledEdge {
+    pub cost: i32,
+    pub progress: i32,
+    quality: i32,
+    pub can_end: bool,
+    pub min_cp: i32,
 }
 
 impl Edge {
-    /// The edge with its budget in steps of `step`. `live` is the least budget with which a craft is
-    /// still alive before the step.
-    fn round(self, step: i32, live: i32) -> Self {
+    fn pool(self, step: i32, live: i32) -> PooledEdge {
         let cost = self.cost.div_euclid(step);
-        Self {
+        PooledEdge {
             cost,
-            needs: cost.max(live.div_euclid(step)),
-            ..self
+            progress: self.cover,
+            quality: self.earns,
+            can_end: self.can_end,
+            min_cp: cost.max(live.div_euclid(step)),
         }
     }
+}
 
-    /// Whether a walk never needs `other` if both lead to the same node.
+impl PooledEdge {
     fn beats(&self, other: &Self) -> bool {
         self.cost <= other.cost
-            && self.cover >= other.cover
-            && self.earns >= other.earns
+            && self.progress >= other.progress
+            && self.quality >= other.quality
             && self.can_end >= other.can_end
     }
 }
@@ -172,7 +181,7 @@ struct Move {
     /// The nodes that the move leads to. They differ only in the loss.
     key: u64,
     /// These are equal if the move has one outcome.
-    edges: [Edge; 2],
+    edges: [PooledEdge; 2],
 }
 
 impl Move {
@@ -181,7 +190,7 @@ impl Move {
         buffs.into_bits() | u64::from(a) << LOSS_BITS | u64::from(b) << (LOSS_BITS + 8)
     }
 
-    fn outcomes(self) -> Outcomes<(State, Edge)> {
+    fn outcomes(self) -> Outcomes<(State, PooledEdge)> {
         let buffs = Effects::from_bits(self.key & ((1 << LOSS_BITS) - 1));
         let [a, b] = [LOSS_BITS, LOSS_BITS + 8].map(|bits| (self.key >> bits) as u8);
         let to = |loss| State { buffs, loss };
@@ -582,7 +591,6 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             cover: -needs,
             earns,
             can_end,
-            needs: 0,
         }
     }
 
@@ -592,19 +600,17 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         node: State,
         sources: &[Effects],
         budget_step: i32,
-    ) -> Vec<Outcomes<(State, Edge)>> {
+    ) -> Vec<Outcomes<(State, PooledEdge)>> {
         let live = self.least_live(node.buffs, sources);
         let stays = Move::key(node.buffs, [node.loss; 2]);
         let mut moves = Vec::with_capacity(self.setup.actions.len());
         self.each_step(node, sources, |step| {
-            let edges = self.edges(step).map(|edge| edge.round(budget_step, live));
+            let edges = self.edges(step).map(|edge| edge.pool(budget_step, live));
             let key = Move::key(step.to.buffs, step.losses);
             // A repair can cost nothing. If it also changes nothing that the view shows then a walk does
             // not need it.
-            let Edge {
-                cost, cover, earns, ..
-            } = edges[0];
-            if key != stays || cost < 0 || cover > 0 || earns > 0 {
+            let first = edges[0];
+            if key != stays || first.cost < 0 || first.progress > 0 || first.quality > 0 {
                 moves.push(Move { key, edges });
             }
         });
@@ -746,12 +752,14 @@ impl MergedStep {
     }
 }
 
+pub(in crate::tropical) type QualityRule =
+    fn(&Graph<State, PooledEdge>, u16, i32) -> Result<Recurrence<State, PooledEdge>, BuildError>;
+
 /// The graph with its budgets. The tables of all progress steps use the same one.
 pub struct Merged<'g, V> {
     explorer: Explorer<'g, V>,
-    start: Craft,
     budget_step: i32,
-    costed: Costed<State, Edge>,
+    quality: Recurrence<State, PooledEdge>,
 }
 
 const NOTHING: SimulationState = SimulationState {
@@ -787,6 +795,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         view: V,
         budget_step: i32,
         stop: &AtomicFlag,
+        quality_with_cp_and_durability: QualityRule,
     ) -> Result<Self, BuildError> {
         let mut explorer = Explorer::new(setup, view);
         let settings = &setup.settings;
@@ -800,23 +809,16 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
             graph = graph.merge_equal();
         }
         let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
-        let [budget, ..] = numbers(view(&start));
-        let budget =
-            u16::try_from(budget.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
-        let costed = graph
-            .costs(
-                Scope::FromRoot(budget),
-                Complete::WithLeftovers,
-                Time::budget_plus(State::turns_left),
-                |_, edge: &Edge, _| Cost::new(edge.cost).needs(edge.needs),
-            )?
+        let [pooled_cp, progress, _] = numbers(view(&start));
+        let pooled_cp =
+            u16::try_from(pooled_cp.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
+        let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
             .reach_group(|state| state.buffs.strip_quality_effects())
             .node_order(|state| (state.loss, state.buffs.into_bits()));
         Ok(Self {
             explorer,
-            start,
             budget_step,
-            costed,
+            quality,
         })
     }
 
@@ -842,23 +844,13 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
             budget: self.budget_step,
             needs: needs_step,
         };
-        let [_, needs, _] = numbers(view(&self.start));
-        let needs = u16::try_from(round_up(needs, needs_step)).map_err(|_| Refusal::TooLarge)?;
         let scratch = Scratch { bytes, stop };
-        let covers = |edge: &Edge| {
-            let end = if edge.can_end {
-                End::Allowed
-            } else {
-                End::Forbidden
-            };
-            Cover::new(round_up(edge.cover, needs_step), end)
-        };
-        let cells = self.costed.covers(needs, &scratch, covers)?;
+        let cells = self.quality.layout_at(needs_step, &scratch)?;
         if cells.cell_bytes::<Capped>(most_shared) > bytes {
             return Err(Refusal::TooLarge.into());
         }
         let cap = setup.settings.max_quality;
-        let plan = cells.earns(Capped { cap }, |edge| edge.earns)?;
+        let plan = cells.earns(Capped { cap }, |edge| edge.quality)?;
         for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
             let cells = plan.clone().share_budgets(shared);
             if cells.estimate().peak_bytes > bytes {
@@ -1018,7 +1010,12 @@ impl<V: Fn(&Craft) -> View> Table<V> {
             let Some(place) = node.and_then(|node| self.cells.place(node)) else {
                 return most;
             };
-            match self.cells.bounds(place, budget).bound(demand, NO_WALK) {
+            let position = Position {
+                node: place,
+                budget,
+                demand,
+            };
+            match self.cells.bound_at(position, NO_WALK) {
                 NO_WALK => NO_WALK,
                 earns => most.min(value + more + earns),
             }
@@ -1063,20 +1060,29 @@ impl<V: Fn(&Craft) -> View> FrozenBound for Frozen<'_, V> {
         let demand = (needs.at_least(0) + (size.needs - 1))
             .quotient(size.needs)
             .to_array();
+        if !states.unreliable_quality.simd_gt(i32x8::ZERO).any() {
+            let Some(place) = self.places[0] else {
+                return i32x8::splat(most);
+            };
+            let earns = i32x8::new(cells.upper8([place; 8], budget, demand, NO_WALK));
+            let upper = (value + earns).min(i32x8::splat(most));
+            return earns.simd_lt(i32x8::ZERO).blend(earns, upper);
+        }
         let value = value.to_array();
         let read = |i: usize, place: Option<Place>, more: i32| {
             let Some(place) = place else {
                 return most;
             };
-            match cells.bounds(place, budget[i]).bound(demand[i], NO_WALK) {
+            let position = Position {
+                node: place,
+                budget: budget[i],
+                demand: demand[i],
+            };
+            match cells.bound_at(position, NO_WALK) {
                 NO_WALK => NO_WALK,
                 earns => most.min(value[i] + more + earns),
             }
         };
-        let [no_loss, ..] = self.places;
-        if !states.unreliable_quality.simd_gt(i32x8::ZERO).any() {
-            return i32x8::new(std::array::from_fn(|i| read(i, no_loss, 0)));
-        }
         let losses = states.unreliable_quality.to_array();
         i32x8::new(std::array::from_fn(|i| {
             let level = self.losses.level(losses[i]);

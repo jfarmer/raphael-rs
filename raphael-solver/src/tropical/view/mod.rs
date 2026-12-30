@@ -9,7 +9,7 @@ pub(super) mod horizon;
 use crate::actions::finish_combo;
 pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
 pub(super) use counted::{Change, Counted, Edge, Way};
-pub(super) use explore::{BoxedView, Frozen, Setup};
+pub(super) use explore::{BoxedView, Frozen, PooledEdge, QualityRule, Setup};
 use raphael_sim::{
     Action, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
 };
@@ -181,7 +181,7 @@ pub struct State {
 }
 
 impl State {
-    /// The key of `dp_tables::Time`. A move that costs nothing or gives budget back uses up a turn, a
+    /// A move that costs nothing or gives budget back uses up a turn, a
     /// combo, the loss or a charge of Stellar Steady Hand. A charge counts as more than the three
     /// turns that it gives.
     pub fn turns_left(&self) -> u16 {

@@ -8,6 +8,8 @@ use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 use super::{
     MEMORY, Statistics,
     contour::{ColumnWidth, PlannedBound, PooledQualityBound},
+    horizon::RewardRule,
+    view::QualityRule,
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use dp_tables::memory::SearchMemory;
@@ -38,7 +40,7 @@ impl CheckedSettings {
 
 /// The settings of the craft, with all of its CP and durability. `for_steps` can lower both, and
 /// then a proof about macros of any length may not hold for the craft. Outside tests, only
-/// `Query::new` creates this type.
+/// `Query::with_bounds` creates this type.
 #[derive(Clone, Copy)]
 pub(super) struct CraftSettings(CheckedSettings);
 
@@ -108,6 +110,8 @@ pub(super) struct Query<'a> {
     settings: CraftSettings,
     stop: &'a AtomicFlag,
     progress: ProgressReporter<'a>,
+    reward: RewardRule,
+    quality: QualityRule,
     /// The plan of the bound, from `quality_bound_work` or `quality_bound_column_width` until the
     /// bound is built.
     planned: Cell<Option<PlannedBound>>,
@@ -127,10 +131,12 @@ pub(super) struct Candidate {
 }
 
 impl<'a> Query<'a> {
-    pub(super) fn new(
+    pub(super) fn with_bounds(
         settings: SolverSettings,
         stop: &'a AtomicFlag,
         progress: ProgressReporter<'a>,
+        reward: RewardRule,
+        quality: QualityRule,
     ) -> Result<Self, SolverException> {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
@@ -139,9 +145,15 @@ impl<'a> Query<'a> {
             settings: CraftSettings(CheckedSettings::new(settings)?),
             stop,
             progress,
+            reward,
+            quality,
             planned: Cell::new(None),
             quality_bound: OnceCell::new(),
         })
+    }
+
+    pub(super) fn reward_rule(&self) -> RewardRule {
+        self.reward
     }
 
     pub(super) fn settings(&self) -> CraftSettings {
@@ -180,7 +192,7 @@ impl<'a> Query<'a> {
         #[expect(clippy::redundant_closure_for_method_calls)]
         let needed = self.read_plan(|planned| planned.bytes())?;
         self.make_room(other.saturating_add(needed), memory)?;
-        self.quality_bound(stats)
+        self.quality_with_cp_and_durability(stats)
     }
 
     pub(super) fn cached_quality_bound(&self) -> Option<&PooledQualityBound> {
@@ -190,11 +202,11 @@ impl<'a> Query<'a> {
     fn take_plan(&self) -> Result<PlannedBound, SolverException> {
         match self.planned.take() {
             Some(planned) => Ok(planned),
-            None => PlannedBound::new(self.settings, self.stop),
+            None => PlannedBound::new(self.settings, self.quality, self.stop),
         }
     }
 
-    /// Keep the plan, so that `quality_bound` does not plan again.
+    /// Estimating the fill must leave the plan available to either search.
     fn read_plan<T>(&self, read: impl FnOnce(&PlannedBound) -> T) -> Result<T, SolverException> {
         let planned = self.take_plan()?;
         let value = read(&planned);
@@ -219,7 +231,7 @@ impl<'a> Query<'a> {
     }
 
     // A cache hit must not charge construction work to the second search.
-    pub(super) fn quality_bound(
+    pub(super) fn quality_with_cp_and_durability(
         &self,
         stats: &mut Statistics,
     ) -> Result<&PooledQualityBound, SolverException> {
@@ -237,8 +249,7 @@ impl<'a> Query<'a> {
         Ok(quality_bound)
     }
 
-    /// Drop the plan and the bound if they ran out of memory, so that `quality_bound` makes them
-    /// again. Call this once Horizon has freed its tables.
+    /// Let Contour retry a failed allocation once Horizon has released its tables.
     pub(super) fn drop_bound_if_out_of_memory(&mut self) {
         let planned = self.planned.get_mut();
         if planned
@@ -251,6 +262,21 @@ impl<'a> Query<'a> {
         if bound.is_some_and(PooledQualityBound::ran_out_of_memory) {
             self.quality_bound.take();
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new(
+        settings: SolverSettings,
+        stop: &'a AtomicFlag,
+        progress: ProgressReporter<'a>,
+    ) -> Result<Self, SolverException> {
+        Self::with_bounds(
+            settings,
+            stop,
+            progress,
+            super::horizon::reward_in_exact_steps,
+            super::contour::quality_with_cp_and_durability,
+        )
     }
 
     /// A query whose plan ran out of memory.

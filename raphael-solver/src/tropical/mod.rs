@@ -12,9 +12,8 @@ mod trace;
 mod view;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
-use contour::ContourSolver;
 use dp_tables::memory::MemoryBudget;
-use horizon::HorizonSolver;
+use horizon::HorizonResult;
 use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
 use raphael_sim::{Action, SimulationState};
 
@@ -97,18 +96,17 @@ impl<'a> TropicalSolver<'a> {
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = Statistics::default();
         let _total_time = ScopedTimer::new("Tropical / Total Time");
-        let mut query = Query::new(
+        let mut query = Query::with_bounds(
             self.settings,
             &self.interrupt_signal,
             ProgressReporter::new(&*self.progress_callback),
+            horizon::reward_in_exact_steps,
+            contour::quality_with_cp_and_durability,
         )?;
         let stats = &mut self.last_solve_runtime_stats;
-        let winner = match HorizonSolver::solve(&query, stats)? {
-            horizon::HorizonResult::Solved(candidate) => candidate,
-            horizon::HorizonResult::Handoff => {
-                query.drop_bound_if_out_of_memory();
-                ContourSolver::solve(&query, stats)?
-            }
+        let winner = match horizon::shortest_at_full_quality(&query, stats)? {
+            HorizonResult::Solved(candidate) => candidate,
+            HorizonResult::Handoff => contour::best_at_any_length(&mut query, stats)?,
         };
         let actions = query.replay(winner)?;
         (self.solution_callback)(&actions);

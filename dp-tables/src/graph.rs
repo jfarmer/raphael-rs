@@ -58,6 +58,10 @@ pub struct NodeMap<N> {
 }
 
 impl<N: Node> NodeMap<N> {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&N, NodeId)> {
+        self.ids.iter().map(|(node, &id)| (node, id))
+    }
+
     /// `None` if the graph does not have the node. This hashes the node.
     pub fn find(&self, node: &N) -> Option<KnownNode> {
         let id = *self.ids.get(node)?;
@@ -87,7 +91,25 @@ pub struct KnownNode {
 }
 
 /// The moves that `Graph::explore` collects for one node.
-pub struct Moves<N, E>(Vec<Outcomes<(N, E)>>);
+pub struct Moves<N, E> {
+    moves: Vec<Outcomes<(N, E)>>,
+    included: Vec<N>,
+}
+
+impl<N, E> Moves<N, E> {
+    fn new() -> Self {
+        Self {
+            moves: Vec::new(),
+            included: Vec::new(),
+        }
+    }
+
+    /// Explore a node for lookups without adding a move to it.
+    /// Use a domain that gives the node a budget, such as [crate::all].
+    pub fn include(&mut self, node: N) {
+        self.included.push(node);
+    }
+}
 
 impl<N: Node, E: PartialEq> Moves<N, E> {
     pub fn to(&mut self, node: N, edge: E) {
@@ -99,8 +121,8 @@ impl<N: Node, E: PartialEq> Moves<N, E> {
     }
 
     fn push(&mut self, m: Outcomes<(N, E)>) {
-        if !self.0.contains(&m) {
-            self.0.push(m);
+        if !self.moves.contains(&m) {
+            self.moves.push(m);
         }
     }
 }
@@ -239,9 +261,8 @@ impl<N: Node, E> GraphBuilder<N, E> {
         &self.nodes[self.moves.len()..]
     }
 
-    // Keep the cached destination in the row loop, even for moves with two outcomes.
     #[inline]
-    fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
+    fn include(&mut self, to: N) -> Result<NodeId, Refusal> {
         if self.last.0 != to {
             let id = match self.ids.entry(to) {
                 Entry::Occupied(entry) => *entry.get(),
@@ -257,9 +278,15 @@ impl<N: Node, E> GraphBuilder<N, E> {
             };
             self.last = (to, id);
         }
+        Ok(self.last.1)
+    }
+
+    #[inline]
+    fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
+        let node = self.include(to)?;
         let id = EdgeId(next_id(self.edges.len())?);
         self.edges.push(edge);
-        Ok((self.last.1, id))
+        Ok((node, id))
     }
 
     fn push_row(&mut self, row: impl Iterator<Item = Outcomes<(N, E)>>) -> Result<(), Refusal> {
@@ -310,6 +337,7 @@ impl<N, E> Clone for Graph<N, E> {
 }
 
 impl<N: Node, E> Graph<N, E> {
+    /// Nodes are expanded in breadth-first order. Included nodes are one level below their source.
     /// The moves of a node keep the order in which `expand` adds them. `Growing::best_walk` takes the first
     /// best move, so this order decides ties.
     ///
@@ -333,10 +361,13 @@ impl<N: Node, E> Graph<N, E> {
     {
         check_stop(stop)?;
         let mut graph = GraphBuilder::new(root, limit)?;
-        let mut found = Moves(Vec::new());
+        let mut found = Moves::new();
         while let Some(&node) = graph.pending().first() {
             expand(node, &mut found);
-            graph.push_row(found.0.drain(..))?;
+            graph.push_row(found.moves.drain(..))?;
+            for other in found.included.drain(..) {
+                graph.include(other)?;
+            }
             check_stop(stop)?;
         }
         Ok(graph.finish())
@@ -443,7 +474,7 @@ impl<N: Node, E> Graph<N, E> {
             }
         }
         let mut edges = Vec::new();
-        let mut found = Moves(Vec::new());
+        let mut found = Moves::new();
         let mut merged = NodeMoves::new();
         for &node in &firsts {
             for &outcomes in moves_of(node) {
@@ -455,7 +486,7 @@ impl<N: Node, E> Graph<N, E> {
                 edges.push(edge);
                 (to, EdgeId(edges.len() as u32 - 1))
             };
-            let found = found.0.drain(..);
+            let found = found.moves.drain(..);
             merged.push(found.map(|outcomes| outcomes.map(&mut add)));
         }
         merged.shrink_to_fit();

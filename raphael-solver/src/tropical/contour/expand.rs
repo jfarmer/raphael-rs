@@ -4,7 +4,7 @@
 use std::collections::TryReserveError;
 
 use super::{
-    Candidate, CheckedSettings, ContourSolver, Label, LabelFields, PooledQualityBound, Recorded,
+    Candidate, CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded,
     progress::Breakpoints,
 };
 use crate::tropical::{
@@ -54,22 +54,20 @@ pub(super) struct Expansion<'a> {
 }
 
 impl<'a> Expansion<'a> {
-    pub fn new(solver: &'a ContourSolver<'_>, depth: u16, cut: Cut) -> Self {
+    pub fn new(
+        settings: CheckedSettings,
+        breakpoints: &'a Breakpoints,
+        quality_bound: &'a PooledQualityBound,
+        depth: u16,
+        cut: Cut,
+    ) -> Self {
         Self {
-            settings: *solver.query.settings(),
-            breakpoints: &solver.breakpoints,
-            quality_bound: solver.quality_bound,
+            settings,
+            breakpoints,
+            quality_bound,
             depth,
             cut,
         }
-    }
-
-    pub fn settings(&self) -> &CheckedSettings {
-        &self.settings
-    }
-
-    pub fn depth(&self) -> u16 {
-        self.depth
     }
 
     #[inline]

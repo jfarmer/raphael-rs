@@ -30,14 +30,18 @@ fn consecutive_targets_have_independent_tables() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     for target in [1, 100, 1] {
-        let query = Query::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let mut query = Query::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
         assert_eq!(
-            query.quality_bound(&mut stats).unwrap().ceiling().upper(),
+            query
+                .quality_with_cp_and_durability(&mut stats)
+                .unwrap()
+                .ceiling()
+                .upper(),
             target
         );
         let allocated = stats.bound_values;
         assert!(allocated > 0);
-        let actions = ContourSolver::solve(&query, &mut stats).unwrap().actions;
+        let actions = best_at_any_length(&mut query, &mut stats).unwrap().actions;
         assert_eq!(actions, [Action::BasicTouch, Action::BasicSynthesis]);
         // The all-length pass also needs the table. It should already be present.
         assert_eq!(stats.bound_values, allocated);
@@ -51,13 +55,13 @@ fn progress_and_quality_use_different_targets() {
     let mut settings = input(100);
     settings.simulator_settings.max_progress = 200;
     settings.simulator_settings.max_durability = 30;
-    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let quality_bound = query.quality_bound(&mut stats).unwrap();
+    let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let quality_bound = query.quality_with_cp_and_durability(&mut stats).unwrap();
     let root = SimulationState::new(&settings.simulator_settings);
     assert_eq!(quality_bound.upper(root), Some(100));
     assert!(quality_bound.may_reach_cap(root));
     assert_eq!(
-        ContourSolver::solve(&query, &mut stats)
+        best_at_any_length(&mut query, &mut stats)
             .unwrap()
             .actions
             .len(),
@@ -88,8 +92,8 @@ fn a_craft_that_cannot_finish_is_not_searched() {
         for mut settings in [short, second] {
             let mut stats = Statistics::default();
             settings.simulator_settings.max_quality = target;
-            let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-            let result = ContourSolver::solve(&query, &mut stats);
+            let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+            let result = best_at_any_length(&mut query, &mut stats);
             assert_eq!(result.err(), Some(SolverException::NoSolution));
             assert_eq!(stats.expanded_labels, 0);
         }
@@ -135,7 +139,7 @@ fn when_both_words_reach_the_cap_the_faster_one_survives() {
     let stop = AtomicFlag::new();
     let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let ceiling = query
-        .quality_bound(&mut Statistics::default())
+        .quality_with_cp_and_durability(&mut Statistics::default())
         .unwrap()
         .ceiling();
     assert_eq!((x.quality, x.duration), (468, 9));
@@ -149,9 +153,9 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let cancel = |_| stop.set();
-    let query = Query::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
+    let mut query = Query::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
     assert!(matches!(
-        ContourSolver::solve(&query, &mut stats),
+        best_at_any_length(&mut query, &mut stats),
         Err(SolverException::Interrupted)
     ));
 }
@@ -184,8 +188,8 @@ fn check_expansion(adversarial: bool) {
     let stop = AtomicFlag::new();
     let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
-    let solver = ContourSolver::new(&query, &mut stats).unwrap();
-    let quality_bound = solver.quality_bound;
+    let breakpoints = Breakpoints::new(*query.settings());
+    let quality_bound = query.quality_with_cp_and_durability(&mut stats).unwrap();
     assert!(quality_bound.has_table());
     let (mut kept, mut finished, mut possible) = (0, 0, 0);
     for _ in 0..300 {
@@ -236,7 +240,7 @@ fn check_expansion(adversarial: bool) {
             actions: Vec::new(),
         };
         let cut = Cut::new(Some(&best), 0, sim.max_quality);
-        let expansion = Expansion::new(&solver, depth, cut);
+        let expansion = Expansion::new(*query.settings(), &breakpoints, quality_bound, depth, cut);
         let mut expected = Vec::new();
         for (parent, label) in labels.iter().enumerate() {
             for action in FULL_SEARCH_ACTIONS {
@@ -256,7 +260,7 @@ fn check_expansion(adversarial: bool) {
                 let repeats = upper == quality && depth + u16::from(action.steps()) >= best_steps;
                 if upper >= quality && (finishes || !repeats) {
                     if !finishes {
-                        state.progress = solver.breakpoints.round_down(state);
+                        state.progress = breakpoints.round_down(state);
                     }
                     finished += usize::from(finishes);
                     expected.push((state, parent as u32, action, upper));

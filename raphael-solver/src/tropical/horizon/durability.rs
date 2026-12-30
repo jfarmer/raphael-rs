@@ -6,8 +6,8 @@
 use super::*;
 use crate::tropical::TABLE_BYTES;
 use dp_tables::{
-    Bound, BuildError, Complete, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scope,
-    Scratch, Table, Time,
+    Bound, BuildError, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scratch, Table,
+    one,
 };
 use raphael_sim::{Effects, Settings, SpecialQualityState, TricksOfTheTrade};
 
@@ -81,10 +81,6 @@ struct StepTerms {
 }
 
 impl StepTerms {
-    fn cost(edge: &Edge) -> Cost {
-        Cost::new(edge.steps.into())
-    }
-
     fn score(self, edge: &Edge) -> [i32; 4] {
         (self.cp_prices).map(|price| i32::from(edge.progress) - price * edge.cp)
     }
@@ -198,13 +194,18 @@ impl ProgressInSteps {
         let terms = StepTerms {
             cp_prices: [0, base / 32, base / 16, base / 8],
         };
-        let steps = Scope::Everything(DEFAULT_HORIZON.into());
-        // The actions of a craft can stop at any time.
-        let table = graph
-            .costs(steps, Complete::Whenever, Time::budget(), |_, edge, _| {
-                StepTerms::cost(edge)
+        let table = dp_tables::all(graph)
+            .budget(DEFAULT_HORIZON.into())
+            .max_plus(|actions, steps, progress| {
+                one()
+                    + actions.best(|Transition { to, edge, gain }| {
+                        gain * progress(to, steps - edge.steps)
+                    })
             })?
-            .without_demand()
+            .layout(&Scratch {
+                bytes: TABLE_BYTES.0,
+                stop,
+            })?
             .earns(FourPoints, |edge| terms.score(edge))?
             .reserve()?
             .fill(stop)?;

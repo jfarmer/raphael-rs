@@ -3,27 +3,41 @@ use std::num::NonZeroU8;
 use crate::{
     SolverException, SolverSettings,
     macros::internal_error,
-    utils::{self, ProgressScale, QualityCurve, QualityCurveBuilder},
+    utils::{self, ProgressScale},
 };
 
-use bump_scope::BumpPool;
+use dp_tables::{
+    BuildError, Graph, Growing, Points, Position, Scratch, Shape, Transition, one_if as done_if,
+};
 use raphael_sim::*;
-use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use super::{
-    state::{ReducedState, ResourceUsage, Template},
-    template_graph::{Edge, NodeSet, TemplateGraph},
-};
+use super::state::{ResourceUsage, Template};
 
 const MAX_PRICE_UPDATES: usize = 10;
 
-pub type SolvedStates<'alloc> = FxHashMap<ReducedState, QualityCurve<'alloc, i32>>;
-
 #[derive(Default, Debug, Clone, Copy)]
 pub struct StepLbSolverStats {
+    /// Filled rows at the final set of prices.
     pub states: usize,
+    /// Dense score cells across all those rows.
     pub values: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Edge {
+    steps: u8,
+    progress: u16,
+    usage: ResourceUsage,
+    can_end: bool,
+}
+
+/// The node of a state without durability is `None`.
+type Node = Option<Template>;
+
+struct StepGraph {
+    horizon: u8,
+    shape: Shape<Node, Edge>,
 }
 
 /// Prices in units of Quality.
@@ -70,9 +84,7 @@ impl Prices {
     }
 }
 
-#[derive(Clone)]
-struct StepLbSolverContext<'alloc> {
-    allocator: &'alloc BumpPool,
+pub struct StepLbSolver {
     settings: SolverSettings,
     interrupt_signal: utils::AtomicFlag,
     initial_state: SimulationState,
@@ -81,127 +93,178 @@ struct StepLbSolverContext<'alloc> {
     prices: Prices,
     largest_progress_increase: u16,
     scale: ProgressScale,
+    graph: Option<StepGraph>,
+    table: Option<Growing<Node, Points>>,
+    /// The highest step budget that is solved.
+    solved_budget: u8,
+    is_precomputed: bool,
 }
 
-impl StepLbSolverContext<'_> {
-    fn quality_upper_bound(
-        &self,
-        curve: &QualityCurve<i32>,
-        state: &SimulationState,
-        required_progress: u16,
-        step_budget: NonZeroU8,
-    ) -> Option<i32> {
-        let score = curve.get(required_progress, &self.scale)?;
-        Some(i32::from(state.quality) + score + self.prices.credit(state, step_budget))
-    }
-}
-
-pub struct StepLbSolver<'alloc> {
-    context: StepLbSolverContext<'alloc>,
-    graph: TemplateGraph,
-    solved_states: SolvedStates<'alloc>,
-    precomputed_budget: Option<u8>,
-}
-
-impl<'alloc> StepLbSolver<'alloc> {
-    pub fn new(
-        mut settings: SolverSettings,
-        interrupt_signal: utils::AtomicFlag,
-        allocator: &'alloc BumpPool,
-    ) -> Self {
+impl StepLbSolver {
+    pub fn new(mut settings: SolverSettings, interrupt_signal: utils::AtomicFlag) -> Self {
         let initial_state = SimulationState::new(&settings.simulator_settings);
         let restorations = restorations(&settings.simulator_settings);
         Template::optimize_settings(&mut settings.simulator_settings);
         Self {
-            context: StepLbSolverContext {
-                allocator,
-                settings,
-                interrupt_signal,
-                initial_state,
-                restorations,
-                prices: Prices::default(),
-                largest_progress_increase: utils::maximum_muscle_memory_utilization(
-                    &settings.simulator_settings,
-                ),
-                scale: ProgressScale::new(&settings),
-            },
-            graph: TemplateGraph::default(),
-            solved_states: SolvedStates::default(),
-            precomputed_budget: None,
+            settings,
+            interrupt_signal,
+            initial_state,
+            restorations,
+            prices: Prices::default(),
+            largest_progress_increase: utils::maximum_muscle_memory_utilization(
+                &settings.simulator_settings,
+            ),
+            scale: ProgressScale::new(&settings),
+            graph: None,
+            table: None,
+            solved_budget: 0,
+            is_precomputed: false,
         }
     }
 
     #[cfg(test)]
     pub fn set_prices(&mut self, cp: i32, durability: i32) {
-        self.context.prices = Prices::new(cp, durability, &self.context.restorations);
+        self.prices = Prices::new(cp, durability, &self.restorations);
+        self.table = None;
+    }
+
+    fn explore(&self, horizon: u8) -> Result<StepGraph, BuildError> {
+        let settings = &self.settings;
+        let root = Template::from_state(self.initial_state, settings);
+        let stop = &self.interrupt_signal;
+        let mut limits = FxHashMap::default();
+        let bounded = horizon != u8::MAX;
+        if bounded {
+            limits.insert(root, horizon);
+        }
+        let graph = Graph::explore(Some(root), usize::MAX, stop, |node: Node, out| {
+            let Some(template) = node else {
+                // The remaining steps are not needed.
+                let wait = Edge {
+                    steps: 1,
+                    progress: 0,
+                    usage: ResourceUsage::default(),
+                    can_end: true,
+                };
+                return out.to(None, wait);
+            };
+            let available = if bounded { limits[&template] } else { horizon };
+            for (steps, child, usage) in template.transitions(settings) {
+                if steps > available {
+                    continue;
+                }
+                let edge = Edge {
+                    steps,
+                    progress: child.progress,
+                    usage,
+                    can_end: child.progress != 0,
+                };
+                if steps == available || child.is_final(&settings.simulator_settings) {
+                    if edge.can_end {
+                        out.to(None, edge);
+                    }
+                    continue;
+                }
+                let child = Template::from_state(child, settings);
+                for variant in child.rounding_variants() {
+                    if bounded {
+                        // Discovery is breadth first. Even a multi-step combo uses at least one step.
+                        limits.entry(variant).or_insert(available - 1);
+                    }
+                    if variant == child {
+                        out.to(Some(child), edge);
+                    } else {
+                        out.include(Some(variant));
+                    }
+                }
+            }
+        })?;
+        let scratch = Scratch { bytes: 0, stop };
+        let shape = dp_tables::per_node(&graph, |node| {
+            let left = node.and_then(|template| limits.get(&template).copied());
+            left.unwrap_or(horizon).into()
+        })
+        .demand(self.scale.max_units)
+        .max_plus(|actions, steps, progress, quality| {
+            actions.best(|Transition { to, edge, gain }| {
+                let steps = steps - edge.steps;
+                let progress = progress.saturating_sub(self.scale.round_up(edge.progress));
+                let can_stop = steps.is_zero() & progress.is_zero() & edge.can_end;
+                gain * (quality(to, steps, progress) + done_if(can_stop))
+            })
+        })?
+        .layout(&scratch)?;
+        Ok(StepGraph { horizon, shape })
+    }
+
+    fn solve(&mut self, step_budget: u8, from_root: bool) -> Result<(), SolverException> {
+        let horizon = match (from_root, step_budget) {
+            (true, 0..=2) => 2,
+            (true, 3..=4) => 4,
+            _ => u8::MAX,
+        };
+        if self.graph.as_ref().is_none_or(|g| g.horizon < horizon) {
+            self.graph = Some(self.explore(horizon)?);
+            self.table = None;
+        }
+        if self.table.is_none() {
+            let graph = self.graph.as_ref().expect("a horizon was selected");
+            let plan = graph
+                .shape
+                .earns(Points, |edge| self.prices.score(&edge.usage))?;
+            self.table = Some(plan.into_growing());
+            self.solved_budget = 0;
+        }
+        if step_budget > self.solved_budget {
+            let table = self.table.as_mut().expect("the table was just set");
+            table.extend_to(step_budget.into(), &self.interrupt_signal)?;
+            self.solved_budget = step_budget;
+        }
+        Ok(())
     }
 
     /// Starts without prices and adjusts them to tighten the bound of the initial state.
     pub fn precompute(&mut self) -> Result<(), SolverException> {
-        let initial_state = self.context.initial_state;
-        let mut initial_step_lb = self.solve_step_lower_bound(initial_state, 0)?;
+        let mut initial_step_lb = self.solve_step_lower_bound(self.initial_state, 0)?;
         let mut macros = Vec::new();
         for _ in 0..MAX_PRICE_UPDATES {
             let step_budget = NonZeroU8::new(initial_step_lb).unwrap();
             macros.extend(self.best_macro(step_budget));
             let prices = self.next_prices(&macros, step_budget);
-            if prices == self.context.prices {
+            if prices == self.prices {
                 break;
             }
             log::debug!("Step LB Solver: {prices:?} at {initial_step_lb} steps");
-            self.context.prices = prices;
-            self.solved_states.clear();
-            initial_step_lb = self.solve_step_lower_bound(initial_state, initial_step_lb)?;
+            self.prices = prices;
+            self.table = None;
+            initial_step_lb = self.solve_step_lower_bound(self.initial_state, initial_step_lb)?;
         }
-        self.precomputed_budget = Some(initial_step_lb);
+        self.is_precomputed = true;
         Ok(())
     }
 
     /// Returns what a macro with the best score gains and spends.
     fn best_macro(&self, step_budget: NonZeroU8) -> Option<ResourceUsage> {
-        let context = &self.context;
-        let get = |state: ReducedState, missing_progress: u16| {
-            (self.solved_states.get(&state)?).get(missing_progress, &context.scale)
-        };
-        let template = Template::from_state(context.initial_state, step_budget, &context.settings);
-        let mut state = ReducedState {
-            step_budget,
-            id: self.graph.get_id(template)?,
-        };
-        let mut missing_progress = context.settings.max_progress();
-        let mut macro_usage = ResourceUsage::default();
-        loop {
-            let score = get(state, missing_progress)?;
-            let (child, new_missing_progress, usage) = (self.graph.nodes()[state.id].edges.iter())
-                .find_map(|edge| {
-                    let missing_progress =
-                        (context.scale).missing_after(missing_progress, edge.progress);
-                    let step_budget = state.step_budget.get().checked_sub(edge.steps)?;
-                    let child = self.child_state(edge, step_budget);
-                    let child_score = match child {
-                        Some(child) => get(child, missing_progress)?,
-                        None if missing_progress == 0 => 0,
-                        None => return None,
-                    };
-                    (child_score + context.prices.score(&edge.usage) == score).then_some((
-                        child,
-                        missing_progress,
-                        edge.usage,
-                    ))
-                })?;
-            macro_usage += usage;
-            missing_progress = new_missing_progress;
-            match child {
-                Some(child) => state = child,
-                None => return Some(macro_usage),
-            }
+        if step_budget.get() > self.solved_budget {
+            return None;
         }
+        let start = Position {
+            node: Some(Template::from_state(self.initial_state, &self.settings)),
+            budget: step_budget.get().into(),
+            demand: self.scale.max_units.into(),
+        };
+        let walk = self.table.as_ref()?.best_walk(start).ok()?;
+        let graph = self.graph.as_ref()?.shape.graph();
+        let mut macro_usage = ResourceUsage::default();
+        for edge in walk.edges(graph) {
+            macro_usage += edge.usage;
+        }
+        Some(macro_usage)
     }
 
     /// Returns the prices for which the best of `macros` is as bad as possible.
     fn next_prices(&self, macros: &[ResourceUsage], step_budget: NonZeroU8) -> Prices {
-        let context = &self.context;
-        let base_quality = i32::from(context.settings.base_quality());
+        let base_quality = i32::from(self.settings.base_quality());
         (0..=200)
             .step_by(2)
             .flat_map(|cp| {
@@ -213,12 +276,12 @@ impl<'alloc> StepLbSolver<'alloc> {
                 Prices::new(
                     cp_permille * base_quality / 1000,
                     durability_permille * base_quality / 1000,
-                    &context.restorations,
+                    &self.restorations,
                 )
             })
             .min_by_key(|prices| {
                 let best_score = macros.iter().map(|usage| prices.score(usage)).max();
-                best_score.unwrap_or(0) + prices.credit(&context.initial_state, step_budget)
+                best_score.unwrap_or(0) + prices.credit(&self.initial_state, step_budget)
             })
             .unwrap_or_default()
     }
@@ -226,130 +289,10 @@ impl<'alloc> StepLbSolver<'alloc> {
     /// Extends the precomputed state space so that all states reachable within `total_budget`
     /// steps from the initial state are solved.
     pub fn extend_precompute(&mut self, total_budget: u8) -> Result<(), SolverException> {
-        let Some(precomputed_budget) = self.precomputed_budget else {
-            return Ok(());
-        };
-        if precomputed_budget == u8::MAX || total_budget == u8::MAX {
-            return Ok(());
-        }
-        for budget in precomputed_budget.saturating_add(1)..=total_budget {
-            if self.context.interrupt_signal.is_set() {
-                return Err(SolverException::Interrupted);
-            }
-            self.quality_upper_bound(self.context.initial_state, NonZeroU8::new(budget).unwrap())?;
-            self.precomputed_budget = Some(budget);
+        if self.is_precomputed && total_budget != u8::MAX {
+            self.solve(total_budget, true)?;
         }
         Ok(())
-    }
-
-    fn child_state(&self, edge: &Edge, child_step_budget: u8) -> Option<ReducedState> {
-        let step_budget = NonZeroU8::new(child_step_budget)?;
-        Some(ReducedState {
-            step_budget,
-            id: self.graph.limited_id(edge.child?, step_budget),
-        })
-    }
-
-    fn solve_reachable_states(&mut self, state: ReducedState) -> Result<(), SolverException> {
-        let states = self.find_unsolved_states(state);
-        for group in (states.chunk_by(|a, b| a.step_budget == b.step_budget)).rev() {
-            self.solved_states.extend(self.solve_group(group)?);
-        }
-        Ok(())
-    }
-
-    fn find_unsolved_states(&mut self, state: ReducedState) -> Vec<ReducedState> {
-        let mut states = Vec::new();
-        let mut queue = vec![NodeSet::default(); usize::from(state.step_budget.get()) + 1];
-        queue[usize::from(state.step_budget.get())].insert(state.id);
-        for step_budget in (1..=state.step_budget.get())
-            .rev()
-            .filter_map(NonZeroU8::new)
-        {
-            let nodes = std::mem::take(&mut queue[usize::from(step_budget.get())]);
-            let mut unsolved = NodeSet::default();
-            for id in nodes.into_ids() {
-                // Need to cover `cuq - 1` as well because of rounding.
-                for template in self.graph.nodes()[id].template.rounding_variants() {
-                    let id = self.graph.get_id_or_insert(template);
-                    if !(self.solved_states).contains_key(&ReducedState { step_budget, id }) {
-                        unsolved.insert(id);
-                    }
-                }
-            }
-            let ids = unsolved.into_ids();
-            for &id in &ids {
-                self.graph.add_edges(id, &self.context.settings);
-                for edge in &self.graph.nodes()[id].edges {
-                    let child_step_budget = step_budget.get().saturating_sub(edge.steps);
-                    if let Some(child) = self.child_state(edge, child_step_budget) {
-                        queue[usize::from(child.step_budget.get())].insert(child.id);
-                    }
-                }
-            }
-            states.extend((ids.into_iter()).map(|id| ReducedState { step_budget, id }));
-        }
-        states
-    }
-
-    fn solve_group(
-        &self,
-        group: &[ReducedState],
-    ) -> Result<Vec<(ReducedState, QualityCurve<'alloc, i32>)>, SolverException> {
-        let create_worker_data = || {
-            (
-                QualityCurveBuilder::new(&self.context.scale),
-                self.context.allocator.get(),
-            )
-        };
-        group
-            .par_iter()
-            .with_min_len(16)
-            .map_init(create_worker_data, |(curve_builder, allocator), &state| {
-                let curve = self.solve_state(state, curve_builder)?;
-                Ok((state, curve.copy_to(allocator)))
-            })
-            .collect()
-    }
-
-    fn solve_state<'a>(
-        &self,
-        state: ReducedState,
-        curve_builder: &'a mut QualityCurveBuilder<i32>,
-    ) -> Result<QualityCurve<'a, i32>, SolverException> {
-        let node = &self.graph.nodes()[state.id];
-        curve_builder.clear();
-        for edge in &node.edges {
-            let Some(child_step_budget) = state.step_budget.get().checked_sub(edge.steps) else {
-                continue;
-            };
-            let score = self.context.prices.score(&edge.usage);
-            if let Some(child) = self.child_state(edge, child_step_budget) {
-                let child_curve = self.get_curve(child)?;
-                curve_builder.push(child_curve, edge.progress, score);
-            } else if edge.progress != 0 {
-                curve_builder.push_final(edge.progress, score);
-            }
-        }
-        curve_builder.finish(i32::MAX).ok_or_else(|| {
-            internal_error!(
-                "StepLbSolver state has no actions.",
-                self.context.settings,
-                node.template,
-                state.step_budget
-            )
-        })
-    }
-
-    fn get_curve(&self, state: ReducedState) -> Result<QualityCurve<'alloc, i32>, SolverException> {
-        self.solved_states.get(&state).copied().ok_or_else(|| {
-            internal_error!(
-                "State missing from StepLbSolver solved states.",
-                self.context.settings,
-                self.graph.nodes()[state.id].template,
-                state.step_budget
-            )
-        })
     }
 
     /// Solves any states that are missing.
@@ -358,105 +301,76 @@ impl<'alloc> StepLbSolver<'alloc> {
         state: SimulationState,
         hint: u8,
     ) -> Result<u8, SolverException> {
-        if self.context.interrupt_signal.is_set() {
-            return Err(SolverException::Interrupted);
-        }
-        if !state.effects.quality_actions_allowed()
-            && state.quality < self.context.settings.max_quality()
-        {
-            return Ok(u8::MAX);
-        }
-        let mut hint = NonZeroU8::try_from(std::cmp::max(hint, 1)).unwrap();
-        while self
-            .quality_upper_bound(state, hint)?
-            .is_none_or(|quality_ub| quality_ub < self.context.settings.max_quality().into())
-        {
-            match hint.checked_add(1) {
-                Some(new_hint) => hint = new_hint,
-                None => return Ok(u8::MAX),
+        let mut hint = hint.max(1);
+        loop {
+            self.solve(hint, state == self.initial_state)?;
+            let step_lb = self.step_lower_bound(state, hint)?;
+            if step_lb <= self.solved_budget || step_lb == u8::MAX {
+                return Ok(step_lb);
             }
+            hint = step_lb;
         }
-        Ok(hint.get())
     }
 
-    fn quality_upper_bound(
-        &mut self,
-        mut state: SimulationState,
-        step_budget: NonZeroU8,
-    ) -> Result<Option<i32>, SolverException> {
-        let mut required_progress = self.context.settings.max_progress() - state.progress;
-        if state.effects.muscle_memory() != 0 {
-            // Assume MuscleMemory can be used to its max potential and remove the effect
-            // to reduce the number of states that need to be solved.
-            required_progress =
-                required_progress.saturating_sub(self.context.largest_progress_increase);
-            state.effects.set_muscle_memory(0);
-        }
-        let template = Template::from_state(state, step_budget, &self.context.settings);
-        let reduced_state = ReducedState {
-            step_budget,
-            id: self.graph.get_id_or_insert(template),
-        };
-        if !self.solved_states.contains_key(&reduced_state) {
-            self.solve_reachable_states(reduced_state)?;
-        }
-        let curve = self.get_curve(reduced_state)?;
-        Ok((self.context).quality_upper_bound(&curve, &state, required_progress, step_budget))
-    }
-
-    /// This function never solves any states. It only looks up already-solved states. In case a
-    /// state is missing from the solved states, the current step budget is returned.
+    /// This function never solves any states. It only looks up already-solved states. If every step
+    /// budget that is solved is too low, the next one is returned.
     pub fn step_lower_bound(
         &self,
         mut state: SimulationState,
         hint: u8,
     ) -> Result<u8, SolverException> {
-        if self.context.interrupt_signal.is_set() {
+        if self.interrupt_signal.is_set() {
             return Err(SolverException::Interrupted);
         }
-        if !state.effects.quality_actions_allowed()
-            && state.quality < self.context.settings.max_quality()
-        {
+        if !state.effects.quality_actions_allowed() && state.quality < self.settings.max_quality() {
             return Ok(u8::MAX);
         }
-        let mut required_progress = self.context.settings.max_progress() - state.progress;
+        let mut required_progress = self.settings.max_progress() - state.progress;
         if state.effects.muscle_memory() != 0 {
             // Assume MuscleMemory can be used to its max potential and remove the effect
             // to reduce the number of states that need to be solved.
-            required_progress =
-                required_progress.saturating_sub(self.context.largest_progress_increase);
+            required_progress = required_progress.saturating_sub(self.largest_progress_increase);
             state.effects.set_muscle_memory(0);
         }
-        let mut step_budget = NonZeroU8::try_from(std::cmp::max(hint, 1)).unwrap();
-        loop {
-            let template = Template::from_state(state, step_budget, &self.context.settings);
-            let Some(curve) = (self.graph.get_id(template))
-                .and_then(|id| self.solved_states.get(&ReducedState { step_budget, id }))
-            else {
-                return Ok(step_budget.get());
+        let hint = hint.max(1);
+        let Some(table) = self.table.as_ref().map(Growing::table) else {
+            return Ok(hint);
+        };
+        let template = Template::from_state(state, &self.settings);
+        let Some(node) = (table.find(&Some(template))).and_then(|node| table.place(node)) else {
+            if self.graph.as_ref().is_some_and(|g| g.horizon < u8::MAX) {
+                return Ok(hint);
+            }
+            return Err(internal_error!(
+                "Template missing from StepLbSolver.",
+                self.settings,
+                template
+            ));
+        };
+        let demand = self.scale.round_up(required_progress);
+        let missing_quality = i32::from(self.settings.max_quality()) - i32::from(state.quality);
+        let is_enough = |step_budget: NonZeroU8| {
+            let budget = step_budget.get().into();
+            let position = Position {
+                node,
+                budget,
+                demand,
             };
-            let quality_ub =
-                (self.context).quality_upper_bound(curve, &state, required_progress, step_budget);
-            if quality_ub
-                .is_some_and(|quality_ub| quality_ub >= self.context.settings.max_quality().into())
-            {
-                return Ok(step_budget.get());
-            }
-            match step_budget.checked_add(1) {
-                Some(new_step_budget) => step_budget = new_step_budget,
-                None => return Ok(u8::MAX),
-            }
-        }
+            let score = table.bound_at(position, i32::MIN);
+            score != i32::MIN && score + self.prices.credit(&state, step_budget) >= missing_quality
+        };
+        let mut budgets = (hint..=self.solved_budget).filter_map(NonZeroU8::new);
+        let next = hint.max(self.solved_budget.saturating_add(1));
+        Ok(budgets
+            .find(|&steps| is_enough(steps))
+            .map_or(next, NonZeroU8::get))
     }
 
     pub fn runtime_stats(&self) -> StepLbSolverStats {
+        let values = self.table.as_ref().map_or(0, Growing::filled_cells);
         StepLbSolverStats {
-            states: self.solved_states.len(),
-            values: self
-                .solved_states
-                .values()
-                .map(|curve| curve.num_values(&self.context.scale))
-                .sum(),
+            states: values / (usize::from(self.scale.max_units) + 1),
+            values,
         }
     }
 }
@@ -476,4 +390,60 @@ fn restorations(settings: &Settings) -> Vec<(u16, u16)> {
         restorations.push((ImmaculateMend::CP_COST, max_restored));
     }
     restorations
+}
+
+#[test]
+fn short_horizons_give_the_full_graphs_root_bounds() {
+    let settings = SolverSettings {
+        simulator_settings: Settings {
+            max_progress: 800,
+            max_quality: 1200,
+            max_durability: 40,
+            max_cp: 540,
+            base_progress: 200,
+            base_quality: 300,
+            job_level: 100,
+            allowed_actions: crate::test_utils::WITH_SPECIALIST_ACTIONS.add(Action::TrainedEye),
+            adversarial: true,
+            backload_progress: false,
+            stellar_steady_hand_charges: 1,
+        },
+        allow_non_max_quality_solutions: true,
+    };
+    let solver = StepLbSolver::new(settings, utils::AtomicFlag::new());
+    let state = solver.initial_state;
+    let root = Some(Template::from_state(state, &solver.settings));
+    let full = solver.explore(u8::MAX).unwrap();
+    let table = |graph: &StepGraph, prices: Prices, budget: u8| {
+        let mut t = graph
+            .shape
+            .earns(Points, |edge| prices.score(&edge.usage))
+            .unwrap()
+            .into_growing();
+        t.extend_to(budget.into(), &solver.interrupt_signal)
+            .unwrap();
+        t
+    };
+    for limit in [1, 2, 4] {
+        let short = solver.explore(limit).unwrap();
+        assert!(short.shape.graph().node_count() < full.shape.graph().node_count());
+        for prices in [Prices::default(), Prices::new(8, 96, &solver.restorations)] {
+            let actual = table(&short, prices, limit);
+            let expected = table(&full, prices, limit);
+            for budget in 1..=limit {
+                for demand in 0..=solver.scale.max_units {
+                    let pos = Position {
+                        node: root,
+                        budget: budget.into(),
+                        demand: demand.into(),
+                    };
+                    assert_eq!(
+                        actual.table().bound(pos),
+                        expected.table().bound(pos),
+                        "{pos:?}"
+                    );
+                }
+            }
+        }
+    }
 }

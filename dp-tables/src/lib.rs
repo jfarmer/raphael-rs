@@ -6,13 +6,17 @@
 //! stays within the budget, and it is complete when it covers the demand. A table has a bound for each
 //! position: no complete walk from there earns more.
 //!
-//! `Graph::plan` goes from a graph of `Move`s to a `Plan` in one call. The stages can do more:
+//! Use [all] or [from_root] to [write the recurrence](recurrence) over the graph. Record the rule
+//! once, then reuse the layout for different scores.
+//!
+//! [Graph::plan] goes from a graph of [Move]s to a [Plan] in one call. The stages can do more:
 //!
 //! `Graph` -> `Costed` -> `Shape` -> `Plan` -> `Reserved` -> `Table`
 
 mod atomic_flag;
 mod buffers;
 mod cells;
+mod compact;
 mod fill;
 mod graph;
 pub mod label_list;
@@ -22,6 +26,7 @@ mod most_cover;
 #[cfg(test)]
 mod plain;
 mod reach;
+pub mod recurrence;
 mod short;
 mod stages;
 mod table;
@@ -30,8 +35,10 @@ mod tests;
 
 pub use atomic_flag::AtomicFlag;
 pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
+pub use compact::Compact;
 pub use graph::{Graph, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk};
 pub use reach::MayHaveWalk;
+pub use recurrence::{Recurrence, Transition, all, from_root, one, one_if, per_node};
 pub use short::Move;
 pub use stages::{Complete, Cost, Costed, Cover, End, MoveStorage, Scope, Scratch, Shape, Time};
 pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};
@@ -59,6 +66,12 @@ pub enum BuildError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     TooManyNodes,
+    /// A compact table requires full demand rows, leftover budget and independent single outcomes.
+    UnsupportedCompactLayout,
+    /// A rule used another outcome's reward, changed its destination, or tested a different position.
+    InvalidRule {
+        node: usize,
+    },
     /// A move does not lead to an earlier `Time`. These are the places of its nodes in `Graph::nodes`.
     WrongOrder {
         from: usize,
