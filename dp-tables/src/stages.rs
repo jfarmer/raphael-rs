@@ -115,7 +115,7 @@ impl Time<()> {
     }
 
     /// For a graph with moves that cost nothing or give budget back. `key` must fall by more than such
-    /// a move gives back (e.g., the turns that a buff has left, if the move uses up a turn).
+    /// a move gives back. For example, skipping an item for free leaves one fewer item to consider.
     pub fn budget_plus<N, K: Fn(&N) -> u16>(key: K) -> Time<K> {
         Time { key }
     }
@@ -155,11 +155,33 @@ impl<N: Node, E> Graph<N, E> {
         cost: impl Fn(&N, &E, &N) -> Cost,
     ) -> Result<Costed<N, E>, BuildError> {
         let costs = read_edges(self, cost);
-        if complete == Complete::Exactly && costs.iter().any(|cost| cost.spends <= 0) {
+        let schedule = self.schedule(scope, complete, time, |EdgeId(i)| costs[i as usize])?;
+        Ok(Costed { schedule, costs })
+    }
+
+    pub(crate) fn schedule(
+        &self,
+        scope: Scope,
+        complete: Complete,
+        time: Time<impl Fn(&N) -> u16>,
+        cost: impl Fn(EdgeId) -> Cost,
+    ) -> Result<Schedule<N, E>, BuildError> {
+        let mut edges = (0..self.parts.edges.len() as u32).map(EdgeId);
+        if complete == Complete::Exactly && edges.any(|edge| cost(edge).spends <= 0) {
             return Err(Refusal::RefundWithExactBudget.into());
         }
-        let shifts = self.shifts(time, &costs)?;
-        if complete == Complete::Exactly && shifts.iter().any(|&shift| shift != 0) {
+        let shifts: Vec<_> = self
+            .parts
+            .nodes
+            .iter()
+            .map(|node| i64::from((time.key)(node)))
+            .collect();
+        let budget_order = shifts.iter().all(|&shift| shift == 0);
+        // In budget order, the positive spends required for exact completion already prove descent.
+        if !budget_order || complete != Complete::Exactly {
+            self.check_order(&shifts, &cost)?;
+        }
+        if complete == Complete::Exactly && !budget_order {
             return Err(Refusal::KeyWithExactBudget.into());
         }
         let (budget, shift) = match scope {
@@ -182,13 +204,15 @@ impl<N: Node, E> Graph<N, E> {
         let starts = shifts[..starts]
             .iter()
             .map(|&shift| i64::from(budget) + shift);
-        let cost = |EdgeId(edge)| costs[edge as usize];
-        let node_layers = layers_to_read(self, cost, &shifts, &nodes, starts);
-        Ok(Costed {
+        let node_layers = if budget_order && matches!(scope, Scope::Everything(_)) {
+            vec![Some(NodeLayers { shift: 0, last }); nodes.len()]
+        } else {
+            layers_to_read(self, cost, &shifts, &nodes, starts)
+        };
+        Ok(Schedule {
             graph: self.clone(),
             scope,
             complete,
-            costs,
             node_layers,
             layers: Layers {
                 count: usize::from(last) + 1,
@@ -201,20 +225,17 @@ impl<N: Node, E> Graph<N, E> {
 }
 
 impl<N: Node, E> Graph<N, E> {
-    /// The key of each node in `time`.
-    fn shifts(&self, time: Time<impl Fn(&N) -> u16>, costs: &[Cost]) -> Result<Vec<i64>, Refusal> {
-        let nodes = self.parts.nodes.iter();
-        let shifts: Vec<_> = nodes.map(|node| i64::from((time.key)(node))).collect();
+    fn check_order(&self, shifts: &[i64], cost: impl Fn(EdgeId) -> Cost) -> Result<(), Refusal> {
         for (from, moves) in self.parts.moves.iter().enumerate() {
-            for &(NodeId(to), EdgeId(edge)) in moves.iter().flat_map(Outcomes::as_slice) {
+            for &(NodeId(to), edge) in moves.iter().flat_map(Outcomes::as_slice) {
                 let to = to as usize;
-                let spends = i64::from(costs[edge as usize].spends);
+                let spends = i64::from(cost(edge).spends);
                 if shifts[to] - spends >= shifts[from] {
                     return Err(Refusal::WrongOrder { from, to });
                 }
             }
         }
-        Ok(shifts)
+        Ok(())
     }
 }
 
@@ -303,11 +324,15 @@ impl Layers {
 
 /// A graph with a budget. It has everything that depends only on costs.
 pub struct Costed<N, E> {
+    schedule: Schedule<N, E>,
+    costs: Vec<Cost>,
+}
+
+/// The layers and row order shared by all demand resolutions.
+pub(crate) struct Schedule<N, E> {
     graph: Graph<N, E>,
     scope: Scope,
     complete: Complete,
-    /// The cost of each edge.
-    costs: Vec<Cost>,
     /// The layers of each node, or `None` if no walk in the scope reaches it.
     node_layers: Vec<Option<NodeLayers>>,
     layers: Layers,
@@ -321,10 +346,11 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
     /// Lever, speed only. With `Scope::FromRoot`, the crate puts nodes that expensive moves read first,
     /// because that makes the buffers smallest. `key` orders the others.
     #[must_use]
-    pub fn node_order<K: Ord>(mut self, key: impl Fn(&N) -> K) -> Self {
-        let nodes = &self.graph.parts.nodes;
-        (self.order).sort_by_cached_key(|&NodeId(node)| key(&nodes[node as usize]));
-        self
+    pub fn node_order<K: Ord>(self, key: impl Fn(&N) -> K) -> Self {
+        Self {
+            schedule: self.schedule.node_order(key),
+            ..self
+        }
     }
 
     /// Lever, speed and memory only. Nodes of a group share a row while the crate computes which demands
@@ -332,14 +358,8 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
     /// necessary. The crate never puts nodes with different shifts in one group.
     #[must_use]
     pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
-        let mut first = Map::default();
-        let nodes = (0..).map(NodeId).zip(&self.graph.parts.nodes);
-        let groups = nodes.zip(&self.node_layers).map(|((id, node), layers)| {
-            let shift = layers.map(|layers| layers.shift);
-            *first.entry((group(node), shift)).or_insert(id)
-        });
         Self {
-            reach_groups: groups.collect(),
+            schedule: self.schedule.reach_group(group),
             ..self
         }
     }
@@ -355,7 +375,49 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
         scratch: &Scratch<'_>,
         cover: impl Fn(&E) -> Cover,
     ) -> Result<Shape<N, E>, BuildError> {
-        let shape = self.shape(demand, cover);
+        let covers = self.schedule.graph.parts.edges.iter().map(cover);
+        let limits = self.costs.iter().copied().zip(covers).collect();
+        self.schedule.layout(demand, scratch, Arc::new(limits))
+    }
+
+    /// A table without a demand. A walk can end with every move.
+    pub fn without_demand(&self) -> Shape<N, E> {
+        let limits = self
+            .costs
+            .iter()
+            .map(|&cost| (cost, Cover::new(0, End::Allowed)))
+            .collect();
+        self.schedule.shape(0, Arc::new(limits))
+    }
+}
+
+impl<N: Node, E: Send + Sync> Schedule<N, E> {
+    pub fn node_order<K: Ord>(mut self, key: impl Fn(&N) -> K) -> Self {
+        let nodes = &self.graph.parts.nodes;
+        (self.order).sort_by_cached_key(|&NodeId(node)| key(&nodes[node as usize]));
+        self
+    }
+
+    pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
+        let mut first = Map::default();
+        let nodes = (0..).map(NodeId).zip(&self.graph.parts.nodes);
+        let groups = nodes.zip(&self.node_layers).map(|((id, node), layers)| {
+            let shift = layers.map(|layers| layers.shift);
+            *first.entry((group(node), shift)).or_insert(id)
+        });
+        Self {
+            reach_groups: groups.collect(),
+            ..self
+        }
+    }
+
+    pub fn layout(
+        &self,
+        demand: u16,
+        scratch: &Scratch<'_>,
+        limits: Arc<Vec<(Cost, Cover)>>,
+    ) -> Result<Shape<N, E>, BuildError> {
+        let shape = self.shape(demand, limits);
         // With `Complete::Whenever`, no position is without a complete walk.
         match (self.scope, self.complete) {
             (Scope::Everything(_), _) | (_, Complete::Whenever) => Ok(shape),
@@ -403,13 +465,8 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
         strips.ok_or(BuildError::NoWalk(NoWalk(())))
     }
 
-    /// A table without a demand. A walk can end with every move.
-    pub fn without_demand(&self) -> Shape<N, E> {
-        self.shape(0, |_| Cover::new(0, End::Allowed))
-    }
-
-    fn shape(&self, demand: u16, cover: impl Fn(&E) -> Cover) -> Shape<N, E> {
-        let covers = self.graph.parts.edges.iter().map(cover);
+    fn shape(&self, demand: u16, limits: Arc<Vec<(Cost, Cover)>>) -> Shape<N, E> {
+        debug_assert_eq!(limits.len(), self.graph.parts.edges.len());
         let owners: Vec<_> = (0..self.graph.parts.nodes.len() as u32)
             .map(NodeId)
             .collect();
@@ -427,7 +484,7 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
             graph: self.graph.clone(),
             scope: self.scope,
             complete: self.complete,
-            limits: Arc::new(self.costs.iter().copied().zip(covers).collect()),
+            limits,
             layers: self.layers,
             demand,
             owners,
@@ -956,6 +1013,7 @@ fn without_beaten<C: Encoding>(
 /// A move as the fill reads it. Every row reads its moves again in each layer, so this has nothing
 /// that the fill does not use.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct Packed<W> {
     pub child: Child,
     /// At least 1, so a layer reads only earlier layers.
@@ -971,6 +1029,7 @@ const _: () = assert!(size_of::<Packed<u16>>() == 12);
 /// The row that a move reads, and whether a walk can end with the move. Both are in one number
 /// because a `bool` would make `Packed<u16>` 16 bytes.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct Child(u32);
 
 impl Child {

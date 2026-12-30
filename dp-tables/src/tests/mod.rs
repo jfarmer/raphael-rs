@@ -1,4 +1,5 @@
 mod brute_force;
+mod recurrence;
 
 use crate::{
     AtomicFlag, Bound, Bounds, BuildError, Capped, Complete, Cost, Costed, Cover, Encoding, End,
