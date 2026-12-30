@@ -638,22 +638,12 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
                 })
             })
         };
-        let (mut classes, mut count) = split(nodes, limits, |a, b| {
+        let classes = split(nodes, limits, |a, b| {
             let mut pairs = edges(a).zip(edges(b));
             pairs.all(|(&(_, a), &(_, b))| self.graph.edge(a) == self.graph.edge(b))
         });
-        loop {
-            let key = |node| {
-                let children = edges(node).map(|&(NodeId(to), _)| classes[to as usize]);
-                once(classes[node]).chain(children)
-            };
-            let (next, next_count) = split(nodes, key, |_, _| true);
-            let is_stable = next_count == count;
-            (classes, count) = (next, next_count);
-            if is_stable {
-                return classes;
-            }
-        }
+        let (classes, _) = split_by_children(classes, |node| edges(node).map(|&(to, _)| to));
+        classes
     }
 
     /// CLAIM by the solver: `stand_in(s)` is worth at least as much as `s`. The row of `s` is
@@ -884,6 +874,26 @@ pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
         }
     });
     (classes.collect(), count)
+}
+
+/// Split the classes of `split` until the moves of the nodes of a class lead to nodes of the same
+/// classes. `children` has the nodes that the moves of a node lead to.
+pub(crate) fn split_by_children<I: Iterator<Item = NodeId>>(
+    (mut classes, mut count): (Vec<u32>, u32),
+    children: impl Fn(usize) -> I + Sync,
+) -> (Vec<u32>, u32) {
+    loop {
+        let key = |node| {
+            let children = children(node).map(|NodeId(to)| classes[to as usize]);
+            once(classes[node]).chain(children)
+        };
+        let (next, next_count) = split(classes.len(), key, |_, _| true);
+        let is_stable = next_count == count;
+        (classes, count) = (next, next_count);
+        if is_stable {
+            return (classes, count);
+        }
+    }
 }
 
 /// What the fill reads about a move, and its edge.

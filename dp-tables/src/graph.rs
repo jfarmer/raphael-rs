@@ -2,12 +2,11 @@
 use crate::{
     AtomicFlag, BuildError, Refusal,
     memory::{map_bytes, vec_bytes},
-    stages::split,
+    stages::{split, split_by_children},
 };
 use rustc_hash::FxHashMap;
 use std::{
     hash::Hash,
-    iter::once,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -309,23 +308,15 @@ impl<N: Node, E> Graph<N, E> {
             moves,
         } = &*self.parts;
         let moves_of = |node: usize| moves.of(NodeId(node as u32)).iter();
-        let targets = |node: usize| moves_of(node).flat_map(Outcomes::as_slice);
         // Split the nodes by everything except the nodes that their moves lead to.
         let edges =
             |node: usize| moves_of(node).map(|outcomes| outcomes.map(|(_, edge)| self.edge(edge)));
-        let (mut classes, mut count) = split(nodes.len(), edges, |_, _| true);
-        loop {
-            let key = |node| {
-                let children = targets(node).map(|&(NodeId(to), _)| classes[to as usize]);
-                once(classes[node]).chain(children)
-            };
-            let (next, next_count) = split(nodes.len(), key, |_, _| true);
-            let is_stable = next_count == count;
-            (classes, count) = (next, next_count);
-            if is_stable {
-                break;
-            }
-        }
+        let children = |node: usize| {
+            let outcomes = moves_of(node).flat_map(Outcomes::as_slice);
+            outcomes.map(|&(to, _)| to)
+        };
+        let classes = split(nodes.len(), edges, |_, _| true);
+        let (classes, count) = split_by_children(classes, children);
         // The number of a class is the number of classes before its first node.
         let mut firsts: Vec<usize> = Vec::with_capacity(count as usize);
         for (node, &class) in classes.iter().enumerate() {
