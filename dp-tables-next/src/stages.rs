@@ -687,7 +687,7 @@ impl<N: Node, E> Shape<N, E> {
                 for m in self.moves_of(node, layers, weight) {
                     let is_beaten = better
                         .iter()
-                        .any(|other| beats(other, &m, self.complete, cells));
+                        .any(|other| other.beats(&m, self.complete, cells));
                     assert!(is_beaten, "a stand-in is worse than its node");
                 }
             }
@@ -781,27 +781,28 @@ pub(crate) fn highest_costs<W>(rows: usize, moves: impl Iterator<Item = Move<W>>
     costs
 }
 
-fn beats<C: Encoding>(
-    a: &Move<C::Weight>,
-    b: &Move<C::Weight>,
-    complete: Complete,
-    cells: C,
-) -> bool {
-    let [a, b] = [a, b].map(|m| m.map(|(packed, _)| packed));
-    a.beats(&b, complete, cells)
-}
-
 /// The moves that no other one beats. The first one of equal moves stays.
 fn without_beaten<C: Encoding>(
     moves: &[Move<C::Weight>],
     complete: Complete,
     cells: C,
 ) -> Vec<Move<C::Weight>> {
+    let first_child = |i: usize| moves[i].as_slice()[0].0.child.row();
+    let mut by_child: Vec<_> = (0..moves.len()).collect();
+    by_child.sort_by_key(|&i| first_child(i));
+    // Only a move that leads to a child of `moves[i]` can beat it.
     let is_beaten = |i: usize| {
-        let mut others = moves.iter().enumerate().filter(|&(j, _)| j != i);
-        others.any(|(j, other)| {
-            beats(other, &moves[i], complete, cells)
-                && (j < i || !beats(&moves[i], other, complete, cells))
+        let children = moves[i].as_slice().iter();
+        let mut others = children.flat_map(|(packed, _)| {
+            let row = packed.child.row();
+            let start = by_child.partition_point(|&j| first_child(j) < row);
+            let others = by_child[start..].iter().copied();
+            others.take_while(move |&j| first_child(j) == row)
+        });
+        others.any(|j| {
+            j != i
+                && moves[j].beats(&moves[i], complete, cells)
+                && (j < i || !moves[i].beats(&moves[j], complete, cells))
         })
     };
     let kept = (0..moves.len()).filter(|&i| !is_beaten(i));
@@ -877,7 +878,7 @@ impl<W: Copy> Packed<W> {
     }
 }
 
-impl<W: Copy> Outcomes<Packed<W>> {
+impl<W: Copy> Move<W> {
     /// `Packed::beats` for moves with one or two outcomes. The value of a pair is the worse one of
     /// its outcomes. So a pair must beat `other` with both outcomes, and it is enough to beat one
     /// outcome of `other`.
@@ -887,9 +888,9 @@ impl<W: Copy> Outcomes<Packed<W>> {
         complete: Complete,
         cells: C,
     ) -> bool {
-        self.as_slice().iter().all(|a| {
+        self.as_slice().iter().all(|(a, _)| {
             let mut others = other.as_slice().iter();
-            others.any(|b| a.beats(b, complete, cells))
+            others.any(|(b, _)| a.beats(b, complete, cells))
         })
     }
 }
