@@ -134,8 +134,8 @@ fn a_required_quality_out_of_reach_has_no_solution() {
         let mut stats = Statistics::default();
         let settings = HorizonSettings::new(query.settings());
         let axis = Axis::select(&s.simulator_settings);
-        let bound = Bound::build(settings, axis, |_| false, &stop, &mut stats).unwrap();
-        assert!(bound.is_err(), "`Classes` excludes the cap");
+        let bound = Bound::build(settings, axis, |_| false, &stop, &mut stats);
+        assert!(matches!(bound, Err(BoundError::CapExcluded(_))));
         match HorizonSolver::solve(&query, &mut stats) {
             Ok(HorizonResult::Handoff) => assert!(solvable),
             Err(SolverException::NoSolution) => assert!(!solvable),
@@ -339,9 +339,7 @@ fn expansion_matches_the_simulator() {
         let stop = AtomicFlag::new();
         let settings = HorizonSettings::new(CraftSettings::new(settings).unwrap());
         let mut stats = Statistics::default();
-        let mut bound = Bound::build(settings, axis, |_| false, &stop, &mut stats)
-            .unwrap()
-            .unwrap();
+        let mut bound = Bound::build(settings, axis, |_| false, &stop, &mut stats).unwrap();
         let mut layers = bound
             .prepare(11.try_into().unwrap(), &stop, &mut stats)
             .unwrap();
@@ -482,9 +480,7 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let horizon = HorizonSettings::new(CraftSettings::new(s).unwrap());
-    let mut bound = Bound::build(horizon, Axis::Quality, |_| false, &stop, &mut stats)
-        .unwrap()
-        .unwrap();
+    let mut bound = Bound::build(horizon, Axis::Quality, |_| false, &stop, &mut stats).unwrap();
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let work = query.quality_bound_work().unwrap().unwrap();
     let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
@@ -541,9 +537,7 @@ fn a_table_with_wide_columns_is_built_later() {
         let mut solver = HorizonSolver {
             query: &query,
             settings,
-            bound: Bound::build(settings, axis, |_| false, &stop, &mut stats)
-                .unwrap()
-                .unwrap(),
+            bound: Bound::build(settings, axis, |_| false, &stop, &mut stats).unwrap(),
             durability_graph: None,
             durability: OnceCell::new(),
         };

@@ -153,9 +153,7 @@ fn continue_after_every_initial_length_is_excluded() {
         s.simulator_settings.max_progress = progress;
         let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let bound = Bound::build(checked, Axis::Progress, |_| false, &stop, &mut stats)
-            .unwrap()
-            .unwrap();
+        let bound = Bound::build(checked, Axis::Progress, |_| false, &stop, &mut stats).unwrap();
         if progress == 120 {
             assert_eq!(*bound.candidate_lengths.start(), 2);
         } else {
@@ -208,12 +206,8 @@ fn freed_lengths_do_not_change_the_bound() {
         let sim = s.simulator_settings;
         let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let mut freed = Bound::build(checked, axis, |_| false, &stop, &mut stats)
-            .unwrap()
-            .unwrap();
-        let mut full = Bound::build(checked, axis, |_| false, &stop, &mut stats)
-            .unwrap()
-            .unwrap();
+        let mut freed = Bound::build(checked, axis, |_| false, &stop, &mut stats).unwrap();
+        let mut full = Bound::build(checked, axis, |_| false, &stop, &mut stats).unwrap();
         let (mut live, mut total) = (0, 0);
         for horizon in (14..=16).filter_map(NonZeroU8::new) {
             let mut expected = full.prepare(horizon, &stop, &mut stats).unwrap();
@@ -265,9 +259,7 @@ fn unread_lengths_are_freed_before_a_table() {
     s.simulator_settings.allowed_actions = ActionMask::all();
     let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
     let (stop, mut stats) = (AtomicFlag::new(), Statistics::default());
-    let mut bound = Bound::build(checked, Axis::Quality, |_| false, &stop, &mut stats)
-        .unwrap()
-        .unwrap();
+    let mut bound = Bound::build(checked, Axis::Quality, |_| false, &stop, &mut stats).unwrap();
     let tables = [0, 100].map(|cp| {
         let price = Prices {
             cp,
@@ -920,9 +912,7 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
         let steps = NonZeroU8::new(steps).unwrap();
         let settings = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let mut bound = Bound::build(settings, axis, |_| false, &stop, &mut stats)
-            .unwrap()
-            .unwrap();
+        let mut bound = Bound::build(settings, axis, |_| false, &stop, &mut stats).unwrap();
         assert!(bound.candidate_lengths.contains(&steps.get()));
         // Also check the tables that this adds.
         let check = bound.choose_prices(steps, u64::MAX, &stop, &mut stats);
@@ -954,9 +944,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         let total = actions.iter().map(|a| a.steps()).sum::<u8>();
         let settings = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let mut bound = Bound::build(settings, axis, |_| false, &stop, &mut stats)
-            .unwrap()
-            .unwrap();
+        let mut bound = Bound::build(settings, axis, |_| false, &stop, &mut stats).unwrap();
         for steps in *bound.candidate_lengths.start()..=total {
             bound
                 .prices

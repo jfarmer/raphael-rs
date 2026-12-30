@@ -377,64 +377,79 @@ impl<'a> HorizonSolver<'a> {
         stats: &mut Statistics,
     ) -> Result<HorizonResult, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon");
-        let settings = query.settings();
-        let horizon_settings = HorizonSettings::new(settings);
-        let stop = query.stop();
-        let sim = &settings.simulator_settings;
-        let axis = Axis::select(sim);
-        // If the cap is out of reach then Horizon's tables are wasted, and the table of Contour's
-        // bound can show it. After an error, `search` plans that bound again and handles the error.
-        let enough = |work| {
-            settings.allow_non_max_quality_solutions
-                && query.quality_bound_work().map_or(true, |table_work| {
-                    table_work.is_some_and(|table_work| work >= table_work)
-                })
-        };
-        let timer = ScopedTimer::new("Tropical / Horizon / Bound");
-        let bound = Bound::build(horizon_settings, axis, enough, stop, stats);
-        let bound = BoundError::optional(bound)?;
-        drop(timer);
-        let cap_required = settings.required_quality() == sim.max_quality;
-        let bound = match bound {
-            Some(Err(CapExcluded { .. })) if cap_required => {
-                return Err(SolverException::NoSolution);
-            }
-            Some(Err(CapExcluded { .. })) | None => None,
-            Some(Ok(bound)) => Some(bound),
-        };
-        // If no length up to the default horizon can finish, the required
-        // progress may be out of reach at every length.
-        let long = bound
-            .as_ref()
-            .is_none_or(|bound| *bound.candidate_lengths.start() > DEFAULT_HORIZON);
-        let mut durability_graph = None;
-        if long && axis == Axis::Quality {
-            let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
-            durability_graph = BoundError::optional(DurabilityGraph::explore(settings, stop))?;
-            if let Some(graph) = &durability_graph {
-                let verdict = BoundError::optional(graph.check_progress(stop, stats))?;
-                if verdict == Some(Verdict::Excluded) {
-                    return Err(SolverException::NoSolution);
-                }
-            }
-        }
-        let Some(bound) = bound else {
+        let Some(mut solver) = Self::for_full_quality(query, stats)? else {
             return Ok(HorizonResult::Handoff);
         };
-        let mut solver = Self {
-            query,
-            settings: horizon_settings,
-            bound,
-            durability_graph,
-            durability: OnceCell::new(),
-        };
         match solver.search(stats) {
-            // Contour can still solve the query once this search has freed its memory.
+            // Contour can use the memory released by this search.
             Err(SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded) => {
                 Ok(HorizonResult::Handoff)
             }
             result => result,
         }
+    }
+
+    fn for_full_quality(
+        query: &'a Query<'a>,
+        stats: &mut Statistics,
+    ) -> Result<Option<Self>, SolverException> {
+        let craft = query.settings();
+        let settings = HorizonSettings::new(craft);
+        let axis = Axis::select(&craft.simulator_settings);
+        let bound = Self::price_bound(query, settings, axis, stats)?;
+        let first = bound.as_ref().map(|b| *b.candidate_lengths.start());
+        let mut durability_graph = None;
+        if axis == Axis::Quality && first.is_none_or(|steps| steps > DEFAULT_HORIZON) {
+            // Even when Horizon has no candidate length, a progress proof can settle the craft.
+            durability_graph = Self::check_progress(query, stats)?;
+        }
+        Ok(bound.map(|bound| Self {
+            query,
+            settings,
+            bound,
+            durability_graph,
+            durability: OnceCell::new(),
+        }))
+    }
+
+    fn price_bound(
+        query: &Query<'_>,
+        settings: HorizonSettings,
+        axis: Axis,
+        stats: &mut Statistics,
+    ) -> Result<Option<Bound>, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
+        let craft = query.settings();
+        // The search retries a failed estimate when it needs Contour's bound.
+        let contour_is_cheaper = |work| {
+            craft.allow_non_max_quality_solutions
+                && query
+                    .quality_bound_work()
+                    .map_or(true, |cost| cost.is_some_and(|cost| cost <= work))
+        };
+        match Bound::build(settings, axis, contour_is_cheaper, query.stop(), stats) {
+            Ok(bound) => Ok(Some(bound)),
+            Err(BoundError::Interrupted) => Err(SolverException::Interrupted),
+            Err(BoundError::CapExcluded(_)) if craft.required_quality() == craft.max_quality() => {
+                Err(SolverException::NoSolution)
+            }
+            Err(BoundError::CapExcluded(_) | BoundError::Unavailable) => Ok(None),
+        }
+    }
+
+    fn check_progress(
+        query: &Query<'_>,
+        stats: &mut Statistics,
+    ) -> Result<Option<DurabilityGraph>, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
+        let stop = query.stop();
+        let graph = bound::optional(DurabilityGraph::explore(query.settings(), stop))?;
+        if let Some(graph) = &graph
+            && bound::optional(graph.check_progress(stop, stats))? == Some(Verdict::Excluded)
+        {
+            return Err(SolverException::NoSolution);
+        }
+        Ok(graph)
     }
 
     // Schedule only after enough work to justify the extra
@@ -463,7 +478,7 @@ impl<'a> HorizonSolver<'a> {
                     None => DurabilityGraph::explore(settings, stop),
                 };
                 let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
-                let built = BoundError::optional(built)?;
+                let built = bound::optional(built)?;
                 durability.get_or_init(|| built)
             }
         };
@@ -534,7 +549,7 @@ impl<'a> HorizonSolver<'a> {
             if check == Verdict::Excluded {
                 continue;
             }
-            let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
+            let prepared = bound::optional(self.bound.prepare(horizon, stop, stats))?;
             let Some(mut layers) = prepared else {
                 return Ok(HorizonResult::Handoff);
             };
