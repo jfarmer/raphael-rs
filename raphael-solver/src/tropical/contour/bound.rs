@@ -101,7 +101,14 @@ fn select<T>(
     stop: &AtomicFlag,
     accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, SolverException> {
-    view::select(&settings.simulator_settings, TABLE_BYTES.0, stop, accept).map_err(exception)
+    view::select(
+        &settings.simulator_settings,
+        TABLE_BYTES.0,
+        stop,
+        super::quality_with_budget,
+        accept,
+    )
+    .map_err(exception)
 }
 
 fn exception(error: BuildError) -> SolverException {

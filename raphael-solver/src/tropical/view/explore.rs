@@ -12,7 +12,7 @@ use crate::{
 };
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Estimate, Graph, Outcomes, Place, Plan, Position, Recurrence,
-    Refusal, Scratch, Table as Filled, one_if,
+    Refusal, Scratch, Table as Filled,
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -133,13 +133,13 @@ const BUFFS: [Buff; 15] = {
 
 /// What a step does. The layer first explores without rounding, and each size rounds the result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Edge {
-    pub(super) cost: i32,
-    pub(super) cover: i32,
+pub struct Edge {
+    pub cost: i32,
+    pub cover: i32,
     pub(super) earns: i32,
-    can_end: bool,
+    pub can_end: bool,
     /// The least budget with which a table has the step.
-    needs: i32,
+    pub needs: i32,
 }
 
 impl Edge {
@@ -746,6 +746,9 @@ impl MergedStep {
     }
 }
 
+pub(super) type QualityRule =
+    fn(&Graph<State, Edge>, u16, i32) -> Result<Recurrence<State, Edge>, BuildError>;
+
 /// The graph with its budgets. The tables of all progress steps use the same one.
 pub struct Merged<'g, V> {
     explorer: Explorer<'g, V>,
@@ -786,6 +789,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         view: V,
         budget_step: i32,
         stop: &AtomicFlag,
+        quality: QualityRule,
     ) -> Result<Self, BuildError> {
         let mut explorer = Explorer::new(setup, view);
         let settings = &setup.settings;
@@ -802,18 +806,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         let [budget, needs, _] = numbers(view(&start));
         let budget =
             u16::try_from(budget.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
-        let quality = dp_tables::from_root(&graph)
-            .budget(budget)
-            .fill_order(|state, cp| cp + state.turns_left())
-            .demand(needs)
-            .max_plus(|moves, cp, need, quality| {
-                moves.best(|a| {
-                    let left = cp.require(a.edge.needs) - a.edge.cost;
-                    let need = need.saturating_sub(a.edge.cover);
-                    let finish = need.is_zero() & a.edge.can_end;
-                    a.weight * (quality(a.to, left, need) + one_if(finish))
-                })
-            })?
+        let quality = quality(&graph, budget, needs)?
             .reach_group(|state| state.buffs.strip_quality_effects())
             .node_order(|state| (state.loss, state.buffs.into_bits()));
         Ok(Self {

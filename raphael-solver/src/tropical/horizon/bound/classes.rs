@@ -137,7 +137,7 @@ impl<'a> Partition<'a> {
                 debug_assert_eq!(child.loss, 0);
                 let turns = before * child.turns;
                 edge.ways(&self.graph.ways).iter().map(move |way| {
-                    let term = holdings(way, edge.needs_covered()) * turns;
+                    let term = holdings(way, edge.cover) * turns;
                     let child = child.class;
                     (class, Move { child, term })
                 })

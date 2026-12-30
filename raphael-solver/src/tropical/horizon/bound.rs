@@ -28,7 +28,7 @@ use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
 use dp_tables::{
     Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
-    Scratch, Shape, one_if,
+    Scratch, Shape,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive};
@@ -309,17 +309,7 @@ impl PriceGraph {
             bytes: TABLE_BYTES.0,
             stop,
         };
-        let exact = dp_tables::all(&graph)
-            .budget(MAX_HORIZON.into())
-            .demand(demand)
-            .max_plus(|moves, steps, need, quality| {
-                moves.best(|a| {
-                    let left = steps - a.edge.steps;
-                    let need = need.saturating_sub(a.edge.needs_covered());
-                    let finish = left.is_zero() & need.is_zero() & a.edge.can_end;
-                    a.weight * (quality(a.to, left, need) + one_if(finish))
-                })
-            })?
+        let exact = super::reward_in_exact_steps(&graph, demand)?
             .layout(&scratch)?
             .move_storage(MoveStorage::SharedShape);
         let free_durability = exact.stand_in(|node| State {

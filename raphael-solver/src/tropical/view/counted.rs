@@ -17,17 +17,13 @@ pub struct Edge {
     ways: u32,
     way_count: u32,
     pub steps: u8,
-    cover: u16,
+    pub cover: u16,
     pub can_end: bool,
     /// How much less value the step gives than with the first outcome.
     less_value: i32,
 }
 
 impl Edge {
-    pub fn needs_covered(&self) -> u16 {
-        self.cover
-    }
-
     pub fn less_value(&self) -> i32 {
         self.less_value
     }

@@ -32,14 +32,87 @@ use crate::{
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
         reversed, sort_key,
         trace::{Entry, Recorded, Trace},
+        view::{PooledEdge, State},
     },
     utils::ScopedTimer,
 };
 use beam::Beam;
 pub(super) use bound::{ColumnWidth, PlannedBound};
+use dp_tables::{BuildError, Graph, Recurrence, one_if, recurrence::Action as Transition};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
+
+const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+
+/// Start from the original state, even if Horizon has already built the bound.
+pub(super) struct ContourSolver<'a> {
+    query: &'a Query<'a>,
+    quality_bound: &'a PooledQualityBound,
+    breakpoints: Breakpoints,
+}
+
+/// Maximize quality while completing progress with CP and durability in one budget.
+pub(super) fn quality_with_budget(
+    graph: &Graph<State, PooledEdge>,
+    budget: u16,
+    progress: i32,
+) -> Result<Recurrence<State, PooledEdge>, BuildError> {
+    dp_tables::from_root(graph)
+        .budget(budget)
+        .fill_order(|state, cp| cp + state.turns_left())
+        .demand(progress)
+        .max_plus(|actions, cp, need, quality| {
+            actions.best(|Transition { to, edge, weight }| {
+                let left = cp.require(edge.needs) - edge.cost;
+                let need = need.saturating_sub(edge.cover);
+                let finish = need.is_zero() & edge.can_end;
+                weight * (quality(to, left, need) + one_if(finish))
+            })
+        })
+}
+
+impl<'a> ContourSolver<'a> {
+    fn solve(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
+        let mut beam = Beam::new(self);
+        let mut width = self.initial_width();
+        while !beam.is_finished() {
+            beam.search_pass(self, width, stats)?;
+            width = width.saturating_mul(TWICE);
+        }
+        Ok(beam.incumbent)
+    }
+
+    fn initial_width(&self) -> NonZeroUsize {
+        // An early finish below the cap only prunes other prefixes if a table can bound them.
+        if self.query.settings().allow_non_max_quality_solutions && self.quality_bound.has_table() {
+            NonZeroUsize::MIN
+        } else {
+            NonZeroUsize::MAX
+        }
+    }
+
+    fn new(query: &'a Query<'a>, stats: &mut Statistics) -> Result<Self, SolverException> {
+        Ok(Self {
+            query,
+            quality_bound: query.quality_bound(stats)?,
+            breakpoints: Breakpoints::new(*query.settings()),
+        })
+    }
+
+    pub(super) fn best_at_any_length(
+        query: &'a Query<'a>,
+        stats: &mut Statistics,
+    ) -> Result<Candidate, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Contour");
+        let solver = Self::new(query, stats)?;
+        let best = solver.solve(stats)?;
+        if query.stop().is_set() {
+            return Err(SolverException::Interrupted);
+        }
+        best.ok_or(SolverException::NoSolution)
+    }
+}
 
 /// A search holds millions of labels. The fields of the state are stored directly, because
 /// `SimulationState` ends in padding that would make a label 40 bytes.
@@ -191,56 +264,7 @@ fn order_labels(v: &mut [Label]) {
     v.par_sort_unstable_by_key(|label| (label.key(), label.upper, label.parent));
 }
 
-const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
-
-/// Start from the original state, even if Horizon has already built the bound.
-pub(super) struct ContourSolver<'a> {
-    query: &'a Query<'a>,
-    quality_bound: &'a PooledQualityBound,
-    breakpoints: Breakpoints,
-}
-
-impl<'a> ContourSolver<'a> {
-    fn new(query: &'a Query<'a>, stats: &mut Statistics) -> Result<Self, SolverException> {
-        Ok(Self {
-            query,
-            quality_bound: query.quality_bound(stats)?,
-            breakpoints: Breakpoints::new(*query.settings()),
-        })
-    }
-
-    pub(super) fn best_at_any_length(
-        query: &'a Query<'a>,
-        stats: &mut Statistics,
-    ) -> Result<Candidate, SolverException> {
-        let _timer = ScopedTimer::new("Tropical / Contour");
-        let solver = Self::new(query, stats)?;
-        let best = solver.solve(stats)?;
-        if query.stop().is_set() {
-            return Err(SolverException::Interrupted);
-        }
-        best.ok_or(SolverException::NoSolution)
-    }
-
-    fn solve(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-        let mut beam = Beam::new(self);
-        let mut width = self.initial_width();
-        while !beam.is_finished() {
-            beam.search_pass(self, width, stats)?;
-            width = width.saturating_mul(TWICE);
-        }
-        Ok(beam.incumbent)
-    }
-
-    fn initial_width(&self) -> NonZeroUsize {
-        // An early finish below the cap only prunes other prefixes if a table can bound them.
-        if self.query.settings().allow_non_max_quality_solutions && self.quality_bound.has_table() {
-            NonZeroUsize::MIN
-        } else {
-            NonZeroUsize::MAX
-        }
-    }
-
+impl ContourSolver<'_> {
     fn root(&self) -> Label {
         Label::from(LabelFields {
             state: SimulationState::new(&self.query.settings().simulator_settings),

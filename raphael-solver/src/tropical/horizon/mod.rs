@@ -17,6 +17,7 @@ use super::{
     sort_key,
     state_block::{StateBlock, States},
     trace::{Entry, Recorded, Trace},
+    view::{Edge, State},
 };
 use crate::{
     AtomicFlag, SolverException,
@@ -24,7 +25,9 @@ use crate::{
     utils::ScopedTimer,
 };
 use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
-use dp_tables::label_list::append;
+use dp_tables::{
+    BuildError, Graph, Recurrence, label_list::append, one_if, recurrence::Action as Transition,
+};
 use durability::{DurabilityGraph, ProgressInSteps};
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
@@ -50,6 +53,83 @@ const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
 const UPDATES_PER_LABEL: u64 = 3_900;
 
 const PART: usize = CHUNK * 512;
+
+pub(super) enum HorizonResult {
+    Solved(Candidate),
+    /// Only the query's plan or bound and the counters survive a handoff.
+    Handoff,
+}
+
+enum AtLength {
+    Fastest(Candidate),
+    Exhausted(LabelCounts),
+    Handoff,
+}
+
+pub(super) struct HorizonSolver<'a> {
+    query: &'a Query<'a>,
+    settings: HorizonSettings,
+    bound: Bound,
+    timing: BoundTiming,
+    /// The graph for `durability`, if it was explored before the table is needed.
+    durability_graph: Option<DurabilityGraph>,
+    durability: OnceCell<Option<ProgressInSteps>>,
+}
+
+/// Cover the deficit on one axis and maximize the priced reward on the other.
+fn reward_in_exact_steps(
+    graph: &Graph<State, Edge>,
+    target: u16,
+) -> Result<Recurrence<State, Edge>, BuildError> {
+    dp_tables::all(graph)
+        .budget(MAX_HORIZON.into())
+        .demand(target)
+        .max_plus(|actions, steps, need, reward| {
+            actions.best(|Transition { to, edge, weight }| {
+                let left = steps - edge.steps;
+                let need = need.saturating_sub(edge.cover);
+                let finish = left.is_zero() & need.is_zero() & edge.can_end;
+                weight * (reward(to, left, need) + one_if(finish))
+            })
+        })
+}
+
+impl<'a> HorizonSolver<'a> {
+    fn solve(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
+        let mut previous = None;
+        for steps in self.bound.candidate_lengths() {
+            if self.should_switch_to_contour(steps, previous.take(), stats)? {
+                return Ok(HorizonResult::Handoff);
+            }
+            if self.prices_rule_out(steps, stats)? {
+                continue;
+            }
+            match self.fastest_finish(steps, stats)? {
+                AtLength::Fastest(winner) => return Ok(HorizonResult::Solved(winner)),
+                AtLength::Exhausted(counts) => previous = Some(counts),
+                AtLength::Handoff => return Ok(HorizonResult::Handoff),
+            }
+        }
+        Ok(HorizonResult::Handoff)
+    }
+
+    pub(super) fn shortest_at_full_quality(
+        query: &'a Query<'a>,
+        stats: &mut Statistics,
+    ) -> Result<HorizonResult, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Horizon");
+        let Some(mut solver) = Self::for_full_quality(query, stats)? else {
+            return Ok(HorizonResult::Handoff);
+        };
+        match solver.solve(stats) {
+            // Contour can use the memory released by this search.
+            Err(SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded) => {
+                Ok(HorizonResult::Handoff)
+            }
+            result => result,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Label {
@@ -356,64 +436,7 @@ impl LabelCounts {
     }
 }
 
-pub(super) enum HorizonResult {
-    Solved(Candidate),
-    /// Only the query's plan or bound and the counters survive a handoff.
-    Handoff,
-}
-
-enum AtLength {
-    Fastest(Candidate),
-    Exhausted(LabelCounts),
-    Handoff,
-}
-
-pub(super) struct HorizonSolver<'a> {
-    query: &'a Query<'a>,
-    settings: HorizonSettings,
-    bound: Bound,
-    timing: BoundTiming,
-    /// The graph for `durability`, if it was explored before the table is needed.
-    durability_graph: Option<DurabilityGraph>,
-    durability: OnceCell<Option<ProgressInSteps>>,
-}
-
 impl<'a> HorizonSolver<'a> {
-    pub(super) fn shortest_at_full_quality(
-        query: &'a Query<'a>,
-        stats: &mut Statistics,
-    ) -> Result<HorizonResult, SolverException> {
-        let _timer = ScopedTimer::new("Tropical / Horizon");
-        let Some(mut solver) = Self::for_full_quality(query, stats)? else {
-            return Ok(HorizonResult::Handoff);
-        };
-        match solver.solve(stats) {
-            // Contour can use the memory released by this search.
-            Err(SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded) => {
-                Ok(HorizonResult::Handoff)
-            }
-            result => result,
-        }
-    }
-
-    fn solve(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
-        let mut previous = None;
-        for steps in self.bound.candidate_lengths() {
-            if self.should_switch_to_contour(steps, previous.take(), stats)? {
-                return Ok(HorizonResult::Handoff);
-            }
-            if self.prices_rule_out(steps, stats)? {
-                continue;
-            }
-            match self.fastest_finish(steps, stats)? {
-                AtLength::Fastest(winner) => return Ok(HorizonResult::Solved(winner)),
-                AtLength::Exhausted(counts) => previous = Some(counts),
-                AtLength::Handoff => return Ok(HorizonResult::Handoff),
-            }
-        }
-        Ok(HorizonResult::Handoff)
-    }
-
     fn prices_rule_out(
         &mut self,
         steps: NonZeroU8,
