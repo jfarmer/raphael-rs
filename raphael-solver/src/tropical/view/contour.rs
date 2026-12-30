@@ -162,20 +162,25 @@ mod tests {
 
     #[test]
     fn bound_is_not_below_a_solution() {
-        for adversarial in [false, true] {
-            let settings = Settings {
-                max_cp: 500,
-                max_durability: 60,
-                max_progress: 2100,
-                max_quality: 9000,
-                base_progress: 205,
-                base_quality: 240,
-                job_level: 100,
-                allowed_actions: ActionMask::all(),
-                adversarial,
-                backload_progress: false,
-                stellar_steady_hand_charges: 1,
-            };
+        let settings = |adversarial, backload_progress| Settings {
+            max_cp: 390,
+            max_durability: 40,
+            max_progress: 9770,
+            max_quality: 11_212,
+            base_progress: 220,
+            base_quality: 138,
+            job_level: 100,
+            allowed_actions: ActionMask::all().remove(Action::TrainedEye),
+            adversarial,
+            backload_progress,
+            stellar_steady_hand_charges: 1,
+        };
+        for settings in [
+            settings(false, false),
+            settings(true, false),
+            settings(false, true),
+            settings(true, true),
+        ] {
             let stop = AtomicFlag::new();
             let planned = first_table(&settings, usize::MAX, &stop).unwrap().unwrap();
             let table = planned.table.fill(&stop).unwrap();
@@ -197,9 +202,11 @@ mod tests {
             for action in actions {
                 let upper = table.upper(state);
                 assert!(upper >= reached, "{state:?}");
-                let frozen = table.freeze(state.effects).unwrap();
-                let uppers = frozen.upper(States::new([state; 8].into_iter()));
-                assert_eq!(uppers.to_array(), [upper; 8], "{state:?}");
+                // The table has no crafts in the middle of a combo.
+                if let Some(frozen) = table.freeze(state.effects) {
+                    let uppers = frozen.upper(States::new([state; 8].into_iter()));
+                    assert_eq!(uppers.to_array(), [upper; 8], "{state:?}");
+                }
                 state = state
                     .use_action(action, Condition::Normal, &settings)
                     .unwrap();

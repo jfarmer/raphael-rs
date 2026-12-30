@@ -275,7 +275,13 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 let values = (0..=buff.most).filter(|&value| (buff.can_be)(value, &initial));
                 values.collect()
             }),
-            fewer: [true; BUFFS.len()],
+            fewer: BUFFS.each_ref().map(|buff| {
+                // With `backload_progress`, the first progress takes these buffs away. A craft
+                // without them then loses less.
+                let one = (buff.with)(Effects::new(), 1);
+                let is_taken = settings.backload_progress && one.strip_quality_effects() != one;
+                !(is_taken && matches!(buff.enough, Enough::Last))
+            }),
             used_fewer: [false; BUFFS.len()],
             uneven: [false; BUFFS.len()],
         }
@@ -293,6 +299,8 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     /// - More turns of Muscle Memory or Great Strides are never worse.
     /// - The last turn of Waste Not, Innovation or Veneration is the same as any other one if the view
     ///   never has them.
+    ///
+    /// The first rule does not hold for Quick Innovation with `backload_progress`, see `fewer`.
     ///
     /// This needs a function that treats the buff the same everywhere. `explore` starts again if it finds another one.
     fn sources(&self, node: Effects) -> Sources {
