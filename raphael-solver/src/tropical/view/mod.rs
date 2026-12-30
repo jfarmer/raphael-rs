@@ -30,8 +30,8 @@ pub struct View {
     pub value: i32,
 }
 
-/// The one set of buffs that stands for all sets with a view. Without this function, `Explorer`
-/// searches for these sets, which takes longer. A wrong one makes the bounds wrong.
+/// The one set of buffs that represents a view in `Counted::explore`. Choosing the wrong set
+/// can invalidate the bounds. Contour searches for its own sources.
 pub type Source<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
 
 /// Larger steps make the table smaller and the bounds looser.

@@ -181,26 +181,29 @@ impl<W: Way> Counted<W> {
         source: Source<'_>,
         way: impl Fn(Change) -> W + Sync,
     ) -> Result<Self, BuildError> {
-        let mut explorer = Explorer::new(setup, view, Some(source));
-        let explore::Explored {
-            nodes,
-            moves: mut all,
-            others,
-        } = explorer.explore(node_limit, stop, |explorer, node, sources| {
-            moves(explorer, needs_step, node, sources, &way)
-        })?;
-        let mut ways = Vec::with_capacity(others.iter().map(Vec::len).sum());
-        for (moves, of_node) in all.iter_mut().zip(others) {
-            let first = ways.len() as u32;
-            for outcomes in moves {
-                *outcomes = outcomes.map(|(to, edge)| {
-                    let ways = first + edge.ways;
-                    (to, Edge { ways, ..edge })
-                });
-            }
-            ways.extend(of_node);
-        }
-        let graph = Graph::from_moves(nodes, all);
+        let explorer = Explorer::new(setup, view);
+        let mut ways = Vec::new();
+        let graph = Graph::explore_levels(
+            explorer.root(),
+            node_limit,
+            stop,
+            |node| moves(&explorer, needs_step, node, &[source(node.buffs)], &way),
+            |(row, of_node)| {
+                let first = ways.len() as u32;
+                ways.extend(of_node);
+                row.into_iter().map(move |outcomes| {
+                    outcomes.map(|(to, edge)| {
+                        (
+                            to,
+                            Edge {
+                                ways: first + edge.ways,
+                                ..edge
+                            },
+                        )
+                    })
+                })
+            },
+        )?;
         Ok(Self { graph, ways })
     }
 }

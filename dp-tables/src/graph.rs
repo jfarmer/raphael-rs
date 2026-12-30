@@ -259,6 +259,64 @@ impl<N: Node, E> Graph<N, E> {
         })
     }
 
+    /// Expand the nodes of a level in parallel. In discovery order, `append` gives the
+    /// distinct moves of one node and may append its extra data to the solver's storage.
+    pub fn explore_levels<R: Send, I: Iterator<Item = Outcomes<(N, E)>>>(
+        root: N,
+        limit: usize,
+        stop: &AtomicFlag,
+        expand: impl Fn(N) -> R + Sync,
+        mut append: impl FnMut(R) -> I,
+    ) -> Result<Self, BuildError> {
+        use rayon::prelude::*;
+        let mut nodes = vec![root];
+        let mut ids = Map::from_iter([(root, NodeId(0))]);
+        let mut edges = Vec::new();
+        let mut moves = NodeMoves::new();
+        let mut level = Vec::new();
+        let mut last = (root, NodeId(0));
+        while moves.len() < nodes.len() {
+            if stop.is_set() {
+                return Err(BuildError::Interrupted);
+            }
+            if nodes.len() > limit {
+                return Err(Refusal::TooManyNodes.into());
+            }
+            nodes[moves.len()..]
+                .par_iter()
+                .map(|&node| expand(node))
+                .collect_into_vec(&mut level);
+            let mut add = |(to, edge)| {
+                if last.0 != to {
+                    let next = NodeId(nodes.len() as u32);
+                    let id = *ids.entry(to).or_insert(next);
+                    if id == next {
+                        nodes.push(to);
+                    }
+                    last = (to, id);
+                }
+                edges.push(edge);
+                (last.1, EdgeId(edges.len() as u32 - 1))
+            };
+            for row in level.drain(..) {
+                moves.push(append(row).map(|outcomes| outcomes.map(&mut add)));
+            }
+        }
+        nodes.shrink_to_fit();
+        edges.shrink_to_fit();
+        moves.shrink_to_fit();
+        let graph = unique_number();
+        let parts = Parts {
+            nodes,
+            node_map: Arc::new(NodeMap { ids, graph }),
+            edges,
+            moves,
+        };
+        Ok(Self {
+            parts: Arc::new(parts),
+        })
+    }
+
     /// A graph that the solver has explored itself, for example with several threads. The first node is
     /// the root. A move leads to the node with its number. The moves of a node must all be different.
     pub fn from_moves(nodes: Vec<N>, all: Vec<Vec<Outcomes<(u32, E)>>>) -> Self {

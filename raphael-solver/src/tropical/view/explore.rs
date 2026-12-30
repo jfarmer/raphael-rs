@@ -1,7 +1,7 @@
 //! Explores each view once instead of each set of buffs.
 use super::{
-    Amounts, CP, Craft, DURABILITY, Losses, MOST_LOSSES, Source, State, Steps, View, Weights,
-    numbers, play, round_up, weigh, weights_at,
+    Amounts, CP, Craft, DURABILITY, Losses, MOST_LOSSES, State, Steps, View, Weights, numbers,
+    play, round_up, weigh, weights_at,
 };
 use crate::{
     tropical::{
@@ -234,7 +234,6 @@ fn most_restored(settings: &Settings) -> u16 {
 pub(super) struct Explorer<'g, V> {
     pub(super) setup: &'g Setup,
     view: V,
-    source: Option<Source<'g>>,
     initial: Effects,
     weights: Weights,
     roomy: Settings,
@@ -283,16 +282,14 @@ struct Sources {
 }
 
 /// The nodes that the start of the craft can reach. The first one is its own node.
-pub(super) struct Explored<E, T> {
+pub(super) struct Explored<E> {
     pub(super) nodes: Vec<State>,
     /// The moves of each node. They lead to the node with the number.
     pub(super) moves: Vec<Vec<Outcomes<(u32, E)>>>,
-    /// What else `expand` returned for each node.
-    pub(super) others: Vec<T>,
 }
 
 impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
-    pub(super) fn new(setup: &'g Setup, view: V, source: Option<Source<'g>>) -> Self {
+    pub(super) fn new(setup: &'g Setup, view: V) -> Self {
         let settings = &setup.settings;
         let initial = Effects::initial(settings);
         let mut buffs = BUFFS.each_ref().map(|buff| {
@@ -334,7 +331,6 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             initial,
             weights,
             view,
-            source,
             // There is room for every cost. A repair cannot restore more than the real maximum allows,
             // see `most_restored`.
             roomy: Settings {
@@ -516,19 +512,18 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     }
 
     /// Calls `expand` for each node that the start of the craft can reach. It returns the moves of the
-    /// node and what else to keep for it.
-    pub(super) fn explore<E: Send, T: Send>(
+    /// node.
+    pub(super) fn explore<E: Send>(
         &mut self,
         node_limit: usize,
         stop: &AtomicFlag,
-        expand: impl Fn(&Self, State, &[Effects]) -> (Vec<Outcomes<(State, E)>>, T) + Sync,
-    ) -> Result<Explored<E, T>, BuildError> {
+        expand: impl Fn(&Self, State, &[Effects]) -> Vec<Outcomes<(State, E)>> + Sync,
+    ) -> Result<Explored<E>, BuildError> {
         let root = self.root();
         'again: loop {
             let mut index = FxHashMap::from_iter([(root, 0)]);
             let mut nodes = vec![root];
             let mut moves = Vec::new();
-            let mut others = Vec::new();
             let mut sources: FxHashMap<Effects, Sources> = FxHashMap::default();
             while moves.len() < nodes.len() {
                 let level = &nodes[moves.len()..];
@@ -538,15 +533,12 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 if nodes.len() > node_limit {
                     return Err(Refusal::TooManyNodes.into());
                 }
-                if self.source.is_none() && self.find_sources(level, &mut sources) {
+                if self.find_sources(level, &mut sources) {
                     continue 'again;
                 }
                 let expanded: Vec<_> = level
                     .par_iter()
-                    .map(|&node| match self.source {
-                        Some(source) => expand(self, node, &[source(node.buffs)]),
-                        None => expand(self, node, &sources[&node.buffs].buffs),
-                    })
+                    .map(|&node| expand(self, node, &sources[&node.buffs].buffs))
                     .collect();
                 // Most moves lead to the same node as the one before them.
                 let mut last = (root, 0);
@@ -560,19 +552,14 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                     }
                     last.1
                 };
-                for (found, other) in expanded {
+                for found in expanded {
                     let found = found.into_iter();
                     let numbered =
                         found.map(|outcomes| outcomes.map(|(node, edge)| (number(node), edge)));
                     moves.push(numbered.collect());
-                    others.push(other);
                 }
             }
-            return Ok(Explored {
-                nodes,
-                moves,
-                others,
-            });
+            return Ok(Explored { nodes, moves });
         }
     }
 
@@ -801,11 +788,11 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         budget_step: i32,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
-        let mut explorer = Explorer::new(setup, view, None);
+        let mut explorer = Explorer::new(setup, view);
         let settings = &setup.settings;
-        let Explored { nodes, moves, .. } =
+        let Explored { nodes, moves } =
             explorer.explore(NODE_LIMIT, stop, |explorer, node, sources| {
-                (explorer.moves(node, sources, budget_step), ())
+                explorer.moves(node, sources, budget_step)
             })?;
         let mut graph = Graph::from_moves(nodes, moves);
         // Only nodes that differ in their loss are often equal.
@@ -1125,7 +1112,7 @@ mod tests {
                 needs: 0,
                 value: 0,
             };
-            let explorer = Explorer::new(&setup, view, None);
+            let explorer = Explorer::new(&setup, view);
             let units = |state: &SimulationState| view(&craft(&settings, state, UNCOUNTED)).budget;
             for durability in (1..=max_durability).take(40) {
                 let mut state = SimulationState::new(&settings);
@@ -1180,11 +1167,11 @@ mod tests {
                 losses: Losses::NONE_AND_ANY,
             };
             let terms = Terms::new(&settings, axis);
-            let mut explorer = Explorer::new(&setup, |craft| terms.view(craft), None);
+            let mut explorer = Explorer::new(&setup, |craft| terms.view(craft));
             let explored = explorer
                 .explore(NODE_LIMIT, &AtomicFlag::new(), |explorer, node, sources| {
                     assert_eq!(sources, [Terms::source(node.buffs, explorer.initial)]);
-                    (explorer.moves(node, sources, 1), ())
+                    explorer.moves(node, sources, 1)
                 })
                 .unwrap();
             views += explored.nodes.len();
