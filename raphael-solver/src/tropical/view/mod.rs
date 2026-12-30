@@ -6,10 +6,11 @@ mod counted;
 mod explore;
 pub(super) mod horizon;
 
+use crate::actions::finish_combo;
 pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
 pub(super) use counted::{Change, Counted, Edge, Way};
 pub(super) use explore::{BoxedView, Frozen, Setup};
-use raphael_sim::{Action, Combo, Condition, Effects, Settings, SimulationState};
+use raphael_sim::{Action, Condition, Effects, Settings, SimulationState};
 
 /// What a table sees when it looks at a craft.
 ///
@@ -131,12 +132,5 @@ fn play(
     for &action in combo {
         state = state.use_action(action, Condition::Normal, settings).ok()?;
     }
-    // The same as `finish_combo` of the solver.
-    if state.effects.combo() != Combo::SynthesisBegin {
-        state.effects.set_combo(Combo::None);
-    }
-    if state.effects.stellar_steady_hand() == 0 {
-        state.effects.set_expedience(false);
-    }
-    Some(state)
+    Some(finish_combo(state))
 }

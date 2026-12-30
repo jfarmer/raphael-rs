@@ -187,7 +187,7 @@ pub fn use_action_combo(
     Ok(finish_combo(state))
 }
 
-fn finish_combo(mut state: SimulationState) -> SimulationState {
+pub(crate) fn finish_combo(mut state: SimulationState) -> SimulationState {
     // All combos are already implemented as ActionCombo, so we reset the combo to None for cases
     // where the full combo is not used, reducing state space.
     if state.effects.combo() != Combo::SynthesisBegin {
