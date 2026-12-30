@@ -3,6 +3,7 @@ use super::{
     Amounts, CP, Craft, DURABILITY, State, Steps, View, Weights, cases, numbers, play, round_up,
     weigh, weights_at,
 };
+use crate::tropical::state_block::States;
 use dp_tables::AtomicFlag;
 use dp_tables_next::{
     BuildError, Capped, Complete, Cost, Cover, End, Graph, Place, Refusal, Scope, Scratch,
@@ -12,6 +13,8 @@ use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQual
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::num::NonZeroUsize;
+use tropical_algebra::number::Number;
+use wide::{CmpGt, CmpLt, i32x8};
 
 #[derive(Clone)]
 pub struct Setup {
@@ -809,6 +812,8 @@ pub struct Frozen<'t, V> {
     constants: [i32; 3],
     /// The place of each of `Setup::losses`, or `None` if the table does not have it.
     places: [Option<Place>; MOST_LOSSES],
+    /// `Setup::losses`. The places after the last one are `u16::MAX`.
+    losses: [u16; MOST_LOSSES],
 }
 
 /// The most possible losses that a table can tell apart.
@@ -842,6 +847,8 @@ impl<V: Fn(&Craft) -> View> Table<V> {
         let craft = craft(settings, &SimulationState { effects, ..NOTHING }, UNCOUNTED);
         let View { buffs, .. } = (self.view)(&craft);
         let node_map = self.cells.node_map();
+        let mut losses = [u16::MAX; MOST_LOSSES];
+        losses[..self.setup.losses.len()].copy_from_slice(&self.setup.losses);
         let mut places = [None; MOST_LOSSES];
         for (loss, place) in (0..self.setup.losses.len()).zip(&mut places) {
             let loss = loss as u8;
@@ -852,29 +859,47 @@ impl<V: Fn(&Craft) -> View> Table<V> {
             table: self,
             constants: numbers((self.view)(&craft)),
             places,
+            losses,
         })
     }
 
     /// The most quality that the craft can finish with, at most the maximum, or `NO_WALK`.
     pub fn upper(&self, state: SimulationState) -> i32 {
-        let frozen = self.freeze(state.effects);
-        frozen.map_or(self.setup.settings.max_quality.into(), |frozen| {
-            frozen.upper([
-                state.cp.into(),
-                state.durability.into(),
-                state.progress.into(),
-                state.quality.into(),
-                state.unreliable_quality.into(),
-            ])
-        })
+        let Setup {
+            settings, losses, ..
+        } = &self.setup;
+        let View {
+            buffs,
+            budget,
+            needs,
+            value,
+        } = (self.view)(&craft(settings, &state, UNCOUNTED));
+        let budget = budget.div_euclid(self.size.budget);
+        let demand = round_up(needs, self.size.needs);
+        let [a, b] = cases(losses, state.unreliable_quality);
+        let read = |(loss, more): (u8, i32)| {
+            let most = i32::from(settings.max_quality);
+            let node = self.cells.find(&State { buffs, loss });
+            let Some(place) = node.and_then(|node| self.cells.place(node)) else {
+                return most;
+            };
+            match self.cells.bounds(place, budget).bound(demand, NO_WALK) {
+                NO_WALK => NO_WALK,
+                earns => most.min(value + more + earns),
+            }
+        };
+        if a == b {
+            read(a)
+        } else {
+            read(a).min(read(b))
+        }
     }
 }
 
 impl<V: Fn(&Craft) -> View> Frozen<'_, V> {
-    /// `Table::upper` for a craft with the buffs. The amounts are its CP, durability, progress, quality and
-    /// unreliable quality.
+    /// `Table::upper` for crafts with the buffs.
     #[inline]
-    pub fn upper(&self, [cp, durability, progress, quality, unreliable]: [i32; 5]) -> i32 {
+    pub fn upper(&self, states: States) -> i32x8 {
         let Table {
             setup,
             weights,
@@ -885,28 +910,52 @@ impl<V: Fn(&Craft) -> View> Frozen<'_, V> {
         let most = i32::from(setup.settings.max_quality);
         // The view is linear in these amounts, and `constants` has the rest.
         let amounts = [
-            cp,
-            (durability + 4).div_euclid(5),
-            -progress,
-            quality,
-            -quality,
-            0,
+            states.cp,
+            // This is negative for a craft that cannot pay, and its bound is not used.
+            (states.durability.at_least(0) + 4).quotient(5),
+            -states.progress,
+            states.quality,
+            -states.quality,
         ];
-        let weighed = weigh(weights, &amounts);
-        let [budget, needs, value] = std::array::from_fn(|k| self.constants[k] + weighed[k]);
-        let budget = budget.div_euclid(size.budget);
-        let demand = round_up(needs, size.needs);
-        let loss = unreliable.clamp(0, u16::MAX.into()) as u16;
-        let mut upper = most;
-        for (loss, more) in cases(&setup.losses, loss) {
-            if let Some(place) = self.places[usize::from(loss)] {
-                let earns = cells.bounds(place, budget).bound(demand, i32::MIN);
-                if earns == i32::MIN {
-                    return NO_WALK;
-                }
-                upper = upper.min(value + more + earns);
+        let [budget, needs, value] = std::array::from_fn(|k| {
+            let weighed = amounts.iter().zip(weights);
+            weighed.fold(i32x8::splat(self.constants[k]), |sum, (&amount, weight)| {
+                sum + amount * weight[k]
+            })
+        });
+        let is_dead = budget.simd_lt(i32x8::ZERO);
+        let budget = budget.at_least(0).quotient(size.budget);
+        let budget = is_dead.blend(i32x8::splat(-1), budget).to_array();
+        let demand = (needs.at_least(0) + (size.needs - 1))
+            .quotient(size.needs)
+            .to_array();
+        let value = value.to_array();
+        let read = |i: usize, place: Option<Place>, more: i32| {
+            let Some(place) = place else {
+                return most;
+            };
+            match cells.bounds(place, budget[i]).bound(demand[i], NO_WALK) {
+                NO_WALK => NO_WALK,
+                earns => most.min(value[i] + more + earns),
             }
+        };
+        let [no_loss, ..] = self.places;
+        if !states.unreliable_quality.simd_gt(i32x8::ZERO).any() {
+            return i32x8::new(std::array::from_fn(|i| read(i, no_loss, 0)));
         }
-        upper
+        let losses = states.unreliable_quality.to_array();
+        i32x8::new(std::array::from_fn(|i| {
+            // The first level with at least this loss. A search would be hard to predict.
+            let level = self
+                .losses
+                .map(|other| usize::from(i32::from(other) < losses[i]));
+            let level: usize = level.into_iter().sum();
+            let upper = read(i, self.places[level], 0);
+            if i32::from(self.losses[level]) == losses[i] {
+                return upper;
+            }
+            let more = losses[i] - i32::from(self.losses[level - 1]);
+            upper.min(read(i, self.places[level - 1], more))
+        }))
     }
 }

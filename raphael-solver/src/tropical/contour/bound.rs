@@ -273,20 +273,7 @@ impl FrozenBound for FrozenBuilt<'_> {
     fn upper(&self, states: States) -> i32x8 {
         match self {
             Self::Table(frozen) => frozen.upper(states),
-            Self::View(frozen) => {
-                let States {
-                    cp,
-                    durability,
-                    progress,
-                    quality,
-                    unreliable_quality,
-                } = states;
-                let fields = [cp, durability, progress, quality, unreliable_quality];
-                let fields = fields.map(i32x8::to_array);
-                i32x8::new(std::array::from_fn(|i| {
-                    frozen.upper(fields.map(|field| field[i]))
-                }))
-            }
+            Self::View(frozen) => frozen.upper(states),
         }
     }
 }

@@ -151,3 +151,56 @@ pub fn first_table(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tropical::{TropicalSolver, state_block::States};
+    use raphael_sim::*;
+
+    #[test]
+    fn bound_is_not_below_a_solution() {
+        for adversarial in [false, true] {
+            let settings = Settings {
+                max_cp: 500,
+                max_durability: 60,
+                max_progress: 2100,
+                max_quality: 9000,
+                base_progress: 205,
+                base_quality: 240,
+                job_level: 100,
+                allowed_actions: ActionMask::all(),
+                adversarial,
+                backload_progress: false,
+                stellar_steady_hand_charges: 1,
+            };
+            let table = first_table(&settings, usize::MAX, &AtomicFlag::new());
+            let table = table.unwrap().unwrap();
+            let solver = crate::SolverSettings {
+                simulator_settings: settings,
+                allow_non_max_quality_solutions: true,
+            };
+            let nothing = |_: &_| {};
+            let mut solver = TropicalSolver::new(
+                solver,
+                Box::new(nothing),
+                Box::new(|_| {}),
+                AtomicFlag::new(),
+            );
+            let actions = solver.solve().unwrap();
+            let mut state = SimulationState::new(&settings);
+            let last = SimulationState::from_macro(&settings, &actions).unwrap();
+            let reached = i32::from(last.quality.min(settings.max_quality));
+            for action in actions {
+                let upper = table.upper(state);
+                assert!(upper >= reached, "{state:?}");
+                let frozen = table.freeze(state.effects).unwrap();
+                let uppers = frozen.upper(States::new([state; 8].into_iter()));
+                assert_eq!(uppers.to_array(), [upper; 8], "{state:?}");
+                state = state
+                    .use_action(action, Condition::Normal, &settings)
+                    .unwrap();
+            }
+        }
+    }
+}
