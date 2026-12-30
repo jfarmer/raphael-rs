@@ -1,5 +1,6 @@
 //! How a cell stores a bound. An encoding is a value and not only a type, because `Capped` needs its
 //! cap.
+use wide::u16x8;
 
 /// The number of cells that `Encoding::raise` handles together.
 pub const BLOCK: usize = 8;
@@ -39,26 +40,16 @@ pub trait Encoding: Copy + Send + Sync {
     /// the same length.
     #[inline]
     fn raise(self, row: &mut [Self::Cell], from: &[Self::Cell], weight: Self::Weight) {
-        let raise = |row: &mut [Self::Cell], from: &[Self::Cell]| {
-            for (cell, &value) in row.iter_mut().zip(from) {
-                *cell = self.better(*cell, self.earn(value, weight));
-            }
-        };
-        // With equal lengths, the compiler counts the blocks only once.
-        let from = &from[..row.len()];
-        let Some(last) = from.last_chunk::<BLOCK>() else {
-            raise(row, from);
-            return;
-        };
-        let (blocks, rest) = row.as_chunks_mut::<BLOCK>();
-        let is_whole = rest.is_empty();
-        for (block, from) in blocks.iter_mut().zip(from.as_chunks::<BLOCK>().0) {
-            raise(block, from);
-        }
-        // The last block overlaps the one before it. Raising a cell twice changes nothing.
-        if !is_whole && let Some(block) = row.last_chunk_mut::<BLOCK>() {
-            raise(block, last);
-        }
+        raise_blocks(
+            row,
+            from,
+            |cell, value| self.better(cell, self.earn(value, weight)),
+            |block, from| {
+                for (cell, &value) in block.iter_mut().zip(from) {
+                    *cell = self.better(*cell, self.earn(value, weight));
+                }
+            },
+        );
     }
 
     /// `raise` for a block of a move with two outcomes. Each cell gets the worse one.
@@ -72,6 +63,34 @@ pub trait Encoding: Copy + Send + Sync {
         for ((cell, &x), &y) in row.iter_mut().zip(a.0).zip(b.0) {
             *cell = self.better(*cell, self.worse(self.earn(x, a.1), self.earn(y, b.1)));
         }
+    }
+}
+
+/// Raise each cell of `row` with the value next to it in `from`: whole blocks with `raise_block`, and
+/// the cells of a row that is shorter than a block with `raise`. Both slices must have the same length.
+#[inline]
+fn raise_blocks<T: Copy>(
+    row: &mut [T],
+    from: &[T],
+    raise: impl Fn(T, T) -> T,
+    raise_block: impl Fn(&mut [T; BLOCK], &[T; BLOCK]),
+) {
+    // With equal lengths, the compiler counts the blocks only once.
+    let from = &from[..row.len()];
+    let Some(last) = from.last_chunk() else {
+        for (cell, &value) in row.iter_mut().zip(from) {
+            *cell = raise(*cell, value);
+        }
+        return;
+    };
+    let (blocks, rest) = row.as_chunks_mut();
+    let is_whole = rest.is_empty();
+    for (block, from) in blocks.iter_mut().zip(from.as_chunks().0) {
+        raise_block(block, from);
+    }
+    // The last block overlaps the one before it. Raising a cell twice changes nothing.
+    if !is_whole && let Some(block) = row.last_chunk_mut() {
+        raise_block(block, last);
     }
 }
 
@@ -190,6 +209,40 @@ impl Encoding for Capped {
         a >= b
     }
 
+    // In `from`, the cells with a walk come first, because a walk that covers a demand also covers the
+    // lower ones.
+    #[inline]
+    fn raise(self, row: &mut [u16], from: &[u16], weight: u16) {
+        let added = u16x8::splat(weight);
+        let raise = |cell, value| self.better(cell, self.earn(value, weight));
+        let store = |block: &mut [u16; BLOCK], values: u16x8| {
+            *block = u16x8::new(*block).max(values).to_array();
+        };
+        if weight == 0 {
+            raise_blocks(row, from, raise, |to, from| store(to, u16x8::new(*from)));
+        } else if from.last() != Some(&0) {
+            debug_assert!(!from.contains(&0));
+            raise_blocks(row, from, raise, |to, from| {
+                store(to, u16x8::new(*from).saturating_add(added));
+            });
+        } else {
+            raise_blocks(row, from, raise, |to, from| {
+                store(to, earn_all(*from, added))
+            });
+        }
+    }
+
+    #[inline]
+    fn raise_to_worse(
+        self,
+        row: &mut [u16; BLOCK],
+        a: (&[u16; BLOCK], u16),
+        b: (&[u16; BLOCK], u16),
+    ) {
+        let [a, b] = [a, b].map(|(cells, weight)| earn_all(*cells, u16x8::splat(weight)));
+        *row = u16x8::new(*row).max(a.min(b)).to_array();
+    }
+
     /// `earn` leaves `no_walk` as it is.
     fn has_headroom(self, _: usize, _: impl Iterator<Item = u16>) -> bool {
         true
@@ -198,6 +251,13 @@ impl Encoding for Capped {
     fn score(self, cell: u16) -> Option<i32> {
         (cell != 0).then(|| i32::from(cell - self.offset()))
     }
+}
+
+/// `Capped::earn` for a block. Without these vectors, LLVM loads the cells one at a time in some loops.
+#[inline]
+fn earn_all(cells: [u16; BLOCK], weight: u16x8) -> u16x8 {
+    let cells = u16x8::new(cells);
+    !cells.simd_eq(u16x8::splat(0)) & cells.saturating_add(weight)
 }
 
 /// Four independent `Points` for each cell, for four questions about the same walks.
@@ -248,5 +308,41 @@ impl Encoding for FourPoints {
     /// Whether a walk exists does not depend on the weights, so all lanes agree.
     fn score(self, cell: [i32; 4]) -> Option<[i32; 4]> {
         Points.score(cell[0]).map(|_| cell)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capped_blocks_match_single_cells() {
+        let cells = Capped { cap: 65_000 };
+        let values = [
+            65_535, 65_534, 65_500, 9_000, 700, 99, 70, 12, 9, 8, 8, 7, 6, 6, 5, 5,
+        ];
+        let before: [u16; 16] = std::array::from_fn(|i| [0, 6, 65_535, 300][i % 4]);
+        for with_walk in 0..=values.len() {
+            let mut from = values;
+            from[with_walk..].fill(0);
+            for weight in [0, 1, 40, 65_000] {
+                for len in 0..=from.len() {
+                    let mut row = before;
+                    cells.raise(&mut row[..len], &from[..len], weight);
+                    for i in 0..len {
+                        let earned = cells.earn(from[i], weight);
+                        assert_eq!(row[i], cells.better(before[i], earned));
+                    }
+                    assert_eq!(row[len..], before[len..]);
+                }
+                let mut row = *before.first_chunk().unwrap();
+                let [a, b] = [from.first_chunk().unwrap(), from.last_chunk().unwrap()];
+                cells.raise_to_worse(&mut row, (a, weight), (b, 3));
+                for i in 0..BLOCK {
+                    let worse = cells.worse(cells.earn(a[i], weight), cells.earn(b[i], 3));
+                    assert_eq!(row[i], cells.better(before[i], worse));
+                }
+            }
+        }
     }
 }
