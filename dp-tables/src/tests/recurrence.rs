@@ -313,3 +313,60 @@ fn mixed_lanes_distinguish_missing_positions_from_impossible_walks() {
         [3, 3, -1, -1, -1, 3, 3, -1]
     );
 }
+
+#[test]
+fn exact_spending_does_not_need_a_demand() {
+    let stop = AtomicFlag::new();
+    let graph = Graph::explore((), 1, &stop, |(), out| {
+        for coin in [3, 4] {
+            out.to((), coin);
+        }
+    })
+    .unwrap();
+    let table = all(&graph)
+        .budget(6)
+        .max_plus(|moves, amount, change| {
+            moves.best(|a| {
+                let left = amount - *a.edge;
+                a.weight * (change((), left) + one_if(left.is_zero()))
+            })
+        })
+        .unwrap()
+        .layout(&scratch(&stop))
+        .unwrap()
+        .earns(Points, |_| -1)
+        .unwrap()
+        .reserve()
+        .unwrap()
+        .fill(&stop)
+        .unwrap();
+    assert_eq!(table.bound(at((), 6, 0)), Bound::AtMost(-2));
+    assert_eq!(table.bound(at((), 5, 0)), Bound::NoWalk);
+}
+
+#[test]
+fn a_free_move_can_finish_at_a_goal_node() {
+    let stop = AtomicFlag::new();
+    let graph = Graph::explore(2_u16, 3, &stop, |n, out| {
+        if n > 0 {
+            out.to(n - 1, ());
+        }
+    })
+    .unwrap();
+    let table = from_root(&graph)
+        .budget(0)
+        .fill_order(|n, b| b + n)
+        .max_plus(|moves, b, distance| {
+            moves.best(|a| a.weight * (distance(a.to, b - 0) + one_if(a.to == 0)))
+        })
+        .unwrap()
+        .layout(&scratch(&stop))
+        .unwrap()
+        .earns(Points, |_| -1)
+        .unwrap()
+        .reserve()
+        .unwrap()
+        .fill(&stop)
+        .unwrap();
+    assert_eq!(table.bound(at(2, 0, 0)), Bound::AtMost(-2));
+}
