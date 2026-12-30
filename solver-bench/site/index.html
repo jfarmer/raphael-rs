@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tropical solver comparison</title>
+<script type="module">
+const task = BENCHMARK_TASK;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const workers = new Set();
+let workerError = "";
+window.Worker = class extends Worker {
+    constructor(...args) {
+        super(...args);
+        workers.add(this);
+        this.addEventListener("error", e => { workerError = e.message || "worker failed"; });
+    }
+};
+
+async function solve(api, memory) {
+    const start = performance.now();
+    api.start(task.settings);
+    for (;;) {
+        if (workerError) throw Error(workerError);
+        const value = api.result();
+        if (value) return { value, bytes: memory.buffer.byteLength };
+        if (performance.now() - start > 180000) {
+            api.interrupt();
+            throw Error("solve took more than 180 s");
+        }
+        await sleep(2);
+    }
+}
+
+const report = { index: task.index, cpus: navigator.hardwareConcurrency, browser: navigator.userAgent };
+try {
+    if (!crossOriginIsolated) throw Error("Shared memory requires cross-origin isolation");
+    const api = await import("./" + task.version + "/solver_bench.js");
+    const { memory } = await api.default({});
+    report.initialBytes = memory.buffer.byteLength;
+    await api.ready();
+    report.poolSize = workers.size;
+    report.readyBytes = memory.buffer.byteLength;
+    report.results = [];
+    report.results.push(await solve(api, memory));
+    report.results.push(await solve(api, memory));
+} catch (error) {
+    report.error = String(error);
+} finally {
+    for (const worker of workers) worker.terminate();
+    workers.clear();
+}
+const response = await fetch("/result", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(report)
+});
+const { next } = await response.json();
+if (next !== null) location.replace("/?trial=" + next);
+</script>
