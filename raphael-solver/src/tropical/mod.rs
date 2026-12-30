@@ -13,7 +13,7 @@ mod view;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use dp_tables::memory::MemoryBudget;
-use horizon::{HorizonResult, HorizonSolver};
+use horizon::HorizonResult;
 use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
 use raphael_sim::{Action, SimulationState};
 
@@ -104,7 +104,7 @@ impl<'a> TropicalSolver<'a> {
             contour::quality_with_budget,
         )?;
         let stats = &mut self.last_solve_runtime_stats;
-        let winner = match HorizonSolver::shortest_at_full_quality(&query, stats)? {
+        let winner = match horizon::shortest_at_full_quality(&query, stats)? {
             HorizonResult::Solved(candidate) => candidate,
             HorizonResult::Handoff => contour::best_at_any_length(&mut query, stats)?,
         };

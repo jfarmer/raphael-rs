@@ -69,7 +69,7 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
     let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     assert!(matches!(
-        HorizonSolver::shortest_at_full_quality(&query, &mut stats),
+        horizon::shortest_at_full_quality(&query, &mut stats),
         Ok(horizon::HorizonResult::Handoff)
     ));
     assert!(query.cached_quality_bound().is_none());
@@ -130,7 +130,7 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
     let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     assert!(matches!(
-        HorizonSolver::shortest_at_full_quality(&query, &mut stats),
+        horizon::shortest_at_full_quality(&query, &mut stats),
         Ok(horizon::HorizonResult::Handoff)
     ));
     assert!(query.cached_quality_bound().is_some());

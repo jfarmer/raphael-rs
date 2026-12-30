@@ -5,6 +5,7 @@
 //! If Horizon gives up at a length, Contour solves the whole craft from the start.
 mod bound;
 mod durability;
+mod length;
 mod settings;
 
 use super::{
@@ -29,6 +30,7 @@ use dp_tables::{
     BuildError, Graph, Recurrence, label_list::append, one_if, recurrence::Action as Transition,
 };
 use durability::{DurabilityGraph, ProgressInSteps};
+use length::FixedLength;
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use settings::{CapExcluded, HorizonSettings};
@@ -69,7 +71,7 @@ enum AtLength {
 pub(super) type RewardRule =
     fn(&Graph<State, Edge>, u16) -> Result<Recurrence<State, Edge>, BuildError>;
 
-pub(super) struct HorizonSolver<'a> {
+struct HorizonSolver<'a> {
     query: &'a Query<'a>,
     settings: HorizonSettings,
     bound: Bound,
@@ -102,7 +104,7 @@ impl<'a> HorizonSolver<'a> {
         let mut previous = None;
         for steps in self.bound.candidate_lengths() {
             if self.should_switch_to_contour(steps, previous.take(), stats)? {
-                return Ok(HorizonResult::Handoff);
+                break;
             }
             if self.prices_rule_out(steps, stats)? {
                 continue;
@@ -110,27 +112,43 @@ impl<'a> HorizonSolver<'a> {
             match self.fastest_finish(steps, stats)? {
                 AtLength::Fastest(winner) => return Ok(HorizonResult::Solved(winner)),
                 AtLength::Exhausted(counts) => previous = Some(counts),
-                AtLength::Handoff => return Ok(HorizonResult::Handoff),
+                AtLength::Handoff => break,
             }
         }
         Ok(HorizonResult::Handoff)
     }
 
-    pub(super) fn shortest_at_full_quality(
-        query: &'a Query<'a>,
+    fn fastest_finish(
+        &mut self,
+        steps: NonZeroU8,
         stats: &mut Statistics,
-    ) -> Result<HorizonResult, SolverException> {
-        let _timer = ScopedTimer::new("Tropical / Horizon");
-        let Some(mut solver) = Self::for_full_quality(query, stats)? else {
-            return Ok(HorizonResult::Handoff);
+    ) -> Result<AtLength, SolverException> {
+        let Some(mut search) = FixedLength::from_root(self, steps, stats)? else {
+            return Ok(AtLength::Handoff);
         };
-        match solver.solve(stats) {
-            // Contour can use the memory released by this search.
-            Err(SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded) => {
-                Ok(HorizonResult::Handoff)
+        while let Some(prefixes) = search.next_prefixes()? {
+            if search.expand(prefixes, stats)? == Verdict::Excluded {
+                return Ok(AtLength::Handoff);
             }
-            result => result,
         }
+        search.finish()
+    }
+}
+
+pub(super) fn shortest_at_full_quality(
+    query: &Query<'_>,
+    stats: &mut Statistics,
+) -> Result<HorizonResult, SolverException> {
+    let _timer = ScopedTimer::new("Tropical / Horizon");
+    let Some(mut solver) = HorizonSolver::with_exact_step_bounds(query, stats)? else {
+        return Ok(HorizonResult::Handoff);
+    };
+    match solver.solve(stats) {
+        // Contour can use the memory released by this search.
+        Err(SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded) => {
+            Ok(HorizonResult::Handoff)
+        }
+        result => result,
     }
 }
 
@@ -491,7 +509,7 @@ impl<'a> HorizonSolver<'a> {
         Ok(!quality.root_may_reach_cap() || stalled && !quality.has_table())
     }
 
-    fn for_full_quality(
+    fn with_exact_step_bounds(
         query: &'a Query<'a>,
         stats: &mut Statistics,
     ) -> Result<Option<Self>, SolverException> {
@@ -597,133 +615,6 @@ impl<'a> HorizonSolver<'a> {
             }
         };
         Ok(table.as_ref())
-    }
-
-    fn fastest_finish(
-        &mut self,
-        steps: NonZeroU8,
-        stats: &mut Statistics,
-    ) -> Result<AtLength, SolverException> {
-        let query = self.query;
-        let settings = self.settings;
-        let sim = &settings.simulator_settings;
-        let stop = query.stop();
-        let prepared = bound::optional(self.bound.prepare(steps, stop, stats))?;
-        let Some(mut layers) = prepared else {
-            return Ok(AtLength::Handoff);
-        };
-        let mut pending = Pending::new();
-        let mut trace = Trace::new();
-        pending.push(Label {
-            state: SimulationState::new(sim),
-            slow_steps: 0,
-            parent: 0,
-            action: None,
-        })?;
-        stats.generated_labels += 1;
-        let mut best: Option<Label> = None;
-        let mut written_bytes = 0;
-        let mut total = LabelCounts::default();
-        while let Some(bound) = layers.next_layer(written_bytes) {
-            if stop.is_set() {
-                return Err(SolverException::Interrupted);
-            }
-            let (_, layer) = pending.advance().into_depth_and_layer();
-            let current = into_parts(layer.prune(())?)?;
-            let count = current.iter().map(Vec::len).sum::<usize>();
-            // The sum over all layers can exceed `usize` on the web.
-            written_bytes = written_bytes.saturating_add(count.saturating_mul(size_of::<Label>()));
-            let durability = Self::durability_bound(
-                query.settings(),
-                stop,
-                bound,
-                &mut self.durability_graph,
-                &self.durability,
-                count,
-                stats,
-            )?;
-            let durability_bytes = durability.map_or(0, ProgressInSteps::bytes)
-                + (self.durability_graph.as_ref()).map_or(0, DurabilityGraph::bytes);
-            let other_bytes = |labels: usize, pending: &Pending<Label>, trace: &Trace| {
-                durability_bytes + labels * size_of::<Label>() + pending.bytes() + trace.bytes()
-            };
-            let mut left = count;
-            // Bound transient storage even when one layer fans out widely.
-            for input in current {
-                if stop.is_set() {
-                    return Err(SolverException::Interrupted);
-                }
-                query.make_room(other_bytes(left, &pending, &trace), &mut layers)?;
-                let bound = layers.current();
-                let checks = Checks {
-                    settings,
-                    bound,
-                    quality_bound: query.cached_quality_bound(),
-                    durability,
-                };
-                // The closure makes formal verification easier than a method path does.
-                #[expect(clippy::redundant_closure_for_method_calls)]
-                let input = trace.record(&input, |label| label.entry())?;
-                let siblings = input
-                    .par_chunks(CHUNK)
-                    .map(|chunk| Ok((checks.expand(&chunk)?, checks.count(chunk.labels()))))
-                    .collect::<Result<Vec<_>, TryReserveError>>()?;
-                for (out, counts) in siblings {
-                    total += counts;
-                    stats.expanded_labels += counts.expanded;
-                    stats.generated_labels += out.len();
-                    for v in out {
-                        if v.state.progress >= sim.max_progress {
-                            if best.is_none_or(|best| v.faster_than(&best)) {
-                                best = Some(v);
-                            }
-                        } else if best.is_none_or(|best| v.may_improve(&best)) {
-                            pending.push(v)?;
-                        }
-                    }
-                }
-                // A solution proves that the cap can be reached. The bound could still remove
-                // labels, but do not build it only for that.
-                if best.is_none()
-                    && checks.quality_bound.is_none()
-                    && (pending.exceeds_limit()
-                        || self.timing == BoundTiming::AfterEqualWork
-                            && quality_bound_is_due(query, bound, stats)?)
-                {
-                    let other = other_bytes(left, &pending, &trace);
-                    let quality_bound = query.build_quality_bound(other, &mut layers, stats)?;
-                    if !quality_bound.root_may_reach_cap() {
-                        return Ok(AtLength::Handoff);
-                    }
-                    pending.retain(|v| quality_bound.may_reach_cap(v.state));
-                }
-                if pending.exceeds_limit() {
-                    // Remove the labels that were added before `best` was found and are slower.
-                    if let Some(best) = best {
-                        pending.retain(|v| v.may_improve(&best));
-                    }
-                    // A later batch cannot revive a dominated label.
-                    pending.prune(())?;
-                }
-                left -= input.labels().len();
-            }
-            query.report(stats.expanded_labels);
-        }
-        if stop.is_set() {
-            return Err(SolverException::Interrupted);
-        }
-        if let Some(last) = best {
-            let candidate = Candidate {
-                actions: trace.actions(last.entry()),
-                score: Score {
-                    quality: last.state.quality,
-                    steps: u16::from(steps.get()),
-                    duration: duration(steps.get(), last.slow_steps),
-                },
-            };
-            return Ok(AtLength::Fastest(candidate));
-        }
-        Ok(AtLength::Exhausted(total))
     }
 }
 

@@ -269,7 +269,7 @@ impl PriceGraph {
     pub(super) fn new(
         settings: CheckedSettings,
         axis: Axis,
-        reward: super::RewardRule,
+        reward_in_exact_steps: super::RewardRule,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
         let sim = &settings.simulator_settings;
@@ -310,7 +310,7 @@ impl PriceGraph {
             bytes: TABLE_BYTES.0,
             stop,
         };
-        let exact = reward(&graph, demand)?
+        let exact = reward_in_exact_steps(&graph, demand)?
             .layout(&scratch)?
             .move_storage(MoveStorage::SharedShape);
         let free_durability = exact.stand_in(|node| State {
@@ -920,12 +920,12 @@ impl Bound {
     pub(super) fn build(
         settings: HorizonSettings,
         axis: Axis,
-        reward: super::RewardRule,
+        reward_in_exact_steps: super::RewardRule,
         enough: impl Fn(u64) -> bool,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, BoundError> {
-        let graph = PriceGraph::new(*settings, axis, reward, stop)?;
+        let graph = PriceGraph::new(*settings, axis, reward_in_exact_steps, stop)?;
         let plan = PricePlan::for_shape(&graph.exact).ok_or(BoundError::Unavailable)?;
         let mut horizon = DEFAULT_HORIZON;
         let mut prices = PriceTables::new(graph, plan)?;

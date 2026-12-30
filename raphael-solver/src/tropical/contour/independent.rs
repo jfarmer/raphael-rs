@@ -1,7 +1,7 @@
 //! The oracle has no search combos, bounds, passes or dominance.
 use super::*;
 use crate::tropical::ProgressReporter;
-use crate::tropical::horizon::{HorizonResult, HorizonSolver};
+use crate::tropical::horizon::{self, HorizonResult};
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator;
 
@@ -71,7 +71,7 @@ fn compare(sim: Settings) {
         settings.allow_non_max_quality_solutions = allow;
         let expected = if allow { optimum } else { full };
         let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let fixed = match HorizonSolver::shortest_at_full_quality(&query, &mut stats) {
+        let fixed = match horizon::shortest_at_full_quality(&query, &mut stats) {
             Ok(HorizonResult::Solved(winner)) => {
                 let replayed = score(&sim, &winner.actions);
                 assert_eq!(replayed, winner.score.rank(sim.max_quality));

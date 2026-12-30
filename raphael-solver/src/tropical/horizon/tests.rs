@@ -135,7 +135,7 @@ fn a_required_quality_out_of_reach_has_no_solution() {
         let axis = Axis::select(&s.simulator_settings);
         let bound = Bound::without_contour(settings, axis, &stop, &mut stats);
         assert!(matches!(bound, Err(BoundError::CapExcluded(_))));
-        match HorizonSolver::shortest_at_full_quality(&query, &mut stats) {
+        match shortest_at_full_quality(&query, &mut stats) {
             Ok(HorizonResult::Handoff) => assert!(solvable),
             Err(SolverException::NoSolution) => assert!(!solvable),
             _ => panic!("no macro reaches the cap"),
@@ -156,7 +156,7 @@ fn an_exclusion_for_a_lowered_budget_is_not_an_answer() {
     sim.max_quality = 0;
     let stop = AtomicFlag::new();
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let result = HorizonSolver::shortest_at_full_quality(&query, &mut Statistics::default());
+    let result = shortest_at_full_quality(&query, &mut Statistics::default());
     assert!(matches!(result, Ok(HorizonResult::Handoff)));
 }
 
@@ -182,8 +182,7 @@ pub(in crate::tropical) fn check_enumeration(query: &Query<'_>) {
     let mut best = None;
     enumerate(**s, SimulationState::new(sim), 0, 0, &mut best);
     let mut stats = Statistics::default();
-    let HorizonResult::Solved(candidate) =
-        HorizonSolver::shortest_at_full_quality(query, &mut stats).unwrap()
+    let HorizonResult::Solved(candidate) = shortest_at_full_quality(query, &mut stats).unwrap()
     else {
         panic!("Horizon should settle this small search");
     };
@@ -561,7 +560,7 @@ fn the_first_tables_stop_once_they_cost_as_much_as_the_quality_bound() {
         let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let query = query.with_wide_columns();
         let mut stats = Statistics::default();
-        let result = HorizonSolver::shortest_at_full_quality(&query, &mut stats);
+        let result = shortest_at_full_quality(&query, &mut stats);
         assert!(matches!(result, Ok(HorizonResult::Handoff)));
         stats
     });
@@ -586,7 +585,7 @@ fn horizon_continues_if_the_quality_bound_allows_the_cap() {
         s.allow_non_max_quality_solutions = allow_lower_quality;
         let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let mut stats = Statistics::default();
-        let result = HorizonSolver::shortest_at_full_quality(&query, &mut stats).unwrap();
+        let result = shortest_at_full_quality(&query, &mut stats).unwrap();
         let HorizonResult::Solved(candidate) = result else {
             panic!("Horizon should reach the cap");
         };
@@ -645,7 +644,7 @@ fn a_solution_makes_the_quality_bound_unnecessary() {
     s.simulator_settings.max_quality = 100;
     let stop = AtomicFlag::new();
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let result = HorizonSolver::shortest_at_full_quality(&query, &mut Statistics::default());
+    let result = shortest_at_full_quality(&query, &mut Statistics::default());
     assert!(matches!(result, Ok(HorizonResult::Solved(_))));
     assert!(query.cached_quality_bound().is_none());
 }
@@ -659,7 +658,7 @@ fn horizon_and_contour_agree_on_random_crafts() {
         let (s, _) = random_craft(&mut rng, 7);
         let mut stats = Statistics::default();
         let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let result = HorizonSolver::shortest_at_full_quality(&query, &mut stats).unwrap();
+        let result = shortest_at_full_quality(&query, &mut stats).unwrap();
         let HorizonResult::Solved(horizon) = result else {
             continue;
         };
