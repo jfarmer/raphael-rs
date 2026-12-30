@@ -158,6 +158,24 @@ fn is_wrong_order<T>(result: Result<T, BuildError>) -> bool {
     matches!(result, Err(BuildError::Refused(Refusal::WrongOrder { .. })))
 }
 
+/// The move spends the whole budget and ends in layer 1, so the fill would find no walk.
+#[test]
+fn an_exact_budget_refuses_a_key() {
+    let last = Edge {
+        spends: 1,
+        ..step(0, 0)
+    };
+    let graph = Problem(vec![vec![Outcomes::Single(last)]]).graph();
+    let costs = |key: fn(&usize) -> u16| {
+        let time = Time::budget_plus(key);
+        let scope = Scope::Everything(BUDGET);
+        let costed = graph.costs(scope, Complete::Exactly, time, |_, edge, _| edge.cost());
+        costed.err()
+    };
+    assert_eq!(costs(|_| 0), None);
+    assert_eq!(costs(|_| 1), Some(Refusal::KeyWithExactBudget.into()));
+}
+
 /// The refusal names the first move that does not lead to an earlier time.
 #[test]
 fn wrong_order_names_the_move() {

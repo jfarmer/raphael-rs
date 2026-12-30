@@ -68,6 +68,9 @@ pub enum Refusal {
     CheapCycle,
     /// `Complete::Exactly` with a move that costs nothing or gives budget back.
     RefundWithExactBudget,
+    /// `Complete::Exactly` with a `Time` that is not the budget. The fill ends such a walk in layer 0,
+    /// which is budget 0 only if the key is 0.
+    KeyWithExactBudget,
     /// The scores are so large that the cell of a position without a walk could look like a score.
     NoHeadroom,
     TooLarge,

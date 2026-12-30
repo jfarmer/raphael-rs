@@ -159,6 +159,9 @@ impl<N: Node, E> Graph<N, E> {
             return Err(Refusal::RefundWithExactBudget.into());
         }
         let shifts = self.shifts(time, &costs)?;
+        if complete == Complete::Exactly && shifts.iter().any(|&shift| shift != 0) {
+            return Err(Refusal::KeyWithExactBudget.into());
+        }
         let (budget, shift) = match scope {
             Scope::FromRoot(budget) => (budget, shifts[0]),
             Scope::Everything(budget) => {
