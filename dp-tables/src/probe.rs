@@ -95,6 +95,32 @@ fn count<T>(parts: &[(T, Option<T>)]) -> usize {
 }
 
 impl<N: Node> Growing<N, Points> {
+    /// The largest difference between two values in one layer, and the same if every value below `floor`
+    /// is raised to it.
+    pub fn layer_ranges(&self, floor: i32) -> [i64; 2] {
+        const LEAST: i32 = -500_000_000;
+        let table = self.table();
+        let places = self.plan.rows.nodes.iter().map(|&node| {
+            let place = self.plan.rows.place(node);
+            place.expect("a node with a row has a place").index
+        });
+        let places: Vec<_> = places.collect();
+        let layers = (0..table.filled_layers()).into_par_iter().map(|layer| {
+            let cells = (places.iter())
+                .flat_map(|&row| (0..=self.plan.most_demand).map(move |demand| (row, demand)));
+            let values = cells.filter_map(|(row, demand)| table.cell(layer, row, demand));
+            let bounds = values.filter(|&value| value > LEAST);
+            let start = (i32::MAX, i32::MIN);
+            let (least, most) = bounds.fold(start, |(a, b), v| (a.min(v), b.max(v)));
+            if least > most {
+                return [0; 2];
+            }
+            let range = |least: i32| i64::from(most) - i64::from(least.min(most));
+            [range(least), range(least.max(floor))]
+        });
+        layers.reduce(|| [0; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])])
+    }
+
     pub fn count_moves(&self, parts: impl Fn(&N) -> Parts) -> MoveCounts {
         const LEAST: i32 = -500_000_000;
         let plan = &self.plan;

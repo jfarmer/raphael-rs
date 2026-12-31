@@ -9,74 +9,25 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
-  BASE: e5649504
-  NEW: 156a1ad1a85f429d3dc0622583dd094759f89c9f
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Build both programs
-        run: |
-          export RUSTFLAGS=-Ctarget-cpu=x86-64-v2
-          mkdir program
-          for version in base new; do
-            git worktree add --detach ../$version $([ $version = base ] && echo $BASE || echo $NEW)
-            cp -r tables-compare ../$version/
-            (cd ../$version/tables-compare && rustup toolchain install && cargo build --release)
-            cp ../$version/tables-compare/target/release/tables-compare program/$version
-          done
-      - name: Try a craft
-        run: |
-          for version in base new; do program/$version 720,55,9700,11600,292,286,100,0,0,0,0,0 60; done
-      - uses: actions/upload-artifact@v7
-        with:
-          name: program
-          path: program
-
-  test:
+  ranges:
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    if: contains(github.event.head_commit.message, '[test]')
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - run: |
-          git worktree add --detach ../new $NEW
-          cd ../new
-          cargo test -p dp-tables -p raphael-solver
-          cargo clippy -p dp-tables -p raphael-solver -- -Dwarnings
-
-  compare:
-    needs: build
-    if: contains(github.event.head_commit.message, '[compare]')
-    runs-on: ubuntu-latest
-    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
-        machine: [0, 1, 2, 3]
+        machine: [0, 1, 2]
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: program
-          path: program
-      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
       - run: |
-          chmod +x program/base program/new
-          python3 tables-compare/compare.py program/base program/new tables-probe/crafts.json ${{ matrix.machine }} 4 results-${{ matrix.machine }}.jsonl
+          cd tables-probe
+          rustup toolchain install
+          RUSTFLAGS=-Ctarget-cpu=x86-64-v2 cargo build --release --features count
+          python3 ranges.py target/release/tables-probe crafts.json ${{ matrix.machine }} 3 ../ranges-${{ matrix.machine }}.jsonl
       - uses: actions/upload-artifact@v7
-        if: always()
         with:
-          name: results-${{ matrix.machine }}
-          path: results-${{ matrix.machine }}.jsonl
+          name: ranges-${{ matrix.machine }}
+          path: ranges-${{ matrix.machine }}.jsonl

@@ -1100,11 +1100,11 @@ impl Bound {
                 .collect();
             probe::log(format!("margins {} {margins:?}", table.id));
             if cfg!(feature = "count") {
-                probe::log(format!(
-                    "moves {} {:?}",
-                    table.id,
-                    table.table.count_moves(node_parts)
-                ));
+                let [cp, units] = prices.domain.largest_budget;
+                // A state with a value below this cannot reach any reward, even with every resource.
+                let credit = i64::from(table.price.cp) * cp + i64::from(table.price.dur) * units;
+                let ranges = table.table.layer_ranges(-(credit as i32));
+                probe::log(format!("ranges {} {ranges:?}", table.id));
             }
         }
         // Give up at most one of these prices for longer tables.
