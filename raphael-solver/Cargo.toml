@@ -23,16 +23,6 @@ bump-scope = "2.2.0"
 
 [features]
 serde = ["dep:serde", "raphael-sim/serde"]
-# Counts which states of the quality table are needed and solves again without the table.
-reads = []
-# Ends the process after the phase that STOP_AFTER names, to count the instructions of each phase.
-phases = []
-# The first solve of the process records the needed states of the quality table, and later solves fill only those.
-needed = []
-# If the first solve only got max quality as the answer, later solves do not build the quality table.
-skip = ["needed"]
-# Keeps the time at the end of each phase.
-times = []
 
 [dev-dependencies]
 rand = "0.9.2"

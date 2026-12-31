@@ -22,13 +22,13 @@ pub struct QualityUbSolverStats {
 
 #[derive(Clone)]
 pub struct QualityUbSolverContext<'alloc> {
-    pub(super) allocator: &'alloc BumpPool,
-    pub(super) settings: SolverSettings,
-    pub(super) interrupt_signal: utils::AtomicFlag,
+    allocator: &'alloc BumpPool,
+    settings: SolverSettings,
+    interrupt_signal: utils::AtomicFlag,
     min_quality_lut: utils::MinQualityLut,
     durability_cost: u16,
     largest_progress_increase: u16,
-    pub(super) scale: ProgressScale,
+    scale: ProgressScale,
 }
 
 impl QualityUbSolverContext<'_> {
@@ -50,25 +50,25 @@ impl QualityUbSolverContext<'_> {
     }
 
     /// States with less CP have no durability left and are therefore final.
-    pub(super) fn min_cp(&self) -> u16 {
+    fn min_cp(&self) -> u16 {
         2 * self.durability_cost
     }
 
-    pub(super) fn curve_index(&self, cp: u16) -> Option<usize> {
+    fn curve_index(&self, cp: u16) -> Option<usize> {
         Some(usize::from(cp.checked_sub(self.min_cp())? / 2))
     }
 
-    pub(super) fn max_useful_quality(&self, template: Template) -> u16 {
+    fn max_useful_quality(&self, template: Template) -> u16 {
         let current_quality = self.min_quality_lut.get(template.effects);
         self.settings.max_quality().saturating_sub(current_quality)
     }
 }
 
 /// The solved states of one template, in order of ascending CP.
-pub(super) struct SolvedTemplate<'alloc> {
-    pub(super) curves: Vec<QualityCurve<'alloc, u16>>,
+struct SolvedTemplate<'alloc> {
+    curves: Vec<QualityCurve<'alloc, u16>>,
     /// Whether more CP than that of the last curve has no benefit.
-    pub(super) is_maximal: bool,
+    is_maximal: bool,
 }
 
 impl<'alloc> SolvedTemplate<'alloc> {
@@ -79,17 +79,12 @@ impl<'alloc> SolvedTemplate<'alloc> {
 }
 
 pub struct QualityUbSolver<'alloc> {
-    pub(super) context: QualityUbSolverContext<'alloc>,
-    pub(super) initial_state: ReducedState,
-    pub(super) graph: TemplateGraph,
+    context: QualityUbSolverContext<'alloc>,
+    initial_state: ReducedState,
+    graph: TemplateGraph,
     /// Has one entry for each node of `graph`.
-    pub(super) solved_templates: Vec<SolvedTemplate<'alloc>>,
-    pub(super) stats: QualityUbSolverStats,
-    #[cfg(any(feature = "reads", feature = "needed"))]
-    pub(super) reads: super::reads::Reads,
-    /// The states to fill, if an earlier solve has recorded them.
-    #[cfg(feature = "needed")]
-    pub(super) plan: Option<std::sync::Arc<super::needed::Plan>>,
+    solved_templates: Vec<SolvedTemplate<'alloc>>,
+    stats: QualityUbSolverStats,
 }
 
 impl<'alloc> QualityUbSolver<'alloc> {
@@ -129,23 +124,11 @@ impl<'alloc> QualityUbSolver<'alloc> {
             graph: TemplateGraph::default(),
             solved_templates: Vec::new(),
             stats: QualityUbSolverStats::default(),
-            #[cfg(any(feature = "reads", feature = "needed"))]
-            reads: super::reads::Reads::default(),
-            #[cfg(feature = "needed")]
-            plan: super::needed::plan(),
         }
     }
 
     pub fn precompute(&mut self) -> Result<(), SolverException> {
         self.graph = TemplateGraph::new(self.initial_state, &self.context);
-        #[cfg(feature = "phases")]
-        crate::utils::end_of_phase("graph");
-        #[cfg(feature = "times")]
-        crate::utils::note_time(false);
-        #[cfg(all(feature = "needed", not(feature = "skip")))]
-        if let Some(plan) = self.plan.clone() {
-            return self.fill_needed(&plan);
-        }
         self.solved_templates = (self.graph.nodes().iter())
             .map(|node| {
                 let last_index = self.context.curve_index(node.max_cp);
@@ -169,14 +152,6 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 }
             }
         }
-        #[cfg(feature = "needed")]
-        if self.plan.is_some() {
-            return Ok(());
-        }
-        #[cfg(any(feature = "reads", feature = "needed"))]
-        {
-            self.reads = super::reads::Reads::new(self.curve_counts());
-        }
         Ok(())
     }
 
@@ -186,7 +161,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
 
     /// The number of consecutive CP values for which states of `group` never lead to each other.
     /// Solving them together is faster because their children are next to each other in memory.
-    pub(super) fn num_independent_layers(&self, group: &[usize]) -> usize {
+    fn num_independent_layers(&self, group: &[usize]) -> usize {
         let nodes = self.graph.nodes();
         let group_id = |id: usize| nodes[id].template.group_id();
         (group.iter())
@@ -232,7 +207,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
             .collect()
     }
 
-    pub(super) fn solve_state<'a>(
+    fn solve_state<'a>(
         &self,
         id: usize,
         cp: u16,
@@ -283,13 +258,6 @@ impl<'alloc> QualityUbSolver<'alloc> {
     }
 
     fn get_curve(&self, id: usize, cp: u16) -> Result<QualityCurve<'alloc, u16>, SolverException> {
-        #[cfg(all(feature = "needed", not(feature = "skip")))]
-        if let Some(plan) = &self.plan {
-            return (self.context.curve_index(cp))
-                .and_then(|index| plan.position(id, index))
-                .map(|position| self.solved_templates[id].curves[position])
-                .ok_or_else(|| internal_error!("State was not recorded.", cp));
-        }
         (self.context.curve_index(cp))
             .and_then(|index| self.solved_templates[id].curve(index))
             .ok_or_else(|| {
@@ -327,21 +295,12 @@ impl<'alloc> QualityUbSolver<'alloc> {
         })?;
         let curve = self.get_curve(id, reduced_state.cp)?;
         let quality = curve.get(required_progress, &self.context.scale);
-        let answer = quality.map(|quality| {
+        Ok(quality.map(|quality| {
             std::cmp::min(
                 self.context.settings.max_quality(),
                 state.quality.saturating_add(quality),
             )
-        });
-        #[cfg(feature = "needed")]
-        if self.plan.is_some() {
-            return Ok(answer);
-        }
-        #[cfg(any(feature = "reads", feature = "needed"))]
-        if let Some(index) = self.context.curve_index(reduced_state.cp) {
-            (self.reads).record(id, index, answer, self.context.settings.max_quality());
-        }
-        Ok(answer)
+        }))
     }
 
     pub fn runtime_stats(&self) -> QualityUbSolverStats {

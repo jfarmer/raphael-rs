@@ -49,11 +49,6 @@ pub struct MacroSolver<'a> {
     progress_callback: Box<ProgressCallback<'a>>,
     interrupt_signal: AtomicFlag,
     last_solve_runtime_stats: MacroSolverStats,
-    /// Assume that every state can reach max Quality, and stop after this many processed nodes.
-    #[cfg(any(feature = "reads", feature = "skip"))]
-    ignore_quality_table: Option<usize>,
-    #[cfg(feature = "reads")]
-    num_batches: usize,
 }
 
 impl<'a> MacroSolver<'a> {
@@ -69,80 +64,7 @@ impl<'a> MacroSolver<'a> {
             progress_callback,
             interrupt_signal,
             last_solve_runtime_stats: MacroSolverStats::default(),
-            #[cfg(any(feature = "reads", feature = "skip"))]
-            ignore_quality_table: None,
-            #[cfg(feature = "reads")]
-            num_batches: 0,
         }
-    }
-
-    /// Prints which part of the quality table was needed. If the macro reaches max Quality,
-    /// searches again without the quality table.
-    #[cfg(feature = "reads")]
-    fn count_reads(
-        &mut self,
-        quality_ub_solver: &QualityUbSolver,
-        initial_state: SimulationState,
-        initial_state_quality_ub: u16,
-        solution: &Result<Solution, SolverException>,
-    ) {
-        let max_quality = self.settings.max_quality();
-        let score = |solution: &Result<Solution, SolverException>| {
-            solution.as_ref().map_or([0; 3], |solution| {
-                let score = solution.score.0;
-                [
-                    solution.score.1.min(max_quality),
-                    score.current_steps.into(),
-                    score.current_duration.into(),
-                ]
-            })
-        };
-        let stats = self.last_solve_runtime_stats;
-        let mut json = format!(
-            "\"initial\":{initial_state_quality_ub},\"max\":{max_quality},\"answer\":{:?},\"batches\":{},{}",
-            score(solution),
-            self.num_batches,
-            quality_ub_solver.count_reads()
-        );
-        if solution.is_ok() && score(solution)[0] == max_quality {
-            let processed_nodes = stats.search_queue_stats.processed_nodes;
-            self.ignore_quality_table = Some((processed_nodes * 20).clamp(200_000, 5_000_000));
-            let mut step_lb_solver =
-                StepLbSolver::new(self.settings, self.interrupt_signal.clone());
-            let second = step_lb_solver.precompute().and_then(|()| {
-                self.do_solve(quality_ub_solver, &mut step_lb_solver, initial_state)
-            });
-            self.ignore_quality_table = None;
-            let second_stats = self.last_solve_runtime_stats;
-            json += &format!(
-                ",\"without_table\":{{\"finished\":{},\"answer\":{:?},\"nodes\":[{},{}],\"step_values\":[{},{}]}}",
-                second.is_ok(),
-                score(&second),
-                second_stats.search_queue_stats.inserted_nodes,
-                second_stats.search_queue_stats.processed_nodes,
-                stats.step_lb_stats.values,
-                second_stats.step_lb_stats.values,
-            );
-            self.last_solve_runtime_stats = stats;
-        }
-        // This can take ten times as long as the solve.
-        if initial_state_quality_ub < max_quality && std::env::var("STEP_TABLE").is_ok() {
-            let mut step_lb_solver =
-                StepLbSolver::new(self.settings, self.interrupt_signal.clone());
-            let timer = std::time::Instant::now();
-            let steps = step_lb_solver
-                .precompute()
-                .map(|()| step_lb_solver.solve_step_lower_bound(initial_state, 1));
-            let step_stats = step_lb_solver.runtime_stats();
-            json += &format!(
-                ",\"step_table\":[{},{},{},{}]",
-                steps.and_then(|steps| steps).unwrap_or(0),
-                step_stats.states,
-                step_stats.values,
-                timer.elapsed().as_millis()
-            );
-        }
-        println!("READS {{{json}}}");
     }
 
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
@@ -158,36 +80,12 @@ impl<'a> MacroSolver<'a> {
         let mut step_lb_solver = StepLbSolver::new(self.settings, self.interrupt_signal.clone());
 
         let _total_time = ScopedTimer::new("Total Time");
-        #[cfg(feature = "phases")]
-        crate::utils::end_of_phase("start");
-        #[cfg(feature = "times")]
-        crate::utils::note_time(true);
-        #[cfg(feature = "skip")]
-        if crate::quality_upper_bound_solver::needed::plan()
-            .is_some_and(|plan| plan.all_max_quality)
-        {
-            let initial_state = SimulationState::new(&self.settings.simulator_settings);
-            // No graph and no table.
-            crate::utils::note_time(false);
-            crate::utils::note_time(false);
-            step_lb_solver.precompute()?;
-            crate::utils::note_time(false);
-            self.ignore_quality_table = Some(usize::MAX);
-            let solution = self.do_solve(&quality_ub_solver, &mut step_lb_solver, initial_state);
-            self.ignore_quality_table = None;
-            crate::utils::note_time(false);
-            return Ok(solution?.actions());
-        }
 
         let initial_state = SimulationState::new(&self.settings.simulator_settings);
 
         let timer = ScopedTimer::new("Quality UB Solver");
         quality_ub_solver.precompute()?;
         drop(timer);
-        #[cfg(feature = "phases")]
-        crate::utils::end_of_phase("quality");
-        #[cfg(feature = "times")]
-        crate::utils::note_time(false);
 
         // The StepLbSolver is only queried when a state has the potential to reach max_quality.
         // If the quality upper-bound of the initial state is less than max_quality, then no
@@ -201,25 +99,11 @@ impl<'a> MacroSolver<'a> {
             let _timer = ScopedTimer::new("Step LB Solver");
             step_lb_solver.precompute()?;
         }
-        #[cfg(feature = "phases")]
-        crate::utils::end_of_phase("steps");
-        #[cfg(feature = "times")]
-        crate::utils::note_time(false);
 
         let timer = ScopedTimer::new("Search");
-        let solution = self.do_solve(&quality_ub_solver, &mut step_lb_solver, initial_state);
-        #[cfg(feature = "reads")]
-        self.count_reads(
-            &quality_ub_solver,
-            initial_state,
-            initial_state_quality_ub,
-            &solution,
-        );
-        #[cfg(feature = "times")]
-        crate::utils::note_time(false);
-        #[cfg(feature = "needed")]
-        quality_ub_solver.record_plan();
-        let actions = solution?.actions();
+        let actions = self
+            .do_solve(&quality_ub_solver, &mut step_lb_solver, initial_state)?
+            .actions();
         drop(timer);
 
         log::debug!("{:?}", self.runtime_stats());
@@ -254,22 +138,6 @@ impl<'a> MacroSolver<'a> {
                 step_lb_solver.extend_precompute(budget)?;
             }
 
-            #[cfg(feature = "reads")]
-            {
-                self.num_batches += 1;
-            }
-            #[cfg(feature = "reads")]
-            if (self.ignore_quality_table)
-                .is_some_and(|limit| search_queue.runtime_stats().processed_nodes > limit)
-            {
-                self.last_solve_runtime_stats = MacroSolverStats {
-                    search_queue_stats: search_queue.runtime_stats(),
-                    quality_ub_stats: quality_ub_solver.runtime_stats(),
-                    step_lb_stats: step_lb_solver.runtime_stats(),
-                };
-                return Err(SolverException::Interrupted);
-            }
-
             let create_worker_data = || WorkerData {
                 settings: &self.settings,
                 quality_ub_solver,
@@ -278,8 +146,6 @@ impl<'a> MacroSolver<'a> {
                 min_accepted_score,
                 candidate_states: Vec::new(),
                 best_intermediate_solution: None,
-                #[cfg(any(feature = "reads", feature = "skip"))]
-                ignore_quality_table: self.ignore_quality_table.is_some(),
             };
 
             let num_chunks = CHUNKS_PER_THREAD * rayon::current_num_threads();
@@ -362,8 +228,6 @@ struct WorkerData<'main, 'alloc> {
     min_accepted_score: SearchScore,
     candidate_states: Vec<Candidate>,
     best_intermediate_solution: Option<Solution>,
-    #[cfg(any(feature = "reads", feature = "skip"))]
-    ignore_quality_table: bool,
 }
 
 impl<'main, 'alloc> WorkerData<'main, 'alloc> {
@@ -417,15 +281,9 @@ impl<'main, 'alloc> WorkerData<'main, 'alloc> {
         for action in FULL_SEARCH_ACTIONS {
             if let Ok(state) = use_action_combo(self.settings, state, action) {
                 if !state.is_final(&self.settings.simulator_settings) {
-                    #[cfg(any(feature = "reads", feature = "skip"))]
-                    let answer = if self.ignore_quality_table {
-                        Some(self.settings.max_quality())
-                    } else {
+                    let Some(quality_upper_bound) =
                         self.quality_ub_solver.quality_upper_bound(state)?
-                    };
-                    #[cfg(not(any(feature = "reads", feature = "skip")))]
-                    let answer = self.quality_ub_solver.quality_upper_bound(state)?;
-                    let Some(quality_upper_bound) = answer else {
+                    else {
                         continue;
                     };
                     let quality_upper_bound =
