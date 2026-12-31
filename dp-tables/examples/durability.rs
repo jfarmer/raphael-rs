@@ -2,6 +2,7 @@
 mod craft;
 
 use craft::{Action, Effects, SETTINGS};
+use dp_tables::memory::Memory;
 use dp_tables::{
     AtomicFlag, Bound, BuildError, Cost, Cover, FourPoints, Graph, MayHaveWalk, Position, Scratch,
     Table, Transition, one,
@@ -76,7 +77,7 @@ impl ProgressInSteps {
             .earns(FourPoints, |action| {
                 Self::CP_PRICES.map(|price| action.progress - price * action.cp)
             })?
-            .reserve()?
+            .reserve(&Memory::limited_to(1 << 30))?
             .fill(stop)?;
         Ok(Self(table))
     }

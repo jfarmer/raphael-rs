@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     tropical::{
+        MEMORY,
         bound_table::{Finished, FrozenBound},
         state_block::States,
     },
@@ -12,7 +13,7 @@ use crate::{
 };
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Estimate, Graph, Outcomes, Place, Plan, Position, Recurrence,
-    Refusal, Scratch, Table as Filled,
+    Refusal, Scratch, Table as Filled, memory::Memory,
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -937,7 +938,10 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
             view: self.view,
             weights: self.weights,
             size: self.size,
-            cells: self.cells.reserve()?.fill(stop)?,
+            cells: self
+                .cells
+                .reserve(&Memory::limited_to(MEMORY.0))?
+                .fill(stop)?,
         })
     }
 }

@@ -4,7 +4,7 @@
 //! either way, so adding it to the remaining capacity gives a valid fill order.
 //!
 //! ```
-//! use dp_tables::{AtomicFlag, Bound, BuildError, Graph, Points, Position, Scratch, from_root, one};
+//! use dp_tables::{memory::Memory, AtomicFlag, Bound, BuildError, Graph, Points, Position, Scratch, from_root, one};
 //! # fn main() -> Result<(), BuildError> {
 //! let items = [(3, 4), (2, 3), (4, 5)];
 //! let stop = AtomicFlag::new();
@@ -21,7 +21,7 @@
 //!         one() + moves.best(|a| a.gain * value(a.to, room - a.edge.0))
 //!     })?;
 //! let layout = value.layout(&Scratch { bytes: 1 << 20, stop: &stop })?;
-//! let table = layout.earns(Points, |&(_, value)| value)?.reserve()?.fill(&stop)?;
+//! let table = layout.earns(Points, |&(_, value)| value)?.reserve(&Memory::limited_to(1 << 20))?.fill(&stop)?;
 //! let start = Position { node: 0, budget: 5, demand: 0 };
 //! assert_eq!(table.bound(start), Bound::AtMost(7));
 //! # Ok(())

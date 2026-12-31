@@ -4,10 +4,10 @@
 //! macro finishes the craft with its CP. `ProgressInSteps` limits the steps instead and has prices for
 //! CP.
 use super::*;
-use crate::tropical::TABLE_BYTES;
+use crate::tropical::{MEMORY, TABLE_BYTES};
 use dp_tables::{
     Bound, BuildError, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scratch, Table,
-    one,
+    memory::Memory, one,
 };
 use raphael_sim::{Effects, Settings, SpecialQualityState, TricksOfTheTrade};
 
@@ -207,7 +207,7 @@ impl ProgressInSteps {
                 stop,
             })?
             .earns(FourPoints, |edge| terms.score(edge))?
-            .reserve()?
+            .reserve(&Memory::limited_to(MEMORY.0))?
             .fill(stop)?;
         stats.bound_values += 4 * graph.node_count() * (usize::from(DEFAULT_HORIZON) + 1);
         Ok(Self {

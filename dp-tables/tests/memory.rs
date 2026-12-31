@@ -2,7 +2,7 @@
 //! the steps allocate, and prints the lines that hold the memory if a step takes more than it said.
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Encoding, FourPoints, Graph, MoveStorage, Points, Scratch, all,
-    from_root, one_if,
+    from_root, memory::Memory, one_if,
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::{
@@ -221,7 +221,10 @@ impl Case {
             let plan = shape.earns(cells, &score).unwrap();
             let plan = plan.share_budgets(NonZeroUsize::new(self.amounts).unwrap());
             estimate = Some(plan.estimate());
-            plan.reserve().unwrap().fill(&stop).unwrap()
+            plan.reserve(&Memory::limited_to(usize::MAX))
+                .unwrap()
+                .fill(&stop)
+                .unwrap()
         });
         let estimate = estimate.unwrap();
         step(
@@ -236,8 +239,21 @@ impl Case {
             table.own_bytes(),
         );
         drop(table);
+        // Whatever the estimate says, the cells must fit in the limit or be refused.
+        let plan = shape.earns(cells, &score).unwrap();
+        let plan = plan.share_budgets(NonZeroUsize::new(self.amounts).unwrap());
+        let limit = rng.random_range(0..=estimate.peak_bytes);
+        let memory = Memory::limited_to(limit);
+        let (_, took, _) = count(|| plan.reserve(&memory).map(|plan| plan.fill(&stop).unwrap()));
+        step("fill with a limit", limit, took);
+        assert_eq!(memory.left(), limit, "all buffers were freed");
         let base = LIVE.load(SeqCst);
-        let (mut table, _, kept) = count(|| shape.earns(cells, &score).unwrap().into_growing());
+        let (mut table, _, kept) = count(|| {
+            shape
+                .earns(cells, &score)
+                .unwrap()
+                .into_growing(&Memory::limited_to(usize::MAX))
+        });
         step("growing, empty", table.own_bytes(), kept);
         for budget in [self.budget / 3, self.budget / 2, self.budget] {
             let old = table.own_bytes();
@@ -312,7 +328,7 @@ fn no_step_takes_more_than_it_said() {
         if let Some(call) = call.filter(|_| took > said + SLACK) {
             println!("    {case:?}");
             // The three calls that extend the table come after the one that makes it.
-            for call in if call == 2 { 3..6 } else { call..call + 1 } {
+            for call in if call == 2 { 4..7 } else { call..call + 1 } {
                 TRACED.set(Some((call, took - took / 50)));
                 case.run();
                 let sites = SITES.lock().unwrap().take();

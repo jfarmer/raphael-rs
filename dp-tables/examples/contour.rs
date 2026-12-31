@@ -5,6 +5,7 @@ mod craft;
 use craft::{
     Action, CANNOT_FINISH, Crafts, Effects, LEAST_DURABILITY, OVERDRAW, SETTINGS, Settings,
 };
+use dp_tables::memory::Memory;
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Place, Refusal, Reserved, Scratch, Table, Transition, X8,
     one_if as done_if,
@@ -115,9 +116,9 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
                 refused.push(Refusal::TooLarge);
                 continue;
             }
-            match plan.reserve() {
+            match plan.reserve(&Memory::limited_to(1 << 30)) {
                 Ok(reserved) => return Ok(Some(Fitting { terms, reserved })),
-                Err(refusal) => refused.push(refusal),
+                Err(error) => refused.push(error.into()),
             }
         }
     }

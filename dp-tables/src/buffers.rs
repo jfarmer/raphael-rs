@@ -1,5 +1,8 @@
 //! The last layers that were filled, for a table that does not store them as the fill reads them.
-use crate::{Refusal, layout::Layout, memory::vec_bytes};
+use crate::{
+    layout::Layout,
+    memory::{Buffer, Memory, OutOfMemory},
+};
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::VecDeque};
 
@@ -75,9 +78,9 @@ impl Window {
 /// Buffers that layers use in turn.
 struct Ring<V> {
     /// The newest one first.
-    layers: VecDeque<Vec<V>>,
+    layers: VecDeque<Buffer<V>>,
     /// The memory for the next layers.
-    free: VecDeque<Vec<V>>,
+    free: VecDeque<Buffer<V>>,
 }
 
 impl<V> Ring<V> {
@@ -90,16 +93,18 @@ impl<V> Ring<V> {
 
     fn bytes(&self) -> usize {
         let Self { layers, free } = self;
-        let places = (layers.capacity() + free.capacity()) * size_of::<Vec<V>>();
-        places + layers.iter().chain(free).map(vec_bytes).sum::<usize>()
+        let places = (layers.capacity() + free.capacity()) * size_of::<Buffer<V>>();
+        places + layers.iter().chain(free).map(Buffer::bytes).sum::<usize>()
     }
 
     /// Allocate the buffers that are missing. `cells` has the number of cells of each buffer.
-    fn reserve(&mut self, cells: impl Iterator<Item = usize>) -> Result<(), Refusal> {
+    fn reserve(
+        &mut self,
+        memory: &Memory,
+        cells: impl Iterator<Item = usize>,
+    ) -> Result<(), OutOfMemory> {
         for cells in cells.skip(self.layers.len() + self.free.len()) {
-            let mut buffer = Vec::new();
-            (buffer.try_reserve_exact(cells)).map_err(|_| Refusal::OutOfMemory)?;
-            self.free.push_back(buffer);
+            self.free.push_back(memory.buffer(cells)?);
         }
         Ok(())
     }
@@ -123,10 +128,10 @@ impl<V: Copy + Send + Sync> Buffers<V> {
         }
     }
 
-    pub fn reserve(&mut self, layout: &Layout) -> Result<(), Refusal> {
+    pub fn reserve(&mut self, memory: &Memory, layout: &Layout) -> Result<(), OutOfMemory> {
         let [full, old] = self.window.cells(layout);
-        self.full.reserve(full)?;
-        self.old.reserve(old)
+        self.full.reserve(memory, full)?;
+        self.old.reserve(memory, old)
     }
 
     /// Free all layers.
@@ -139,17 +144,17 @@ impl<V: Copy + Send + Sync> Buffers<V> {
     }
 
     /// The memory for the next layer. It can have the values of another layer.
-    pub fn next(&mut self) -> Vec<V> {
+    pub fn next(&mut self) -> Buffer<V> {
         self.full.free.pop_front().expect("a buffer is free")
     }
 
     /// The newest one first.
-    pub fn layers(&self) -> impl Iterator<Item = &Vec<V>> {
+    pub fn layers(&self) -> impl Iterator<Item = &Buffer<V>> {
         self.full.layers.iter().chain(&self.old.layers)
     }
 
     /// Add layer `t`, and drop what no later layer can read.
-    pub fn push(&mut self, layer: Vec<V>, t: usize, layout: &Layout) {
+    pub fn push(&mut self, layer: Buffer<V>, t: usize, layout: &Layout) {
         let Self { window, full, old } = self;
         full.layers.push_front(layer);
         if full.layers.len() <= window.full {
@@ -162,7 +167,7 @@ impl<V: Copy + Send + Sync> Buffers<V> {
         if let Some(mut rows) = old.free.pop_front() {
             let width = layout.layers[t - window.full].needed.width();
             rows.clear();
-            rows.par_extend(&layer[..window.old_rows * width]);
+            rows.par_extend(layer[..window.old_rows * width].par_iter().copied());
             old.layers.push_front(rows);
         }
         full.free.push_back(layer);

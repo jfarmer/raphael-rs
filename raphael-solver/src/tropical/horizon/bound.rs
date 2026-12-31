@@ -15,7 +15,7 @@ use super::{
 };
 pub(super) use crate::tropical::view::horizon::Axis;
 use crate::tropical::{
-    TABLE_BYTES, Updates,
+    MEMORY, TABLE_BYTES, Updates,
     bound_table::{BoundTable, Finished, FrozenBound},
     contour::PlannedBound,
     repair::{MANIPULATION_UNITS, Repair, durability_units},
@@ -25,7 +25,7 @@ use crate::tropical::{
 use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
-use dp_tables::memory::{SearchMemory, vec_bytes};
+use dp_tables::memory::{Memory, SearchMemory, vec_bytes};
 use dp_tables::{
     Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
     Scratch, Shape,
@@ -260,6 +260,8 @@ pub(super) struct PriceGraph {
     /// a state without it has every move of the state with it at the same price. Its value is an upper
     /// bound for both.
     free_durability: Shape<State, Edge>,
+    /// The memory for the cells of the tables with all prices.
+    memory: Memory,
     /// The memory of these fields without the `NodeMap`. The search asks for it after every batch of
     /// labels.
     bytes: usize,
@@ -328,6 +330,7 @@ impl PriceGraph {
             ways,
             exact,
             free_durability,
+            memory: Memory::limited_to(MEMORY.0),
         })
     }
 
@@ -793,7 +796,7 @@ impl PriceTable {
         Ok(Self {
             price,
             perfection,
-            table: plan.into_growing(),
+            table: plan.into_growing(&graph.memory),
         })
     }
 

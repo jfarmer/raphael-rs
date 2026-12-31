@@ -3,6 +3,7 @@
 mod craft;
 
 use craft::{Action, Crafts, Effects, OVERDRAW, SETTINGS};
+use dp_tables::memory::Memory;
 use dp_tables::{
     AtomicFlag, BuildError, Graph, Growing, MoveStorage, Place, Points, Position, Refusal, Scratch,
     Shape, Transition, X8, one_if as done_if,
@@ -111,7 +112,7 @@ fn build(steps: u16, stop: &AtomicFlag) -> Result<Option<Horizon>, BuildError> {
             &exact
         };
         let mut table = match shape.earns(Points, |action| prices.score(action)) {
-            Ok(plan) => plan.into_growing(),
+            Ok(plan) => plan.into_growing(&Memory::limited_to(1 << 30)),
             // The earlier tables still work.
             Err(BuildError::Refused(Refusal::NoHeadroom)) if !tables.is_empty() => break,
             Err(error) => return Err(error),

@@ -1,6 +1,6 @@
 //! The numbers of bytes are what the allocator counts. It counts each thread separately, because the
 //! test harness and rayon can allocate at any time in other threads.
-use dp_tables::{AtomicFlag, Graph, MoveStorage, Points, Scratch, all, one_if};
+use dp_tables::{AtomicFlag, Graph, MoveStorage, Points, Scratch, all, memory::Memory, one_if};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -74,7 +74,7 @@ fn uncounted(nodes: u32, storage: MoveStorage) -> [usize; 5] {
     let table = |shape: &dp_tables::Shape<u32, u32>| {
         let (table, bytes) = allocated(|| {
             let plan = shape.earns(Points, |&step| step as i32).unwrap();
-            let mut table = plan.into_growing();
+            let mut table = plan.into_growing(&Memory::limited_to(usize::MAX));
             table.extend_to(20, &stop).unwrap();
             table.shorten_to(15);
             table

@@ -3,7 +3,7 @@ use crate::{
     BLOCK, Complete, Encoding, Node, Outcomes, Plan,
     graph::EdgeId,
     layout::Strip,
-    memory::vec_bytes,
+    memory::{Buffer, vec_bytes},
     stages::{Move, Packed},
 };
 use rayon::prelude::*;
@@ -314,8 +314,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         &self,
         t: usize,
         rows: usize,
-        earlier: impl Iterator<Item = &'a Vec<C::Cell>>,
-        layer: &mut Vec<C::Cell>,
+        earlier: impl Iterator<Item = &'a Buffer<C::Cell>>,
+        layer: &mut Buffer<C::Cell>,
     ) where
         C: 'a,
     {
@@ -333,8 +333,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         });
         let earlier: Vec<_> = earlier.collect();
         let size = rows * to.width();
-        layer.truncate(size);
-        let old = layer.len();
+        let old = layer.len().min(size);
         layer.resize(size, self.nothing());
         let cells = Cells {
             t,

@@ -84,6 +84,18 @@ pub enum Refusal {
     OutOfMemory,
 }
 
+impl From<memory::OutOfMemory> for Refusal {
+    fn from(memory::OutOfMemory: memory::OutOfMemory) -> Self {
+        Self::OutOfMemory
+    }
+}
+
+impl From<memory::OutOfMemory> for BuildError {
+    fn from(error: memory::OutOfMemory) -> Self {
+        Self::Refused(error.into())
+    }
+}
+
 impl From<Interrupted> for BuildError {
     fn from(Interrupted: Interrupted) -> Self {
         Self::Interrupted
