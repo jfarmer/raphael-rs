@@ -30,7 +30,6 @@ use dp_tables::{BuildError, Graph, Recurrence, Transition, label_list::append, o
 use durability::{DurabilityGraph, ProgressInSteps};
 use length::FixedLength;
 use raphael_sim::{Action, Effects, Settings, SimulationState};
-use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use settings::{CapExcluded, HorizonSettings};
 use std::cell::OnceCell;
@@ -38,7 +37,7 @@ use std::cmp::Reverse;
 use std::collections::TryReserveError;
 use std::hash::BuildHasher;
 use std::num::NonZeroU8;
-use std::ops::AddAssign;
+use std::ops::{AddAssign, Range};
 use tropical_algebra::Monomial;
 
 const DEFAULT_HORIZON: u8 = 30;
@@ -178,9 +177,10 @@ impl PendingLabel for Label {
 
     type Rule = WasteNotRule;
 
-    fn prune(labels: &mut SameDepth<Self>, rule: WasteNotRule) {
-        prune(labels);
-        remove_shorter_timers(labels, rule);
+    fn prune(labels: SameDepth<Self>, rule: WasteNotRule) -> Result<Vec<Self>, TryReserveError> {
+        let mut kept = prune(&labels.into_vec())?;
+        remove_shorter_timers(&mut kept, rule);
+        Ok(kept)
     }
 }
 
@@ -221,6 +221,7 @@ impl WasteNotRule {
 
 impl Label {
     // A larger progress value can force premature completion. Keep it exact.
+    #[cfg(test)]
     fn key(&self) -> (u64, u16, u16) {
         (
             self.state.effects.into_bits(),
@@ -287,62 +288,136 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
-fn prune(same_depth: &mut SameDepth<Label>) {
-    let labels = same_depth.as_mut_slice();
-    let Some(slowest) = labels.iter().map(|x| usize::from(x.slow_steps)).max() else {
-        return;
-    };
-    labels.par_sort_unstable_by_key(|x| {
-        let (effects, progress, durability) = x.key();
-        let state = &x.state;
-        (
-            effects,
-            sort_key([
-                progress,
-                durability,
-                reversed(state.cp),
-                x.slow_steps.into(),
-            ]),
-            sort_key([
-                0,
-                0,
-                reversed(state.quality),
-                reversed(state.unreliable_quality),
-            ]),
-        )
-    });
+fn prune(labels: &[Label]) -> Result<Vec<Label>, TryReserveError> {
+    let sorted = Sorted::new(labels)?;
+    let slowest = labels.iter().map(|x| usize::from(x.slow_steps)).max();
+    let slowest = slowest.unwrap_or(0);
+    let mut kept: Vec<Label> = Vec::new();
+    kept.try_reserve_exact(labels.len())?;
     // best[t] is one more than the greatest quality of the earlier labels of this group with at
     // most t slow steps, or zero if there are none.
     let mut best = [0u32; u8::MAX as usize + 1];
-    let mut used = 0;
-    let mut group = 0;
-    for i in 0..labels.len() {
-        let x = labels[i];
-        if used == 0 || labels[used - 1].key() != x.key() {
-            group = used;
-            best[..=slowest].fill(0);
-        }
-        let t = usize::from(x.slow_steps);
-        let q = 1 + u32::from(x.state.quality);
-        let term = x.term();
-        // `best` holds only `quality`, which is enough to cover a label without
-        // `unreliable_quality`. For the others, look for one label that covers both.
-        if best[t] >= q
-            && (x.state.unreliable_quality == 0
-                || (labels[group..used].iter().rev()).any(|y| y.term().covers(term)))
-        {
-            continue;
-        }
-        for y in &mut best[t..=slowest] {
-            if *y >= q {
-                break;
+    for group in sorted.groups() {
+        best[..=slowest].fill(0);
+        let first = kept.len();
+        for x in group {
+            let t = usize::from(x.slow_steps());
+            let q = 1 + u32::from(x.quality());
+            let label = &labels[x.index()];
+            // `best` holds only `quality`, which is enough to cover a label without
+            // `unreliable_quality`. For the others, look for one label that covers both.
+            if best[t] >= q
+                && (x.unreliable_quality() == 0
+                    || (kept[first..].iter().rev()).any(|y| y.term().covers(label.term())))
+            {
+                continue;
             }
-            *y = q;
+            for y in &mut best[t..=slowest] {
+                if *y >= q {
+                    break;
+                }
+                *y = q;
+            }
+            kept.push(*label);
         }
-        labels[used] = x;
-        used += 1;
     }
-    same_depth.truncate(used);
+    Ok(kept)
+}
+
+/// The fields of a label that `prune` compares, in the order of the sort, and the index of the
+/// label. `prune` reads these numbers instead of the labels, which are twice as large.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Packed(u128);
+
+impl Packed {
+    fn new(label: &Label, index: u32) -> Self {
+        let state = &label.state;
+        let key = sort_key([
+            state.progress,
+            state.durability,
+            reversed(state.cp),
+            label.slow_steps.into(),
+        ]);
+        let quality = [state.quality, state.unreliable_quality].map(reversed);
+        let quality = sort_key([0, 0, quality[0], quality[1]]);
+        Self(u128::from(key) << 64 | u128::from(quality) << 32 | u128::from(index))
+    }
+
+    fn progress_and_durability(self) -> u32 {
+        (self.0 >> 96) as u32
+    }
+
+    fn slow_steps(self) -> u8 {
+        (self.0 >> 64) as u8
+    }
+
+    fn quality(self) -> u16 {
+        reversed((self.0 >> 48) as u16)
+    }
+
+    fn unreliable_quality(self) -> u16 {
+        reversed((self.0 >> 32) as u16)
+    }
+
+    fn index(self) -> usize {
+        self.0 as u32 as usize
+    }
+}
+
+struct Sorted {
+    order: Vec<Packed>,
+    /// The part of `order` for each `Effects`.
+    effects: Vec<Range<usize>>,
+}
+
+impl Sorted {
+    /// The number of different effects is much lower than the number of labels, so a hash table
+    /// groups the labels by effects faster than a sort does.
+    fn new(labels: &[Label]) -> Result<Self, TryReserveError> {
+        let mut found: FxHashMap<Effects, u32> = FxHashMap::default();
+        let mut counts: Vec<(Effects, usize)> = Vec::new();
+        let mut class_of: Vec<u32> = Vec::new();
+        class_of.try_reserve_exact(labels.len())?;
+        for label in labels {
+            let effects = label.state.effects;
+            let class = *found.entry(effects).or_insert_with(|| {
+                counts.push((effects, 0));
+                counts.len() as u32 - 1
+            });
+            counts[class as usize].1 += 1;
+            class_of.push(class);
+        }
+        let mut classes: Vec<usize> = (0..counts.len()).collect();
+        classes.sort_unstable_by_key(|&class| counts[class].0);
+        let mut next = vec![0; counts.len()];
+        let mut effects = Vec::with_capacity(counts.len());
+        let mut start = 0;
+        for class in classes {
+            let end = start + counts[class].1;
+            next[class] = start;
+            effects.push(start..end);
+            start = end;
+        }
+        let mut order = Vec::new();
+        order.try_reserve_exact(labels.len())?;
+        order.resize(labels.len(), Packed(0));
+        for ((i, label), class) in (0..).zip(labels).zip(class_of) {
+            let next = &mut next[class as usize];
+            order[*next] = Packed::new(label, i);
+            *next += 1;
+        }
+        for range in &effects {
+            order[range.clone()].sort_unstable();
+        }
+        Ok(Self { order, effects })
+    }
+
+    /// The labels of each `Label::key`.
+    fn groups(&self) -> impl Iterator<Item = &[Packed]> {
+        let key = |x: &Packed| x.progress_and_durability();
+        (self.effects.iter())
+            .flat_map(move |range| self.order[range.clone()].chunk_by(move |a, b| key(a) == key(b)))
+    }
 }
 
 /// Remove each label that differs from another one only in durability and timers and is covered by
@@ -351,9 +426,8 @@ fn prune(same_depth: &mut SameDepth<Label>) {
 /// Labels with different CP or quality are not compared, because that takes many more comparisons
 /// and removes few more labels. The labels must be those that `prune` keeps, so that no two of
 /// them cover each other. If there is no memory, keep all labels.
-fn remove_shorter_timers(same_depth: &mut SameDepth<Label>, rule: WasteNotRule) {
+fn remove_shorter_timers(labels: &mut Vec<Label>, rule: WasteNotRule) {
     const NONE: u32 = u32::MAX;
-    let labels = same_depth.as_mut_slice();
     let len = labels.len();
     // The last label with each fingerprint, and for each label the one before it.
     let mut last = FxHashMap::default();
@@ -388,7 +462,7 @@ fn remove_shorter_timers(same_depth: &mut SameDepth<Label>, rule: WasteNotRule) 
             used += 1;
         }
     }
-    same_depth.truncate(used);
+    labels.truncate(used);
 }
 
 /// Split the labels into parts of at most `PART`. A part can hold several
