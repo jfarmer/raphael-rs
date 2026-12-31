@@ -3,7 +3,7 @@ use crate::{
     AtomicFlag, BuildError, Complete, Encoding, Interrupted, NoWalk, Node, OneScore, Outcomes,
     Points, Position, Walk, X8,
     buffers::{Buffers, Window},
-    fill::Moves,
+    fill::{Filled, Moves},
     graph::{KnownNode, NodeId, NodeMap, unique_number},
     layout::{Layer, Layout, Strip},
     memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, vec_bytes},
@@ -319,6 +319,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             layout: self.layout.clone(),
             most_demand: self.most_demand,
             groups: Vec::new(),
+            ends: Vec::new(),
             filled: 0,
         })
     }
@@ -466,6 +467,8 @@ pub struct Table<N, C: Encoding> {
     /// The cells of each group of layers. Each group has its own allocation, so freeing the last ones
     /// does not move the others.
     groups: Vec<Buffer<C::Cell>>,
+    /// See `Filled::ends`, for each layer.
+    ends: Vec<Vec<u32>>,
     /// The number of layers that are filled.
     filled: usize,
     /// The memory of `layout` and of the list of the groups.
@@ -654,7 +657,11 @@ impl<N: Node, C: Encoding> Table<N, C> {
             let Layer { rows, group, .. } = self.layout.layers[t];
             if let Some(buffers) = &mut buffers {
                 let mut layer = buffers.next();
-                plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut layer);
+                let mut ends = Vec::new();
+                let earlier = buffers.layers().zip(self.ends.iter().rev());
+                let earlier = earlier.map(|(cells, ends)| Filled { cells, ends });
+                plan.fill_layer(t, self.rows.nodes.len(), earlier, &mut layer, &mut ends);
+                self.ends.push(ends);
                 if group == self.groups.len() {
                     let mut cells = next_group();
                     // `new_groups` returns either all cells or none.
@@ -672,7 +679,11 @@ impl<N: Node, C: Encoding> Table<N, C> {
                 buffers.push(layer, t, &self.layout);
             } else {
                 let mut layer = next_group();
-                plan.fill_layer(t, rows, self.groups.iter().rev(), &mut layer);
+                let mut ends = Vec::new();
+                let earlier = self.groups.iter().zip(&self.ends).rev();
+                let earlier = earlier.map(|(cells, ends)| Filled { cells, ends });
+                plan.fill_layer(t, rows, earlier, &mut layer, &mut ends);
+                self.ends.push(ends);
                 self.groups.push(layer);
             }
             self.filled += 1;
@@ -835,6 +846,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             None => layers,
         };
         self.table.groups.truncate(layers);
+        self.table.ends.truncate(layers);
         self.table.filled = layers;
     }
 
