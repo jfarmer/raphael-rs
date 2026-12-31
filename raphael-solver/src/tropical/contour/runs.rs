@@ -173,3 +173,82 @@ pub(super) fn join(
     left.extend_from_slice(waiting.0);
     Ok(left)
 }
+
+#[test]
+fn join_removes_exactly_the_covered_labels() {
+    use super::LabelFields;
+    use crate::tropical::tests::settings;
+    use rand::{Rng, SeedableRng};
+    use raphael_sim::{Action, SimulationState};
+
+    let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0);
+    let mut parent = 0;
+    let mut labels = |count| -> Vec<Label> {
+        let mut label = || {
+            let mut state = root;
+            state.effects.set_inner_quiet(rng.random_range(0..4));
+            state.progress = rng.random_range(0..4);
+            state.cp = rng.random_range(0..5);
+            state.durability = rng.random_range(0..5);
+            state.quality = rng.random_range(0..5);
+            state.unreliable_quality = rng.random_range(0..3);
+            parent += 1;
+            Label::from(LabelFields {
+                state,
+                duration: rng.random_range(0..4),
+                upper: rng.random_range(0..3),
+                parent,
+                action: None,
+            })
+        };
+        (0..count).map(|_| label()).collect()
+    };
+    let parents = |labels: &[Label]| {
+        let mut parents: Vec<u32> = labels.iter().map(|label| label.parent).collect();
+        parents.sort_unstable();
+        parents
+    };
+    for (round, ceiling) in [10, 5]
+        .map(|upper| Ceiling::from_root(10, Some(upper)).unwrap())
+        .into_iter()
+        .flat_map(|ceiling| (0..200).map(move |round| (round, ceiling)))
+    {
+        let steps = Steps::Same(ceiling);
+        let covers =
+            |a: &Label, b: &Label, steps| a.key() == b.key() && a.term(steps).covers(b.term(steps));
+        // Of labels that cover each other, the one with the lowest `upper` and `parent` is kept.
+        let left = |labels: &[Label]| -> Vec<Label> {
+            let better = |a: &Label, b: &Label| {
+                covers(a, b, steps)
+                    && (!covers(b, a, steps) || (a.upper, a.parent) < (b.upper, b.parent))
+            };
+            let is_left = |b: &&Label| !labels.iter().any(|a| better(a, b));
+            labels.iter().filter(is_left).copied().collect()
+        };
+        let new = labels(100);
+        let [shorter, same, mut waiting] =
+            [round % 3 * 20, round % 5 * 10, round % 7 * 10].map(|count| {
+                let mut labels = left(&labels(count));
+                labels.sort_unstable_by_key(Label::key);
+                labels
+            });
+        // `join` expects that no expanded label covers a waiting one.
+        waiting.retain(|b| {
+            !(shorter.iter().any(|a| covers(a, b, Steps::Fewer))
+                || same.iter().any(|a| covers(a, b, steps)))
+        });
+        let mut expected = left(&new);
+        expected.retain(|b| {
+            !(shorter.iter().any(|a| covers(a, b, Steps::Fewer))
+                || same.iter().chain(&waiting).any(|a| covers(a, b, steps)))
+        });
+        let old = waiting
+            .iter()
+            .filter(|b| !expected.iter().any(|a| covers(a, b, steps)));
+        let expected: Vec<Label> = old.chain(&expected).copied().collect();
+        let actual = join(&new, &waiting, &shorter, &same, ceiling).unwrap();
+        assert!(actual.is_sorted_by_key(Label::key));
+        assert_eq!(parents(&actual), parents(&expected));
+    }
+}

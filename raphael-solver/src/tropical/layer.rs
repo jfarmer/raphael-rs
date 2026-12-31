@@ -15,8 +15,9 @@ const _: () = assert!(GROUPS.is_power_of_two());
 /// quarter of a layer.
 const GROUPS_AT_ONCE: usize = 4;
 
-/// Most layers are small. Giving their groups to other threads would take longer than the work.
-pub(super) const SMALL_LAYER: usize = 1 << 15;
+/// Giving the groups of a small layer to other threads would take longer than the work. The groups
+/// of a larger layer have on average at least 128 labels, as many as a task of `Expansion` has.
+pub(super) const SMALL_LAYER: usize = GROUPS * 128;
 
 /// Fewer waiting labels than this are not pruned before their layer is taken.
 const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
