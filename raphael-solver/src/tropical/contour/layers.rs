@@ -1,5 +1,6 @@
 //! The labels of one depth and the history of expanded ones.
 use super::{Label, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling};
+use crate::probe::Order;
 use crate::tropical::layer::{EffectsKey, GROUPS, SMALL_LAYER};
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::Arc};
@@ -66,7 +67,7 @@ impl SortedLabels {
     /// Return the `width` best labels and the others. Neither keeps the memory of `self`, which is
     /// often much larger than the best labels. The choice does not depend on the order of labels
     /// with the same key.
-    fn split(self, width: NonZeroUsize) -> Result<(Self, Self), TryReserveError> {
+    fn split(self, width: NonZeroUsize, order: Order) -> Result<(Self, Self), TryReserveError> {
         let Self(labels) = self;
         let width = width.get();
         if labels.len() <= width {
@@ -74,7 +75,25 @@ impl SortedLabels {
         }
         let mut ranks = Vec::new();
         ranks.try_reserve_exact(labels.len())?;
-        ranks.extend(labels.iter().map(Label::rank));
+        match order {
+            Order::Upper => ranks.extend(labels.iter().map(Label::rank)),
+            Order::Part { part, whole } => {
+                ranks.extend(labels.iter().map(|x| x.rank_by_part(part, whole)));
+            }
+            Order::Key => {
+                let mut run = Vec::new();
+                for labels in labels.chunk_by(|a, b| a.key() == b.key()) {
+                    run.clear();
+                    run.extend(labels.iter().map(|x| Reverse(x.rank())));
+                    run.sort_unstable();
+                    ranks.extend(labels.iter().map(|x| {
+                        let place = run.partition_point(|&y| y < Reverse(x.rank()));
+                        super::sort_key([super::reversed(place as u16), x.upper, x.quality, x.cp])
+                    }));
+                }
+            }
+        }
+        let all = ranks.clone();
         let (better, &mut rank, _) = ranks.select_nth_unstable_by_key(width - 1, |&x| Reverse(x));
         let better = better.iter().filter(|&&x| x > rank).count();
         // No two labels have the same rank, key and durability, because one of them would cover
@@ -82,16 +101,15 @@ impl SortedLabels {
         let tie = |label: &Label| (label.key(), label.durability);
         let mut ties = Vec::new();
         ties.try_reserve_exact(ranks.iter().filter(|&&x| x == rank).count())?;
-        ties.extend(labels.iter().filter(|x| x.rank() == rank).map(tie));
+        ties.extend((labels.iter().zip(&all)).filter(|&(_, &x)| x == rank).map(|(x, _)| tie(x)));
         let (_, &mut last, _) = ties.select_nth_unstable(width - better - 1);
         let (mut best, mut others) = (Vec::new(), Vec::new());
         best.try_reserve_exact(width)?;
         others.try_reserve_exact(labels.len() - width)?;
-        for label in labels {
-            let waits = label.rank() < rank || (label.rank() == rank && tie(&label) > last);
+        for (label, x) in labels.into_iter().zip(all) {
+            let waits = x < rank || (x == rank && tie(&label) > last);
             if waits { &mut others } else { &mut best }.push(label);
         }
-        debug_assert_eq!(best.len(), width);
         Ok((Self(best), Self(others)))
     }
 }
@@ -302,13 +320,14 @@ impl Layers {
         width: NonZeroUsize,
         cut: Cut,
         ceiling: Ceiling,
+        order: Order,
     ) -> Result<Arc<SortedLabels>, TryReserveError> {
         let depth = queued.depth();
         let row = usize::from(depth);
         grow(&mut self.waiting, row)?;
         let waiting = std::mem::take(&mut self.waiting[row]);
         let sources = into_sources(queued, waiting, cut, ceiling, &self.expanded)?;
-        let (sources, waiting) = sources.split(width)?;
+        let (sources, waiting) = sources.split(width, order)?;
         self.waiting[row] = waiting;
         // A later pass finds new labels of this depth only if labels of a shorter length wait. Only
         // new labels are compared with the rows before this depth.

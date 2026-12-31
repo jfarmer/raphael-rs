@@ -1,4 +1,4 @@
-"""profile.py <measure|cachegrind> <programs> <crafts> <machine> <machines> <output>
+"""profile.py <measure|orders|cachegrind> <programs> <crafts> <machine> <machines> <output>
 
 measure: base gives the answer, then in rotated order three rounds of base, time, known and known-wide, and one count. 4 threads.
 cachegrind: the instructions and simulated cache misses of base by source line, 1 thread, four crafts at once."""
@@ -35,6 +35,25 @@ def measure(job):
     return dict(job, cpu=cpu, machine=int(machine), runs=runs)
 
 
+def orders(job):
+    """Two rounds of other ranks, and of one pass that knows a macro with a quarter, a half and all of the base quality less than the best one."""
+    craft, runs = job["craft"], collections.defaultdict(list)
+    first = run([f"{programs}/probe", craft, "300"], 4)
+    if first["answer"].count(",") != 2:
+        return dict(job, first=first)
+    quality, steps, _ = map(int, first["answer"].split(","))
+    base = int(craft.split(",")[5])
+    modes = dict(off=["off"], estimate=["estimate"], half=["half"], key=["key"])
+    for name, part in [("wide", 0), ("wide-quarter", 0.25), ("wide-half", 0.5), ("wide-one", 1)]:
+        known = max(0, quality - round(part * base))
+        modes[name] = ["known-wide", f"{known},{steps if part == 0 else 65535}"]
+    names = list(modes)
+    for turn in range(2):
+        for name in names[4 * turn:] + names[:4 * turn]:
+            runs[name].append(run([f"{programs}/probe", craft, "300", *modes[name]], 4))
+    return dict(job, cpu=cpu, machine=int(machine), runs=runs)
+
+
 def cachegrind(job):
     with tempfile.NamedTemporaryFile(delete=False) as out:
         pass
@@ -65,6 +84,8 @@ def cachegrind(job):
 with open(output, "w") as out:
     if kind == "measure":
         done = map(measure, crafts[int(machine)::int(machines)])
+    elif kind == "orders":
+        done = map(orders, [job for job in crafts if job["passes"]][int(machine)::int(machines)])
     else:
         # The fastest crafts of each group that search in passes.
         groups = collections.defaultdict(list)

@@ -99,8 +99,8 @@ fn log() -> String {
         .map(|p| {
             let (quality, steps) = p.best.unwrap_or((0, 0));
             format!(
-                r#"[{},{quality},{steps},{},{:?},{:?}]"#,
-                p.width as u32, p.nanos, p.phases, p.counts
+                r#"[{},{quality},{steps},{},{:?},{:?},{}]"#,
+                p.width as u32, p.nanos, p.phases, p.counts, p.expanded
             )
         })
         .collect();

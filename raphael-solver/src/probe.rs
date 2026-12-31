@@ -14,6 +14,36 @@ pub enum Mode {
     Known,
     /// The same, and its first pass has no limit.
     KnownWide,
+    /// Other ranks. See `Order`.
+    Estimate,
+    Half,
+    Key,
+}
+
+/// How a pass chooses labels.
+#[derive(Clone, Copy)]
+pub(crate) enum Order {
+    /// The upper bound first, as today.
+    Upper,
+    /// `quality + (upper - quality) * part / whole` first.
+    Part { part: u32, whole: u32 },
+    /// The best label of each key first, then the second one of each key.
+    Key,
+}
+
+impl Order {
+    /// `best` is the quality of the best macro so far, and `ceiling` the bound of the initial state.
+    pub fn new(best: Option<u16>, ceiling: u16) -> Self {
+        match (mode(), best) {
+            (Mode::Estimate, Some(best)) if best < ceiling => Self::Part {
+                part: best.into(),
+                whole: ceiling.into(),
+            },
+            (Mode::Half, _) => Self::Part { part: 1, whole: 2 },
+            (Mode::Key, _) => Self::Key,
+            _ => Self::Upper,
+        }
+    }
 }
 
 static MODE: OnceLock<(Mode, Option<(u16, u16)>)> = OnceLock::new();
@@ -54,6 +84,8 @@ pub struct Pass {
     /// Quality and steps of the best macro after the pass.
     pub best: Option<(u16, u16)>,
     pub nanos: u64,
+    /// The labels expanded since the start.
+    pub expanded: usize,
     pub phases: Vec<u64>,
     pub counts: Vec<u64>,
 }
@@ -68,6 +100,9 @@ pub fn start(mode: &str, answer: Option<(u16, u16)>) {
         "time" => Mode::Time,
         "known" => Mode::Known,
         "known-wide" => Mode::KnownWide,
+        "estimate" => Mode::Estimate,
+        "half" => Mode::Half,
+        "key" => Mode::Key,
         _ => panic!("unknown mode {mode}"),
     };
     assert!(MODE.set((mode, answer)).is_ok());
@@ -130,12 +165,13 @@ impl Drop for Local {
     }
 }
 
-pub(crate) fn end_pass(width: usize, best: Option<(u16, u16)>, nanos: u64) {
+pub(crate) fn end_pass(width: usize, best: Option<(u16, u16)>, nanos: u64, expanded: usize) {
     let take = |values: &[AtomicU64]| values.iter().map(|x| x.swap(0, Relaxed)).collect();
     PASSES.lock().unwrap().push(Pass {
         width,
         best,
         nanos,
+        expanded,
         phases: take(&NANOS),
         counts: take(&NUMBERS),
     });

@@ -81,7 +81,12 @@ fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>,
         beam.search_pass(width, stats)?;
         let best = beam.best_finish.as_ref();
         let best = best.map(|x| (x.score.quality, x.score.steps));
-        probe::end_pass(width.get(), best, start.elapsed().as_nanos() as u64);
+        probe::end_pass(
+            width.get(),
+            best,
+            start.elapsed().as_nanos() as u64,
+            stats.expanded_labels,
+        );
         width = width.saturating_mul(TWICE);
     }
     Ok(beam.best_finish)
@@ -203,6 +208,18 @@ impl Label {
     /// A pass expands the labels with the highest ranks. The others wait.
     fn rank(&self) -> u64 {
         sort_key([self.upper, self.quality, self.cp, reversed(self.duration)])
+    }
+
+    /// The rank with `quality + (upper - quality) * part / whole` in place of `upper`.
+    fn rank_by_part(&self, part: u32, whole: u32) -> u64 {
+        let earns = u32::from(self.upper.saturating_sub(self.quality));
+        let estimate = u32::from(self.quality.min(self.upper)) + earns * part / whole;
+        sort_key([
+            estimate as u16,
+            self.quality,
+            self.cp,
+            reversed(self.duration),
+        ])
     }
 }
 

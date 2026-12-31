@@ -11,7 +11,7 @@ use super::{
     expand::{Cut, Expansion},
     layers::Layers,
 };
-use crate::probe::{self, Count, Local, Mode, Phase, timed};
+use crate::probe::{self, Count, Local, Mode, Order, Phase, timed};
 use dp_tables::memory::SearchMemory;
 
 /// The duration of a macro with more steps might not fit in a `u16`. No action takes more
@@ -78,8 +78,10 @@ impl<'a> Beam<'a> {
         while let Some(layer) = self.next_length()? {
             let depth = layer.depth();
             let cut = self.score_to_beat();
+            let best = self.best_finish.as_ref().map(|best| best.score.quality);
+            let order = Order::new(best, ceiling.upper());
             let best = timed(Phase::take_best, || {
-                self.layers.take_best(layer, width, cut, ceiling)
+                self.layers.take_best(layer, width, cut, ceiling, order)
             })?;
             self.expand(best.as_slice(), depth, cut, stats)?;
         }
