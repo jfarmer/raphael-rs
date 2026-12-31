@@ -1,3 +1,4 @@
+use bump_scope::BumpPool;
 use raphael_sim::*;
 use rayon::prelude::*;
 
@@ -73,8 +74,9 @@ impl<'a> MacroSolver<'a> {
         );
 
         self.last_solve_runtime_stats = MacroSolverStats::default();
+        let allocator = BumpPool::default();
         let mut quality_ub_solver =
-            QualityUbSolver::new(self.settings, self.interrupt_signal.clone());
+            QualityUbSolver::new(self.settings, self.interrupt_signal.clone(), &allocator);
         let mut step_lb_solver = StepLbSolver::new(self.settings, self.interrupt_signal.clone());
 
         let _total_time = ScopedTimer::new("Total Time");
@@ -218,9 +220,9 @@ struct WorkerResult {
     best_intermediate_solution: Option<Solution>,
 }
 
-struct WorkerData<'main> {
+struct WorkerData<'main, 'alloc> {
     settings: &'main SolverSettings,
-    quality_ub_solver: &'main QualityUbSolver,
+    quality_ub_solver: &'main QualityUbSolver<'alloc>,
     step_lb_solver: &'main StepLbSolver,
     search_queue: &'main SearchQueue,
     min_accepted_score: SearchScore,
@@ -228,7 +230,7 @@ struct WorkerData<'main> {
     best_intermediate_solution: Option<Solution>,
 }
 
-impl<'main> WorkerData<'main> {
+impl<'main, 'alloc> WorkerData<'main, 'alloc> {
     fn finalize(mut self) -> WorkerResult {
         self.candidate_states
             .sort_by_key(|candidate| candidate.score);

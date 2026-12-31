@@ -48,18 +48,6 @@ impl From<std::collections::TryReserveError> for SolverException {
     }
 }
 
-impl From<dp_tables::BuildError> for SolverException {
-    fn from(error: dp_tables::BuildError) -> Self {
-        use dp_tables::{BuildError, Refusal};
-        match error {
-            BuildError::Interrupted => Self::Interrupted,
-            BuildError::NoWalk(_) => Self::NoSolution,
-            BuildError::Refused(Refusal::OutOfMemory) => Self::OutOfMemory,
-            BuildError::Refused(refusal) => Self::InternalError(format!("{refusal:?}")),
-        }
-    }
-}
-
 impl From<dp_tables::memory::OutOfMemory> for SolverException {
     fn from(_: dp_tables::memory::OutOfMemory) -> Self {
         Self::OutOfMemory

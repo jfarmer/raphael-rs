@@ -41,15 +41,6 @@ pub(crate) struct MoveList<W> {
 }
 
 impl<W> MoveList<W> {
-    pub(crate) fn has_pairs(&self) -> bool {
-        !self.pairs.is_empty()
-    }
-
-    #[inline]
-    pub(crate) fn singles(&self, row: usize) -> &[Packed<W>] {
-        &self.singles[self.ends[row][0]..self.ends[row + 1][0]]
-    }
-
     pub fn new(rows: impl Iterator<Item: IntoIterator<Item = Move<W>>>) -> Self {
         let mut all = Self {
             singles: Vec::new(),

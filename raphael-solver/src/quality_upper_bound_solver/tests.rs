@@ -1,3 +1,4 @@
+use bump_scope::BumpPool;
 use raphael_sim::*;
 
 use crate::{
@@ -12,7 +13,12 @@ use super::QualityUbSolver;
 /// It is consistent if the step-lb of a parent state is never greater than the step-lb of a child state.
 /// It is admissible if the quality-ub of a state is never less than the quality of a reachable final state.
 fn check_consistency(solver_settings: SolverSettings) {
-    let mut solver = QualityUbSolver::new(solver_settings, crate::utils::AtomicFlag::default());
+    let allocator = BumpPool::default();
+    let mut solver = QualityUbSolver::new(
+        solver_settings,
+        crate::utils::AtomicFlag::default(),
+        &allocator,
+    );
     solver.precompute().unwrap();
     for state in generate_random_states(solver_settings, 1_000_000)
         .filter(|state| state.effects.combo() == Combo::None)
@@ -90,7 +96,12 @@ fn tricks_of_the_trade_reduced_cp_headroom() {
         ],
     )
     .unwrap();
-    let mut solver = QualityUbSolver::new(solver_settings, crate::utils::AtomicFlag::default());
+    let allocator = BumpPool::default();
+    let mut solver = QualityUbSolver::new(
+        solver_settings,
+        crate::utils::AtomicFlag::default(),
+        &allocator,
+    );
     solver.precompute().unwrap();
     // This must not error (state must already be precomputed).
     solver.quality_upper_bound(state).unwrap();
@@ -116,7 +127,12 @@ fn tricks_of_the_trade_skips_maximal_cp() {
         simulator_settings,
         allow_non_max_quality_solutions: true,
     };
-    let mut solver = QualityUbSolver::new(solver_settings, crate::utils::AtomicFlag::default());
+    let allocator = BumpPool::default();
+    let mut solver = QualityUbSolver::new(
+        solver_settings,
+        crate::utils::AtomicFlag::default(),
+        &allocator,
+    );
     // This must not error (child states must already be precomputed).
     solver.precompute().unwrap();
 }
@@ -144,7 +160,12 @@ fn durability_not_multiple_of_five() {
     // This state has 2 durability left, so it is not final.
     let state =
         SimulationState::from_macro(&simulator_settings, &[Action::BasicSynthesis]).unwrap();
-    let mut solver = QualityUbSolver::new(solver_settings, crate::utils::AtomicFlag::default());
+    let allocator = BumpPool::default();
+    let mut solver = QualityUbSolver::new(
+        solver_settings,
+        crate::utils::AtomicFlag::default(),
+        &allocator,
+    );
     solver.precompute().unwrap();
     // This must not error (state must already be precomputed).
     solver.quality_upper_bound(state).unwrap();

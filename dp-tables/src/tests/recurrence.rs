@@ -1,5 +1,5 @@
 use super::*;
-use crate::{all, from_root, one, one_if, per_node};
+use crate::{all, from_root, one, one_if};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn check_plan<C: Encoding>(
@@ -189,7 +189,8 @@ fn stopping_anywhere_takes_the_best_for_each_score_independently() {
             |_, e, _| e.cost(),
         )
         .unwrap()
-        .without_demand();
+        .without_demand(&scratch(&AtomicFlag::new()))
+        .unwrap();
     let new = all(&graph)
         .budget(BUDGET)
         .max_plus(|moves, b, score| one() + moves.best(|a| a.gain * score(a.to, b - a.edge.spends)))
@@ -398,65 +399,4 @@ fn a_free_move_can_finish_at_a_goal_node() {
         .fill(&stop)
         .unwrap();
     assert_eq!(table.bound(at(2, 0, 0)), Bound::AtMost(-2));
-}
-
-#[test]
-fn lookup_nodes_are_explored_without_creating_walks() {
-    let stop = AtomicFlag::new();
-    let explore = |limit| {
-        Graph::explore(0, limit, &stop, |node, out| {
-            if node == 0 {
-                out.include(1);
-                out.include(1);
-            } else {
-                out.to(1, step(1, 7));
-            }
-        })
-    };
-    assert_eq!(explore(1).err(), Some(Refusal::TooManyNodes.into()));
-    let graph = explore(2).unwrap();
-    assert_eq!(graph.node_count(), 2);
-    assert_eq!(graph.nodes().next().unwrap().1.count(), 0);
-    let table = per_node(&graph, |node| if node == 0 { 4 } else { 2 })
-        .max_plus(|moves, b, value| {
-            moves.best(|a| a.gain * (value(a.to, b - 1) + one_if(a.edge.ends)))
-        })
-        .unwrap()
-        .layout(&scratch(&stop))
-        .unwrap()
-        .earns(Capped { cap: 20 }, |e| e.scores[0])
-        .unwrap()
-        .reserve()
-        .unwrap()
-        .fill(&stop)
-        .unwrap();
-    assert_eq!(table.bound(at(0, 4, 0)), Bound::NoWalk);
-    assert_eq!(table.bound(at(1, 2, 0)), Bound::AtMost(14));
-    assert_eq!(table.bound(at(1, 3, 0)), Bound::Unknown);
-}
-
-#[test]
-fn a_refund_can_raise_the_budget_needed_by_a_child() {
-    let stop = AtomicFlag::new();
-    let graph = Graph::explore(0, 2, &stop, |node, out| {
-        if node == 0 {
-            out.to(1, (-2, 1));
-        } else {
-            out.to(1, (1, 3));
-        }
-    })
-    .unwrap();
-    let plan = per_node(&graph, |n| if n == 0 { 3 } else { 1 })
-        .fill_order(|n, b| b + if n == 0 { 3 } else { 0 })
-        .max_plus(|moves, b, value| {
-            moves.best(|a| a.gain * (value(a.to, b - a.edge.0) + one_if(true)))
-        })
-        .unwrap()
-        .layout(&scratch(&stop))
-        .unwrap()
-        .earns(Capped { cap: 100 }, |e| e.1)
-        .unwrap();
-    let table = plan.reserve().unwrap().fill(&stop).unwrap();
-    assert_eq!(table.bound(at(1, 5, 0)), Bound::AtMost(15));
-    assert_eq!(table.bound(at(0, 3, 0)), Bound::AtMost(16));
 }

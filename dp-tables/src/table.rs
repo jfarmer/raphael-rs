@@ -167,18 +167,6 @@ impl<N: Node> Rows<N> {
         self.stored[place.index as usize]
     }
 
-    pub(crate) fn owns(&self, place: Place) -> bool {
-        place.shape == self.shape
-    }
-
-    /// The layers of each node.
-    pub fn node_layers(&self) -> Vec<Option<NodeLayers>> {
-        let places = self.places.iter();
-        places
-            .map(|place| place.map(|place| place.layers))
-            .collect()
-    }
-
     /// The layers of the row that a node reads. The node needs only a part of them if another node
     /// of the row has more budget.
     pub fn row_layers(&self, node: NodeId) -> NodeLayers {
@@ -529,7 +517,10 @@ impl<N: Node, C: Encoding> Table<N, C> {
             budget,
             demand,
         } = position;
-        debug_assert!(self.rows.owns(place), "the place is from another shape");
+        debug_assert_eq!(
+            place.shape, self.rows.shape,
+            "the place is from another shape"
+        );
         let Ok(budget) = usize::try_from(budget) else {
             return no_walk;
         };
@@ -558,12 +549,6 @@ impl<N: Node, C: Encoding> Table<N, C> {
         })
     }
 
-    /// See [Self::row].
-    #[inline]
-    pub fn bounds(&self, place: Place, budget: i32) -> Bounds<'_, C> {
-        self.row(place, budget)
-    }
-
     /// The positions with one node and one budget, for a search that reads several of them together.
     ///
     /// # Panics
@@ -572,7 +557,8 @@ impl<N: Node, C: Encoding> Table<N, C> {
     /// from another shape.
     #[inline(always)]
     pub fn row(&self, place: Place, budget: i32) -> Bounds<'_, C> {
-        debug_assert!(self.rows.owns(place), "the place is from another shape");
+        let is_same = place.shape == self.rows.shape;
+        debug_assert!(is_same, "the place is from another shape");
         let empty = |above| Bounds {
             cells: self.cells,
             most_demand: self.most_demand,
@@ -738,16 +724,10 @@ impl<C: Encoding> Bounds<'_, C> {
     pub fn upper8(&self, demand: X8, no_walk: C::Score) -> [C::Score; 8] {
         demand.map(|demand| self.bound(demand, no_walk))
     }
-
-    /// See [Self::upper8].
-    #[inline]
-    pub fn bounds_x8(&self, demand: X8, no_walk: C::Score) -> [C::Score; 8] {
-        self.upper8(demand, no_walk)
-    }
 }
 
 impl Bounds<'_, Points> {
-    /// `bounds_x8` for the inner loop of a search that reads many tables with the same demands. Each
+    /// [Self::upper8] for the inner loop of a search that reads many tables with the same demands. Each
     /// demand must be from 0 to the one of the root. If there is no complete walk, the value is
     /// some number below half of `Points::no_walk`, which is negative.
     #[inline]
@@ -770,12 +750,12 @@ pub struct Growing<N, C: Encoding> {
 }
 
 impl<N: Node, C: Encoding> Growing<N, C> {
-    /// Fill the table up to `budget`. With `Scope::FromRoot`, this is the budget of the root. After an
+    /// Fill the table up to `budget`. With `from_root`, this is the budget of the root. After an
     /// error, the budgets that are filled stay.
     ///
     /// # Panics
     ///
-    /// Panics if `budget` is above the one in `Scope`.
+    /// Panics if `budget` is above the one of the recurrence.
     pub fn extend_to(&mut self, budget: u16, stop: &AtomicFlag) -> Result<(), BuildError> {
         let layers = self.plan.layers.up_to(budget);
         let most = self.plan.layers.count;
@@ -849,7 +829,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
     /// # Panics
     ///
     /// Panics if the bound is unknown, because `NoWalk` is a proof, and if the demand is above the one
-    /// of the root. Panics with `Scope::FromRoot` if the walk reads a demand that the table leaves out.
+    /// of the root. Panics with `from_root` if the walk reads a demand that the table leaves out.
     /// No walk from the root does.
     pub fn best_walk(&self, from: Position<N>) -> Result<Walk, NoWalk>
     where

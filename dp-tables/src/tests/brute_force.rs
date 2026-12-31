@@ -4,7 +4,7 @@ use crate::{AtomicFlag, Complete, Cost, Cover, End, Graph, Outcomes};
 use rand::{Rng, rngs::StdRng};
 use std::{collections::HashSet, sync::Arc};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Edge {
     pub to: usize,
     pub spends: i32,

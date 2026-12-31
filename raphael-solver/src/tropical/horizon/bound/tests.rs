@@ -65,7 +65,7 @@ fn values(g: &PriceGraph, table: &PriceTable, k: u8) -> Vec<i32> {
     let nodes = g.graph.nodes().map(|(node, _)| {
         let node = g.graph.find(node).unwrap();
         let place = g.for_prices(table.price).place(node).unwrap();
-        let bounds = table.table.table().bounds(place, k.into());
+        let bounds = table.table.table().row(place, k.into());
         demands
             .clone()
             .map(move |demand| bounds.bound(demand, NO_WALK))

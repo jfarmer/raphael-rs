@@ -68,19 +68,6 @@ pub fn from_root<N: Node, E>(graph: &Graph<N, E>) -> Domain<'_, N, E> {
     }
 }
 
-/// Give each node a starting budget for lookups. The planner includes every position those
-/// starts can read, even if a move refunds more than the child's starting budget.
-pub fn per_node<N: Node, E>(
-    graph: &Graph<N, E>,
-    budget: impl Fn(N) -> u16,
-) -> Budgeted<'_, N, E, impl Fn(&N) -> u16> {
-    let limits: Vec<_> = graph.parts.nodes.iter().copied().map(budget).collect();
-    let max = limits.iter().copied().max().unwrap_or(0);
-    let mut domain = all(graph).budget(max);
-    domain.limits = Some(limits);
-    domain
-}
-
 /// A graph and the set of positions the caller needs.
 pub struct Domain<'g, N, E> {
     graph: &'g Graph<N, E>,
@@ -93,7 +80,6 @@ impl<'g, N: Node, E> Domain<'g, N, E> {
         Budgeted {
             graph: self.graph,
             scope: (self.scope)(limit),
-            limits: None,
             order: Time::budget(),
             demand: (),
         }
@@ -104,7 +90,6 @@ impl<'g, N: Node, E> Domain<'g, N, E> {
 pub struct Budgeted<'g, N, E, K, D = ()> {
     graph: &'g Graph<N, E>,
     scope: Scope,
-    limits: Option<Vec<u16>>,
     order: Time<K>,
     demand: D,
 }
@@ -133,7 +118,6 @@ impl<'g, N: Node, E, K> Budgeted<'g, N, E, K> {
         Budgeted {
             graph: self.graph,
             scope: self.scope,
-            limits: self.limits,
             order,
             demand: (),
         }
@@ -144,7 +128,6 @@ impl<'g, N: Node, E, K> Budgeted<'g, N, E, K> {
         Budgeted {
             graph: self.graph,
             scope: self.scope,
-            limits: self.limits,
             order: self.order,
             demand: amount.into(),
         }
@@ -374,7 +357,6 @@ type Records = Vec<(Cost, Cover)>;
 
 /// The moves available at one node.
 pub struct Alternatives<'a, N, E> {
-    node: N,
     graph: &'a Graph<N, E>,
     moves: &'a [Outcomes<(NodeId, EdgeId)>],
     records: &'a mut Records,
@@ -398,10 +380,6 @@ impl<'a> Add<Best<'a, ()>> for One {
 }
 
 impl<'a, N: Node, E> Alternatives<'a, N, E> {
-    pub fn node(&self) -> N {
-        self.node
-    }
-
     /// Maximize over moves, taking the worse result of a paired move.
     /// The closure describes each outcome exactly once in graph order.
     pub fn best<F>(self, mut value: impl FnMut(Transition<'_, N, E>) -> Term<N, F>) -> Best<'a, F> {
@@ -443,9 +421,8 @@ impl<N: Node, E, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
         records
             .try_reserve_exact(parts.edges.len())
             .map_err(|_| Refusal::OutOfMemory)?;
-        for (index, (&node, moves)) in parts.nodes.iter().zip(parts.moves.iter()).enumerate() {
+        for (index, moves) in parts.moves.iter().enumerate() {
             let best = rule(Alternatives {
-                node,
                 graph: self.graph,
                 moves,
                 records: &mut records,
@@ -454,13 +431,11 @@ impl<N: Node, E, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
                 return Err(Refusal::InvalidRule { node: index }.into());
             }
         }
-        let schedule = self.graph.schedule(
-            self.scope,
-            self.limits.as_deref(),
-            F::MODE,
-            self.order,
-            |EdgeId(i)| records[i as usize].0,
-        )?;
+        let schedule = self
+            .graph
+            .schedule(self.scope, F::MODE, self.order, |EdgeId(i)| {
+                records[i as usize].0
+            })?;
         Ok(Recurrence {
             schedule,
             demand,
@@ -478,8 +453,7 @@ impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K, i32> {
             Budget,
             Demand,
             fn(N, Remaining, Demand) -> Continuation<N>,
-        ) -> Best<'_, Stop<EXACT>>
-        + Sync,
+        ) -> Best<'_, Stop<EXACT>>,
     ) -> Result<Recurrence<N, E>, BuildError> {
         let demand = self.demand;
         self.record(demand, |moves| rule(moves, Budget(0), Demand(0), next))
@@ -494,8 +468,7 @@ impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
             Alternatives<'_, N, E>,
             Budget,
             fn(N, Remaining) -> Continuation<N>,
-        ) -> Best<'_, F>
-        + Sync,
+        ) -> Best<'_, F>,
     ) -> Result<Recurrence<N, E>, BuildError> {
         self.record(0, |moves| {
             rule(moves, Budget(0), |n, left| next(n, left, Demand(0)))
@@ -504,6 +477,8 @@ impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
 }
 
 impl<N: Node, E: Send + Sync> Recurrence<N, E> {
+    /// Lever, speed only. With `from_root`, the crate puts nodes that expensive moves read first,
+    /// because that makes the buffers smallest. `key` orders the others.
     #[must_use]
     pub fn node_order<K: Ord>(self, key: impl Fn(&N) -> K) -> Self {
         Self {
@@ -512,6 +487,9 @@ impl<N: Node, E: Send + Sync> Recurrence<N, E> {
         }
     }
 
+    /// Lever, speed and memory only. Nodes of a group share a row while the crate computes which demands
+    /// each budget needs. A group whose nodes cover different amounts makes the table wider than
+    /// necessary. The crate never puts nodes with different shifts in one group.
     #[must_use]
     pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
         Self {
