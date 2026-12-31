@@ -837,7 +837,7 @@ pub(crate) fn highest_costs<I: Iterator<Item = (u32, u16)>>(
 }
 
 /// The moves that no other one beats. The first one of equal moves stays.
-fn without_beaten<C: Encoding>(
+pub(crate) fn without_beaten<C: Encoding>(
     moves: &[Move<C::Weight>],
     complete: Complete,
     cells: C,

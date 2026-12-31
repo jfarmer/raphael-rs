@@ -117,6 +117,7 @@ impl<'a> HorizonSolver<'a> {
         Ok(HorizonResult::Handoff)
     }
 
+    #[inline(never)]
     fn fastest_finish(
         &mut self,
         steps: NonZeroU8,
@@ -134,6 +135,7 @@ impl<'a> HorizonSolver<'a> {
     }
 }
 
+#[inline(never)]
 pub(super) fn shortest_at_full_quality(
     query: &Query<'_>,
     stats: &mut Statistics,
@@ -215,6 +217,7 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
+#[inline(never)]
 fn prune(same_depth: &mut SameDepth<Label>) {
     let labels = same_depth.as_mut_slice();
     let Some(slowest) = labels.iter().map(|x| usize::from(x.slow_steps)).max() else {
@@ -309,6 +312,14 @@ impl Checks<'_> {
 
     /// Contour's bound is not checked, because its result is the same for every number of steps.
     fn count(&self, labels: &[Label]) -> LabelCounts {
+        crate::probe::IS_PAUSED.set(true);
+        let counts = self.count_labels(labels);
+        crate::probe::IS_PAUSED.set(false);
+        counts
+    }
+
+    #[inline(never)]
+    fn count_labels(&self, labels: &[Label]) -> LabelCounts {
         let runs = || labels.chunk_by(|a, b| a.state.effects == b.state.effects);
         let allowed = |steps_fewer| runs().map(|run| self.count_run(run, steps_fewer)).sum();
         LabelCounts {
@@ -338,6 +349,7 @@ impl Checks<'_> {
         counts.sum()
     }
 
+    #[inline(never)]
     fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
         // An unfinished child cannot finish if its bound is negative.
         let min_upper = 0;
@@ -536,6 +548,7 @@ impl<'a> HorizonSolver<'a> {
         }))
     }
 
+    #[inline(never)]
     fn price_bound(
         query: &Query<'_>,
         settings: HorizonSettings,

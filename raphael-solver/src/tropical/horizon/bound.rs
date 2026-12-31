@@ -22,7 +22,7 @@ use crate::tropical::{
     state_block::States,
     view::{self, Change, Counted, Craft, Edge, Losses, Setup, State, horizon::Terms},
 };
-use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
+use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS, probe};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
@@ -266,6 +266,7 @@ pub(super) struct PriceGraph {
 }
 
 impl PriceGraph {
+    #[inline(never)]
     pub(super) fn new(
         settings: CheckedSettings,
         axis: Axis,
@@ -624,6 +625,7 @@ impl PriceTables {
     /// Add the cuts of the tables to `cuts`, and return the prices that attain the least level that
     /// all of them allow. Return `None` if a table with these prices would lower the bound of the
     /// root by at most `TOLERANCE`, or if there cannot be a new table with these prices.
+    #[inline(never)]
     fn propose(&self, cuts: &mut RootCuts) -> Option<Proposal> {
         let length = cuts.length;
         // Preserve price order, including ties between supporting cuts.
@@ -670,6 +672,7 @@ impl PriceTables {
             lower,
         } = proposal;
         let mut added = PriceTable::new(&self.graph, price)?;
+        added.log_new("replace", length);
         // Drop the old table before filling the new one, which can then use its memory.
         if self.tables.len() >= self.least_tables {
             let indices = 0..self.tables.len();
@@ -680,7 +683,8 @@ impl PriceTables {
                 cuts.into_iter().all(|cut| lower.is_slack(cut))
             });
             if let Some(dropped) = slack.or_else(|| others.next()) {
-                self.tables.remove(dropped);
+                let dropped = self.tables.remove(dropped);
+                probe::log(format!("drop replace {}", dropped.id));
             }
         }
         added.extend(length, stop, stats)?;
@@ -704,8 +708,10 @@ impl PriceTables {
         self.tables.iter().rev()
     }
 
-    fn add(&mut self, price: Prices) -> Result<(), BuildError> {
-        self.tables.push(PriceTable::new(&self.graph, price)?);
+    fn add(&mut self, price: Prices, length: u8) -> Result<(), BuildError> {
+        let added = PriceTable::new(&self.graph, price)?;
+        added.log_new("build", length);
+        self.tables.push(added);
         Ok(())
     }
 
@@ -718,14 +724,20 @@ impl PriceTables {
     /// Free the lengths above `end`. `extend_to` fills them again.
     fn shorten_to(&mut self, end: u8) {
         for table in &mut self.tables {
+            let before = table.table.filled_cells();
             table.table.shorten_to(end.into());
+            let after = table.table.filled_cells();
+            if after < before {
+                probe::log(format!("shorten {} {before} {after}", table.id));
+            }
         }
     }
 
     /// Drop the oldest table, but keep the last one.
     fn drop_oldest(&mut self) -> Option<()> {
         (self.tables.len() > 1).then(|| {
-            self.tables.remove(0);
+            let dropped = self.tables.remove(0);
+            probe::log(format!("drop memory {}", dropped.id));
         })
     }
 
@@ -758,7 +770,9 @@ impl PriceTables {
         mut more: impl FnMut(&PriceTable) -> bool,
     ) -> Result<(), BuildError> {
         let excess = self.tables.len().saturating_sub(self.limit(end));
-        self.tables.drain(..excess);
+        for dropped in self.tables.drain(..excess) {
+            probe::log(format!("drop plan {}", dropped.id));
+        }
         for table in self.tables.iter_mut().rev() {
             table.extend(end, stop, stats)?;
             if !more(table) {
@@ -774,9 +788,34 @@ pub(super) struct PriceTable {
     /// `Prices::perfection` for each `perfection_index`.
     perfection: [MaxPlus<i32>; 4],
     pub(super) table: Growing<State, Points>,
+    id: usize,
 }
 
+/// The same function under several names, so that Callgrind tells the calls apart.
+macro_rules! fills {
+    ($($name:ident $number:literal),*) => {$(
+        #[inline(never)]
+        fn $name(
+            table: &mut PriceTable,
+            end: u8,
+            stop: &AtomicFlag,
+            stats: &mut Statistics,
+        ) -> Result<(), BuildError> {
+            std::hint::black_box($number);
+            table.fill(end, stop, stats)
+        }
+    )*};
+}
+fills!(fill_build_first 0, fill_build_second 1, fill_build_third 2, fill_build_later 3, fill_search_first 4, fill_search_later 5);
+
 impl PriceTable {
+    fn log_new(&self, maker: &str, length: u8) {
+        let Self { id, .. } = self;
+        let price = self.price.coordinates();
+        probe::log(format!("new {id} {maker} {length} {price:?}"));
+    }
+
+    #[inline(never)]
     pub(super) fn new(graph: &PriceGraph, price: Prices) -> Result<Self, BuildError> {
         let shape = graph.for_prices(price);
         let plan = shape.earns(Points, |edge| {
@@ -794,6 +833,7 @@ impl PriceTable {
             price,
             perfection,
             table: plan.into_growing(),
+            id: probe::next_table(),
         })
     }
 
@@ -803,9 +843,38 @@ impl PriceTable {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<(), BuildError> {
+        let is_building = probe::IS_BUILDING.load(std::sync::atomic::Ordering::Relaxed);
+        let fill = match (is_building, self.id) {
+            (true, 0) => fill_build_first,
+            (true, 1) => fill_build_second,
+            (true, 2) => fill_build_third,
+            (true, _) => fill_build_later,
+            (false, 0) => fill_search_first,
+            (false, _) => fill_search_later,
+        };
+        fill(self, end, stop, stats)
+    }
+
+    fn fill(
+        &mut self,
+        end: u8,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<(), BuildError> {
+        let timer = std::time::Instant::now();
         let filled = self.table.filled_cells();
+        let updates = self.table.update_count();
         let result = self.table.extend_to(end.into(), stop);
         let added = self.table.filled_cells() - filled;
+        if added > 0 {
+            probe::log(format!(
+                "extend {} {end} {filled} {} {} {:.6}",
+                self.id,
+                filled + added,
+                self.table.update_count() - updates,
+                timer.elapsed().as_secs_f64()
+            ));
+        }
         stats.bound_values = stats.bound_values.saturating_add(added);
         result
     }
@@ -935,9 +1004,10 @@ impl Bound {
         let mut stopped_early = false;
         let small_work =
             PlannedBound::small_work(&settings.simulator_settings, prices.graph.way_count());
-        while !prices.full(current) {
+        probe::IS_BUILDING.store(true, std::sync::atomic::Ordering::Relaxed);
+        while !prices.full(current) && prices.tables.len() < probe::most_tables() {
             let first_price = prices.tables.is_empty();
-            match prices.add(price) {
+            match prices.add(price, current) {
                 Ok(()) => {}
                 Err(BuildError::Interrupted) => return Err(BoundError::Interrupted),
                 Err(_) => break,
@@ -973,9 +1043,11 @@ impl Bound {
             // `enough` can plan Contour's bound, which takes time too.
             if work > small_work && enough(work) {
                 stopped_early = true;
+                probe::log(format!("built enough {current}"));
                 break;
             }
             let Some(proposal) = prices.propose(&mut RootCuts::new(current)) else {
+                probe::log(format!("built done {current}"));
                 break;
             };
             price = proposal.price;
@@ -994,6 +1066,17 @@ impl Bound {
         }
         if prices.tables.is_empty() {
             return Err(BoundError::Unavailable);
+        }
+        probe::IS_BUILDING.store(false, std::sync::atomic::Ordering::Relaxed);
+        for table in &prices.tables {
+            let margins: Vec<_> = (1..=current)
+                .filter(|&k| usize::from(k) < table.table.table().filled_count())
+                .map(|k| root.upper(table, k).max(NO_WALK) - root.target)
+                .collect();
+            probe::log(format!("margins {} {margins:?}", table.id));
+            if cfg!(feature = "count") {
+                probe::log(format!("moves {} {:?}", table.id, table.table.count_moves()));
+            }
         }
         // Give up at most one of these prices for longer tables.
         let last_candidate_length = if horizon == DEFAULT_HORIZON {
@@ -1026,6 +1109,7 @@ impl Bound {
         let prices = &mut self.prices;
         let work = prices.table_work(k);
         let affordable = |chosen_work| work <= search_work.saturating_sub(chosen_work);
+        probe::log(format!("length {k} {search_work} {work}"));
         if !affordable(self.chosen_work) {
             return Ok(Verdict::Unknown);
         }
@@ -1059,6 +1143,7 @@ impl Bound {
         // The first transition spends at least one step. No live successor
         // can ask for the whole horizon.
         self.prices.extend_all_to(horizon.get() - 1, stop, stats)?;
+        probe::log(format!("search {horizon}"));
         Ok(RemainingLayers {
             bound: self,
             remaining: horizon.get(),
@@ -1220,6 +1305,68 @@ impl<'a> BoundTable for LayerBound<'a> {
     }
 }
 
+impl Frozen<'_> {
+    /// Count which tables exclude the children.
+    #[inline(never)]
+    fn count(&self, states: States) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if probe::IS_PAUSED.get() {
+            return;
+        }
+        let ChildBound { bound, steps_left } = self.child;
+        let model = &bound.prices.graph.model;
+        let k = steps_left.get();
+        let quality = i32x8::splat(model.settings.max_quality().into());
+        let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
+        let resources = Resources::from(states);
+        let mut excluded = [0u64; 8];
+        let mut check = |places: Places, earned: i32x8, is_case: [bool; 8]| {
+            let (demand, reward) = (model.terms).project(progress, (quality - earned).at_least(0));
+            let target = reward * UNIT;
+            for (i, table) in bound.prices.newest_first().enumerate() {
+                let values = i32x8::new(table.bounds(k, places).cells_x8(demand.to_array()));
+                let MaxPlus(upper) = MaxPlus(values) * table.credit(resources, self.effects, k);
+                for (lane, excess) in (upper - target).to_array().into_iter().enumerate() {
+                    excluded[lane] |= u64::from(is_case[lane] && excess < 0) << i;
+                }
+            }
+        };
+        let unreliable = states.unreliable_quality;
+        check(self.nodes.normal, states.quality + unreliable, [true; 8]);
+        if let Some(poor) = self.nodes.poor {
+            check(poor, states.quality, unreliable.to_array().map(|x| x > 0));
+        }
+        let max_progress = i32::from(model.settings.max_progress());
+        for (lane, excluded) in excluded.into_iter().enumerate() {
+            let is_child = states.cp.to_array()[lane] >= 0
+                && states.durability.to_array()[lane] > 0
+                && states.progress.to_array()[lane] < max_progress;
+            if !is_child {
+                continue;
+            }
+            probe::CHILDREN.fetch_add(1, Relaxed);
+            if excluded == 0 {
+                probe::KEPT.fetch_add(1, Relaxed);
+            }
+            for (i, table) in bound.prices.newest_first().enumerate() {
+                let Some(counter) = probe::COUNTERS.get(table.id) else {
+                    continue;
+                };
+                let bit = 1 << i;
+                if excluded & (bit - 1) == 0 {
+                    counter.reads.fetch_add(1, Relaxed);
+                }
+                if excluded & bit != 0 {
+                    counter.excluded.fetch_add(1, Relaxed);
+                }
+                if excluded == bit {
+                    counter.alone.fetch_add(1, Relaxed);
+                }
+            }
+        }
+    }
+}
+
 impl FrozenBound for Frozen<'_> {
     /// `freeze` returns `None` if no steps are left, so a finished child is too short.
     const FINISHED: Finished = Finished::Drop;
@@ -1228,6 +1375,9 @@ impl FrozenBound for Frozen<'_> {
     /// of a table and the reward that is still needed, in units of `1 / UNIT`.
     #[inline]
     fn upper(&self, states: States) -> i32x8 {
+        if cfg!(feature = "count") {
+            self.count(states);
+        }
         let ChildBound { bound, steps_left } = self.child;
         let model = &bound.prices.graph.model;
         let k = steps_left.get();

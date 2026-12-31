@@ -78,6 +78,7 @@ fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>,
     Ok(beam.best_finish)
 }
 
+#[inline(never)]
 pub(super) fn best_at_any_length(
     query: &mut Query<'_>,
     stats: &mut Statistics,

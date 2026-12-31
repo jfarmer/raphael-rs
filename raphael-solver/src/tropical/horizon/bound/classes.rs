@@ -279,6 +279,7 @@ impl<'a> Classes<'a> {
         self.search(stop).unwrap_or(CapCheck::Unknown)
     }
 
+    #[inline(never)]
     fn search(&self, stop: &AtomicFlag) -> Result<CapCheck, Unsolved> {
         let model = &self.graph.model;
         let sim = &model.settings.simulator_settings;

@@ -1,0 +1,72 @@
+name: Price tables of Horizon
+
+on:
+  push:
+    branches: ["bench/horizon-tables"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build both programs
+        run: |
+          cd tables-probe
+          rustup toolchain install
+          export RUSTFLAGS=-Ctarget-cpu=x86-64-v2
+          cargo build --release
+          cp target/release/tables-probe solve
+          cargo build --release --features count
+          cp target/release/tables-probe solve-count
+      - name: Try two crafts
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy valgrind
+          python3 - <<'X'
+          import json
+          crafts = ["692,40,890,3680,491,598,100,0,4,0,0,0", "720,55,9700,11600,292,286,100,0,0,0,0,0"]
+          json.dump(dict(crafts=[dict(group="try", craft=c) for c in crafts]), open("try.json", "w"))
+          X
+          python3 tables-probe/count.py tables-probe/solve tables-probe/solve-count try.json 0 1 try.jsonl
+          head -c 30000 try.jsonl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: |
+            tables-probe/solve
+            tables-probe/solve-count
+
+  count:
+    needs: build
+    if: contains(github.event.head_commit.message, '[count]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+          path: program
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - run: |
+          chmod +x program/solve program/solve-count
+          python3 tables-probe/count.py program/solve program/solve-count tables-probe/crafts.json ${{ matrix.machine }} 5 counts-${{ matrix.machine }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: counts-${{ matrix.machine }}
+          path: counts-${{ matrix.machine }}.jsonl

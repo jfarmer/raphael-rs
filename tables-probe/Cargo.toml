@@ -1,0 +1,22 @@
+[package]
+name = "tables-probe"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[features]
+count = ["raphael-solver/count"]
+
+[dependencies]
+peak_alloc = "0.3"
+rayon = "1.11"
+raphael-sim = { path = "../raphael-sim" }
+raphael-solver = { path = "../raphael-solver" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+overflow-checks = false
+codegen-units = 1
+panic = "abort"

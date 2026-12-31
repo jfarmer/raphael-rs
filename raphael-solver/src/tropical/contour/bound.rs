@@ -20,6 +20,7 @@ pub(in crate::tropical) struct PlannedBound {
 }
 
 impl PlannedBound {
+    #[inline(never)]
     pub(in crate::tropical) fn new(
         settings: CraftSettings,
         quality: QualityRule,
@@ -71,6 +72,7 @@ impl PlannedBound {
     }
 
     /// The table, and why better ones were not built.
+    #[inline(never)]
     pub(super) fn build(
         self,
         stop: &AtomicFlag,

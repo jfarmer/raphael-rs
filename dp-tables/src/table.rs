@@ -688,6 +688,14 @@ impl<N: Node, C: Encoding> Table<N, C> {
             });
     }
 
+    pub fn filled_count(&self) -> usize {
+        self.filled
+    }
+
+    pub(crate) fn filled_layers(&self) -> usize {
+        self.filled
+    }
+
     fn assert_filled(&self, layer: usize, budget: usize) {
         let is_filled = layer < self.filled;
         assert!(is_filled, "the table is not filled up to budget {budget}");
@@ -744,7 +752,7 @@ impl Bounds<'_, Points> {
 
 /// A table that keeps its moves. `table` has the bounds so far.
 pub struct Growing<N, C: Encoding> {
-    plan: Plan<N, C>,
+    pub(crate) plan: Plan<N, C>,
     table: Table<N, C>,
     pub(crate) buffers: Option<Buffers<C::Cell>>,
 }
