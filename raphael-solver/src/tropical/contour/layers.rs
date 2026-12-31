@@ -78,9 +78,9 @@ impl SortedLabels {
         self.groups.iter().all(|group| group.is_empty())
     }
 
-    /// Return the `width` best labels and the others. Neither keeps the memory of `self`, which is
-    /// often much larger than the best labels. The choice does not depend on the order of labels
-    /// with the same key.
+    /// Return the `width` best labels and the others. A group is moved if all of its labels go to the
+    /// same side. Otherwise neither side keeps the memory of the group, which is often much larger
+    /// than the best labels. The choice does not depend on the order of labels with the same key.
     fn split(
         self,
         width: NonZeroUsize,
@@ -115,6 +115,10 @@ impl SortedLabels {
         let parts = best.groups.iter_mut().zip(&mut others.groups);
         for (group, (best, others)) in self.groups.into_iter().zip(parts) {
             let waiting = group.iter().filter(|label| waits(label)).count();
+            if waiting == 0 || waiting == group.len() {
+                *if waiting == 0 { best } else { others } = group;
+                continue;
+            }
             *best = memory.buffer(group.len() - waiting)?;
             *others = memory.buffer(waiting)?;
             for &label in &group {
@@ -203,6 +207,10 @@ fn into_sources(
         let memory = new.memory();
         old.retain(|label| cut.eligible(label.upper, depth));
         remove_covered(last, &mut old, Steps::Fewer);
+        // If labels were removed, copy the others below to free the rest of the memory.
+        if new.count() == 0 && old.is_full() {
+            return Ok(old);
+        }
         let older = Older {
             waiting: Sorted::new(&old),
             same,
@@ -269,7 +277,8 @@ impl Expanded {
     }
 
     fn free_before(&mut self, depth: u16) {
-        for row in self.rows.iter_mut().take(depth.into()) {
+        let rows = self.rows.iter_mut().take(depth.into());
+        for row in rows.filter(|row| !row.is_empty()) {
             *row = Arc::default();
         }
     }

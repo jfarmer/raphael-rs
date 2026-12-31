@@ -143,7 +143,7 @@ impl<'a> Beam<'a> {
             prefixes.groups()
         };
         let mut batches = Vec::new();
-        for group in groups {
+        for group in groups.iter().filter(|group| !group.is_empty()) {
             // The closure makes formal verification easier than a method path does.
             #[expect(clippy::redundant_closure_for_method_calls)]
             let recorded = self.trace.record(group, |label| label.entry())?;
