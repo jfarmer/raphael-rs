@@ -1,41 +1,44 @@
 # A recurrence API for `dp-tables`
 
-Horizon can describe the value of a single action in one line.
+Contour asks how much more quality a macro can earn while finishing
+the craft with the CP and durability left. Here is the decision after
+one action.
 
 ```rust
-a.weight * (quality(a.to, left, need) + one_if(finish))
+gain * (quality(to, cp, progress) + done_if(can_stop))
 ```
 
-Take the action. From its destination, choose the better of continuing
-and finishing now. The weight is the action's reward at the current
-prices.
+Earn the action's quality. Take the better of continuing from the new
+state and ending the macro now, if the action can finish the craft.
+Here `cp` is what the macro can still spend, and `progress` is what it
+still has to make.
 
-The proof of concept on `experiment/dp-tables-recurrences` runs this
-rule during planning. Each graph outcome contributes one cost, one
-minimum budget, one cover and a flag saying whether it can finish.
-The existing fill reads packed moves, updates eight demands at a time
-and divides rows among threads.
+Horizon and Contour run their rules during planning. For each outcome the
+planner records the cost, the minimum budget, the amount gained toward
+the target and whether the walk can end there. The dense fill reads
+packed moves, updates eight demands at a time and divides rows among
+threads.
 
 | Solver | How it uses the rule |
 | --- | --- |
 | [Horizon](#1-horizon) | Reuse two layouts at many prices. Grow each table by one step. |
 | [Contour](#2-contour) | Reuse the fill order while trying different progress units and budget widths. |
-| [Stock step](#3-stock-step-solver) | Find the first budget that can reach the target. |
-| [Stock quality](#4-stock-quality-solver) | Limit CP separately at each template and store changes in the bound. |
 
-The first two run in the main prototype. The stock examples describe
-a separate experiment. [Eight standard problems](#eight-standard-problems)
-show which recurrences fit the same notation.
+[Eight standard problems](#eight-standard-problems) use the same notation.
 
 ## Reading a rule
 
-The examples use `use dp_tables::{self as dp, one, one_if};` and omit
-unrelated setup and error handling.
+The crafting solvers import `dp_tables::{Transition, one_if as done_if}`.
+Each `Transition { to, edge, gain }` describes one possible outcome.
+The edge carries the caller's data. The gain stands for the score the
+caller supplies later with `earns`. In max-plus arithmetic `*` adds
+scores and `+` chooses the larger score. The other examples abbreviate
+`dp_tables` as `dp` and use `one` and `one_if` directly.
 
 | Expression | Meaning |
 | --- | --- |
 | `moves.best(\|a\| ...)` | Maximize over the node's moves. A paired move contributes its worse outcome. |
-| `a.weight * rest` | Add this outcome's score to the value of the continuation. |
+| `a.gain * rest` | Add this outcome's score to the value of the continuation. |
 | `next(a.to, left, need)` | Read the destination with this remaining budget and demand. |
 | `+ one_if(finish)` | Also allow a walk to end on this outcome with zero additional score. |
 | `one() + moves.best(...)` | Allow stopping before taking a move, even at a node with no moves. |
@@ -48,31 +51,95 @@ or a Boolean from the edge. Rust's `&&` would require a runtime `bool`.
 
 ## Crafting solvers
 
+[The Tropical solver](../raphael-solver/src/tropical/mod.rs) gives
+one query both rules. First look for the shortest macro that reaches
+full quality. If Horizon hands the craft back, search all lengths with
+Contour. Replay the winning macro in the simulator.
+
+```rust
+let mut query = Query::with_bounds(
+    self.settings,
+    &self.interrupt_signal,
+    ProgressReporter::new(&*self.progress_callback),
+    horizon::reward_in_exact_steps,
+    contour::quality_with_cp_and_durability,
+)?;
+let stats = &mut self.last_solve_runtime_stats;
+let winner = match horizon::shortest_at_full_quality(&query, stats)? {
+    HorizonResult::Solved(candidate) => candidate,
+    HorizonResult::Handoff => contour::best_at_any_length(&mut query, stats)?,
+};
+let actions = query.replay(winner)?;
+```
+
+Horizon can ask for an estimate, build Contour's table, or leave it
+for Contour. [The query](../raphael-solver/src/tropical/query.rs)
+keeps the plan or the filled bound across the handoff. After Horizon
+releases its private tables, Contour can retry a failed allocation.
+
 ### 1. Horizon
 
-The search asks how much quality it can earn in **exactly** the steps
-left. Each move consumes steps and contributes progress. The price of CP
-and durability can change during the search.
+[Horizon](../raphael-solver/src/tropical/horizon/mod.rs) tries lengths
+in increasing order. Before each attempt it decides whether to switch
+to Contour. It skips lengths ruled out by the price tables. At the first
+length that works, the fastest finish wins.
+
+```rust
+fn solve(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
+    let mut previous = None;
+    for steps in self.bound.candidate_lengths() {
+        if self.should_switch_to_contour(steps, previous.take(), stats)? {
+            break;
+        }
+        if self.prices_rule_out(steps, stats)? {
+            continue;
+        }
+        match self.fastest_finish(steps, stats)? {
+            AtLength::Fastest(winner) => return Ok(HorizonResult::Solved(winner)),
+            AtLength::Exhausted(counts) => previous = Some(counts),
+            AtLength::Handoff => break,
+        }
+    }
+    Ok(HorizonResult::Handoff)
+}
+```
+
+[The search at one length](../raphael-solver/src/tropical/horizon/length.rs)
+starts with the empty macro. It expands prefixes until the frontier is
+exhausted, so a faster macro at that length can still win.
 
 #### Record the transitions
 
-[The counted graph](../raphael-solver/src/tropical/view/counted.rs)
-already groups the ways to take an action. Give the graph to the
-planner once. The search will look up intermediate states at many
-budgets, so Horizon requests all nodes.
+Usually the target is progress and the reward is quality. Horizon can
+also target quality and maximize progress. The [projection](../raphael-solver/src/tropical/view/horizon.rs)
+chooses which quantity to subtract from the target. The same recurrence
+handles both choices.
 
 ```rust
-let exact = dp::all(&graph)
-    .budget(MAX_HORIZON.into())
-    .demand(demand)
-    .max_plus(|moves, steps, need, quality| {
-        moves.best(|a| {
-            let left = steps - a.edge.steps;
-            let need = need.saturating_sub(a.edge.needs_covered());
-            let finish = left.is_zero() & need.is_zero() & a.edge.can_end;
-            a.weight * (quality(a.to, left, need) + one_if(finish))
+pub(super) fn reward_in_exact_steps(
+    graph: &Graph<State, Edge>,
+    target: u16,
+) -> Result<Recurrence<State, Edge>, BuildError> {
+    dp_tables::all(graph)
+        .budget(MAX_HORIZON.into())
+        .demand(target)
+        .max_plus(|actions, steps, target_left, reward| {
+            actions.best(|Transition { to, edge, gain }| {
+                let steps = steps - edge.steps;
+                let target_left = target_left.saturating_sub(edge.toward_target);
+                let can_stop = steps.is_zero() & target_left.is_zero() & edge.can_end;
+                gain * (reward(to, steps, target_left) + done_if(can_stop))
+            })
         })
-    })?
+}
+```
+
+[The counted graph](../raphael-solver/src/tropical/view/counted.rs)
+groups different ways of taking a step. All tables at different prices
+can share the resulting layout.
+
+```rust
+let exact = reward_in_exact_steps(&graph, target)?
     .layout(&scratch)?
     .move_storage(MoveStorage::SharedShape);
 ```
@@ -94,10 +161,14 @@ let free_durability = exact.stand_in(|node| State {
     buffs: node.buffs.with_waste_not(0),
     ..*node
 });
+```
 
-let layout = if price.dur == 0 { &free_durability } else { &exact };
-let plan = layout.earns(Points, |edge| {
-    let worths = edge.ways(&ways).iter().map(|&way| price.worth(way));
+At each price, `PriceGraph::for_prices` selects one of these layouts.
+
+```rust
+let shape = graph.for_prices(price);
+let plan = shape.earns(Points, |edge| {
+    let worths = edge.ways(&graph.ways).iter().map(|&way| price.worth(way));
     worths.max().expect("every edge has a way") - UNIT * edge.less_value()
 })?;
 let mut table = plan.into_growing();
@@ -131,15 +202,19 @@ give a wrong answer. The inner loop checks identity in debug builds.
 has no demand. Stopping at any time earns zero additional progress.
 
 ```rust
-let progress = dp::all(graph)
+let table = dp_tables::all(graph)
     .budget(DEFAULT_HORIZON.into())
-    .max_plus(|moves, steps, progress| {
-        one() + moves.best(|a| a.weight * progress(a.to, steps - a.edge.steps))
+    .max_plus(|actions, steps, progress| {
+        one()
+            + actions.best(|Transition { to, edge, gain }| {
+                gain * progress(to, steps - edge.steps)
+            })
     })?
-    .layout(&scratch)?
-    .earns(FourPoints, |edge| {
-        cp_prices.map(|price| i32::from(edge.progress) - price * edge.cp)
+    .layout(&Scratch {
+        bytes: TABLE_BYTES.0,
+        stop,
     })?
+    .earns(FourPoints, |edge| terms.score(edge))?
     .reserve()?
     .fill(stop)?;
 ```
@@ -149,35 +224,90 @@ win at different prices.
 
 ### 2. Contour
 
-Contour pools CP and durability into one budget. It can finish with
-budget left. A refund can increase that budget, so the rule also gives
-the fill order.
+[Contour](../raphael-solver/src/tropical/contour/mod.rs) values remaining
+durability at the cost of repairing it. It also credits certain buffs.
+The resulting `pooled_cp` is measured in units of two CP. The macro may
+finish with CP left in that pool.
 
 ```rust
-if settings.adversarial {
-    graph = graph.merge_equal();
-}
-
-let quality = dp::from_root(&graph)
-    .budget(budget)
-    .fill_order(|state, cp| cp + state.turns_left())
-    .demand(needs)
-    .max_plus(|moves, cp, need, quality| {
-        moves.best(|a| {
-            let left = cp.require(a.edge.needs) - a.edge.cost;
-            let need = need.saturating_sub(a.edge.cover);
-            let finish = need.is_zero() & a.edge.can_end;
-            a.weight * (quality(a.to, left, need) + one_if(finish))
+pub(super) fn quality_with_cp_and_durability(
+    graph: &Graph<State, PooledEdge>,
+    pooled_cp: u16,
+    progress: i32,
+) -> Result<Recurrence<State, PooledEdge>, BuildError> {
+    dp_tables::from_root(graph)
+        .budget(pooled_cp)
+        // For a refund, turns_left must fall by more than the CP returned.
+        .fill_order(|state, cp| cp + state.turns_left())
+        .demand(progress)
+        .max_plus(|actions, cp, progress, quality| {
+            actions.best(|Transition { to, edge, gain }| {
+                let cp = cp.require(edge.min_cp) - edge.cost;
+                let progress = progress.saturating_sub(edge.progress);
+                let can_stop = progress.is_zero() & edge.can_end;
+                gain * (quality(to, cp, progress) + done_if(can_stop))
+            })
         })
-    })?
+}
+```
+
+The search obtains this bound once. It starts at the empty macro,
+expands the most promising prefixes at each length, then doubles the
+width for the prefixes still waiting. If no table fits, the quality cap
+is still a valid upper bound and the search starts at full width.
+
+```rust
+fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
+    let quality = query.quality_with_cp_and_durability(stats)?;
+    let mut beam = Beam::from_root(query, quality);
+    let mut width = beam.initial_width();
+    while beam.has_waiting_prefixes() {
+        beam.search_pass(width, stats)?;
+        width = width.saturating_mul(TWICE);
+    }
+    Ok(beam.best_finish)
+}
+```
+
+In each [beam pass](../raphael-solver/src/tropical/contour/beam.rs)
+the best finish so far sets the score to beat.
+
+```rust
+pub fn search_pass(
+    &mut self,
+    width: NonZeroUsize,
+    stats: &mut Statistics,
+) -> Result<(), SolverException> {
+    self.pending = Pending::new();
+    let ceiling = self.quality_bound.ceiling();
+    while let Some(layer) = self.next_length()? {
+        let depth = layer.depth();
+        let cut = self.score_to_beat();
+        let best = self.layers.take_best(layer, width, cut, ceiling)?;
+        self.expand(best.as_slice(), depth, cut, stats)?;
+    }
+    Ok(())
+}
+```
+
+`Beam::expand` passes the bound to [the expansion](../raphael-solver/src/tropical/contour/expand.rs).
+For an unfinished macro, the expansion uses the batch lookup if available
+and `self.quality_bound.upper(state)` otherwise. It keeps the smaller of
+the parent's and child's bounds. A completed macro uses its simulated
+quality. A prefix that cannot beat the incumbent can be discarded.
+
+#### Build the bound once
+
+[The graph builder](../raphael-solver/src/tropical/view/explore.rs)
+merges equal nodes once in adversarial mode. `from_root` requests the
+positions a walk from the root can read. The planner groups states to
+estimate reachable progress ranges and orders nodes for locality.
+
+```rust
+let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
     .reach_group(|state| state.buffs.strip_quality_effects())
     .node_order(|state| (state.loss, state.buffs.into_bits()));
 ```
-
-`from_root` requests the positions a walk from the root can read.
-[Contour](../raphael-solver/src/tropical/view/explore.rs) merges equal
-nodes once in adversarial mode. `reach_group` lets similar states share
-an estimate of reachable demands. `node_order` influences row placement.
 
 #### Fill order
 
@@ -208,7 +338,7 @@ for unit in progress_units {
     if layout.cell_bytes::<Capped>(most_shared) > limit {
         continue;
     }
-    let plan = layout.earns(Capped { cap: max_quality }, |edge| edge.earns)?;
+    let plan = layout.earns(Capped { cap: max_quality }, |edge| edge.quality)?;
     for width in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
         let candidate = plan.clone().share_budgets(width);
         let estimate = candidate.estimate();
@@ -229,11 +359,11 @@ the next candidate when allocation is refused. It propagates cancellation.
 The solver retains the chosen units. It converts the eight budgets and
 demands together before the lookup. Each lane can have its own place.
 
-**The prototype expects lookups in table units.** For example, with
+**Use the same units when building and reading the table.** With
 target 20 and step 10, a remaining demand of 10 requires column 1.
 Passing 10 selects column 2 after clamping. A move covering 10 can then
-appear unable to finish. Carrying the unit through to the lookup would
-remove this source of unsound pruning.
+appear unable to finish. Contour keeps the selected unit with the table
+and rounds the remaining progress up in both lookup paths.
 
 ```rust
 let earns = table.upper8(places, budgets, demands, NO_WALK);
@@ -256,88 +386,6 @@ For alternatives worth 6 and `min(10, 4)`, the bound is 6. Treating the
 two outcomes as independent choices would give 10. Either outcome of a
 pair can make that move impossible.
 
-### 3. Stock step solver
-
-The step solver asks for the **first** budget whose bound is high
-enough. The rule for a given budget is the same exact-spending rule
-as Horizon's. A depleted node has a one-step move to itself so a
-completed craft can use up any extra steps.
-
-```rust
-let layout = dp::all(&graph)
-    .budget(u8::MAX.into())
-    .demand(scale.max_units)
-    .max_plus(|moves, steps, need, quality| {
-        moves.best(|a| {
-            let left = steps - a.edge.steps;
-            let need = need.saturating_sub(scale.round_up(a.edge.progress));
-            let finish = left.is_zero() & need.is_zero() & a.edge.can_end;
-            a.weight * (quality(a.to, left, need) + one_if(finish))
-        })
-    })?
-    .layout(&scratch)?;
-```
-
-A price change replaces the growing table. The graph and layout survive.
-The caller can recover a walk to update the prices. If the bound is
-unknown, there is no proof that this budget is too small.
-
-```rust
-let mut table = layout
-    .earns(Points, |edge| prices.score(&edge.usage))?
-    .into_growing();
-
-for steps in first_guess..=u8::MAX {
-    table.extend_to(steps.into(), stop)?;
-    let pos = Position { node, budget: steps.into(), demand: progress_left };
-    match table.table().bound(pos) {
-        Bound::NoWalk => continue,
-        Bound::AtMost(score) if score + credit < quality_left => continue,
-        Bound::AtMost(_) => return Ok((steps, table.best_walk(pos).ok())),
-        Bound::Unknown => return Ok((steps, None)),
-    }
-}
-```
-
-### 4. Stock quality solver
-
-The search rounds some states differently from the table. It needs to
-look up templates that no table transition visits. The experiment lists
-those templates alongside the ordinary nodes and gives each a maximum
-CP. Adding a node for lookup does not add a route to it.
-
-This sketch uses two extensions outside the main prototype,
-`per_node` and `fill_compact`. The caller works in units of two CP.
-It rounds the minimum balance up and the amount spent down.
-
-```rust
-let rule = dp::per_node(&graph, |node| max_cp(node) / 2)
-    .fill_order(|node, cp| cp + node.offset())
-    .demand(scale.max_units)
-    .max_plus(|moves, cp, need, quality| {
-        moves.best(|a| {
-            let cost = -i32::from(a.edge.cp_change);
-            let required = min_cp.max((cost + 1).div_euclid(2));
-            let left = cp.require(required) - cost.div_euclid(2);
-            let need = need.saturating_sub(scale.round_up(a.edge.progress));
-            let finish = need.is_zero() & (a.edge.progress != 0);
-            a.weight * (quality(a.to, left, need) + one_if(finish))
-        })
-    })?;
-let table = rule.layout(&scratch)?
-    .earns(Capped { cap: max_quality }, |edge| edge.quality.into())?
-    .fill_compact(stop, |node| {
-        max_quality.saturating_sub(least_quality(node)).into()
-    })?;
-```
-
-The per-node limits specify the starting queries. The planner also
-includes any positions those queries need. The compact representation
-stores changes in a row. Once every demand reaches the useful threshold,
-an omitted value must read as the global cap, including in a parent
-calculation. Returning the threshold itself could make a parent bound
-too low.
-
 ## Eight standard problems
 
 These examples use the same stored graph, rule and scoring stages. For
@@ -350,7 +398,7 @@ worse counts. A recurrence that adds the answers of two independent
 subproblems, such as matrix chain multiplication, needs a different
 representation.
 
-### 5. Coin change
+### 3. Coin change
 
 A node needs no state besides the remaining amount. Every coin costs
 its face value and scores −1. The maximum score is the negative of
@@ -368,14 +416,14 @@ let plan = dp::all(&graph)
     .max_plus(|moves, amount, change| {
         moves.best(|a| {
             let left = amount - *a.edge;
-            a.weight * (change((), left) + one_if(left.is_zero()))
+            a.gain * (change((), left) + one_if(left.is_zero()))
         })
     })?
     .layout(&scratch)?
     .earns(Points, |_| -1)?;
 ```
 
-### 6. Diet
+### 4. Diet
 
 Maximize taste subject to a spending limit and a minimum protein
 intake. Once enough protein is covered the next food may still improve
@@ -394,14 +442,14 @@ let plan = dp::all(&graph)
         moves.best(|a| {
             let left = cash - a.edge.price;
             let need = need.saturating_sub(a.edge.protein);
-            a.weight * (taste((), left, need) + one_if(need.is_zero()))
+            a.gain * (taste((), left, need) + one_if(need.is_zero()))
         })
     })?
     .layout(&scratch)?
     .earns(Points, |food| food.taste)?;
 ```
 
-### 7. Knapsack
+### 5. Knapsack
 
 At item `i`, skip it or take it. Both choices leave one fewer item,
 so even a free skip moves to an earlier layer. Each item can be taken
@@ -421,14 +469,14 @@ let plan = dp::from_root(&graph)
     .max_plus(|moves, room, value| {
         one() + moves.best(|a| {
             let &(weight, _) = a.edge;
-            a.weight * value(a.to, room - weight)
+            a.gain * value(a.to, room - weight)
         })
     })?
     .layout(&scratch)?
     .earns(Points, |&(_, value)| value)?;
 ```
 
-### 8. Edit distance
+### 6. Edit distance
 
 A choice of prefixes of lengths `i` and `j` leaves three options.
 Delete the last byte of the first prefix, insert the last byte of the
@@ -458,7 +506,7 @@ let plan = dp::from_root(&graph)
     .max_plus(|moves, b, similarity| {
         moves.best(|a| {
             let done = a.to == (0, 0);
-            a.weight * (similarity(a.to, b - 0) + one_if(done))
+            a.gain * (similarity(a.to, b - 0) + one_if(done))
         })
     })?
     .layout(&scratch)?
@@ -470,7 +518,7 @@ zero immediately. The length check keeps the offset within `u16`.
 The awkward `b - 0` shows where a future rank-only rule could
 improve the notation.
 
-### 9. Trading with a cooldown
+### 7. Trading with a cooldown
 
 The budget counts purchases. Selling leads to a compulsory rest day.
 Every edge advances the day, including the moves that cost no trades.
@@ -500,13 +548,13 @@ let plan = dp::from_root(&graph)
     .budget(trades)
     .fill_order(|(day, _), trades| trades + (days - day))
     .max_plus(|moves, trades, profit| {
-        one() + moves.best(|a| a.weight * profit(a.to, trades - a.edge.0))
+        one() + moves.best(|a| a.gain * profit(a.to, trades - a.edge.0))
     })?
     .layout(&scratch)?
     .earns(Points, |&(_, cash)| cash)?;
 ```
 
-### 10. Egg drops
+### 8. Egg drops
 
 For each floor, the egg either breaks or survives. Both outcomes must
 succeed within the remaining drops. The search chooses the floor and
@@ -525,7 +573,7 @@ let table = dp::all(&graph)
     .max_plus(|moves, drops, solve| {
         moves.best(|a| {
             let done = a.to.1 == 0;
-            a.weight * (solve(a.to, drops - 1) + one_if(done))
+            a.gain * (solve(a.to, drops - 1) + one_if(done))
         })
     })?
     .layout(&scratch)?
@@ -539,7 +587,7 @@ from one to the number of floors for the first `Bound::AtMost(0)`
 at the root. This is a feasibility problem. Every successful walk
 scores zero. The full layout answers each of those queries.
 
-### 11. Electric car
+### 9. Electric car
 
 Battery charge has a ceiling. Put it in the node so a full battery
 cannot charge again. Use time as the budget. Each drive or unit of
@@ -560,7 +608,7 @@ let plan = dp::all(&graph)
     .max_plus(|moves, time, arrive| {
         moves.best(|a| {
             let done = a.to.0 == goal;
-            a.weight * (arrive(a.to, time - *a.edge) + one_if(done))
+            a.gain * (arrive(a.to, time - *a.edge) + one_if(done))
         })
     })?
     .layout(&scratch)?
@@ -570,7 +618,7 @@ let plan = dp::all(&graph)
 Return zero if already at the goal. Otherwise look for the first
 feasible time, just as with egg drops.
 
-### 12. Courier
+### 10. Courier
 
 Pay the toll before collecting a fee for the first visit to a town.
 The fee can exceed the toll. Each town appears at most once in the
@@ -592,7 +640,7 @@ let plan = dp::from_root(&graph)
         one() + moves.best(|a| {
             let &(toll, fee, _) = a.edge;
             let left = cash.require(toll) - (toll - fee);
-            a.weight * points(a.to, left)
+            a.gain * points(a.to, left)
         })
     })?
     .layout(&scratch)?
@@ -612,6 +660,12 @@ important signatures, with some bounds and lifetimes elided.
 ```rust
 pub fn all<N: Node, E>(graph: &Graph<N, E>) -> Domain<'_, N, E>;
 pub fn from_root<N: Node, E>(graph: &Graph<N, E>) -> Domain<'_, N, E>;
+
+pub struct Transition<'a, N, E> {
+    pub to: N,
+    pub edge: &'a E,
+    pub gain: Reward,
+}
 
 impl<'g, N: Node, E> Domain<'g, N, E> {
     pub fn budget(self, limit: u16) -> Budgeted<'g, N, E, impl Fn(&N) -> u16>;
@@ -654,7 +708,7 @@ impl<N, E> Shape<N, E> {
 - `Budgeted`'s last type parameter selects a rule with or without
   demand. Both produce the same `Recurrence<N, E>`.
 - A continuation can take a stop condition. Multiplying it by
-  `a.weight` produces a `Term`. A term cannot take a second weight.
+  `a.gain` produces a `Term`. A term cannot take a second weight.
 - The type of the stop condition determines whether a walk must spend
   the entire budget. It works even when a node has no outgoing moves.
 - The planner checks that the child and edge match the current outcome
