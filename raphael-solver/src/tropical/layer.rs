@@ -25,11 +25,11 @@ pub(super) enum Threads {
 }
 
 impl Threads {
-    /// Giving the groups of a small layer to other threads would take longer than the work. The
-    /// groups of a larger layer have on average at least 128 labels, as many as a task of
-    /// `Expansion` has.
+    /// Giving the groups of a small layer to other threads would take longer than the work. For a
+    /// larger layer, each task of `for_each_group` has on average at least 256 labels, twice as many
+    /// as a task of `Expansion`.
     pub fn for_labels(count: usize) -> Self {
-        if count <= GROUPS * 128 {
+        if count <= GROUPS_AT_ONCE * 256 {
             Self::One
         } else {
             Self::All
