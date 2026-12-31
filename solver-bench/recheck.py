@@ -12,11 +12,10 @@ from scenarios import CONTROL, cases
 def schedule():
     settings = cases()
     rng = random.Random("storage-recheck-20261231")
+    versions = CONTROL + ("trim", "batch", "view", "size")
     blocks = []
     for key in ("1422", "95699", "64174", "119895", "22811", "24011"):
-        versions = CONTROL + (("trim", "batch", "view", "size") if key == "24011" else ())
-        repeats = 2 if key == "24011" else 5
-        for cycle in range(repeats):
+        for cycle in range(2):
             order = rng.sample(versions, len(versions))
             for rotation in range(len(order)):
                 index = cycle * len(order) + rotation
