@@ -1,0 +1,66 @@
+name: Failed pages in Chrome
+
+on:
+  push:
+    branches: ["bench/chrome-failures"]
+
+permissions:
+  contents: read
+
+env:
+  WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
+  WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
+  BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install wasm-bindgen and wasm-opt
+        run: |
+          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          curl -sSfL -o wasm-bindgen.tar.gz "$WASM_BINDGEN"
+          curl -sSfL -o binaryen.tar.gz "$BINARYEN"
+          echo "$WASM_BINDGEN_SHA256  wasm-bindgen.tar.gz" | sha256sum -c
+          echo "$BINARYEN_SHA256  binaryen.tar.gz" | sha256sum -c
+          for x in *.tar.gz; do tar -xzf "$x" --strip-components=1; done
+          echo "$PWD" >> "$GITHUB_PATH"
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - run: |
+          rustup toolchain install
+          web-bench/build.sh solver web-bench/site
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: web-bench/site
+          retention-days: 7
+
+  chrome:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [100]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: web-bench/site
+      - run: |
+          python3 web-bench/plan.py ${{ matrix.round }} 1 plan.json
+          python3 web-bench/failures.py plan.json chrome-${{ matrix.round }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: chrome-${{ matrix.round }}
+          path: chrome-${{ matrix.round }}.jsonl
