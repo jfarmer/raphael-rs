@@ -12,13 +12,29 @@ use dp_tables::label_list::{LabelList, append};
 pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
 
-/// Sorting copies a group. The groups have similar sizes, so the extra memory is about a
-/// quarter of a layer.
+/// Pruning a group copies its labels and what is sorted, so this limits the extra memory. The
+/// groups can have different sizes, above all in Horizon.
 const GROUPS_AT_ONCE: usize = 4;
 
-/// Giving the groups of a small layer to other threads would take longer than the work. The groups
-/// of a larger layer have on average at least 128 labels, as many as a task of `Expansion` has.
-pub(super) const SMALL_LAYER: usize = GROUPS * 128;
+/// The threads that work on the groups of a layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Threads {
+    One,
+    All,
+}
+
+impl Threads {
+    /// Giving the groups of a small layer to other threads would take longer than the work. The
+    /// groups of a larger layer have on average at least 128 labels, as many as a task of
+    /// `Expansion` has.
+    pub fn for_labels(count: usize) -> Self {
+        if count <= GROUPS * 128 {
+            Self::One
+        } else {
+            Self::All
+        }
+    }
+}
 
 /// Fewer waiting labels than this are not pruned before their layer is taken.
 const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
@@ -30,9 +46,10 @@ pub(super) trait PendingLabel: Copy {
         self.state().effects
     }
 
-    /// The group of the label in its `Layer`. Labels that `prune` compares must be in the same group.
-    fn group(&self) -> usize {
-        EffectsKey::new(self.effects()).group()
+    /// Labels for which this is equal are in the same group of a `Layer`. It must be equal for labels
+    /// that `prune` compares.
+    fn group_effects(&self) -> Effects {
+        self.effects()
     }
 
     /// The action that led to this label, or `None` for the initial state.
@@ -42,7 +59,7 @@ pub(super) trait PendingLabel: Copy {
     type Rule: Copy + Sync;
 
     /// Sort the labels and remove the dominated ones. A label may be compared only with labels
-    /// that have the same `group`.
+    /// that have the same `group_effects`.
     fn prune(labels: SameDepth<Self>, rule: Self::Rule) -> Result<Vec<Self>, TryReserveError>;
 }
 
@@ -166,7 +183,7 @@ pub(super) struct PrunedLayer<L> {
 
 impl<L: PendingLabel + Send> Layer<L> {
     fn push(&mut self, label: L) -> Result<(), TryReserveError> {
-        self.groups[label.group()].push(label)
+        self.groups[EffectsKey::new(label.group_effects()).group()].push(label)
     }
 
     // The closure makes formal verification easier than a method path does.
@@ -180,18 +197,17 @@ impl<L: PendingLabel + Send> Layer<L> {
     }
 
     pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
-        let small = self.count() <= SMALL_LAYER;
+        let threads = Threads::for_labels(self.count());
         let retain = |group: &mut LabelList<L>| group.retain(&keep);
-        if small {
-            self.groups.iter_mut().for_each(retain);
-        } else {
-            self.groups.par_iter_mut().for_each(retain);
+        match threads {
+            Threads::One => self.groups.iter_mut().for_each(retain),
+            Threads::All => self.groups.par_iter_mut().for_each(retain),
         }
     }
 
     pub fn prune(self, rule: L::Rule) -> Result<PrunedLayer<L>, TryReserveError> {
-        let small = self.count() <= SMALL_LAYER;
-        let groups = self.prune_with([(); GROUPS], small, |labels, ()| L::prune(labels, rule))?;
+        let threads = Threads::for_labels(self.count());
+        let groups = self.prune_with([(); GROUPS], threads, |labels, ()| L::prune(labels, rule))?;
         Ok(PrunedLayer { groups })
     }
 
@@ -199,7 +215,7 @@ impl<L: PendingLabel + Send> Layer<L> {
     pub fn prune_with<T: Copy + Send>(
         mut self,
         mut with: [T; GROUPS],
-        small: bool,
+        threads: Threads,
         prune: impl Fn(SameDepth<L>, T) -> Result<Vec<L>, TryReserveError> + Sync,
     ) -> Result<[Vec<L>; GROUPS], TryReserveError> {
         let prune =
@@ -219,10 +235,9 @@ impl<L: PendingLabel + Send> Layer<L> {
             .zip(with.chunks_mut(GROUPS_AT_ONCE))
             .zip(groups.chunks_mut(GROUPS_AT_ONCE))
         {
-            if small {
-                (from.iter_mut().zip(with).zip(to)).try_for_each(prune)?;
-            } else {
-                (from.par_iter_mut().zip(with).zip(to)).try_for_each(prune)?;
+            match threads {
+                Threads::One => (from.iter_mut().zip(with).zip(to)).try_for_each(prune)?,
+                Threads::All => (from.par_iter_mut().zip(with).zip(to)).try_for_each(prune)?,
             }
         }
         Ok(groups)

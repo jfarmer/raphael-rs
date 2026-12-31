@@ -12,7 +12,7 @@ use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
-    layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
+    layer::{Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
     reversed,
     shared_action::SharedAction,
     sort_key,
@@ -168,8 +168,8 @@ impl PendingLabel for Label {
         self.action
     }
 
-    fn group(&self) -> usize {
-        EffectsKey::new(without_timers(self.state.effects)).group()
+    fn group_effects(&self) -> Effects {
+        without_timers(self.state.effects)
     }
 
     type Rule = WasteNotRule;

@@ -5,7 +5,7 @@ use super::{
     quality_bound::Ceiling,
     runs::{Older, join, skip_below},
 };
-use crate::tropical::layer::{GROUPS, SMALL_LAYER};
+use crate::tropical::layer::{GROUPS, Threads};
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::Arc};
 use tropical_algebra::skyline::{Kept, Skyline};
@@ -57,10 +57,9 @@ impl SortedLabels {
             parts.push((old, new, merged));
             rest = after;
         }
-        if count <= SMALL_LAYER {
-            parts.into_iter().for_each(merge_group);
-        } else {
-            parts.into_par_iter().for_each(merge_group);
+        match Threads::for_labels(count) {
+            Threads::One => parts.into_iter().for_each(merge_group),
+            Threads::All => parts.into_par_iter().for_each(merge_group),
         }
         debug_assert!(labels.is_sorted_by_key(Label::key));
         Ok(Self(labels))
@@ -169,7 +168,7 @@ fn into_sources(
     expanded: &Expanded,
 ) -> Result<SortedLabels, TryReserveError> {
     let (depth, mut layer) = queued.into_depth_and_layer();
-    let small = layer.count() + waiting.len() <= SMALL_LAYER;
+    let threads = Threads::for_labels(layer.count() + waiting.len());
     layer.retain(|label| cut.eligible(label.upper, depth));
     let (last_depth, last) = &expanded.last;
     let last = if last_depth + 1 == depth {
@@ -188,7 +187,7 @@ fn into_sources(
     let same = row(depth);
     // An earlier pass compared the waiting labels with each other and with the labels that were
     // expanded before this pass, so only `last` and the new labels can cover them.
-    let groups = layer.prune_with(waiting.groups(), small, |new, waiting| {
+    let groups = layer.prune_with(waiting.groups(), threads, |new, waiting| {
         let waiting = waiting.as_slice();
         let mut old = Vec::new();
         old.try_reserve_exact(waiting.len())?;
@@ -668,7 +667,8 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
             let width = NonZeroUsize::new(left.len() / 3).unwrap();
             let (waiting, rest) = left.split(width).unwrap();
             assert_eq!(waiting.len(), width.get());
-            assert_eq!(rest.len() + count > SMALL_LAYER, count > 200);
+            let threads = Threads::for_labels(rest.len() + count);
+            assert_eq!(threads == Threads::All, count > 200);
             assert!(
                 waiting.0.iter().map(Label::rank).min() >= rest.0.iter().map(Label::rank).max()
             );
