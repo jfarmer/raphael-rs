@@ -1,6 +1,7 @@
 //! The fill. Each cell gets the best over all moves of an earlier cell plus the score of the move.
 use crate::{
     BLOCK, Complete, Encoding, Node, Outcomes, Plan,
+    buffers::Window,
     graph::EdgeId,
     layout::Strip,
     memory::vec_bytes,
@@ -36,8 +37,8 @@ pub(crate) struct MoveList<W> {
     /// Where the moves of each row end in `singles` and `pairs`. The first entry is for the moves
     /// before row 0.
     ends: Vec<[usize; 2]>,
-    /// The highest cost of a move.
-    most_cost: usize,
+    /// How far back the fill reads, independent of cell values and storage.
+    window: Window,
 }
 
 impl<W> MoveList<W> {
@@ -48,7 +49,7 @@ impl<W> MoveList<W> {
             pairs: Vec::new(),
             pair_edges: Vec::new(),
             ends: vec![[0; 2]],
-            most_cost: 0,
+            window: Window::default(),
         };
         for moves in rows {
             for outcomes in moves {
@@ -65,8 +66,12 @@ impl<W> MoveList<W> {
             }
             all.ends.push([all.singles.len(), all.pairs.len()]);
         }
-        let packed = all.singles.iter().chain(all.pairs.iter().flatten());
-        all.most_cost = packed.map(|m| m.cost.into()).max().unwrap_or(0);
+        let mut reads = vec![0; all.ends.len() - 1];
+        for m in all.singles.iter().chain(all.pairs.iter().flatten()) {
+            let cost = &mut reads[m.child.row() as usize];
+            *cost = (*cost).max(usize::from(m.cost));
+        }
+        all.window = Window::new(reads);
         all.singles.shrink_to_fit();
         all.single_edges.shrink_to_fit();
         all.pairs.shrink_to_fit();
@@ -88,7 +93,7 @@ impl<W> MoveList<W> {
             pairs,
             pair_edges,
             ends,
-            most_cost: _,
+            window: _,
         } = self;
         vec_bytes(singles)
             + vec_bytes(single_edges)
@@ -136,10 +141,10 @@ impl<W: Copy> Moves<W> {
         singles.chain(pairs.map(move |i| Outcomes::Worst(pair(i))))
     }
 
-    fn most_cost(&self) -> usize {
+    pub(crate) fn window(&self) -> Window {
         match self {
-            Self::Own(list) => list.most_cost,
-            Self::Shared { list, .. } => list.most_cost,
+            Self::Own(list) => list.window,
+            Self::Shared { list, .. } => list.window,
         }
     }
 
@@ -307,6 +312,11 @@ impl<'a, C: Encoding> Earlier<'a, C> {
 }
 
 impl<N: Node, C: Encoding> Plan<N, C> {
+    pub(crate) fn earlier_bytes(&self) -> usize {
+        let count = self.moves.window().depth().min(self.layers.count - 1);
+        count.saturating_mul(size_of::<Earlier<'_, C>>())
+    }
+
     /// Write the first `rows` rows of layer `t` into `layer`, which can have the values of another
     /// layer or zeros. `earlier` has the layers before it, the newest one first, at least as far back as a move
     /// reads.
@@ -320,8 +330,9 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         C: 'a,
     {
         let to = self.layout.layers[t].needed;
-        let layers = (0..t).rev().take(self.moves.most_cost());
-        let earlier = layers.zip(earlier).map(|(left, cells)| {
+        let depth = t.min(self.moves.window().depth());
+        let layers = (0..t).rev().take(depth);
+        let sources = layers.zip(earlier).map(|(left, cells)| {
             let from = self.layout.layers[left].needed;
             let can_end = match self.complete {
                 Complete::WithLeftovers => true,
@@ -331,7 +342,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             };
             Earlier::new(self.cells, cells, [from, to], can_end)
         });
-        let earlier: Vec<_> = earlier.collect();
+        let mut earlier = Vec::with_capacity(depth);
+        earlier.extend(sources);
         let size = rows * to.width();
         layer.truncate(size);
         let old = layer.len();

@@ -21,6 +21,13 @@ impl From<TryReserveError> for OutOfMemory {
     }
 }
 
+/// A packed table can represent more cells than a dense allocation can address.
+pub(crate) fn dense_bytes<T>(cells: u64) -> usize {
+    usize::try_from(cells)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(size_of::<T>())
+}
+
 /// The memory that `items` has allocated for its items, without what the items allocate.
 pub fn vec_bytes<T>(items: &Vec<T>) -> usize {
     items.capacity() * size_of::<T>()

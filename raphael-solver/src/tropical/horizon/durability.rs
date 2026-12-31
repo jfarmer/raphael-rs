@@ -165,8 +165,7 @@ impl DurabilityGraph {
         };
         let answer = graph.may_have_walk(craft, &scratch, |_, edge, _| CpTerms::action(edge))?;
         // `may_have_walk` can stop before it has computed all of these.
-        let values = graph.node_count() * (usize::from(settings.max_cp()) + 1);
-        stats.bound_values = stats.bound_values.saturating_add(values);
+        stats.bound_values += graph.node_count() as u64 * (u64::from(settings.max_cp()) + 1);
         Ok(match answer {
             MayHaveWalk::Yes => Verdict::Unknown,
             MayHaveWalk::No(_) => Verdict::Excluded,
@@ -209,7 +208,7 @@ impl ProgressInSteps {
             .earns(FourPoints, |edge| terms.score(edge))?
             .reserve()?
             .fill(stop)?;
-        stats.bound_values += 4 * graph.node_count() * (usize::from(DEFAULT_HORIZON) + 1);
+        stats.bound_values += 4 * graph.node_count() as u64 * (u64::from(DEFAULT_HORIZON) + 1);
         Ok(Self {
             target: sim.max_progress,
             terms,

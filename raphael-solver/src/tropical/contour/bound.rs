@@ -79,7 +79,7 @@ impl PlannedBound {
         let mut fill = |planned: PlannedContour| {
             let cells = planned.table.estimate().cells;
             let table = planned.table.fill(stop)?;
-            stats.bound_values = stats.bound_values.saturating_add(cells);
+            stats.bound_values += cells;
             Ok(table)
         };
         let Selection { accepted, refusals } = self.first;

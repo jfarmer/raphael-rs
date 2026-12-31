@@ -6,22 +6,18 @@ use crate::{
     fill::Moves,
     graph::{KnownNode, NodeId, NodeMap, unique_number},
     layout::{Layer, Layout, Strip},
-    memory::vec_bytes,
-    stages::{Layers, Move, Packed, highest_costs},
+    memory::{dense_bytes, vec_bytes},
+    stages::{Layers, Move, Packed},
+    storage::{Groups, Pack, Packing, Row, allocate, pack_runs},
 };
-use bytemuck::allocation::try_zeroed_vec;
 use rayon::prelude::*;
-use std::{
-    cmp::Reverse,
-    num::NonZeroUsize,
-    ops::Range,
-    sync::{Arc, OnceLock},
-};
+use std::{cmp::Reverse, num::NonZeroUsize, ops::Range, sync::Arc};
 
-/// What a table will take, before it has any memory.
+/// What a table will take, before it has any memory. Byte estimates saturate at `usize::MAX`.
 #[derive(Clone, Copy, Debug)]
 pub struct Estimate {
-    pub cells: usize,
+    /// Logical cells, including those represented by a shared run value.
+    pub cells: u64,
     /// The table after the fill, without `shared_bytes`.
     pub own_bytes: usize,
     /// The parts that other tables of the same `Shape` also use.
@@ -32,6 +28,12 @@ pub struct Estimate {
     pub updates: u64,
     /// The most budget that a lookup adds because layers share cells.
     pub budget_rounding: usize,
+}
+
+struct DenseSize {
+    cells: u64,
+    own_bytes: usize,
+    peak_bytes: usize,
 }
 
 /// Where a node is in every table of one `Shape`. Reading a table with it does not hash the node.
@@ -193,8 +195,6 @@ pub struct Plan<N, C: Encoding> {
     pub(crate) layout: Layout,
     /// The demand of the root.
     pub(crate) most_demand: usize,
-    /// See `Plan::window`. It does not depend on `layout`, so the clones of a plan share it.
-    pub(crate) window: Arc<OnceLock<Window>>,
     /// See `Plan::task_cells`.
     pub(crate) task_cells: usize,
 }
@@ -210,7 +210,6 @@ impl<N, C: Encoding> Clone for Plan<N, C> {
             layers: self.layers,
             layout: self.layout.clone(),
             most_demand: self.most_demand,
-            window: Arc::clone(&self.window),
             task_cells: self.task_cells,
         }
     }
@@ -236,24 +235,41 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         self.task_cells.div_ceil(width)
     }
 
-    pub fn estimate(&self) -> Estimate {
-        let size = size_of::<C::Cell>();
-        let cells = self.layout.group_cells().fold(0, usize::saturating_add);
-        let headers = self.layout.group_count(self.layers.count) * size_of::<Vec<C::Cell>>();
-        let own_bytes = (cells.saturating_mul(size)).saturating_add(headers + self.layout.bytes());
-        let shared_bytes = self.rows.bytes();
+    /// Both fills keep the plan and shared rows alongside the table's own layout and cells.
+    fn fill_bytes(&self) -> usize {
         let buffers = if self.needs_buffers() {
-            let cells = self.window().cells(&self.layout).into_iter().flatten();
-            cells.fold(0, usize::saturating_add).saturating_mul(size)
+            self.window().bytes::<C::Cell>(&self.layout)
         } else {
             0
         };
-        let others = buffers.saturating_add(self.moves.bytes() + shared_bytes);
-        Estimate {
+        buffers
+            .saturating_add(self.moves.bytes())
+            .saturating_add(self.rows.bytes())
+            .saturating_add(self.layout.bytes())
+            .saturating_add(self.earlier_bytes())
+    }
+
+    fn dense_size(&self) -> DenseSize {
+        let cells = self.layout.group_cells().sum();
+        let groups = self.layout.group_count(self.layers.count);
+        let headers = groups * size_of::<Vec<C::Cell>>();
+        let own_bytes = dense_bytes::<C::Cell>(cells).saturating_add(headers + self.layout.bytes());
+        // The iterator over reserved groups keeps its allocation until the last layer.
+        let others = self.fill_bytes().saturating_add(headers);
+        DenseSize {
             cells,
             own_bytes,
-            shared_bytes,
             peak_bytes: own_bytes.saturating_add(others),
+        }
+    }
+
+    pub fn estimate(&self) -> Estimate {
+        let size = self.dense_size();
+        Estimate {
+            cells: size.cells,
+            own_bytes: size.own_bytes,
+            shared_bytes: self.rows.bytes(),
+            peak_bytes: size.peak_bytes,
             updates: self.updates(self.layers.count),
             budget_rounding: self.layout.shared.get() - 1,
         }
@@ -280,6 +296,14 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         })
     }
 
+    /// Store consecutive, byte-identical cells once where this saves memory.
+    pub fn compact(self) -> Compact<N, C>
+    where
+        C::Cell: bytemuck::Pod,
+    {
+        Compact(self)
+    }
+
     /// A table that grows with the budget and keeps its moves.
     ///
     /// # Panics
@@ -289,6 +313,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         assert!(!self.layout.is_shared(), "amounts of budget share cells");
         Growing {
             table: self.empty_table(),
+            pack: None,
             buffers: self.empty_buffers(),
             plan: self,
         }
@@ -300,7 +325,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             rows: Arc::clone(&self.rows),
             layout: self.layout.clone(),
             most_demand: self.most_demand,
-            groups: Vec::new(),
+            groups: Groups::new(),
             filled: 0,
         }
     }
@@ -316,44 +341,20 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 
     /// Which rows of the earlier layers the buffers have.
     pub(crate) fn window(&self) -> Window {
-        *self.window.get_or_init(|| self.compute_window())
-    }
-
-    fn compute_window(&self) -> Window {
-        let rows = self.rows.nodes.len();
-        let reads = |row| {
-            let outcomes = self.moves.with_edges(row).flat_map(|outcomes| {
-                let (first, second) = match outcomes {
-                    Outcomes::Single(outcome) => (outcome, None),
-                    Outcomes::Worst([a, b]) => (a, Some(b)),
-                };
-                std::iter::once(first).chain(second)
-            });
-            outcomes.map(|(packed, _)| (packed.child.row(), packed.cost))
-        };
-        Window::new(highest_costs(rows, reads))
+        self.moves.window()
     }
 
     /// The memory for the cells of these groups of layers.
     fn new_groups(&self, groups: Range<usize>) -> Result<Vec<Vec<C::Cell>>, Refusal> {
-        let cells = self.layout.group_cells();
-        let group = |cells: usize| {
-            let bytes = cells.checked_mul(size_of::<C::Cell>());
-            bytes.ok_or(Refusal::TooLarge)?;
-            // The operating system zeroes new memory when a thread first writes to it, so the threads
-            // that fill the rows share that work. In WebAssembly the allocator would write the zeros.
-            if !self.needs_buffers() && cfg!(not(target_family = "wasm")) {
-                return try_zeroed_vec(cells).map_err(|()| Refusal::OutOfMemory);
-            }
-            let mut group = Vec::new();
-            (group.try_reserve_exact(cells)).map_err(|_| Refusal::OutOfMemory)?;
-            Ok(group)
-        };
-        cells
-            .take(groups.end)
-            .skip(groups.start)
-            .map(group)
-            .collect()
+        let buffered = self.needs_buffers();
+        let mut reserved = Vec::new();
+        reserved
+            .try_reserve_exact(groups.len())
+            .map_err(|_| Refusal::OutOfMemory)?;
+        for i in groups {
+            reserved.push(allocate(self.layout.group_len(i), buffered)?);
+        }
+        Ok(reserved)
     }
 
     pub fn node_map(&self) -> &NodeMap<N> {
@@ -429,7 +430,7 @@ impl<N: Node, C: Encoding> Reserved<N, C> {
             mut buffers,
         } = self;
         let mut table = plan.empty_table();
-        table.groups.reserve_exact(groups.len());
+        table.groups.dense.reserve_exact(groups.len());
         table.fill(&plan, plan.layers.count, groups, buffers.as_mut(), stop)?;
         Ok(table)
     }
@@ -450,7 +451,7 @@ pub struct Table<N, C: Encoding> {
     pub(crate) most_demand: usize,
     /// The cells of each group of layers. Each group has its own allocation, so freeing the last ones
     /// does not move the others.
-    groups: Vec<Vec<C::Cell>>,
+    groups: Groups<C::Cell>,
     /// The number of layers that are filled.
     filled: usize,
 }
@@ -563,7 +564,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
             cells: self.cells,
             most_demand: self.most_demand,
             first: 0,
-            row: &[],
+            row: Row::Dense(&[]),
             above,
         };
         let Ok(budget) = usize::try_from(budget) else {
@@ -579,19 +580,21 @@ impl<N: Node, C: Encoding> Table<N, C> {
             stored,
             ..
         } = self.layout.layers[layer];
-        let first = place.index as usize * stored.width() + needed.lo() - stored.lo();
+        let first = needed.lo() - stored.lo();
         Bounds {
             first: needed.lo(),
-            row: &self.groups[group][first..][..needed.width()],
+            row: self.groups.row(
+                group,
+                place.index as usize * stored.width() + first,
+                needed.width(),
+            ),
             ..empty(self.cells.no_walk())
         }
     }
 
     /// The memory that is freed if this table is dropped.
     pub fn own_bytes(&self) -> usize {
-        self.layout.bytes()
-            + vec_bytes(&self.groups)
-            + self.groups.iter().map(vec_bytes).sum::<usize>()
+        self.layout.bytes() + self.groups.bytes()
     }
 
     /// The memory that this table shares with the other tables of its `Shape`, without the `NodeMap`,
@@ -612,7 +615,10 @@ impl<N: Node, C: Encoding> Table<N, C> {
         // Another layer of the group can store a value outside of `needed` that is too low for this
         // one.
         Some(if demand.checked_sub(needed.lo())? < needed.width() {
-            self.groups[group][index as usize * stored.width() + demand - stored.lo()]
+            self.groups.cell(
+                group,
+                index as usize * stored.width() + (demand - stored.lo()),
+            )
         } else {
             self.cells.no_walk()
         })
@@ -629,35 +635,14 @@ impl<N: Node, C: Encoding> Table<N, C> {
         stop: &AtomicFlag,
     ) -> Result<(), Interrupted> {
         let mut groups = groups.into_iter();
-        let mut next_group = || groups.next().expect("each new group has memory");
-        for t in self.filled..count {
+        while self.filled < count {
             if stop.is_set() {
                 return Err(Interrupted);
             }
-            let Layer { rows, group, .. } = self.layout.layers[t];
-            if let Some(buffers) = &mut buffers {
-                let mut layer = buffers.next();
-                plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut layer);
-                if group == self.groups.len() {
-                    let mut cells = next_group();
-                    // `new_groups` can return zeros.
-                    cells.clear();
-                    let size = self.layout.group_cells().nth(group);
-                    let size = size.expect("every layer has a group");
-                    // Use all threads, because this is the first write to the memory.
-                    cells.par_extend(rayon::iter::repeat_n(plan.nothing(), size));
-                    self.groups.push(cells);
-                }
-                self.raise(t, &layer, plan);
-                buffers.push(layer, t, &self.layout);
-            } else {
-                let mut layer = next_group();
-                plan.fill_layer(t, rows, self.groups.iter().rev(), &mut layer);
-                self.groups.push(layer);
-            }
-            self.filled += 1;
+            self.append(plan, buffers.as_deref_mut(), |_| {
+                Ok::<_, Interrupted>(groups.next().expect("each new group has memory"))
+            })?;
         }
-        // No later layer reads the buffers.
         if count == self.layout.layers.len()
             && let Some(buffers) = buffers
         {
@@ -666,9 +651,91 @@ impl<N: Node, C: Encoding> Table<N, C> {
         Ok(())
     }
 
-    /// Raise the cells of layer `t` to the values in `layer`, which has all rows in the order in which
-    /// they are filled.
-    fn raise(&mut self, t: usize, layer: &[C::Cell], plan: &Plan<N, C>) {
+    fn append<E>(
+        &mut self,
+        plan: &Plan<N, C>,
+        buffers: Option<&mut Buffers<C::Cell>>,
+        allocate: impl FnOnce(usize) -> Result<Vec<C::Cell>, E>,
+    ) -> Result<(), E> {
+        let t = self.filled;
+        let Layer { rows, group, .. } = self.layout.layers[t];
+        let first = group == self.groups.dense.len();
+        let size = self.layout.group_len(group);
+        let mut cells = if first { allocate(size)? } else { Vec::new() };
+        if let Some(buffers) = buffers {
+            let mut layer = buffers.next();
+            plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut layer);
+            if first {
+                if cells.is_empty() || self.layout.is_shared() {
+                    cells.clear();
+                    // Distribute the first writes to fresh pages across workers.
+                    cells.par_extend(rayon::iter::repeat_n(plan.nothing(), size));
+                } else {
+                    cells.resize(size, plan.nothing());
+                }
+                self.groups.dense.push(cells);
+            }
+            self.store(t, &layer, plan, first);
+            buffers.push(layer, t, &self.layout);
+        } else {
+            let earlier = self.groups.dense.iter().rev();
+            plan.fill_layer(t, rows, earlier, &mut cells);
+            self.groups.dense.push(cells);
+        }
+        self.filled += 1;
+        Ok(())
+    }
+
+    fn fill_compact(
+        &mut self,
+        plan: &Plan<N, C>,
+        count: usize,
+        mut buffers: Option<&mut Buffers<C::Cell>>,
+        mut packing: Packing<C::Cell>,
+        stop: &AtomicFlag,
+    ) -> Result<(), BuildError> {
+        if stop.is_set() {
+            return Err(Interrupted.into());
+        }
+        let depth = if buffers.is_some() {
+            0
+        } else {
+            plan.window().depth()
+        };
+        let mut next = self.filled.saturating_sub(depth);
+        // Shortening can expose a compressed group to the fill again.
+        for i in next..self.filled {
+            self.groups.restore(i, self.layout.group_len(i))?;
+        }
+        while self.filled < count {
+            if stop.is_set() {
+                return Err(Interrupted.into());
+            }
+            let buffered = buffers.is_some();
+            self.append(plan, buffers.as_deref_mut(), |size| {
+                packing.start(size, buffered)
+            })?;
+            // A shared group can still receive a better value from its next layer.
+            let done = if self.filled == self.layout.layers.len() {
+                packing.release(plan.earlier_bytes());
+                if let Some(buffers) = buffers.take() {
+                    packing.release(buffers.bytes());
+                    buffers.clear();
+                }
+                self.groups.dense.len()
+            } else {
+                self.layout.layers[self.filled.saturating_sub(depth)].group
+            };
+            while next < done {
+                packing.finish(&mut self.groups, next)?;
+                next += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy rows into lookup order. Only later layers of a shared group need a maximum.
+    fn store(&mut self, t: usize, layer: &[C::Cell], plan: &Plan<N, C>, first: bool) {
         let Layer {
             needed,
             rows,
@@ -676,14 +743,18 @@ impl<N: Node, C: Encoding> Table<N, C> {
             stored,
         } = self.layout.layers[t];
         let width = needed.width();
-        (self.groups[group].par_chunks_exact_mut(stored.width()))
+        (self.groups.dense[group].par_chunks_exact_mut(stored.width()))
             .zip(&self.rows.stored[..rows])
             .with_min_len(plan.rows_per_task(width))
             .for_each(|(cells, &row)| {
                 let cells = &mut cells[needed.lo() - stored.lo()..][..width];
                 let values = &layer[row as usize * width..][..width];
-                for (cell, &value) in cells.iter_mut().zip(values) {
-                    *cell = self.cells.better(*cell, value);
+                if first {
+                    cells.copy_from_slice(values);
+                } else {
+                    for (cell, &value) in cells.iter_mut().zip(values) {
+                        *cell = self.cells.better(*cell, value);
+                    }
                 }
             });
     }
@@ -702,7 +773,7 @@ pub struct Bounds<'a, C: Encoding> {
     pub(crate) most_demand: usize,
     /// The demand of the first cell in `row`.
     pub(crate) first: usize,
-    pub(crate) row: &'a [C::Cell],
+    pub(crate) row: Row<'a, C::Cell>,
     /// The cell of a higher demand than those of `row`: `Encoding::no_walk`, or `Encoding::most` if
     /// the table does not have the node with this budget.
     pub(crate) above: C::Cell,
@@ -713,7 +784,7 @@ impl<C: Encoding> Bounds<'_, C> {
     pub fn bound(&self, demand: i32, no_walk: C::Score) -> C::Score {
         let demand = usize::try_from(demand).unwrap_or(0).min(self.most_demand);
         let cell = match demand.checked_sub(self.first) {
-            Some(i) => self.row.get(i).copied().unwrap_or(self.above),
+            Some(i) => self.row.get(i).unwrap_or(self.above),
             None => self.cells.most(),
         };
         self.cells.score(cell).unwrap_or(no_walk)
@@ -732,13 +803,88 @@ impl Bounds<'_, Points> {
     /// some number below half of `Points::no_walk`, which is negative.
     #[inline]
     pub fn cells_x8(&self, demand: X8) -> X8 {
-        demand.map(|demand| {
-            let demand = demand as usize;
-            debug_assert!(demand <= self.most_demand, "the demand is out of range");
-            demand.checked_sub(self.first).map_or(Points.most(), |i| {
-                self.row.get(i).copied().unwrap_or(self.above)
-            })
-        })
+        let column = |demand: i32| {
+            debug_assert!(demand >= 0 && demand as usize <= self.most_demand);
+            (demand as usize).checked_sub(self.first)
+        };
+        if demand == [demand[0]; 8] {
+            let value =
+                column(demand[0]).map_or(Points.most(), |i| self.row.get(i).unwrap_or(self.above));
+            return [value; 8];
+        }
+        match self.row {
+            Row::Dense(row) => demand.map(|d| {
+                column(d).map_or(Points.most(), |i| row.get(i).copied().unwrap_or(self.above))
+            }),
+            Row::Runs { runs, start, len } => demand.map(|d| {
+                column(d).map_or(Points.most(), |i| {
+                    if i < len {
+                        runs.get(i + start)
+                    } else {
+                        self.above
+                    }
+                })
+            }),
+        }
+    }
+}
+
+/// A plan that packs completed groups as it fills. The final size depends on the values.
+pub struct Compact<N, C: Encoding>(Plan<N, C>);
+
+impl<N: Node, C: Encoding> Compact<N, C>
+where
+    C::Cell: bytemuck::Pod,
+{
+    /// Limit storage for moves, rows, layouts, fill scratch and cells, including
+    /// both representations of the group being packed. Excludes the graph's node
+    /// map, fixed object overhead and the allocator and thread pool. The run
+    /// index can cost more than it saves. If it exhausts the limit and the
+    /// dense table fits, discard the partial fill and retry dense.
+    pub fn fill_within(self, bytes: usize, stop: &AtomicFlag) -> Result<Table<N, C>, BuildError> {
+        match self.fill_packed(bytes, stop) {
+            Err(BuildError::Refused(Refusal::TooLarge))
+                if self.0.dense_size().peak_bytes <= bytes =>
+            {
+                if stop.is_set() {
+                    return Err(Interrupted.into());
+                }
+                let reserved = self.0.reserve()?;
+                drop(self);
+                Ok(reserved.fill(stop)?)
+            }
+            result => result,
+        }
+    }
+
+    fn fill_packed(&self, bytes: usize, stop: &AtomicFlag) -> Result<Table<N, C>, BuildError> {
+        let plan = &self.0;
+        if stop.is_set() {
+            return Err(Interrupted.into());
+        }
+        let count = plan.layers.count;
+        let groups = plan.layout.group_count(count);
+        let mut packing = Packing::<C::Cell>::new(pack_runs, Some(bytes));
+        packing.charge(plan.fill_bytes())?;
+        packing.charge(plan.layout.bytes())?;
+        packing.charge(Groups::<C::Cell>::compact_headers(groups))?;
+        let mut buffers = plan.empty_buffers();
+        if let Some(buffers) = &mut buffers {
+            buffers.reserve(&plan.layout)?;
+        }
+        let mut table = plan.empty_table();
+        table.groups.reserve_compact(groups)?;
+        table.fill_compact(plan, count, buffers.as_mut(), packing, stop)?;
+        table.groups.discard_unused_index();
+        Ok(table)
+    }
+
+    /// Keep the layers that the next extension reads dense. Older layers still
+    /// support lookups and walk reconstruction.
+    pub fn into_growing(self) -> Growing<N, C> {
+        let mut table = self.0.into_growing();
+        table.pack = Some(pack_runs);
+        table
     }
 }
 
@@ -746,6 +892,7 @@ impl Bounds<'_, Points> {
 pub struct Growing<N, C: Encoding> {
     plan: Plan<N, C>,
     table: Table<N, C>,
+    pack: Option<Pack<C::Cell>>,
     pub(crate) buffers: Option<Buffers<C::Cell>>,
 }
 
@@ -763,10 +910,24 @@ impl<N: Node, C: Encoding> Growing<N, C> {
         if layers <= self.table.filled {
             return Ok(());
         }
+        if stop.is_set() {
+            return Err(Interrupted.into());
+        }
         if let Some(buffers) = &mut self.buffers {
             buffers.reserve(&self.plan.layout)?;
         }
-        let groups = self.table.groups.len()..self.plan.layout.group_count(layers);
+        if let Some(pack) = self.pack {
+            let groups = self.plan.layout.group_count(layers);
+            self.table.groups.reserve_compact(groups)?;
+            return self.table.fill_compact(
+                &self.plan,
+                layers,
+                self.buffers.as_mut(),
+                Packing::new(pack, None),
+                stop,
+            );
+        }
+        let groups = self.table.groups.dense.len()..self.plan.layout.group_count(layers);
         let groups = self.plan.new_groups(groups)?;
         let buffers = self.buffers.as_mut();
         self.table.fill(&self.plan, layers, groups, buffers, stop)?;
@@ -807,9 +968,13 @@ impl<N: Node, C: Encoding> Growing<N, C> {
         self.plan.updates(self.table.filled)
     }
 
-    /// The number of cells that are filled.
-    pub fn filled_cells(&self) -> usize {
-        self.table.groups.iter().map(Vec::len).sum()
+    /// The number of logical cells filled, independent of compression.
+    pub fn filled_cells(&self) -> u64 {
+        self.plan
+            .layout
+            .group_cells()
+            .take(self.table.groups.dense.len())
+            .sum()
     }
 
     /// The memory of the cells and the moves, without the parts that other tables also use.
@@ -835,11 +1000,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
     where
         C: OneScore,
     {
-        let Self {
-            plan,
-            table,
-            buffers: _,
-        } = self;
+        let Self { plan, table, .. } = self;
         let Position {
             node,
             budget,

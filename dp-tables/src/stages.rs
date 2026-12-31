@@ -6,7 +6,7 @@ use crate::{
     fill::{MoveList, Moves, TASK_CELLS},
     graph::{EdgeId, KnownNode, Map, NodeId, Outcomes},
     layout::{Layout, Strip},
-    memory::vec_bytes,
+    memory::{dense_bytes, vec_bytes},
     most_cover::{self, Merged, Reach},
     table::{NodeLayers, Place, Plan, Rows},
 };
@@ -479,12 +479,11 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         self.packing.rows.place(self.packing.rows.node_map.id(node))
     }
 
-    /// The memory of only the cells of a table with `Plan::share_budgets(amounts)`. A solver can use this
-    /// to refuse a table before `earns`.
+    /// Dense cell bytes with `Plan::share_budgets(amounts)`, or `usize::MAX` if larger.
+    /// A solver can use this to refuse a table before `earns`.
     pub fn cell_bytes<C: Encoding>(&self, amounts: NonZeroUsize) -> usize {
         let layout = self.layout.share(amounts);
-        let cells = layout.group_cells().fold(0, usize::saturating_add);
-        cells.saturating_mul(size_of::<C::Cell>())
+        dense_bytes::<C::Cell>(layout.group_cells().sum())
     }
 
     /// At least the cell updates that fill a table up to `budget`. This includes the moves that `earns`
@@ -499,7 +498,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
 
     /// The most cells that a table has for one amount of budget. A solver uses this to decide how many
     /// tables it wants.
-    pub fn cells_per_budget(&self) -> usize {
+    pub fn cells_per_budget(&self) -> u64 {
         let cells = self.layout.group_cells().max();
         cells.expect("a table has a layer")
     }
@@ -643,7 +642,6 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             layers: self.layers,
             layout: self.layout.clone(),
             most_demand: packing.demand.into(),
-            window: Arc::default(),
             task_cells: TASK_CELLS,
         })
     }

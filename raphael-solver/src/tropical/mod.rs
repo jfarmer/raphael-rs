@@ -30,7 +30,7 @@ const TABLE_BYTES: MemoryBudget = MemoryBudget(MEMORY.0 / 3);
 pub struct Statistics {
     pub generated_labels: usize,
     pub expanded_labels: usize,
-    pub bound_values: usize,
+    pub bound_values: u64,
 }
 
 // Quality if the last touch that Poor could hit was Normal. In adversarial mode

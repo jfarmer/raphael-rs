@@ -1,17 +1,22 @@
 //! The numbers of bytes are what the allocator counts. It counts each thread separately, because the
 //! test harness and rayon can allocate at any time in other threads.
-use dp_tables::{AtomicFlag, Graph, MoveStorage, Points, Scratch, all, one_if};
+use dp_tables::{
+    AtomicFlag, Bound, BuildError, Graph, MoveStorage, Points, Position, Refusal, Scratch, all,
+    one, one_if,
+};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 struct Count;
 thread_local! {
     static LIVE: Cell<usize> = const { Cell::new(0) };
+    static PEAK: Cell<usize> = const { Cell::new(0) };
 }
 
 unsafe impl GlobalAlloc for Count {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         LIVE.set(LIVE.get().wrapping_add(layout.size()));
+        PEAK.set(PEAK.get().max(LIVE.get()));
         unsafe { System.alloc(layout) }
     }
 
@@ -123,4 +128,123 @@ fn numbers_match_the_allocator() {
             assert!(small.iter().all(|&bytes| bytes < 300), "{small:?}");
         }
     });
+}
+
+enum Fill {
+    Dense,
+    Packed,
+    DenseFallback,
+}
+
+/// A single cell per layer cannot pay for a run index. Increasing the cost
+/// increases only the number of earlier layers the fill must be able to read.
+fn uncounted_at_peak(cost: i32, fill: Fill) -> usize {
+    const BUDGET: u16 = 128;
+    let stop = AtomicFlag::new();
+    let graph = Graph::explore((), 1, &stop, |_, out| out.to((), cost)).unwrap();
+    let rule = all(&graph)
+        .budget(BUDGET)
+        .max_plus(|moves, left, value| one() + moves.best(|a| a.gain * value((), left - *a.edge)))
+        .unwrap();
+    let shape = rule
+        .layout(&Scratch {
+            bytes: 1 << 20,
+            stop: &stop,
+        })
+        .unwrap();
+    let start = live();
+    let plan = shape.earns(Points, |_| 1).unwrap();
+    let estimate = plan.estimate();
+    let mut limit = estimate.peak_bytes;
+    match fill {
+        Fill::Dense => {}
+        // A run index adds one more vector header per group than a dense reservation.
+        Fill::Packed => limit += (usize::from(BUDGET) + 1) * size_of::<Vec<i32>>(),
+        Fill::DenseFallback => assert!(matches!(
+            plan.clone().compact().fill_within(limit - 1, &stop),
+            Err(BuildError::Refused(Refusal::TooLarge))
+        )),
+    }
+    PEAK.set(live());
+    let table = match fill {
+        Fill::Dense => {
+            let reserved = plan.reserve().unwrap();
+            drop(plan);
+            reserved.fill(&stop).unwrap()
+        }
+        Fill::Packed | Fill::DenseFallback => plan.compact().fill_within(limit, &stop).unwrap(),
+    };
+    let peak = PEAK.get() - start + estimate.shared_bytes;
+    let position = Position {
+        node: (),
+        budget: BUDGET.into(),
+        demand: 0,
+    };
+    assert_eq!(
+        table.bound(position),
+        Bound::AtMost(i32::from(BUDGET) / cost)
+    );
+    assert_eq!(table.own_bytes(), estimate.own_bytes);
+    peak - limit
+}
+
+#[test]
+fn both_fills_count_the_layers_read_at_peak() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        uncounted_at_peak(1, Fill::Packed);
+        let fixed = uncounted_at_peak(1, Fill::Packed);
+        assert!(fixed < 300, "{fixed}");
+        assert_eq!(uncounted_at_peak(100, Fill::Packed), fixed);
+        for cost in [1, 100] {
+            assert_eq!(uncounted_at_peak(cost, Fill::Dense), fixed);
+            assert_eq!(uncounted_at_peak(cost, Fill::DenseFallback), fixed);
+        }
+    });
+}
+
+#[test]
+fn a_late_refusal_reuses_the_same_plan_for_a_dense_table() {
+    const BUDGET: u16 = 128;
+    let stop = AtomicFlag::new();
+    let graph = Graph::explore(0u8, 32, &stop, |node, out| out.to((node + 1) % 32, ())).unwrap();
+    // Every earlier layer must stay dense until the last move can read it.
+    let rule = all(&graph)
+        .budget(BUDGET)
+        .max_plus(|moves, left, value| {
+            one() + moves.best(|a| a.gain * value(a.to, left - i32::from(BUDGET)))
+        })
+        .unwrap();
+    let shape = rule
+        .layout(&Scratch {
+            bytes: 1 << 20,
+            stop: &stop,
+        })
+        .unwrap();
+    let plan = shape.earns(Points, |_| 1).unwrap();
+    let size = plan.estimate();
+    let headers = (usize::from(BUDGET) + 1) * size_of::<Vec<i32>>();
+    let packed = plan
+        .clone()
+        .compact()
+        .fill_within(size.peak_bytes + headers, &stop)
+        .unwrap();
+    assert!(packed.own_bytes() < size.own_bytes);
+    let fallback = plan.compact().fill_within(size.peak_bytes, &stop).unwrap();
+    assert_eq!(fallback.own_bytes(), size.own_bytes);
+    for budget in 0..=BUDGET {
+        let pos = Position {
+            node: 0,
+            budget: budget.into(),
+            demand: 0,
+        };
+        assert_eq!(
+            fallback.bound(pos),
+            Bound::AtMost(i32::from(budget == BUDGET))
+        );
+        assert_eq!(fallback.bound(pos), packed.bound(pos));
+    }
 }

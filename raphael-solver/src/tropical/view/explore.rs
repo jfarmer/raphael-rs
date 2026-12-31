@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     tropical::{
+        TABLE_BYTES,
         bound_table::{Finished, FrozenBound},
         state_block::States,
     },
@@ -853,7 +854,8 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         let plan = cells.earns(Capped { cap }, |edge| edge.quality)?;
         for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
             let cells = plan.clone().share_budgets(shared);
-            if cells.estimate().peak_bytes > bytes {
+            let estimate = cells.estimate();
+            if estimate.peak_bytes > bytes {
                 refusals.push(Refusal::TooLarge);
                 continue;
             }
@@ -862,6 +864,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
                 view,
                 weights,
                 size,
+                estimate,
                 cells,
             };
             if let Some(accepted) = accepted(accept(planned), refusals)? {
@@ -904,6 +907,7 @@ pub struct Planned<V> {
     view: V,
     weights: Weights,
     size: Steps,
+    estimate: Estimate,
     cells: Plan<State, Capped>,
 }
 
@@ -918,12 +922,13 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
             view: Box::new(self.view),
             weights: self.weights,
             size: self.size,
+            estimate: self.estimate,
             cells: self.cells,
         }
     }
 
     pub fn estimate(&self) -> Estimate {
-        self.cells.estimate()
+        self.estimate
     }
 
     /// The most memory while the table is filled.
@@ -932,12 +937,22 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
     }
 
     pub fn fill(self, stop: &AtomicFlag) -> Result<Table<V>, BuildError> {
+        // Sharing budgets already saves space. Looser bounds can make the search read the table
+        // often enough that decoding runs costs more than the smaller table saves.
+        let cells =
+            if self.estimate.budget_rounding == 0 && self.estimate.peak_bytes > TABLE_BYTES.0 / 2 {
+                self.cells
+                    .compact()
+                    .fill_within(self.estimate.peak_bytes, stop)?
+            } else {
+                self.cells.reserve()?.fill(stop)?
+            };
         Ok(Table {
             setup: self.setup,
             view: self.view,
             weights: self.weights,
             size: self.size,
-            cells: self.cells.reserve()?.fill(stop)?,
+            cells,
         })
     }
 }

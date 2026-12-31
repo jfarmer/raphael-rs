@@ -26,7 +26,7 @@ pub fn long_reads(reads: &[usize]) -> impl Fn(usize) -> bool {
 }
 
 /// Which rows of the earlier layers the fill keeps.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Window {
     /// The number of rows of a layer.
     rows: usize,
@@ -56,9 +56,14 @@ impl Window {
         }
     }
 
+    /// How far back a move can read.
+    pub(crate) fn depth(self) -> usize {
+        self.full + self.old
+    }
+
     /// The number of cells of each buffer for the full layers, and then of each one for the old
     /// layers.
-    pub fn cells(self, layout: &Layout) -> [impl Iterator<Item = usize>; 2] {
+    pub fn cells(self, layout: &Layout) -> [impl ExactSizeIterator<Item = usize>; 2] {
         // One more buffer has the layer that is being filled.
         let rings = [(self.rows, self.full + 1), (self.old_rows, self.old)];
         rings.map(|(rows, count)| {
@@ -69,6 +74,18 @@ impl Window {
                 rows.saturating_mul(widest.unwrap_or(0))
             })
         })
+    }
+
+    /// Each ring reserves entries for the full set of buffers in both queues.
+    pub(crate) fn bytes<T>(self, layout: &Layout) -> usize {
+        self.cells(layout)
+            .into_iter()
+            .flatten()
+            .fold(0, |bytes, cells| {
+                bytes
+                    .saturating_add(2 * size_of::<Vec<T>>())
+                    .saturating_add(cells.saturating_mul(size_of::<T>()))
+            })
     }
 }
 
@@ -95,7 +112,12 @@ impl<V> Ring<V> {
     }
 
     /// Allocate the buffers that are missing. `cells` has the number of cells of each buffer.
-    fn reserve(&mut self, cells: impl Iterator<Item = usize>) -> Result<(), Refusal> {
+    fn reserve(&mut self, cells: impl ExactSizeIterator<Item = usize>) -> Result<(), Refusal> {
+        for queue in [&mut self.layers, &mut self.free] {
+            queue
+                .try_reserve_exact(cells.len() - queue.len())
+                .map_err(|_| Refusal::OutOfMemory)?;
+        }
         for cells in cells.skip(self.layers.len() + self.free.len()) {
             let mut buffer = Vec::new();
             (buffer.try_reserve_exact(cells)).map_err(|_| Refusal::OutOfMemory)?;

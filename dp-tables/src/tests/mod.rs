@@ -1,4 +1,5 @@
 mod brute_force;
+mod compact;
 mod costed;
 mod recurrence;
 
@@ -1271,9 +1272,9 @@ fn estimate_matches_the_table() {
                 let buffers = reserved.buffers.as_ref().map_or(0, Buffers::bytes);
                 let moves = plan.moves.bytes();
                 let parts = estimate.own_bytes + estimate.shared_bytes + buffers + moves;
-                // The estimate leaves out the lists of the buffers.
-                let lists = parts - estimate.peak_bytes;
-                assert!(lists < 1_000, "{lists}");
+                let scratch = plan.layout.bytes() + plan.earlier_bytes();
+                let headers = plan.layout.group_count(plan.layers.count) * size_of::<Vec<i32>>();
+                assert_eq!(parts + scratch + headers, estimate.peak_bytes);
             }
         }
     });
@@ -1327,7 +1328,7 @@ fn outside_the_table() {
         cells: Points,
         most_demand: 4,
         first: 2,
-        row: &[20, 30],
+        row: crate::storage::Row::Dense(&[20, 30]),
         above: Points.no_walk(),
     };
     let demands = [1, 2, 3, 4].map(|demand| view.bound(demand, -7));

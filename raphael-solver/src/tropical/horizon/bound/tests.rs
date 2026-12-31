@@ -74,7 +74,7 @@ fn values(g: &PriceGraph, table: &PriceTable, k: u8) -> Vec<i32> {
 }
 
 /// The number of lengths that the table has.
-fn length_count(g: &PriceGraph, table: &PriceTable) -> usize {
+fn length_count(g: &PriceGraph, table: &PriceTable) -> u64 {
     table.table.filled_cells() / g.for_prices(table.price).cells_per_budget()
 }
 
@@ -143,7 +143,7 @@ fn find_ignores_effects_that_the_graph_leaves_out() {
 
 #[test]
 fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
-    assert!(PricePlan::new(30).is_none());
+    assert!(PricePlan::with_capacity(61, 2).is_none());
     for (layers, prices, last) in [
         (31, 1, 30),
         (50, 1, 49),
@@ -151,7 +151,7 @@ fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
         (93, 3, 45),
         (203, 6, 39),
     ] {
-        let plan = PricePlan::new(layers).unwrap();
+        let plan = PricePlan::with_capacity(layers, 1).unwrap();
         assert_eq!(plan.price_limit(30), prices);
         assert_eq!(plan.extended_horizon(prices), last);
         assert!(plan.price_limit(last) >= (prices - 1).max(1));
@@ -184,6 +184,19 @@ fn continue_after_every_initial_length_is_excluded() {
 }
 
 #[test]
+fn extending_a_price_counts_values_past_the_wasm32_limit() {
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
+    let mut table = PriceTable::new(&g, Prices::default()).unwrap();
+    let previous = u64::from(u32::MAX);
+    let mut stats = Statistics {
+        bound_values: previous,
+        ..Statistics::default()
+    };
+    table.extend(1, &AtomicFlag::new(), &mut stats).unwrap();
+    assert_eq!(stats.bound_values, previous + table.table.filled_cells());
+}
+
+#[test]
 fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
     let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
     let stop = AtomicFlag::new();
@@ -192,7 +205,7 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
         cp,
         ..Prices::default()
     };
-    let mut prices = PriceTables::new(g, PricePlan::new(203).unwrap()).unwrap();
+    let mut prices = PriceTables::new(g, PricePlan::with_capacity(203, 1).unwrap()).unwrap();
     for cp in 0..6 {
         prices.add(price(cp)).unwrap();
     }
@@ -201,7 +214,7 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
         prices.extend_to(end, &stop, &mut stats, |_| true).unwrap();
         assert!(prices.tables.iter().map(|t| t.price.cp).eq(oldest..6));
         for table in &prices.tables {
-            assert_eq!(length_count(&prices.graph, table), usize::from(end) + 1);
+            assert_eq!(length_count(&prices.graph, table), u64::from(end) + 1);
         }
     }
 }
@@ -307,7 +320,7 @@ fn unread_lengths_are_freed_before_a_table() {
 #[test]
 fn tables_of_every_length_fit_in_the_plan() {
     for layers in 31..=800 {
-        let plan = PricePlan::new(layers).unwrap();
+        let plan = PricePlan::with_capacity(layers, 1).unwrap();
         for end in 0..=plan.extended_horizon(plan.price_limit(30)) {
             assert!(
                 plan.price_limit(end) * (usize::from(end) + 1) <= layers,
@@ -837,7 +850,7 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
             let price = domain.prices(solution(x, 1)).unwrap();
             build(&g, price, 8)
         });
-        let mut prices = PriceTables::new(g, PricePlan::new(203).unwrap()).unwrap();
+        let mut prices = PriceTables::new(g, PricePlan::with_capacity(203, 1).unwrap()).unwrap();
         prices.tables = tables.into();
         let mut bound = Bound {
             prices,

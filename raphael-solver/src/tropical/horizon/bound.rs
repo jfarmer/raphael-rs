@@ -508,18 +508,24 @@ impl PriceDomain {
 struct PricePlan {
     /// How many lengths fit in the memory, over all tables.
     lengths: usize,
+    /// Cells per length for this shape.
+    layer_size: usize,
 }
 
 impl PricePlan {
-    fn new(lengths: usize) -> Option<Self> {
+    fn with_capacity(cells: usize, layer_size: usize) -> Option<Self> {
+        let lengths = cells.checked_div(layer_size)?;
         // Every price includes the length of zero.
-        (lengths > usize::from(DEFAULT_HORIZON)).then_some(Self { lengths })
+        (lengths > usize::from(DEFAULT_HORIZON)).then_some(Self {
+            lengths,
+            layer_size,
+        })
     }
 
     /// The plan for tables with the values of `shape` for each length.
     fn for_shape(shape: &Shape<State, Edge>) -> Option<Self> {
-        let bytes = shape.cells_per_budget().saturating_mul(size_of::<i32>());
-        Self::new(TABLE_BYTES.0 / bytes)
+        let layer_size = usize::try_from(shape.cells_per_budget()).ok()?;
+        Self::with_capacity(TABLE_BYTES.0 / size_of::<i32>(), layer_size)
     }
 
     // The number of prices whose tables all fit when they reach length `end`.
@@ -790,10 +796,18 @@ impl PriceTable {
                 .with_trained_perfection_active(active);
             perfection[perfection_index(effects)] = price.perfection(effects);
         }
+        // Free durability can remove rows, so this price can fit even when the exact shape cannot.
+        let table = if PricePlan::for_shape(shape)
+            .is_some_and(|space| space.price_limit(DEFAULT_HORIZON) == MAXIMUM_PRICES)
+        {
+            plan.into_growing()
+        } else {
+            plan.compact().into_growing()
+        };
         Ok(Self {
             price,
             perfection,
-            table: plan.into_growing(),
+            table,
         })
     }
 
@@ -806,7 +820,7 @@ impl PriceTable {
         let filled = self.table.filled_cells();
         let result = self.table.extend_to(end.into(), stop);
         let added = self.table.filled_cells() - filled;
-        stats.bound_values = stats.bound_values.saturating_add(added);
+        stats.bound_values += added;
         result
     }
 
@@ -908,7 +922,7 @@ impl Bound {
 
     /// The number of values for one length in a table where every node has its own values.
     pub(super) fn layer_size(&self) -> usize {
-        self.prices.graph.exact.cells_per_budget()
+        self.prices.plan.layer_size
     }
 
     pub(super) fn axis(&self) -> Axis {

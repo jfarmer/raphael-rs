@@ -65,6 +65,12 @@ struct Group {
     rows: usize,
 }
 
+impl Group {
+    fn cells(&self) -> u64 {
+        self.rows as u64 * self.demands.width() as u64
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Layout {
     pub layers: Vec<Layer>,
@@ -126,10 +132,12 @@ impl Layout {
             .map_or(0, |layer| layer.group + 1)
     }
 
-    /// The number of cells of each group, or `usize::MAX` if it is larger.
-    pub fn group_cells(&self) -> impl Iterator<Item = usize> {
-        let groups = self.groups.iter();
-        groups.map(|group| group.rows.saturating_mul(group.demands.width))
+    pub fn group_cells(&self) -> impl Iterator<Item = u64> {
+        self.groups.iter().map(Group::cells)
+    }
+
+    pub fn group_len(&self, index: usize) -> usize {
+        usize::try_from(self.groups[index].cells()).unwrap_or(usize::MAX)
     }
 
     pub fn bytes(&self) -> usize {
