@@ -1,0 +1,694 @@
+diff --git a/dp-tables/Cargo.toml b/dp-tables/Cargo.toml
+index 0b3ad98b..bf339ca0 100644
+--- a/dp-tables/Cargo.toml
++++ b/dp-tables/Cargo.toml
+@@ -13,6 +13,7 @@ bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
+ rayon = { workspace = true }
+ rustc-hash = "2.1.1"
+ tropical-algebra = { workspace = true }
++web-time = { workspace = true }
+ wide = { workspace = true }
+ 
+ [dev-dependencies]
+diff --git a/dp-tables/src/lib.rs b/dp-tables/src/lib.rs
+index 01b32250..9dba8271 100644
+--- a/dp-tables/src/lib.rs
++++ b/dp-tables/src/lib.rs
+@@ -20,6 +20,7 @@ pub mod label_list;
+ mod layout;
+ pub mod memory;
+ mod most_cover;
++pub mod probe;
+ #[cfg(test)]
+ mod plain;
+ mod reach;
+diff --git a/dp-tables/src/probe.rs b/dp-tables/src/probe.rs
+new file mode 100644
+index 00000000..70aa146e
+--- /dev/null
++++ b/dp-tables/src/probe.rs
+@@ -0,0 +1,132 @@
++//! Experiment only: a log of what a solve does, with the time and an instruction count at each entry.
++use std::{
++    sync::{
++        Mutex, OnceLock,
++        atomic::{AtomicBool, Ordering::Relaxed},
++    },
++};
++use web_time::Instant;
++
++/// How a solve treats Contour's plan. All of them are in one program, so that their code is the same.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Mode {
++    Base,
++    /// Answers questions about the plan with what the last plan of the process gave. Makes a plan only
++    /// for a table that is filled.
++    Replay,
++    /// Horizon asks for a plan only once its work reaches a larger number that is known without a plan.
++    Early,
++}
++
++/// What a plan answers: the cell updates and the width of the columns (1 narrow, 2 wide), `None` if no
++/// table fits, or a proof that there is no solution.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Answer {
++    Fits { updates: u64, width: u64 },
++    NoTable,
++    NoSolution,
++}
++
++static MODE: Mutex<Mode> = Mutex::new(Mode::Base);
++static ANSWER: Mutex<Option<Answer>> = Mutex::new(None);
++
++pub fn set_mode(mode: Mode) {
++    *MODE.lock().unwrap() = mode;
++}
++
++pub fn mode() -> Mode {
++    *MODE.lock().unwrap()
++}
++
++pub fn record(answer: Option<Answer>) {
++    *ANSWER.lock().unwrap() = answer;
++}
++
++/// The recorded answer with `Mode::Replay`. `None` if there is none, for example in the first solve.
++pub fn replayed() -> Option<Answer> {
++    if mode() == Mode::Replay {
++        *ANSWER.lock().unwrap()
++    } else {
++        None
++    }
++}
++
++pub struct Entry {
++    pub name: &'static str,
++    pub instructions: u64,
++    pub time: Instant,
++    pub values: Vec<u64>,
++}
++
++static COUNTER: OnceLock<fn() -> u64> = OnceLock::new();
++static SKETCHES: AtomicBool = AtomicBool::new(false);
++static PLANNING: AtomicBool = AtomicBool::new(false);
++static LOG: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
++
++/// `counter` returns the instructions of this process so far. With `sketches`, a plan also computes
++/// early estimates of its result, in stages of their own.
++pub fn start(counter: fn() -> u64, sketches: bool) {
++    COUNTER.get_or_init(|| counter);
++    SKETCHES.store(sketches, Relaxed);
++}
++
++pub fn sketches() -> bool {
++    SKETCHES.load(Relaxed) && PLANNING.load(Relaxed)
++}
++
++pub fn set_planning(planning: bool) {
++    PLANNING.store(planning, Relaxed);
++}
++
++pub fn note(name: &'static str, values: &[u64]) {
++    let entry = Entry {
++        name,
++        instructions: COUNTER.get().map_or(0, |counter| counter()),
++        time: Instant::now(),
++        values: values.to_vec(),
++    };
++    LOG.lock().unwrap().push(entry);
++}
++
++/// The end of a stage of a plan. Horizon's tables use the same code, so this does nothing for them.
++pub fn stage(name: &'static str) {
++    if PLANNING.load(Relaxed) {
++        note(name, &[]);
++    }
++}
++
++/// What the solve decided. Leaves out `small_work`, which `Mode::Early` changes.
++pub fn decisions(log: &[Entry]) -> String {
++    let mut text = String::new();
++    for Entry { name, values, .. } in log {
++        let mut values = values.clone();
++        match *name {
++            "first_tables" => _ = values.remove(3),
++            "wide" | "built" | "filled" | "horizon_end" => {}
++            _ => continue,
++        }
++        text += &format!("{name}{values:?};").replace(' ', "");
++    }
++    text
++}
++
++/// The number of plans and their time in seconds.
++pub fn plans(log: &[Entry]) -> (usize, f64) {
++    let (mut count, mut seconds, mut start) = (0, 0., None);
++    for entry in log {
++        match entry.name {
++            "plan" => start = Some(entry.time),
++            "planned" | "plan_failed" => {
++                let start = start.take().expect("a plan has a start");
++                seconds += entry.time.duration_since(start).as_secs_f64();
++                count += 1;
++            }
++            _ => {}
++        }
++    }
++    (count, seconds)
++}
++
++pub fn take() -> Vec<Entry> {
++    std::mem::take(&mut LOG.lock().unwrap())
++}
+diff --git a/dp-tables/src/recurrence.rs b/dp-tables/src/recurrence.rs
+index b4a891bd..81b8f9ba 100644
+--- a/dp-tables/src/recurrence.rs
++++ b/dp-tables/src/recurrence.rs
+@@ -431,11 +431,13 @@ impl<N: Node, E, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
+                 return Err(Refusal::InvalidRule { node: index }.into());
+             }
+         }
++        crate::probe::stage("record_rule");
+         let schedule = self
+             .graph
+             .schedule(self.scope, F::MODE, self.order, |EdgeId(i)| {
+                 records[i as usize].0
+             })?;
++        crate::probe::stage("node_layers");
+         Ok(Recurrence {
+             schedule,
+             demand,
+@@ -521,6 +523,14 @@ impl<N: Node, E: Send + Sync> Recurrence<N, E> {
+                     .collect(),
+             )
+         };
++        crate::probe::stage("round_covers");
+         self.schedule.layout(demand, scratch, limits)
+     }
++
++    /// For the experiment: nodes that a walk reaches, moves, the sum of the layers of the nodes, the
++    /// moves times the layers of their node, the same for the moves that the last layer can pay for,
++    /// and the number of layers.
++    pub fn sketch(&self) -> [u64; 6] {
++        self.schedule.sketch(&self.limits)
++    }
+ }
+diff --git a/dp-tables/src/stages.rs b/dp-tables/src/stages.rs
+index 087c9260..5b37d10b 100644
+--- a/dp-tables/src/stages.rs
++++ b/dp-tables/src/stages.rs
+@@ -320,6 +320,29 @@ pub(crate) struct Schedule<N, E> {
+ }
+ 
+ impl<N: Node, E: Send + Sync> Schedule<N, E> {
++    pub fn sketch(&self, limits: &[(Cost, Cover)]) -> [u64; 6] {
++        let mut sums = [0; 6];
++        sums[5] = self.layers.count as u64;
++        for (moves, layers) in self.graph.parts.moves.iter().zip(&self.node_layers) {
++            let Some(NodeLayers { shift, last }) = *layers else {
++                continue;
++            };
++            let most = i32::from(last - shift);
++            let possible = moves.iter().filter(|outcomes| {
++                let mut edges = outcomes.as_slice().iter();
++                edges.all(|&(_, EdgeId(edge))| limits[edge as usize].0.needs <= most)
++            });
++            let count = moves.iter().map(|m| m.as_slice().len() as u64).sum::<u64>();
++            let possible = possible.map(|m| m.as_slice().len() as u64).sum::<u64>();
++            sums[0] += 1;
++            sums[1] += count;
++            sums[2] += u64::from(last) + 1;
++            sums[3] += count * u64::from(last);
++            sums[4] += possible * u64::from(last);
++        }
++        sums
++    }
++
+     pub fn node_order<K: Ord>(mut self, key: impl Fn(&N) -> K) -> Self {
+         let nodes = &self.graph.parts.nodes;
+         (self.order).sort_by_cached_key(|&NodeId(node)| key(&nodes[node as usize]));
+@@ -383,12 +406,15 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
+             packed
+         };
+         let moves: Vec<_> = rows.par_iter().map(|&row| moves(row)).collect();
++        crate::probe::stage("pack_moves");
+         let merged = Merged::new(rows.iter().zip(moves).map(|(&row, moves)| {
+             let NodeId(node) = nodes[row];
+             let group = self.reach_groups[node as usize];
+             (most_cover::RowId(row), group, moves.into_iter())
+         }));
++        crate::probe::stage("merge_rows");
+         let reach = Reach::new(&merged, self.layers.count - 1, scratch)?;
++        crate::probe::stage("reach");
+         let strips = reach.strips(shape.demand.into());
+         strips.ok_or(BuildError::NoWalk(NoWalk(())))
+     }
+@@ -418,7 +444,10 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
+             owners,
+             shared_moves: None,
+         };
+-        shape.sort_rows()
++        crate::probe::stage("rows");
++        let shape = shape.sort_rows();
++        crate::probe::stage("row_order");
++        shape
+     }
+ }
+ 
+@@ -552,6 +581,11 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
+         self.layout.updates(filled, rows)
+     }
+ 
++    /// For the experiment.
++    pub fn most_demand(&self) -> u64 {
++        self.demand.into()
++    }
++
+     /// The most cells that a table has for one amount of budget. A solver uses this to decide how many
+     /// tables it wants.
+     pub fn cells_per_budget(&self) -> usize {
+diff --git a/raphael-solver/src/lib.rs b/raphael-solver/src/lib.rs
+index 2d14a495..6aa18601 100644
+--- a/raphael-solver/src/lib.rs
++++ b/raphael-solver/src/lib.rs
+@@ -9,6 +9,7 @@ use step_lower_bound_solver::StepLbSolver;
+ mod macro_solver;
+ pub use macro_solver::MacroSolver;
+ 
++pub use dp_tables::probe;
+ mod tropical;
+ pub use tropical::{Statistics as TropicalSolverStats, TropicalSolver};
+ 
+diff --git a/raphael-solver/src/tropical/contour/bound.rs b/raphael-solver/src/tropical/contour/bound.rs
+index fdad1f1d..84589f97 100644
+--- a/raphael-solver/src/tropical/contour/bound.rs
++++ b/raphael-solver/src/tropical/contour/bound.rs
+@@ -7,7 +7,7 @@ use crate::tropical::view::{
+ use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES};
+ use crate::utils::ScopedTimer;
+ use crate::{AtomicFlag, SolverException};
+-use dp_tables::{BLOCK, BuildError, Refusal};
++use dp_tables::{BLOCK, BuildError, Refusal, probe};
+ use raphael_sim::Settings;
+ 
+ pub(in crate::tropical) use view::ColumnWidth;
+@@ -26,11 +26,46 @@ impl PlannedBound {
+         stop: &AtomicFlag,
+     ) -> Result<Self, SolverException> {
+         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
+-        let first = select(settings, quality, stop, Ok)?;
+-        Ok(Self {
++        probe::note("plan", &[]);
++        probe::set_planning(true);
++        let first = select(settings, quality, stop, Ok);
++        probe::set_planning(false);
++        let first = match first {
++            Ok(first) => first,
++            Err(error) => {
++                let no_solution = matches!(error, SolverException::NoSolution);
++                probe::note("plan_failed", &[u64::from(no_solution)]);
++                probe::record(no_solution.then_some(probe::Answer::NoSolution));
++                return Err(error);
++            }
++        };
++        let planned = Self {
+             settings,
+             quality,
+             first,
++        };
++        let values = [
++            planned.work().unwrap_or(0),
++            planned.width_number(),
++            planned.first.refusals.len() as u64,
++            planned.bytes() as u64,
++        ];
++        probe::note("planned", &values);
++        probe::record(Some(match planned.work() {
++            Some(updates) => probe::Answer::Fits {
++                updates,
++                width: planned.width_number(),
++            },
++            None => probe::Answer::NoTable,
++        }));
++        Ok(planned)
++    }
++
++    /// 0 if no table fits, 1 for narrow columns and 2 for wide ones.
++    fn width_number(&self) -> u64 {
++        self.column_width().map_or(0, |width| match width {
++            ColumnWidth::Narrow => 1,
++            ColumnWidth::Wide => 2,
+         })
+     }
+ 
+@@ -51,7 +86,13 @@ impl PlannedBound {
+     pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> u64 {
+         let layers = i32::from(sim.max_cp) / CP_STEP;
+         let charges = sim.stellar_steady_hand_charges.max(1);
+-        moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64
++        let small = moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64;
++        if probe::mode() == probe::Mode::Early {
++            // Many layers need far fewer columns than the root.
++            small.max(small / BLOCK as u64 * view::contour::most_columns(sim) * 3 / 10)
++        } else {
++            small
++        }
+     }
+ 
+     /// The memory that `build` needs for the table and for filling it.
+@@ -78,7 +119,9 @@ impl PlannedBound {
+     ) -> Result<(BuiltBound, Vec<Refusal>), SolverException> {
+         let mut fill = |planned: PlannedContour| {
+             let cells = planned.table.estimate().cells;
++            probe::note("fill", &[]);
+             let table = planned.table.fill(stop)?;
++            probe::note("filled", &[cells as u64]);
+             stats.bound_values = stats.bound_values.saturating_add(cells);
+             Ok(table)
+         };
+diff --git a/raphael-solver/src/tropical/horizon/bound.rs b/raphael-solver/src/tropical/horizon/bound.rs
+index 1ab20b47..99216321 100644
+--- a/raphael-solver/src/tropical/horizon/bound.rs
++++ b/raphael-solver/src/tropical/horizon/bound.rs
+@@ -28,7 +28,7 @@ use classes::{CapCheck, Classes};
+ use dp_tables::memory::{SearchMemory, vec_bytes};
+ use dp_tables::{
+     Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
+-    Scratch, Shape,
++    Scratch, Shape, probe,
+ };
+ use raphael_sim::*;
+ use std::{num::NonZeroU8, ops::RangeInclusive};
+@@ -971,9 +971,14 @@ impl Bound {
+             }
+             let work = prices.filled_work();
+             // `enough` can plan Contour's bound, which takes time too.
+-            if work > small_work && enough(work) {
+-                stopped_early = true;
+-                break;
++            if work > small_work {
++                let stop_now = enough(work);
++                let tables = prices.tables.len() as u64;
++                probe::note("enough", &[work, small_work, stop_now.into(), tables]);
++                if stop_now {
++                    stopped_early = true;
++                    break;
++                }
+             }
+             let Some(proposal) = prices.propose(&mut RootCuts::new(current)) else {
+                 break;
+@@ -1001,6 +1006,17 @@ impl Bound {
+         } else {
+             horizon
+         };
++        let values = [
++            prices.graph.graph.nodes().count() as u64,
++            prices.graph.way_count() as u64,
++            prices.graph.exact.cells_per_budget() as u64,
++            small_work,
++            prices.filled_work(),
++            prices.tables.len() as u64,
++            current.into(),
++            stopped_early.into(),
++        ];
++        probe::note("first_tables", &values);
+         Ok(Self {
+             prices,
+             chosen_work: 0,
+diff --git a/raphael-solver/src/tropical/horizon/mod.rs b/raphael-solver/src/tropical/horizon/mod.rs
+index 9606905e..bbf96433 100644
+--- a/raphael-solver/src/tropical/horizon/mod.rs
++++ b/raphael-solver/src/tropical/horizon/mod.rs
+@@ -31,6 +31,7 @@ use durability::{DurabilityGraph, ProgressInSteps};
+ use length::FixedLength;
+ use raphael_sim::{Action, SimulationState};
+ use rayon::prelude::*;
++use dp_tables::probe;
+ use settings::{CapExcluded, HorizonSettings};
+ use std::cell::OnceCell;
+ use std::cmp::Reverse;
+@@ -412,8 +413,11 @@ fn quality_bound_is_due(
+         return Ok(false);
+     }
+     // If no table fits then the bound costs nothing, and `search` stops once its work slows.
+-    let table_work = query.quality_bound_work()?;
+-    Ok(table_work.is_none_or(|table_work| work >= table_work))
++    let table_work = query.quality_bound_work(4)?;
++    let due = table_work.is_none_or(|table_work| work >= table_work);
++    let small = (small as u64).saturating_mul(UPDATES_PER_LABEL);
++    probe::note("due", &[work, small, table_work.unwrap_or(0), due.into()]);
++    Ok(due)
+ }
+ 
+ /// The labels of a length that has no solution. The durability table can be built in the middle of
+@@ -492,6 +496,7 @@ impl<'a> HorizonSolver<'a> {
+             && self.timing == BoundTiming::BeforeLength
+             && self.query.quality_bound_column_width()? == Some(ColumnWidth::Wide)
+         {
++            probe::note("wide", &[steps.get().into(), stats.expanded_labels as u64]);
+             self.timing = BoundTiming::AfterEqualWork;
+         }
+         let due = expensive && self.timing == BoundTiming::BeforeLength;
+@@ -505,6 +510,11 @@ impl<'a> HorizonSolver<'a> {
+         let quality = self
+             .query
+             .build_quality_bound(other, &mut self.bound, stats)?;
++        let reason = u64::from(stalled)
++            | u64::from(self.bound.stopped_early) << 1
++            | u64::from(due) << 2;
++        let excluded = !quality.root_may_reach_cap();
++        probe::note("built", &[reason, excluded.into(), quality.has_table().into()]);
+         Ok(!quality.root_may_reach_cap() || stalled && !quality.has_table())
+     }
+ 
+@@ -548,7 +558,7 @@ impl<'a> HorizonSolver<'a> {
+         let contour_is_cheaper = |work| {
+             craft.allow_non_max_quality_solutions
+                 && query
+-                    .quality_bound_work()
++                    .quality_bound_work(1)
+                     .map_or(true, |cost| cost.is_some_and(|cost| cost <= work))
+         };
+         match Bound::build(
+diff --git a/raphael-solver/src/tropical/mod.rs b/raphael-solver/src/tropical/mod.rs
+index 7e33bc51..d2a3220f 100644
+--- a/raphael-solver/src/tropical/mod.rs
++++ b/raphael-solver/src/tropical/mod.rs
+@@ -104,7 +104,14 @@ impl<'a> TropicalSolver<'a> {
+             contour::quality_with_cp_and_durability,
+         )?;
+         let stats = &mut self.last_solve_runtime_stats;
+-        let winner = match horizon::shortest_at_full_quality(&query, stats)? {
++        let solved = horizon::shortest_at_full_quality(&query, stats);
++        let outcome = match &solved {
++            Ok(HorizonResult::Solved(_)) => 1,
++            Ok(HorizonResult::Handoff) => 2,
++            Err(_) => 3,
++        };
++        dp_tables::probe::note("horizon_end", &[outcome]);
++        let winner = match solved? {
+             HorizonResult::Solved(candidate) => candidate,
+             HorizonResult::Handoff => contour::best_at_any_length(&mut query, stats)?,
+         };
+diff --git a/raphael-solver/src/tropical/query.rs b/raphael-solver/src/tropical/query.rs
+index cddd1716..45daebd9 100644
+--- a/raphael-solver/src/tropical/query.rs
++++ b/raphael-solver/src/tropical/query.rs
+@@ -12,7 +12,10 @@ use super::{
+     view::QualityRule,
+ };
+ use crate::{AtomicFlag, SolverException, SolverSettings};
+-use dp_tables::memory::SearchMemory;
++use dp_tables::{
++    memory::SearchMemory,
++    probe::{self, Answer},
++};
+ 
+ /// Settings that `check_supported` accepted. The bounds rely on these limits.
+ #[derive(Clone, Copy, PartialEq, Eq)]
+@@ -190,7 +193,7 @@ impl<'a> Query<'a> {
+         debug_assert!(self.cached_quality_bound().is_none());
+         // The closure makes formal verification easier than a method path does.
+         #[expect(clippy::redundant_closure_for_method_calls)]
+-        let needed = self.read_plan(|planned| planned.bytes())?;
++        let needed = self.read_plan(3, |planned| planned.bytes())?;
+         self.make_room(other.saturating_add(needed), memory)?;
+         self.quality_with_cp_and_durability(stats)
+     }
+@@ -199,35 +202,52 @@ impl<'a> Query<'a> {
+         self.quality_bound.get()
+     }
+ 
+-    fn take_plan(&self) -> Result<PlannedBound, SolverException> {
+-        match self.planned.take() {
++    /// `caller` is 1 for the first tables, 2 for the column width, 3 for the size before a fill, 4 for
++    /// the work of the search and 5 for a fill.
++    fn take_plan(&self, caller: u64) -> Result<PlannedBound, SolverException> {
++        let planned = self.planned.take();
++        probe::note("ask", &[caller, u64::from(planned.is_some())]);
++        match planned {
+             Some(planned) => Ok(planned),
+             None => PlannedBound::new(self.settings, self.quality, self.stop),
+         }
+     }
+ 
+     /// Estimating the fill must leave the plan available to either search.
+-    fn read_plan<T>(&self, read: impl FnOnce(&PlannedBound) -> T) -> Result<T, SolverException> {
+-        let planned = self.take_plan()?;
++    fn read_plan<T>(&self, caller: u64, read: impl FnOnce(&PlannedBound) -> T) -> Result<T, SolverException> {
++        let planned = self.take_plan(caller)?;
+         let value = read(&planned);
+         self.planned.set(Some(planned));
+         Ok(value)
+     }
+ 
+     /// See `PlannedBound::work`.
+-    pub(super) fn quality_bound_work(&self) -> Result<Option<u64>, SolverException> {
++    pub(super) fn quality_bound_work(&self, caller: u64) -> Result<Option<u64>, SolverException> {
++        match probe::replayed() {
++            Some(Answer::Fits { updates, .. }) => return Ok(Some(updates)),
++            Some(Answer::NoTable) => return Ok(None),
++            Some(Answer::NoSolution) => return Err(SolverException::NoSolution),
++            None => {}
++        }
+         // The closure makes formal verification easier than a method path does.
+         #[expect(clippy::redundant_closure_for_method_calls)]
+-        self.read_plan(|planned| planned.work())
++        self.read_plan(caller, |planned| planned.work())
+     }
+ 
+     /// See `PlannedBound::column_width`.
+     pub(super) fn quality_bound_column_width(
+         &self,
+     ) -> Result<Option<ColumnWidth>, SolverException> {
++        match probe::replayed() {
++            Some(Answer::Fits { width: 1, .. }) => return Ok(Some(ColumnWidth::Narrow)),
++            Some(Answer::Fits { .. }) => return Ok(Some(ColumnWidth::Wide)),
++            Some(Answer::NoTable) => return Ok(None),
++            Some(Answer::NoSolution) => return Err(SolverException::NoSolution),
++            None => {}
++        }
+         // The closure makes formal verification easier than a method path does.
+         #[expect(clippy::redundant_closure_for_method_calls)]
+-        self.read_plan(|planned| planned.column_width())
++        self.read_plan(2, |planned| planned.column_width())
+     }
+ 
+     // A cache hit must not charge construction work to the second search.
+@@ -238,7 +258,7 @@ impl<'a> Query<'a> {
+         let quality_bound = match self.quality_bound.get() {
+             Some(quality_bound) => quality_bound,
+             None => {
+-                let planned = self.take_plan()?;
++                let planned = self.take_plan(5)?;
+                 let built = PooledQualityBound::build(planned, self.stop, stats)?;
+                 self.quality_bound.get_or_init(|| built)
+             }
+@@ -282,7 +302,7 @@ impl<'a> Query<'a> {
+     /// A query whose plan ran out of memory.
+     #[cfg(test)]
+     pub(super) fn without_memory(self) -> Self {
+-        let planned = self.take_plan().unwrap().without_memory();
++        let planned = self.take_plan(0).unwrap().without_memory();
+         self.planned.set(Some(planned));
+         self
+     }
+@@ -290,7 +310,7 @@ impl<'a> Query<'a> {
+     /// A query whose table has wide columns.
+     #[cfg(test)]
+     pub(super) fn with_wide_columns(self) -> Self {
+-        let planned = self.take_plan().unwrap().with_wide_columns(self.stop);
++        let planned = self.take_plan(0).unwrap().with_wide_columns(self.stop);
+         self.planned.set(Some(planned));
+         self
+     }
+diff --git a/raphael-solver/src/tropical/view/contour.rs b/raphael-solver/src/tropical/view/contour.rs
+index 5ac668c5..e1ada897 100644
+--- a/raphael-solver/src/tropical/view/contour.rs
++++ b/raphael-solver/src/tropical/view/contour.rs
+@@ -146,6 +146,13 @@ fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
+     narrow.into_iter().chain(wide)
+ }
+ 
++/// The columns of the root in a table with the first width.
++pub fn most_columns(settings: &Settings) -> u64 {
++    let width = WIDTHS[0].unsigned_abs() * u32::from(settings.base_progress);
++    let demand = (1000 * u32::from(settings.max_progress)).div_ceil(width);
++    u64::from(demand + 1).next_multiple_of(BLOCK as u64)
++}
++
+ pub struct Selection<T> {
+     pub accepted: Option<T>,
+     /// The reason for each table that was refused before the accepted one.
+diff --git a/raphael-solver/src/tropical/view/explore.rs b/raphael-solver/src/tropical/view/explore.rs
+index 08f0d92a..9473ceb5 100644
+--- a/raphael-solver/src/tropical/view/explore.rs
++++ b/raphael-solver/src/tropical/view/explore.rs
+@@ -12,7 +12,7 @@ use crate::{
+ };
+ use dp_tables::{
+     AtomicFlag, BuildError, Capped, Estimate, Graph, Outcomes, Place, Plan, Position, Recurrence,
+-    Refusal, Scratch, Table as Filled,
++    Refusal, Scratch, Table as Filled, probe,
+ };
+ use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
+ use rayon::prelude::*;
+@@ -803,10 +803,13 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
+             explorer.explore(NODE_LIMIT, stop, |explorer, node, sources| {
+                 explorer.moves(node, sources, budget_step)
+             })?;
++        probe::stage("explore");
+         let mut graph = Graph::from_moves(nodes, moves);
++        probe::stage("make_graph");
+         // Only nodes that differ in their loss are often equal.
+         if settings.adversarial {
+             graph = graph.merge_equal();
++            probe::stage("merge_equal");
+         }
+         let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
+         let [pooled_cp, progress, _] = numbers(view(&start));
+@@ -815,6 +818,11 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
+         let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
+             .reach_group(|state| state.buffs.strip_quality_effects())
+             .node_order(|state| (state.loss, state.buffs.into_bits()));
++        probe::stage("node_order");
++        if probe::sketches() {
++            let sketch = quality.sketch();
++            probe::note("sketch", &sketch);
++        }
+         Ok(Self {
+             explorer,
+             budget_step,
+@@ -845,15 +853,30 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
+             needs: needs_step,
+         };
+         let scratch = Scratch { bytes, stop };
++        probe::note("width", &[needs_step as u64]);
+         let cells = self.quality.layout_at(needs_step, &scratch)?;
+-        if cells.cell_bytes::<Capped>(most_shared) > bytes {
++        probe::stage("strips");
++        let cell_bytes = cells.cell_bytes::<Capped>(most_shared);
++        probe::note("cell_bytes", &[cell_bytes as u64, u64::from(cell_bytes > bytes)]);
++        if probe::sketches() {
++            let least = cells.cell_bytes::<Capped>(NonZeroUsize::MIN) as u64;
++            let updates = cells.update_count(u16::MAX);
++            probe::note("shape_numbers", &[least, updates, cells.most_demand()]);
++        }
++        if cell_bytes > bytes {
+             return Err(Refusal::TooLarge.into());
+         }
+         let cap = setup.settings.max_quality;
+         let plan = cells.earns(Capped { cap }, |edge| edge.quality)?;
++        probe::stage("earns");
+         for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
+             let cells = plan.clone().share_budgets(shared);
+-            if cells.estimate().peak_bytes > bytes {
++            let estimate = cells.estimate();
++            probe::note(
++                "estimate",
++                &[shared.get() as u64, estimate.updates, estimate.peak_bytes as u64],
++            );
++            if estimate.peak_bytes > bytes {
+                 refusals.push(Refusal::TooLarge);
+                 continue;
+             }
