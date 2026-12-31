@@ -88,7 +88,11 @@ impl<const N: usize> Kept<N> {
 
     pub fn covers(&self, term: Monomial<N>) -> bool {
         let term = Terms::splat(term);
-        self.blocks.iter().any(|kept| kept.covers(&term) != 0)
+        // Most lists are short, and the processor cannot predict at which block a loop would stop.
+        (self.blocks.chunks(4)).any(|blocks| {
+            let lanes = blocks.iter().map(|kept| kept.covers(&term));
+            lanes.fold(0, |all, lanes| all | lanes) != 0
+        })
     }
 
     /// The index of the first term, starting at block `from_block`, that `term` covers.
