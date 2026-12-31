@@ -658,8 +658,11 @@ impl<N: Node, C: Encoding> Table<N, C> {
             if let Some(buffers) = &mut buffers {
                 let mut layer = buffers.next();
                 plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut layer);
-                // `push` drops the oldest layer that has all rows.
-                if t - self.filled == plan.window().full || t + 1 == count {
+                // Each thread stores one group. More layers would leave the cache before that. `push`
+                // drops the oldest layer that has all rows.
+                let waiting = t + 1 - self.filled;
+                let most = rayon::current_num_threads() * self.layout.shared.get();
+                if waiting == most.min(plan.window().full + 1) || t + 1 == count {
                     let layers = iter::once(&layer).chain(buffers.layers());
                     self.store(layers, t + 1, &mut next_group, plan);
                 }
