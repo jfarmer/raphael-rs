@@ -42,6 +42,7 @@ jobs:
             set -- $version
             git worktree add ../$1 $2
             cp -r horizon-probe ../$1/
+            sed -i 's/^probe = .*/probe = []/' ../$1/horizon-probe/Cargo.toml
             (cd ../$1/horizon-probe && rustup toolchain install && cargo build --release)
             cp ../$1/horizon-probe/target/release/horizon-probe program/$1
           done
