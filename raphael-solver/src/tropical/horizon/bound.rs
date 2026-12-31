@@ -25,7 +25,7 @@ use crate::tropical::{
 use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
-use dp_tables::memory::{MemoryBudget, Reservation};
+use dp_tables::memory::{Buffer, MemoryBudget};
 use dp_tables::{
     Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
     Scratch, Shape,
@@ -254,8 +254,7 @@ pub(super) struct PriceGraph {
     model: Model,
     pub(super) graph: Graph<State, Edge>,
     /// See `Edge::ways`.
-    ways: Vec<Way>,
-    _counted: Reservation,
+    ways: Buffer<Way>,
     exact: Shape<State, Edge>,
     /// The shape if durability is free. Waste Not only saves durability and prevents some actions, so
     /// a state without it has every move of the state with it at the same price. Its value is an upper
@@ -298,11 +297,7 @@ impl PriceGraph {
             losses: LOSSES,
         };
         let initial = Effects::initial(&setup.settings);
-        let Counted {
-            graph,
-            ways,
-            counted,
-        } = Counted::explore(
+        let Counted { graph, ways } = Counted::explore(
             &setup,
             model.terms.base,
             NODE_LIMIT,
@@ -328,11 +323,10 @@ impl PriceGraph {
                 + exact.cost_and_cover_bytes()
                 + exact.bytes()
                 + free_durability.bytes()
-                + counted.bytes(),
+                + ways.bytes(),
             model,
             graph,
             ways,
-            _counted: counted,
             exact,
             free_durability,
         })
