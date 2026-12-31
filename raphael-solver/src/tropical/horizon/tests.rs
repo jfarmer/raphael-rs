@@ -611,18 +611,17 @@ fn a_length_stalls_if_the_growth_slows() {
 }
 
 #[test]
-fn a_length_is_large_if_the_growth_continues() {
-    let large = |one_fewer, expanded| {
+fn the_forecast_continues_the_growth_up_to_the_number_of_actions() {
+    let forecast = |one_fewer, expanded| {
         LabelCounts {
             expanded,
             one_fewer,
             two_fewer: 0,
         }
-        .forecast_large()
+        .forecast()
     };
-    // The limit is 8 in tests.
-    assert!(!large(2, 4) && large(2, 5));
-    assert!(!large(0, 2) && large(0, 3));
+    assert_eq!((forecast(2, 4), forecast(0, 3)), (8, 9));
+    assert_eq!(forecast(1, 100), 100 * FULL_SEARCH_ACTIONS.len() as u64);
 }
 
 #[test]
