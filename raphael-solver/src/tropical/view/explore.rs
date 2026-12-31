@@ -989,7 +989,8 @@ impl<V: Fn(&Craft) -> View> Table<V> {
         let settings = &self.setup.settings;
         // `craft` adds the turns of Manipulation to the durability.
         let craft = craft(settings, &SimulationState { effects, ..NOTHING }, UNCOUNTED);
-        let View { buffs, .. } = (self.view)(&craft);
+        let view = (self.view)(&craft);
+        let buffs = view.buffs;
         let node_map = self.cells.node_map();
         let losses = self.setup.losses;
         let mut places = [None; MOST_LOSSES];
@@ -999,7 +1000,7 @@ impl<V: Fn(&Craft) -> View> Table<V> {
         }
         places.iter().any(Option::is_some).then(|| Frozen {
             table: self,
-            constants: numbers((self.view)(&craft)),
+            constants: numbers(view),
             places,
             losses,
         })
