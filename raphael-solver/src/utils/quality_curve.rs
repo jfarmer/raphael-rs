@@ -55,7 +55,7 @@ impl ProgressScale {
         }
     }
 
-    #[cfg(feature = "reads")]
+    #[cfg(any(feature = "reads", feature = "needed"))]
     pub fn num_units(&self) -> usize {
         self.max_units
     }
