@@ -134,6 +134,29 @@ fn interruption_on_the_last_level_skips_the_remaining_rows() {
 }
 
 #[test]
+fn interruption_takes_priority_over_the_node_limit_in_the_same_row() {
+    let stop = AtomicFlag::new();
+    let serial = Graph::explore(0, 1, &stop, |_, moves| {
+        moves.to(1, ());
+        stop.set();
+    });
+    assert_eq!(serial.err(), Some(BuildError::Interrupted));
+
+    stop.clear();
+    let parallel = Graph::explore_levels(
+        0,
+        1,
+        &stop,
+        |_| (),
+        |()| {
+            stop.set();
+            std::iter::once(Single((1, ())))
+        },
+    );
+    assert_eq!(parallel.err(), Some(BuildError::Interrupted));
+}
+
+#[test]
 fn interruption_on_the_last_row_is_reported() {
     let stop = AtomicFlag::new();
     let serial = Graph::<(), ()>::explore((), 1, &stop, |(), _| stop.set());

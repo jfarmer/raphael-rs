@@ -320,6 +320,7 @@ impl<N: Node, E> Graph<N, E> {
     /// # Errors
     ///
     /// Returns [`BuildError::Interrupted`] if `stop` is set before exploration or after any node.
+    /// Cancellation takes priority over a limit reached in the same row.
     /// The graph is refused with [`Refusal::TooManyNodes`] on discovering more than `limit` nodes
     /// including the root, or [`Refusal::TooLarge`] if the node or edge count would exceed `u32::MAX`.
     pub fn explore(
@@ -336,8 +337,9 @@ impl<N: Node, E> Graph<N, E> {
         let mut found = Moves(Vec::new());
         while let Some(&node) = graph.pending().first() {
             expand(node, &mut found);
-            graph.push_row(found.0.drain(..))?;
+            let result = graph.push_row(found.0.drain(..));
             check_stop(stop)?;
+            result?;
         }
         Ok(graph.finish())
     }
@@ -370,8 +372,9 @@ impl<N: Node, E> Graph<N, E> {
                 .collect_into_vec(&mut level);
             check_stop(stop)?;
             for row in level.drain(..) {
-                graph.push_row(append(row))?;
+                let result = graph.push_row(append(row));
                 check_stop(stop)?;
+                result?;
             }
         }
         Ok(graph.finish())
