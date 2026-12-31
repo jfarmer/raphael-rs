@@ -65,6 +65,17 @@ impl SortedLabels {
         Ok(Self(labels))
     }
 
+    /// Join the sorted groups of a `Layer`, which are in order.
+    fn concat(groups: [Vec<Label>; GROUPS]) -> Result<Self, TryReserveError> {
+        let mut labels = Vec::new();
+        labels.try_reserve_exact(groups.iter().map(Vec::len).sum())?;
+        for group in groups {
+            labels.extend_from_slice(&group);
+        }
+        debug_assert!(labels.is_sorted_by_key(Label::key));
+        Ok(Self(labels))
+    }
+
     /// The labels of each group of a `Layer`.
     fn groups(&self) -> [Sorted<'_>; GROUPS] {
         let mut rest = self.0.as_slice();
@@ -201,8 +212,7 @@ fn into_sources(
         join(&new.into_vec(), older, ceiling)
     })?;
     drop(waiting);
-    let none = Sorted::default();
-    SortedLabels::merge(&groups.each_ref().map(|group| (Sorted::new(group), none)))
+    SortedLabels::concat(groups)
 }
 
 /// Add empty rows until `rows` has the index `row`.
