@@ -1,0 +1,115 @@
+crafts 290 failed []
+runs with Callgrind or with logged reads that do other work: []
+top other quality, steps or duration: [] other actions: 3
+range other quality, steps or duration: [] other actions: 5
+layers read 3044 below the range 0
+
+## 1. Full quality, 50 crafts
+instructions 28.1 G, in extend 6.0 G = 21.4%, median craft 1.6%
+tables 82, cells 176.5 M; replaced: 0 tables in 0 crafts, 0.0 M cells = 0.0%
+  replaced, both limits: avoidable 0.0 M cells = 0.0%, saving at most 0.00 G = 0.0%, median craft 0.0%
+  all, upper limit: avoidable 31.2 M cells = 17.7%, saving at most 1.01 G = 3.6%, median craft 0.1%
+  all, both limits: avoidable 56.5 M cells = 32.0%, saving at most 1.80 G = 6.4%, median craft 0.3%
+  crafts with each event: {'built done': 50, 'chosen unaffordable': 50, 'searches': 50}
+  peak of the tables: median 0.1 MiB, max 173 MiB; peak of everything: median 16.0, max 190 MiB
+  top: no craft builds other tables
+  range: no craft builds other tables
+
+## 2. Specialist, 50 crafts
+instructions 111.1 G, in extend 15.8 G = 14.2%, median craft 1.3%
+tables 90, cells 392.9 M; replaced: 0 tables in 0 crafts, 0.0 M cells = 0.0%
+  replaced, both limits: avoidable 0.0 M cells = 0.0%, saving at most 0.00 G = 0.0%, median craft 0.0%
+  all, upper limit: avoidable 57.0 M cells = 14.5%, saving at most 2.15 G = 1.9%, median craft 0.1%
+  all, both limits: avoidable 104.4 M cells = 26.6%, saving at most 3.88 G = 3.5%, median craft 0.2%
+  crafts with each event: {'built done': 45, 'chosen unaffordable': 46, 'searches': 46, 'built enough': 1}
+  peak of the tables: median 0.1 MiB, max 489 MiB; peak of everything: median 20.5, max 692 MiB
+  top: 1 crafts with other tables, 0 with more at once; 111.1→111.4 G, +0.2% [+0.0, +0.6], mean ratio +0.0% [+0.0, +0.1]
+    655,60,7600,13600,249,247,100,0,3,0,0,0 11257,28,77 tables 5→5, at once 5→5, labels 2821760→2821760, 19.8→20.0 G, +1.0%, peak 411→423 MiB
+  range: 1 crafts with other tables, 0 with more at once; 111.1→111.6 G, +0.4% [+0.0, +1.1], mean ratio +0.0% [+0.0, +0.1]
+    655,60,7600,13600,249,247,100,0,3,0,0,0 11257,28,77 tables 5→5, at once 5→5, labels 2821760→2821760, 19.8→20.2 G, +2.1%, peak 411→443 MiB
+
+## 3. Below full quality, 50 crafts
+instructions 249.5 G, in extend 33.0 G = 13.2%, median craft 2.2%
+tables 98, cells 908.4 M; replaced: 0 tables in 0 crafts, 0.0 M cells = 0.0%
+  replaced, both limits: avoidable 0.0 M cells = 0.0%, saving at most 0.00 G = 0.0%, median craft 0.0%
+  all, upper limit: avoidable 60.8 M cells = 6.7%, saving at most 2.18 G = 0.9%, median craft 0.3%
+  all, both limits: avoidable 123.0 M cells = 13.5%, saving at most 4.40 G = 1.8%, median craft 0.6%
+  crafts with each event: {'built enough': 9, 'chosen unaffordable': 3, 'searches': 3, 'built done': 1}
+  peak of the tables: median 12.7 MiB, max 388 MiB; peak of everything: median 181.1, max 516 MiB
+  top: 4 crafts with other tables, 0 with more at once; 249.5→249.7 G, +0.1% [+0.0, +0.2], mean ratio +0.1% [+0.0, +0.2]
+    511,60,11000,29100,215,228,100,0,0,0,0,0 1427,22,61 tables 1→1, at once 1→1, labels 82288→82288, 3.2→3.2 G, +1.8%, peak 128→128 MiB
+    484,80,7200,24100,165,173,100,0,0,0,0,0 2728,24,67 tables 1→1, at once 1→1, labels 307319→307319, 4.2→4.2 G, +1.5%, peak 159→159 MiB
+    484,70,8700,18000,165,173,100,0,0,0,0,0 1082,22,61 tables 1→1, at once 1→1, labels 165675→165675, 3.2→3.2 G, +1.0%, peak 126→126 MiB
+    619,60,11250,31520,200,224,100,0,0,0,0,0 2100,24,65 tables 1→1, at once 1→1, labels 583043→583043, 6.3→6.4 G, +0.8%, peak 180→180 MiB
+  range: 3 crafts with other tables, 0 with more at once; 249.5→249.7 G, +0.1% [+0.0, +0.2], mean ratio +0.1% [+0.0, +0.3]
+    511,60,11000,29100,215,228,100,0,0,0,0,0 1427,22,61 tables 1→1, at once 1→1, labels 82288→82288, 3.2→3.2 G, +2.3%, peak 128→128 MiB
+    484,80,7200,24100,165,173,100,0,0,0,0,0 2728,24,67 tables 1→1, at once 1→1, labels 307319→307319, 4.2→4.3 G, +3.2%, peak 159→159 MiB
+    619,60,11250,31520,200,224,100,0,0,0,0,0 2100,24,65 tables 1→1, at once 1→1, labels 583043→583043, 6.3→6.4 G, +0.8%, peak 180→180 MiB
+
+## 4. Charges, 50 crafts
+instructions 1062.0 G, in extend 175.5 G = 16.5%, median craft 24.9%
+tables 149, cells 4327.7 M; replaced: 7 tables in 2 crafts, 649.2 M cells = 15.0%
+  lengths searched with each replaced table: [1, 1, 1, 1, 1, 4, 4] extended to a longer length: 4
+  inside the range at the first length 75.9% and with all lengths 77.1%
+    595,70,9700,17300,300,304,100,1,1,0,0,0 made at 27 last 30 dropped None 64.8 M 82.2%
+    595,70,9700,17300,300,304,100,1,1,0,0,0 made at 27 last 30 dropped None 64.8 M 82.2%
+    603,30,10109,15808,245,316,100,3,3,0,0,0 made at 32 last 33 dropped replace 103.9 M 75.8%
+    603,30,10109,15808,245,316,100,3,3,0,0,0 made at 32 last 33 dropped replace 103.9 M 75.8%
+    603,30,10109,15808,245,316,100,3,3,0,0,0 made at 33 last 33 dropped replace 103.9 M 75.8%
+    603,30,10109,15808,245,316,100,3,3,0,0,0 made at 33 last 33 dropped None 103.9 M 75.8%
+    603,30,10109,15808,245,316,100,3,3,0,0,0 made at 33 last 33 dropped None 103.9 M 75.8%
+  replaced, both limits: avoidable 148.9 M cells = 3.4%, saving at most 5.96 G = 0.6%, median craft 0.0%
+  all, upper limit: avoidable 415.9 M cells = 9.6%, saving at most 16.57 G = 1.6%, median craft 1.6%
+  all, both limits: avoidable 826.1 M cells = 19.1%, saving at most 32.78 G = 3.1%, median craft 2.9%
+  crafts with each event: {'built done': 16, 'chosen unaffordable': 28, 'searches': 28, 'built full': 14, 'drop replace': 2, 'shorten': 1}
+  peak of the tables: median 80.0 MiB, max 1192 MiB; peak of everything: median 796.0, max 2096 MiB
+  top: 7 crafts with other tables, 5 with more at once; 1062.0→1064.5 G, +0.2% [-1.4, +1.6], mean ratio +1.2% [-0.3, +2.7]
+    742,50,6700,14200,256,268,100,2,0,0,0,0 14200,22,57 tables 5→6, at once 5→6, labels 10368→10337, 7.9→9.6 G, +21.6%, peak 665→819 MiB
+    687,35,8000,22000,258,274,100,1,1,0,0,0 14819,30,80 tables 4→4, at once 4→4, labels 194315→194332, 22.9→25.4 G, +11.0%, peak 954→954 MiB
+    595,70,9700,17300,300,304,100,1,1,0,0,0 16979,29,79 tables 6→5, at once 4→5, labels 3387531→2367718, 39.0→32.1 G, -17.6%, peak 1799→1615 MiB
+    634,50,6700,14200,192,198,100,2,1,0,0,0 11244,32,84 tables 1→1, at once 1→1, labels 4406409→4406409, 43.5→43.8 G, +0.6%, peak 1010→1010 MiB
+    619,60,10890,5280,263,262,100,2,1,0,0,0 5280,18,47 tables 3→4, at once 3→4, labels 682623→519706, 9.4→10.9 G, +16.4%, peak 483→634 MiB
+    446,60,5940,7800,222,224,100,3,1,0,0,0 7800,18,46 tables 5→6, at once 5→6, labels 382192→375387, 10.1→11.7 G, +15.6%, peak 551→674 MiB
+    776,35,7500,21000,324,336,100,1,0,0,0,0 21000,26,66 tables 6→7, at once 6→7, labels 79125→75816, 9.8→11.6 G, +18.0%, peak 818→972 MiB
+  range: 13 crafts with other tables, 12 with more at once; 1062.0→1055.7 G, -0.6% [-7.9, +7.5], mean ratio +2.3% [-0.7, +5.5]
+    742,50,6700,14200,256,268,100,2,0,0,0,0 14200,22,57 tables 5→6, at once 5→6, labels 10368→10337, 7.9→9.6 G, +21.6%, peak 665→819 MiB
+    634,50,9800,27900,202,225,100,1,1,0,0,0 8180,29,77 tables 2→3, at once 2→3, labels 416107→404320, 21.6→26.9 G, +24.4%, peak 866→1361 MiB
+    651,35,7500,21000,324,329,100,1,1,0,0,0 18850,29,77 tables 6→7, at once 6→7, labels 1595228→577757, 34.3→30.3 G, -11.8%, peak 1696→1856 MiB
+    595,70,9700,17300,300,304,100,1,1,0,0,0 16979,29,79 tables 6→11, at once 4→6, labels 3387531→5252222, 39.0→61.1 G, +56.8%, peak 1799→2297 MiB
+    634,50,6700,14200,192,198,100,2,1,0,0,0 11244,32,84 tables 1→1, at once 1→1, labels 4406409→4406409, 43.5→43.8 G, +0.6%, peak 1010→1010 MiB
+    776,55,7600,21100,315,305,100,2,0,0,0,0 21100,29,76 tables 6→7, at once 6→7, labels 163089→162029, 12.3→14.3 G, +16.6%, peak 948→1127 MiB
+    619,60,10890,5280,263,262,100,2,1,0,0,0 5280,18,47 tables 3→5, at once 3→5, labels 682623→515057, 9.4→12.8 G, +36.5%, peak 483→825 MiB
+    651,35,8000,22000,324,329,100,1,1,0,0,0 18383,30,79 tables 5→6, at once 5→6, labels 2401867→814837, 38.6→32.0 G, -16.9%, peak 1693→1921 MiB
+    603,30,10109,15808,245,316,100,3,3,0,0,0 15808,33,87 tables 8→5, at once 3→4, labels 6306784→3101567, 123.1→87.3 G, -29.0%, peak 2096→2447 MiB
+    773,45,6900,22100,309,296,100,4,0,0,0,0 22100,34,85 tables 6→7, at once 6→7, labels 211599→198614, 14.8→17.0 G, +14.6%, peak 1034→1228 MiB
+    446,60,5940,7800,222,224,100,3,1,0,0,0 7800,18,46 tables 5→6, at once 5→6, labels 382192→375387, 10.1→11.7 G, +15.6%, peak 551→674 MiB
+    791,50,9800,27900,332,346,100,1,1,0,0,0 23217,34,90 tables 4→5, at once 4→5, labels 2849134→2429830, 39.4→39.0 G, -1.1%, peak 1081→1195 MiB
+    776,35,7500,21000,324,336,100,1,0,0,0,0 21000,26,66 tables 6→7, at once 6→7, labels 79125→75816, 9.8→11.6 G, +18.0%, peak 818→972 MiB
+
+## 5. Adversarial, 50 crafts
+instructions 80.3 G, in extend 19.6 G = 24.4%, median craft 2.4%
+tables 89, cells 355.3 M; replaced: 0 tables in 0 crafts, 0.0 M cells = 0.0%
+  replaced, both limits: avoidable 0.0 M cells = 0.0%, saving at most 0.00 G = 0.0%, median craft 0.0%
+  all, upper limit: avoidable 36.8 M cells = 10.4%, saving at most 1.87 G = 2.3%, median craft 0.2%
+  all, both limits: avoidable 66.3 M cells = 18.7%, saving at most 3.24 G = 4.0%, median craft 0.7%
+  crafts with each event: {'built done': 46, 'chosen unaffordable': 46, 'searches': 46}
+  peak of the tables: median 0.2 MiB, max 728 MiB; peak of everything: median 36.2, max 744 MiB
+  top: 1 crafts with other tables, 0 with more at once; 80.3→80.4 G, +0.1% [+0.0, +0.2], mean ratio +0.0% [+0.0, +0.0]
+    760,55,9700,11600,266,241,100,0,0,1,0,0 8571,28,78 tables 4→4, at once 4→4, labels 1075489→1075489, 27.6→27.7 G, +0.3%, peak 744→737 MiB
+  range: 1 crafts with other tables, 0 with more at once; 80.3→80.4 G, +0.1% [+0.0, +0.2], mean ratio +0.0% [+0.0, +0.0]
+    760,55,9700,11600,266,241,100,0,0,1,0,0 8571,28,78 tables 4→4, at once 4→4, labels 1075489→1075489, 27.6→27.7 G, +0.3%, peak 744→737 MiB
+
+## 6. Three or more tables, 40 crafts
+instructions 87.7 G, in extend 35.4 G = 40.3%, median craft 57.1%
+tables 189, cells 940.9 M; replaced: 2 tables in 2 crafts, 35.1 M cells = 3.7%
+  lengths searched with each replaced table: [1, 1] extended to a longer length: 0
+  inside the range at the first length 76.7% and with all lengths 76.7%
+    720,55,9700,11600,292,286,100,0,0,0,0,0 made at 25 last 25 dropped None 20.0 M 71.3%
+    634,70,4000,11200,192,198,100,0,3,0,0,0 made at 28 last 28 dropped None 15.1 M 83.8%
+  replaced, both limits: avoidable 8.2 M cells = 0.9%, saving at most 0.28 G = 0.3%, median craft 0.0%
+  all, upper limit: avoidable 101.1 M cells = 10.7%, saving at most 3.67 G = 4.2%, median craft 5.9%
+  all, both limits: avoidable 191.5 M cells = 20.3%, saving at most 6.84 G = 7.8%, median craft 10.5%
+  crafts with each event: {'built done': 35, 'chosen unaffordable': 37, 'searches': 37, 'drop replace': 2, 'built enough': 5}
+  peak of the tables: median 35.5 MiB, max 536 MiB; peak of everything: median 44.0, max 658 MiB
+  top: no craft builds other tables
+  range: no craft builds other tables
