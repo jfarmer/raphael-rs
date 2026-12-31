@@ -8,8 +8,8 @@ use crate::{SolverException, actions::ActionCombo};
 use super::{
     Breakpoints, Candidate, Label, Pending, PooledQualityBound, Query, QueuedLayer, Score,
     Statistics, Trace,
-    expand::{Cut, Expansion},
-    layers::Layers,
+    expand::{BATCH, Cut, Expansion},
+    layers::{Layers, SortedLabels},
 };
 use dp_tables::memory::SearchMemory;
 
@@ -78,7 +78,7 @@ impl<'a> Beam<'a> {
             let depth = layer.depth();
             let cut = self.score_to_beat();
             let best = self.layers.take_best(layer, width, cut, ceiling)?;
-            self.expand(best.as_slice(), depth, cut, stats)?;
+            self.expand(&best, depth, cut, stats)?;
         }
         Ok(())
     }
@@ -127,19 +127,23 @@ impl<'a> Beam<'a> {
 
     fn expand(
         &mut self,
-        prefixes: &[Label],
+        prefixes: &SortedLabels,
         depth: u16,
         cut: Cut,
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
-        // The closure makes formal verification easier than a method path does.
-        #[expect(clippy::redundant_closure_for_method_calls)]
-        let recorded = self.trace.record(prefixes, |label| label.entry())?;
-        for block in recorded.chunks(BLOCK) {
+        let mut batches = Vec::new();
+        for group in prefixes.groups() {
+            // The closure makes formal verification easier than a method path does.
+            #[expect(clippy::redundant_closure_for_method_calls)]
+            let recorded = self.trace.record(group, |label| label.entry())?;
+            batches.extend(recorded.chunks(BATCH));
+        }
+        for block in batches.chunks(BLOCK / BATCH) {
             if self.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
-            self.query.make_room(0, self)?;
+            self.keep_room_to_prune()?;
             let expansion = Expansion::new(
                 *self.query.settings(),
                 &self.breakpoints,
@@ -147,17 +151,28 @@ impl<'a> Beam<'a> {
                 depth,
                 cut,
             );
-            let batches = expansion.block(&block)?;
-            stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
-            self.accept_all(depth, batches, stats)?;
+            let children = expansion.block(block)?;
+            let count = block.iter().map(|batch| batch.labels().len()).sum();
+            stats.expanded_labels = stats.expanded_labels.saturating_add(count);
+            self.accept_all(depth, children, stats)?;
             if self.pending.exceeds_limit() {
                 // A label that is dominated now cannot lead to a better result than the label
                 // that dominates it, so it does not have to wait until its layer is taken.
-                self.query.make_room(self.pending.index_bytes(), self)?;
+                self.keep_room_to_prune()?;
                 self.pending.prune(self.quality_bound.ceiling())?;
             }
         }
         self.query.report(stats.expanded_labels);
+        Ok(())
+    }
+
+    /// The labels can be pruned only while there is memory for `Pending::prune`. If nothing else can
+    /// be freed, prune them before a block adds more.
+    fn keep_room_to_prune(&mut self) -> Result<(), SolverException> {
+        if (self.query.make_room(self.pending.index_bytes(), self)).is_err() {
+            self.pending.prune(self.quality_bound.ceiling())?;
+            self.query.make_room(self.pending.index_bytes(), self)?;
+        }
         Ok(())
     }
 
@@ -174,10 +189,8 @@ impl<'a> Beam<'a> {
         if depth > MAX_STEPS - 3 {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
-        // This is an estimate. The selected labels can still fit if the estimate is too high.
-        let copies =
-            (self.pending.next_copy_bytes()).saturating_add(self.layers.waiting_bytes(depth));
-        let _ = self.query.make_room(copies, self);
+        let bytes = self.layers.take_best_bytes(&self.pending);
+        self.query.make_room(bytes, self)?;
         Ok(Some(self.pending.advance()))
     }
 }

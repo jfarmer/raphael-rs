@@ -6,6 +6,7 @@ use super::{
     bound::{self, RemainingLayers},
     duration, into_parts, quality_bound_is_due, search_work,
 };
+use crate::tropical::layer::{PendingLabel, most_at_once};
 use rayon::prelude::*;
 use std::num::NonZeroU8;
 
@@ -63,7 +64,9 @@ impl<'a> FixedLength<'a> {
         if self.query.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
-        let copy = self.frontier.pending.next_copy_bytes();
+        // Pruning copies the labels that are left, and then frees the group.
+        let copy = most_at_once(self.frontier.pending.next_counts())
+            .saturating_mul(Label::INDEX_BYTES + size_of::<Label>());
         self.query
             .make_room(self.frontier.bytes().saturating_add(copy), &mut self.layers)?;
         let (_, layer) = self.frontier.pending.advance().into_depth_and_layer();

@@ -76,6 +76,32 @@ impl<'a, L> SameDepth<'a, L> {
     }
 }
 
+/// Call `f` with the item of each group.
+pub(super) fn for_each_group<T>(
+    mut groups: impl Iterator<Item = T> + Send,
+    threads: Threads,
+    f: impl Fn(T) -> Result<(), TryReserveError> + Sync,
+) -> Result<(), TryReserveError> {
+    match threads {
+        Threads::One => groups.try_for_each(f),
+        Threads::All => {
+            // Each task takes the next group when it finishes one, because the groups can have
+            // different sizes.
+            let groups = Mutex::new(groups);
+            let next = || groups.lock().unwrap().next();
+            (0..GROUPS_AT_ONCE)
+                .into_par_iter()
+                .try_for_each(|_| std::iter::from_fn(next).try_for_each(&f))
+        }
+    }
+}
+
+/// The most labels that `for_each_group` can work on at the same time.
+pub(super) fn most_at_once(mut counts: [usize; GROUPS]) -> usize {
+    counts.sort_unstable();
+    counts[GROUPS - GROUPS_AT_ONCE..].iter().sum()
+}
+
 const KEY_FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
 const _: () = assert!(KEY_FACTOR % 2 == 1);
 
@@ -196,6 +222,10 @@ impl<L: PendingLabel + Send> Layer<L> {
         self.groups.iter().map(|group| group.count()).sum()
     }
 
+    fn group_counts(&self) -> [usize; GROUPS] {
+        self.groups.each_ref().map(LabelList::count)
+    }
+
     fn bytes(&self) -> usize {
         self.groups.iter().map(LabelList::bytes).sum()
     }
@@ -211,10 +241,7 @@ impl<L: PendingLabel + Send> Layer<L> {
 
     /// The most bytes that the indices of the groups that are pruned at the same time can take.
     fn index_bytes(&self) -> usize {
-        let mut counts = self.groups.each_ref().map(LabelList::count);
-        counts.sort_unstable();
-        let largest = &counts[GROUPS - GROUPS_AT_ONCE..];
-        largest.iter().sum::<usize>() * L::INDEX_BYTES
+        most_at_once(self.group_counts()).saturating_mul(L::INDEX_BYTES)
     }
 
     /// Split each group into parts of at most `part` labels.
@@ -253,30 +280,18 @@ impl<L: PendingLabel + Send> Layer<L> {
     }
 
     /// Call `map` with each group and its item of `with`.
-    pub fn map_groups<T: Copy + Send, R: Default + Send>(
+    pub fn map_groups<T: Send, R: Default + Send>(
         &mut self,
         with: [T; GROUPS],
         threads: Threads,
         map: impl Fn(&mut LabelList<L>, T) -> Result<R, TryReserveError> + Sync,
     ) -> Result<[R; GROUPS], TryReserveError> {
-        let map = |((group, with), result): ((&mut LabelList<L>, T), &mut R)| {
-            *result = map(group, with)?;
-            Ok::<_, TryReserveError>(())
-        };
         let mut results: [R; GROUPS] = Default::default();
-        let mut rest = self.groups.iter_mut().zip(with).zip(&mut results);
-        match threads {
-            Threads::One => rest.try_for_each(map)?,
-            Threads::All => {
-                // Each task takes the next group when it finishes one, because the groups can have
-                // different sizes.
-                let rest = Mutex::new(rest);
-                let next = || rest.lock().unwrap().next();
-                (0..GROUPS_AT_ONCE)
-                    .into_par_iter()
-                    .try_for_each(|_| std::iter::from_fn(next).try_for_each(map))?;
-            }
-        }
+        let groups = self.groups.iter_mut().zip(with).zip(&mut results);
+        for_each_group(groups, threads, |((group, with), result)| {
+            *result = map(group, with)?;
+            Ok(())
+        })?;
         Ok(results)
     }
 }
@@ -334,12 +349,9 @@ impl<L: PendingLabel + Send> Pending<L> {
             .unwrap_or(0)
     }
 
-    /// The most bytes that pruning the layer that `advance` returns next allocates, with a copy of
-    /// all its labels.
-    pub fn next_copy_bytes(&self) -> usize {
-        self.layers[0]
-            .index_bytes()
-            .saturating_add(self.layers[0].bytes())
+    /// The sizes of the groups of the layer that `advance` returns next.
+    pub fn next_counts(&self) -> [usize; GROUPS] {
+        self.layers[0].group_counts()
     }
 
     pub fn waiting(&self) -> bool {

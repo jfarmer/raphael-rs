@@ -15,7 +15,7 @@ use crate::tropical::{
 };
 
 /// Labels that one task expands.
-const BATCH: usize = 128;
+pub(super) const BATCH: usize = 128;
 
 /// Which labels can still improve the best macro so far.
 #[derive(Clone, Copy)]
@@ -130,12 +130,12 @@ impl<'a> Expansion<'a> {
         )
     }
 
-    pub fn block(self, sources: &Recorded<'_, Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
+    pub fn block(
+        self,
+        batches: &[Recorded<'_, Label>],
+    ) -> Result<Vec<Vec<Label>>, TryReserveError> {
         use rayon::prelude::*;
 
-        sources
-            .par_chunks(BATCH)
-            .map(|batch| self.batch(&batch))
-            .collect()
+        batches.par_iter().map(|batch| self.batch(batch)).collect()
     }
 }
