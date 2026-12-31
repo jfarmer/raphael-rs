@@ -1,0 +1,123 @@
+310 crafts, 0 with a failure or different work
+
+== most work, other modes: 20 crafts, base 250.84 s, with timers 249.61 s
+ time: 249.61 s, contour 227.43, take_best 81.92
+   wall: expand 105.061 (42.1%), accept 6.637 (2.7%), record 0.501 (0.2%), prune_pending 0.000 (0.0%), cut_new 0.846 (0.3%), prune_new 31.813 (12.7%), compare 25.293 (10.1%), merge 5.839 (2.3%), split 11.299 (4.5%), free 0.130 (0.1%), history 6.675 (2.7%) ; rest of contour 33.336
+   small depths only: expand 4.058, accept 0.234, prune_new 1.981, compare 2.390
+   cpu: cpu_collect 4.110 (1.6%), cpu_sort 66.834 (26.8%), cpu_cover 27.559 (11.0%), cpu_shrink 1.207 (0.5%), cpu_back 4.929 (2.0%), cpu_last_waiting 12.854 (5.1%), cpu_new_shorter 22.490 (9.0%), cpu_new_same 17.228 (6.9%), cpu_new_waiting 16.161 (6.5%), cpu_waiting_new 14.365 (5.8%)
+ one: 601.41 s, contour 550.68, take_best 166.94
+   wall: expand 298.997 (49.7%), accept 7.391 (1.2%), record 0.521 (0.1%), prune_pending 0.000 (0.0%), cut_new 1.592 (0.3%), prune_new 72.104 (12.0%), compare 64.510 (10.7%), merge 8.197 (1.4%), split 11.407 (1.9%), free 0.136 (0.0%), history 8.966 (1.5%) ; rest of contour 76.861
+   small depths only: expand 9.348, accept 0.235, prune_new 1.999, compare 2.413
+   cpu: cpu_collect 1.725 (0.3%), cpu_sort 46.894 (7.8%), cpu_cover 21.944 (3.6%), cpu_shrink 1.160 (0.2%), cpu_back 4.153 (0.7%), cpu_last_waiting 9.283 (1.5%), cpu_new_shorter 16.344 (2.7%), cpu_new_same 12.325 (2.0%), cpu_new_waiting 11.579 (1.9%), cpu_waiting_new 10.341 (1.7%)
+ counts, M: generated 788.85, finished 0.00, new 788.85, after prune 593.26, after shorter 511.27, after same 461.68, after waiting 407.57; takes 16182
+   of the new: covered on arrival 13.03%, removed later 11.76% (CP order 0); in a batch 7.47% of the generated
+   runs 193.39 M, 4.08 labels each, runs of one 40.6% with 10.0% of the labels; labels for each effects 29
+   blocks compared for each label: 1.399 + 1.158, CP order 1.270
+ ways to prune, 1 thread, ns for each label (788.8 M):
+   now: 59.7 + 27.9; +0.0% of the step, +0.00 s = +0.00% of the solve with 1 thread
+   std: 54.9 + 27.9; -5.6% of the step, -3.85 s = -0.64% of the solve with 1 thread
+   cp: 70.2 + 21.6; +4.8% of the step, +3.29 s = +0.55% of the solve with 1 thread
+   packed: 45.4 + 23.4; -21.4% of the step, -14.81 s = -2.46% of the solve with 1 thread
+   classes: 31.6 + 22.9; -37.9% of the step, -26.22 s = -4.36% of the solve with 1 thread
+
+== most work: 40 crafts, base 169.10 s, with timers 168.81 s
+ time: 168.81 s, contour 162.39, take_best 80.87
+   wall: expand 66.567 (39.4%), accept 6.746 (4.0%), record 0.359 (0.2%), prune_pending 0.000 (0.0%), cut_new 0.868 (0.5%), prune_new 32.899 (19.5%), compare 24.601 (14.6%), merge 5.864 (3.5%), split 11.651 (6.9%), free 0.178 (0.1%), history 4.774 (2.8%) ; rest of contour 7.885
+   small depths only: expand 5.876, accept 0.421, prune_new 3.392, compare 3.771
+   cpu: cpu_collect 3.669 (2.2%), cpu_sort 67.630 (40.1%), cpu_cover 26.487 (15.7%), cpu_shrink 1.024 (0.6%), cpu_back 4.648 (2.8%), cpu_last_waiting 11.018 (6.5%), cpu_new_shorter 20.229 (12.0%), cpu_new_same 16.135 (9.6%), cpu_new_waiting 15.959 (9.5%), cpu_waiting_new 13.137 (7.8%)
+ one: 377.23 s, contour 364.37, take_best 162.17
+   wall: expand 179.157 (47.5%), accept 7.189 (1.9%), record 0.357 (0.1%), prune_pending 0.000 (0.0%), cut_new 1.576 (0.4%), prune_new 73.172 (19.4%), compare 60.441 (16.0%), merge 8.385 (2.2%), split 11.813 (3.1%), free 0.185 (0.0%), history 6.565 (1.7%) ; rest of contour 15.533
+   small depths only: expand 13.241, accept 0.411, prune_new 3.404, compare 3.772
+   cpu: cpu_collect 1.632 (0.4%), cpu_sort 48.182 (12.8%), cpu_cover 21.917 (5.8%), cpu_shrink 0.982 (0.3%), cpu_back 3.910 (1.0%), cpu_last_waiting 8.031 (2.1%), cpu_new_shorter 15.031 (4.0%), cpu_new_same 11.676 (3.1%), cpu_new_waiting 11.603 (3.1%), cpu_waiting_new 9.521 (2.5%)
+ counts, M: generated 842.56, finished 0.00, new 842.56, after prune 602.28, after shorter 532.27, after same 490.64, after waiting 432.51; takes 28095
+   of the new: covered on arrival 18.40%, removed later 9.88% (CP order 0); in a batch 9.76% of the generated
+   runs 237.93 M, 3.54 labels each, runs of one 43.4% with 12.3% of the labels; labels for each effects 40
+   blocks compared for each label: 0.930 + 0.682, CP order 0.872
+ ways to prune, 1 thread, ns for each label (840.6 M):
+   now: 57.7 + 26.3; +0.0% of the step, +0.00 s = +0.00% of the solve with 1 thread
+   std: 52.6 + 26.3; -6.1% of the step, -4.32 s = -1.14% of the solve with 1 thread
+   cp: 67.8 + 20.4; +5.0% of the step, +3.50 s = +0.93% of the solve with 1 thread
+   packed: 44.1 + 21.7; -21.7% of the step, -15.35 s = -4.07% of the solve with 1 thread
+   classes: 31.5 + 21.4; -37.0% of the step, -26.12 s = -6.93% of the solve with 1 thread
+
+== charges: 50 crafts, base 63.52 s, with timers 63.82 s
+ time: 63.82 s, contour 34.48, take_best 4.49
+   wall: expand 5.991 (9.4%), accept 0.265 (0.4%), record 0.009 (0.0%), prune_pending 0.000 (0.0%), cut_new 0.032 (0.0%), prune_new 1.826 (2.9%), compare 1.957 (3.1%), merge 0.204 (0.3%), split 0.293 (0.5%), free 0.008 (0.0%), history 0.161 (0.3%) ; rest of contour 23.730
+   small depths only: expand 4.221, accept 0.181, prune_new 1.307, compare 1.653
+   cpu: cpu_collect 0.075 (0.1%), cpu_sort 1.359 (2.1%), cpu_cover 0.715 (1.1%), cpu_shrink 0.039 (0.1%), cpu_back 0.161 (0.3%), cpu_last_waiting 0.335 (0.5%), cpu_new_shorter 0.609 (1.0%), cpu_new_same 0.516 (0.8%), cpu_new_waiting 0.517 (0.8%), cpu_waiting_new 0.436 (0.7%)
+ one: 104.04 s, contour 74.61, take_best 5.46
+   wall: expand 15.270 (14.7%), accept 0.292 (0.3%), record 0.010 (0.0%), prune_pending 0.000 (0.0%), cut_new 0.037 (0.0%), prune_new 2.178 (2.1%), compare 2.491 (2.4%), merge 0.230 (0.2%), split 0.316 (0.3%), free 0.008 (0.0%), history 0.193 (0.2%) ; rest of contour 53.588
+   small depths only: expand 10.054, accept 0.187, prune_new 1.376, compare 1.712
+   cpu: cpu_collect 0.059 (0.1%), cpu_sort 1.339 (1.3%), cpu_cover 0.693 (0.7%), cpu_shrink 0.040 (0.0%), cpu_back 0.157 (0.2%), cpu_last_waiting 0.307 (0.3%), cpu_new_shorter 0.552 (0.5%), cpu_new_same 0.469 (0.5%), cpu_new_waiting 0.472 (0.5%), cpu_waiting_new 0.401 (0.4%)
+ counts, M: generated 25.14, finished 0.00, new 25.14, after prune 20.19, after shorter 18.75, after same 17.79, after waiting 16.44; takes 13364
+   of the new: covered on arrival 9.51%, removed later 10.06% (CP order 0); in a batch 6.90% of the generated
+   runs 9.37 M, 2.68 labels each, runs of one 54.1% with 20.2% of the labels; labels for each effects 5
+   blocks compared for each label: 0.942 + 0.791, CP order 0.862
+ ways to prune, 1 thread, ns for each label (25.1 M):
+   now: 51.6 + 27.1; +0.0% of the step, +0.00 s = +0.00% of the solve with 1 thread
+   std: 46.9 + 27.1; -5.9% of the step, -0.12 s = -0.11% of the solve with 1 thread
+   cp: 55.7 + 22.9; +0.0% of the step, +0.00 s = +0.00% of the solve with 1 thread
+   packed: 42.3 + 24.2; -15.4% of the step, -0.31 s = -0.29% of the solve with 1 thread
+   classes: 39.0 + 24.1; -19.7% of the step, -0.39 s = -0.37% of the solve with 1 thread
+
+== specialist: 50 crafts, base 7.14 s, with timers 7.26 s
+ time: 7.26 s, contour 5.18, take_best 1.92
+   wall: expand 2.247 (30.9%), accept 0.117 (1.6%), record 0.004 (0.1%), prune_pending 0.000 (0.0%), cut_new 0.015 (0.2%), prune_new 0.744 (10.3%), compare 0.742 (10.2%), merge 0.121 (1.7%), split 0.199 (2.7%), free 0.003 (0.0%), history 0.090 (1.2%) ; rest of contour 0.900
+   small depths only: expand 0.981, accept 0.042, prune_new 0.313, compare 0.405
+   cpu: cpu_collect 0.042 (0.6%), cpu_sort 0.810 (11.2%), cpu_cover 0.346 (4.8%), cpu_shrink 0.017 (0.2%), cpu_back 0.101 (1.4%), cpu_last_waiting 0.211 (2.9%), cpu_new_shorter 0.323 (4.5%), cpu_new_same 0.298 (4.1%), cpu_new_waiting 0.318 (4.4%), cpu_waiting_new 0.274 (3.8%)
+ one: 11.96 s, contour 10.26, take_best 2.78
+   wall: expand 5.697 (47.6%), accept 0.118 (1.0%), record 0.004 (0.0%), prune_pending 0.000 (0.0%), cut_new 0.022 (0.2%), prune_new 1.042 (8.7%), compare 1.252 (10.5%), merge 0.155 (1.3%), split 0.201 (1.7%), free 0.003 (0.0%), history 0.104 (0.9%) ; rest of contour 1.659
+   small depths only: expand 2.292, accept 0.039, prune_new 0.315, compare 0.401
+   cpu: cpu_collect 0.024 (0.2%), cpu_sort 0.680 (5.7%), cpu_cover 0.306 (2.6%), cpu_shrink 0.018 (0.2%), cpu_back 0.092 (0.8%), cpu_last_waiting 0.163 (1.4%), cpu_new_shorter 0.261 (2.2%), cpu_new_same 0.232 (1.9%), cpu_new_waiting 0.251 (2.1%), cpu_waiting_new 0.215 (1.8%)
+ counts, M: generated 13.07, finished 0.00, new 13.07, after prune 10.85, after shorter 10.18, after same 9.64, after waiting 8.62; takes 2680
+   of the new: covered on arrival 10.42%, removed later 6.49% (CP order 0); in a batch 5.24% of the generated
+   runs 6.29 M, 2.08 labels each, runs of one 56.6% with 27.2% of the labels; labels for each effects 7
+   blocks compared for each label: 0.547 + 0.437, CP order 0.538
+ ways to prune, 1 thread, ns for each label (13.1 M):
+   now: 51.8 + 23.4; +0.0% of the step, +0.00 s = +0.00% of the solve with 1 thread
+   std: 45.0 + 23.4; -9.1% of the step, -0.09 s = -0.75% of the solve with 1 thread
+   cp: 52.5 + 20.4; -3.2% of the step, -0.03 s = -0.26% of the solve with 1 thread
+   packed: 41.9 + 21.8; -15.4% of the step, -0.15 s = -1.27% of the solve with 1 thread
+   classes: 33.6 + 21.8; -26.4% of the step, -0.26 s = -2.17% of the solve with 1 thread
+
+== adversarial: 50 crafts, base 5.11 s, with timers 5.11 s
+ time: 5.11 s, contour 2.79, take_best 0.30
+   wall: expand 0.479 (9.4%), accept 0.016 (0.3%), record 0.001 (0.0%), prune_pending 0.000 (0.0%), cut_new 0.002 (0.0%), prune_new 0.122 (2.4%), compare 0.133 (2.6%), merge 0.012 (0.2%), split 0.018 (0.3%), free 0.001 (0.0%), history 0.013 (0.2%) ; rest of contour 1.992
+   small depths only: expand 0.413, accept 0.014, prune_new 0.105, compare 0.124
+   cpu: cpu_collect 0.004 (0.1%), cpu_sort 0.073 (1.4%), cpu_cover 0.039 (0.8%), cpu_shrink 0.003 (0.1%), cpu_back 0.009 (0.2%), cpu_last_waiting 0.019 (0.4%), cpu_new_shorter 0.035 (0.7%), cpu_new_same 0.031 (0.6%), cpu_new_waiting 0.027 (0.5%), cpu_waiting_new 0.023 (0.4%)
+ one: 7.23 s, contour 5.78, take_best 0.32
+   wall: expand 1.149 (15.9%), accept 0.015 (0.2%), record 0.001 (0.0%), prune_pending 0.000 (0.0%), cut_new 0.002 (0.0%), prune_new 0.129 (1.8%), compare 0.149 (2.1%), merge 0.012 (0.2%), split 0.018 (0.2%), free 0.001 (0.0%), history 0.013 (0.2%) ; rest of contour 4.289
+   small depths only: expand 0.954, accept 0.013, prune_new 0.111, compare 0.127
+   cpu: cpu_collect 0.004 (0.1%), cpu_sort 0.077 (1.1%), cpu_cover 0.042 (0.6%), cpu_shrink 0.003 (0.0%), cpu_back 0.010 (0.1%), cpu_last_waiting 0.018 (0.2%), cpu_new_shorter 0.034 (0.5%), cpu_new_same 0.030 (0.4%), cpu_new_waiting 0.026 (0.4%), cpu_waiting_new 0.021 (0.3%)
+ counts, M: generated 1.59, finished 0.00, new 1.59, after prune 1.29, after shorter 1.21, after same 1.15, after waiting 1.09; takes 1569
+   of the new: covered on arrival 12.72%, removed later 6.01% (CP order 0); in a batch 9.98% of the generated
+   runs 0.72 M, 2.21 labels each, runs of one 52.3% with 23.7% of the labels; labels for each effects 7
+   blocks compared for each label: 0.577 + 0.444, CP order 0.567
+ ways to prune, 1 thread, ns for each label (1.6 M):
+   now: 46.7 + 24.7; +0.0% of the step, +0.00 s = +0.00% of the solve with 1 thread
+   std: 41.3 + 24.7; -7.6% of the step, -0.01 s = -0.12% of the solve with 1 thread
+   cp: 48.6 + 22.2; -1.0% of the step, -0.00 s = -0.02% of the solve with 1 thread
+   packed: 38.6 + 23.5; -13.0% of the step, -0.01 s = -0.20% of the solve with 1 thread
+   classes: 35.8 + 23.3; -17.3% of the step, -0.02 s = -0.27% of the solve with 1 thread
+
+== below: 50 crafts, base 17.45 s, with timers 17.62 s
+ time: 17.62 s, contour 13.18, take_best 2.97
+   wall: expand 3.616 (20.5%), accept 0.157 (0.9%), record 0.006 (0.0%), prune_pending 0.000 (0.0%), cut_new 0.018 (0.1%), prune_new 1.116 (6.3%), compare 1.389 (7.9%), merge 0.128 (0.7%), split 0.171 (1.0%), free 0.008 (0.0%), history 0.133 (0.8%) ; rest of contour 6.431
+   small depths only: expand 3.308, accept 0.141, prune_new 1.005, compare 1.322
+   cpu: cpu_collect 0.045 (0.3%), cpu_sort 0.705 (4.0%), cpu_cover 0.364 (2.1%), cpu_shrink 0.030 (0.2%), cpu_back 0.101 (0.6%), cpu_last_waiting 0.183 (1.0%), cpu_new_shorter 0.341 (1.9%), cpu_new_same 0.303 (1.7%), cpu_new_waiting 0.280 (1.6%), cpu_waiting_new 0.229 (1.3%)
+ one: 31.16 s, contour 23.34, take_best 3.23
+   wall: expand 7.791 (25.0%), accept 0.160 (0.5%), record 0.007 (0.0%), prune_pending 0.000 (0.0%), cut_new 0.020 (0.1%), prune_new 1.195 (3.8%), compare 1.533 (4.9%), merge 0.137 (0.4%), split 0.181 (0.6%), free 0.008 (0.0%), history 0.146 (0.5%) ; rest of contour 12.158
+   small depths only: expand 6.975, accept 0.139, prune_new 1.035, compare 1.362
+   cpu: cpu_collect 0.043 (0.1%), cpu_sort 0.708 (2.3%), cpu_cover 0.367 (1.2%), cpu_shrink 0.030 (0.1%), cpu_back 0.102 (0.3%), cpu_last_waiting 0.179 (0.6%), cpu_new_shorter 0.334 (1.1%), cpu_new_same 0.298 (1.0%), cpu_new_waiting 0.273 (0.9%), cpu_waiting_new 0.222 (0.7%)
+ counts, M: generated 14.64, finished 0.00, new 14.64, after prune 11.98, after shorter 11.23, after same 10.74, after waiting 9.96; takes 17332
+   of the new: covered on arrival 11.66%, removed later 6.28% (CP order 0); in a batch 8.96% of the generated
+   runs 7.18 M, 2.04 labels each, runs of one 57.8% with 28.3% of the labels; labels for each effects 6
+   blocks compared for each label: 0.545 + 0.421, CP order 0.532
+ ways to prune, 1 thread, ns for each label (14.6 M):
+   now: 47.9 + 24.7; +0.0% of the step, +0.00 s = +0.00% of the solve with 1 thread
+   std: 42.1 + 24.7; -8.0% of the step, -0.08 s = -0.27% of the solve with 1 thread
+   cp: 48.4 + 23.5; -1.0% of the step, -0.01 s = -0.03% of the solve with 1 thread
+   packed: 40.2 + 24.5; -11.1% of the step, -0.12 s = -0.38% of the solve with 1 thread
+   classes: 38.2 + 24.5; -13.8% of the step, -0.15 s = -0.47% of the solve with 1 thread
+
+== full: 50 crafts, base 1.71 s, with timers 1.71 s
