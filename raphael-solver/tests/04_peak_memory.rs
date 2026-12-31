@@ -40,4 +40,6 @@ fn a_search_that_runs_out_of_memory_stays_below_4_gib() {
     let peak = MEMORY.max_allocated();
     assert_eq!(result, Err(SolverException::OutOfMemory));
     assert!(peak as u64 <= 1 << 32, "{peak} bytes");
+    // A search that gives up too early does not use its budget.
+    assert!(peak as u64 >= 3 << 30, "{peak} bytes");
 }
