@@ -1,0 +1,33 @@
+330 crafts
+first tables, adversarial, 46, all values: factor median 7.1, largest 26.4; fit with a factor of at most 1: 0%, 4: 15%, 16: 93%, 64: 100%, 256: 100%
+first tables, adversarial, 46, values that matter: factor median 7.1, largest 26.4; fit with a factor of at most 1: 0%, 4: 15%, 16: 93%, 64: 100%, 256: 100%
+first tables, all, 231, all values: factor median 9.6, largest 26.4; fit with a factor of at most 1: 0%, 4: 5%, 16: 94%, 64: 100%, 256: 100%
+first tables, all, 231, values that matter: factor median 9.6, largest 26.4; fit with a factor of at most 1: 0%, 4: 5%, 16: 94%, 64: 100%, 256: 100%
+first tables, below, 10, all values: factor median 8.6, largest 13.0; fit with a factor of at most 1: 0%, 4: 0%, 16: 100%, 64: 100%, 256: 100%
+first tables, below, 10, values that matter: factor median 8.6, largest 13.0; fit with a factor of at most 1: 0%, 4: 0%, 16: 100%, 64: 100%, 256: 100%
+first tables, charges, 28, all values: factor median 12.9, largest 19.7; fit with a factor of at most 1: 0%, 4: 4%, 16: 75%, 64: 100%, 256: 100%
+first tables, charges, 28, values that matter: factor median 12.9, largest 19.7; fit with a factor of at most 1: 0%, 4: 4%, 16: 75%, 64: 100%, 256: 100%
+first tables, full, 50, all values: factor median 8.3, largest 15.8; fit with a factor of at most 1: 0%, 4: 4%, 16: 100%, 64: 100%, 256: 100%
+first tables, full, 50, values that matter: factor median 8.3, largest 15.8; fit with a factor of at most 1: 0%, 4: 4%, 16: 100%, 64: 100%, 256: 100%
+first tables, slowest tenth, 11, all values: factor median 12.9, largest 17.8; fit with a factor of at most 1: 0%, 4: 0%, 16: 73%, 64: 100%, 256: 100%
+first tables, slowest tenth, 11, values that matter: factor median 12.9, largest 17.8; fit with a factor of at most 1: 0%, 4: 0%, 16: 73%, 64: 100%, 256: 100%
+first tables, specialist, 46, all values: factor median 9.3, largest 22.0; fit with a factor of at most 1: 0%, 4: 0%, 16: 96%, 64: 100%, 256: 100%
+first tables, specialist, 46, values that matter: factor median 9.3, largest 22.0; fit with a factor of at most 1: 0%, 4: 0%, 16: 96%, 64: 100%, 256: 100%
+first tables, three tables, 40, all values: factor median 10.5, largest 15.7; fit with a factor of at most 1: 0%, 4: 5%, 16: 100%, 64: 100%, 256: 100%
+first tables, three tables, 40, values that matter: factor median 10.5, largest 15.7; fit with a factor of at most 1: 0%, 4: 5%, 16: 100%, 64: 100%, 256: 100%
+later tables, adversarial, 36, all values: factor median 6.9, largest 52.0; fit with a factor of at most 1: 0%, 4: 19%, 16: 94%, 64: 100%, 256: 100%
+later tables, adversarial, 36, values that matter: factor median 6.9, largest 52.0; fit with a factor of at most 1: 0%, 4: 19%, 16: 94%, 64: 100%, 256: 100%
+later tables, all, 437, all values: factor median 11.6, largest 188.5; fit with a factor of at most 1: 0%, 4: 3%, 16: 81%, 64: 97%, 256: 100%
+later tables, all, 437, values that matter: factor median 11.6, largest 188.5; fit with a factor of at most 1: 0%, 4: 3%, 16: 81%, 64: 97%, 256: 100%
+later tables, below, 44, all values: factor median 10.1, largest 41.8; fit with a factor of at most 1: 0%, 4: 0%, 16: 89%, 64: 100%, 256: 100%
+later tables, below, 44, values that matter: factor median 10.1, largest 41.8; fit with a factor of at most 1: 0%, 4: 0%, 16: 89%, 64: 100%, 256: 100%
+later tables, charges, 89, all values: factor median 11.4, largest 85.3; fit with a factor of at most 1: 0%, 4: 2%, 16: 79%, 64: 99%, 256: 100%
+later tables, charges, 89, values that matter: factor median 11.4, largest 85.3; fit with a factor of at most 1: 0%, 4: 2%, 16: 79%, 64: 99%, 256: 100%
+later tables, full, 32, all values: factor median 13.4, largest 76.5; fit with a factor of at most 1: 0%, 4: 0%, 16: 72%, 64: 94%, 256: 100%
+later tables, full, 32, values that matter: factor median 13.1, largest 76.5; fit with a factor of at most 1: 0%, 4: 0%, 16: 72%, 64: 94%, 256: 100%
+later tables, slowest tenth, 53, all values: factor median 12.3, largest 93.5; fit with a factor of at most 1: 0%, 4: 0%, 16: 79%, 64: 98%, 256: 100%
+later tables, slowest tenth, 53, values that matter: factor median 12.3, largest 93.5; fit with a factor of at most 1: 0%, 4: 0%, 16: 79%, 64: 98%, 256: 100%
+later tables, specialist, 36, all values: factor median 12.2, largest 94.1; fit with a factor of at most 1: 0%, 4: 0%, 16: 75%, 64: 92%, 256: 100%
+later tables, specialist, 36, values that matter: factor median 12.2, largest 94.1; fit with a factor of at most 1: 0%, 4: 0%, 16: 75%, 64: 92%, 256: 100%
+later tables, three tables, 147, all values: factor median 12.1, largest 188.5; fit with a factor of at most 1: 0%, 4: 3%, 16: 82%, 64: 97%, 256: 100%
+later tables, three tables, 147, values that matter: factor median 12.1, largest 188.5; fit with a factor of at most 1: 0%, 4: 3%, 16: 82%, 64: 97%, 256: 100%
