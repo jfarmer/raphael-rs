@@ -295,24 +295,23 @@ impl<'main, 'alloc> WorkerData<'main, 'alloc> {
                         continue;
                     }
 
-                    let step_lb_hint = score
-                        .steps_lower_bound
-                        .saturating_sub(score.current_steps + action.steps());
-                    let steps_lower_bound = match quality_upper_bound >= self.settings.max_quality()
-                    {
-                        true => self
-                            .step_lb_solver
-                            .step_lower_bound(state, step_lb_hint)?
-                            .saturating_add(score.current_steps + action.steps()),
-                        false => score.current_steps + action.steps(),
+                    let current_steps = score.current_steps + action.steps();
+                    let current_duration = score.current_duration + action.duration();
+                    let step_lb_hint = score.steps_lower_bound.saturating_sub(current_steps);
+                    // The state is not final, so at least one more step is needed.
+                    let missing_steps = match quality_upper_bound >= self.settings.max_quality() {
+                        true => self.step_lb_solver.step_lower_bound(state, step_lb_hint)?,
+                        false => 1,
                     };
+                    // Every step takes at least 2 seconds. The last step increases progress, which takes 3.
+                    let missing_duration = missing_steps.saturating_mul(2).saturating_add(1);
 
                     let child_score = SearchScore {
                         quality_upper_bound,
-                        steps_lower_bound,
-                        duration_lower_bound: score.current_duration + action.duration() + 3,
-                        current_steps: score.current_steps + action.steps(),
-                        current_duration: score.current_duration + action.duration(),
+                        steps_lower_bound: current_steps.saturating_add(missing_steps),
+                        duration_lower_bound: current_duration.saturating_add(missing_duration),
+                        current_steps,
+                        current_duration,
                     };
                     self.add_candidate_state(state, child_score, action, backtrack_id)?;
                 } else if state.progress >= self.settings.max_progress() {
