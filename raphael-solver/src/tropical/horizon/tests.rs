@@ -641,11 +641,11 @@ fn cap_out_of_reach() -> SolverSettings {
 }
 
 #[test]
-fn a_table_with_wide_columns_is_built_later() {
+fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wide() {
     let s = cap_out_of_reach();
     let stop = AtomicFlag::new();
     let query = || Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let [narrow, wide] = [query(), query().with_wide_columns()].map(|query| {
+    let switches = |query: Query<'_>, expanded| {
         let mut stats = Statistics::default();
         let settings = HorizonSettings::new(query.settings());
         let axis = Axis::select(&s.simulator_settings);
@@ -657,13 +657,22 @@ fn a_table_with_wide_columns_is_built_later() {
             durability_graph: None,
             durability: OnceCell::new(),
         };
-        let result = solver.solve(&mut stats);
-        assert!(matches!(result, Ok(HorizonResult::Handoff)));
-        let bound = query.cached_quality_bound().unwrap();
-        assert!(bound.has_table() && !bound.root_may_reach_cap());
-        stats.expanded_labels
-    });
-    assert!(narrow < wide, "{narrow} {wide}");
+        let previous = LabelCounts {
+            expanded,
+            one_fewer: expanded / 10,
+            two_fewer: expanded / 100,
+        };
+        assert!(!previous.stalled());
+        let first = NonZeroU8::new(*solver.bound.candidate_lengths.start()).unwrap();
+        let switch = solver.should_switch_to_contour(first, Some(previous), &mut stats);
+        // The cap is out of reach, so the search ends if and only if the bound was built.
+        let switch = switch.unwrap();
+        assert_eq!(query.cached_quality_bound().is_some(), switch);
+        switch
+    };
+    assert!(!switches(query(), 100));
+    assert!(switches(query(), 1000));
+    assert!(!switches(query().with_wide_columns(), 1000));
 }
 
 #[test]
