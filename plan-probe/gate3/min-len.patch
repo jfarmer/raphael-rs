@@ -1,0 +1,22 @@
+diff --git a/raphael-solver/src/tropical/view/explore.rs b/raphael-solver/src/tropical/view/explore.rs
+index 0c88a294..f82b5047 100644
+--- a/raphael-solver/src/tropical/view/explore.rs
++++ b/raphael-solver/src/tropical/view/explore.rs
+@@ -505,7 +505,8 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
+         new.retain(|buffs| !sources.contains_key(buffs));
+         new.sort_unstable_by_key(|buffs| buffs.into_bits());
+         new.dedup();
+-        sources.par_extend(new.par_iter().map(|&buffs| (buffs, self.sources(buffs))));
++        let found = new.par_iter().with_min_len(16);
++        sources.par_extend(found.map(|&buffs| (buffs, self.sources(buffs))));
+         for buffs in &new {
+             for (buff, found) in self.buffs.iter_mut().zip(&sources[buffs].found) {
+                 buff.found.uneven |= found.uneven;
+@@ -549,6 +550,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
+                 }
+                 let expanded: Vec<_> = level
+                     .par_iter()
++                    .with_min_len(16)
+                     .map(|&node| expand(self, node, &sources[&node.buffs].buffs))
+                     .collect();
+                 // Most moves lead to the same node as the one before them.
