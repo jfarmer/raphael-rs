@@ -568,7 +568,11 @@ impl Covers {
                         Outcomes::Single(step) => after(step),
                         Outcomes::Worst([a, b]) => after(a).min(after(b)),
                     });
-                    for &(to, steps, cover, _) in outcomes.as_slice() {
+                    let (first, second) = match *outcomes {
+                        Outcomes::Single(step) => (step, None),
+                        Outcomes::Worst([a, b]) => (a, Some(b)),
+                    };
+                    for (to, steps, cover, _) in std::iter::once(first).chain(second) {
                         if let Some(covered) = covered
                             && t + steps <= most
                         {
