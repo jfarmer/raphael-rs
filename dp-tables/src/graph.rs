@@ -70,6 +70,13 @@ impl<N: Node> NodeMap<N> {
         map_bytes(&self.ids)
     }
 
+    /// All nodes in the order of `NodeId`.
+    pub(crate) fn nodes(&self) -> Vec<N> {
+        let mut nodes: Vec<_> = self.ids.iter().map(|(&node, &id)| (id, node)).collect();
+        nodes.sort_unstable_by_key(|&(id, _)| id);
+        nodes.into_iter().map(|(_, node)| node).collect()
+    }
+
     /// The number of `node` in the graph.
     pub(crate) fn id(&self, node: KnownNode) -> NodeId {
         debug_assert_eq!(node.graph, self.graph, "the node is from another graph");

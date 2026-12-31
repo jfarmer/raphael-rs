@@ -1,14 +1,15 @@
 //! Counts of the moves and rows of a filled table. This is for an experiment and not for merging.
 use crate::{
-    Encoding, Growing, Node, Outcomes, Points,
-    stages::{Move, without_beaten},
+    Growing, Node, Points,
+    graph::NodeId,
+    stages::{Move, Packed, without_beaten},
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHasher};
-use std::hash::Hasher;
+use std::{collections::BTreeMap, hash::Hasher};
 
 /// A move with two outcomes counts twice.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct MoveCounts {
     pub layers: usize,
     pub width: usize,
@@ -33,7 +34,18 @@ pub struct MoveCounts {
     /// single move beats in the layer.
     pub layer_sampled: usize,
     pub layer_needed: usize,
+    /// The sampled moves that are left without those that another move with a better child beats. The
+    /// cells confirm each case that counts.
+    pub by_child: usize,
+    /// The same without children that differ in the second part of `Parts`.
+    pub by_child_same_second: usize,
+    /// For each set of parts in which the better child has more: the pairs of moves, and how many of
+    /// them the cells refute.
+    pub claims: BTreeMap<u8, [usize; 2]>,
 }
+
+/// The parts of a node that make it better if they grow, and the rest.
+pub type Parts = ([u8; 8], u64);
 
 type Part = (u32, u16, u16, u16, bool, i32);
 
@@ -83,7 +95,7 @@ fn count<T>(parts: &[(T, Option<T>)]) -> usize {
 }
 
 impl<N: Node> Growing<N, Points> {
-    pub fn count_moves(&self) -> MoveCounts {
+    pub fn count_moves(&self, parts: impl Fn(&N) -> Parts) -> MoveCounts {
         const LEAST: i32 = -500_000_000;
         let plan = &self.plan;
         let table = self.table();
@@ -138,6 +150,30 @@ impl<N: Node> Growing<N, Points> {
             let index = place.expect("a node with a row has a place").index;
             let cell = table.cell(layer, index, demand);
             cell.expect("the table has every demand")
+        };
+        let nodes = plan.rows.node_map.nodes();
+        let parts: Vec<Parts> = (plan.rows.nodes.iter())
+            .map(|&NodeId(node)| parts(&nodes[node as usize]))
+            .collect();
+        // The parts in which the child of `a` has more, if the outcome is at least as good as `b`.
+        let more = |a: &Packed<i32>, b: &Packed<i32>| {
+            let is_as_good = a.cost == b.cost
+                && a.needs <= b.needs
+                && a.cover >= b.cover
+                && a.child.ends() >= b.child.ends()
+                && a.weight >= b.weight;
+            let [(x, rest), (y, other)] = [a, b].map(|m| parts[m.child.row() as usize]);
+            let is_better = rest == other && x.iter().zip(y).all(|(&x, y)| x >= y);
+            (is_as_good && is_better).then(|| {
+                let grown = x.iter().zip(y).enumerate();
+                grown.fold(0u8, |set, (i, (&x, y))| set | u8::from(x > y) << i)
+            })
+        };
+        let more = |a: &Move<i32>, b: &Move<i32>| {
+            a.as_slice().iter().try_fold(0, |set, (a, _)| {
+                let sets = b.as_slice().iter().filter_map(|(b, _)| more(a, b));
+                Some(set | sets.min()?)
+            })
         };
         let hashes: Vec<_> = (0..rows)
             .into_par_iter()
@@ -195,9 +231,36 @@ impl<N: Node> Growing<N, Points> {
                         .sum()
                 };
                 let cells = (layers - 1) * width;
+                let mut claims = BTreeMap::<u8, [usize; 2]>::new();
+                let mut by_child = |allowed: u8, counts: bool| -> usize {
+                    let left = (0..moves.len()).filter(|&i| {
+                        !(0..moves.len()).any(|j| {
+                            if j == i {
+                                return false;
+                            }
+                            let Some(set) = more(&moves[j], &moves[i]) else {
+                                return false;
+                            };
+                            let holds = values[j].iter().zip(&values[i]).all(|(x, y)| x >= y);
+                            if counts {
+                                let claim = claims.entry(set).or_default();
+                                claim[0] += 1;
+                                claim[1] += usize::from(!holds);
+                            }
+                            // Two equal moves beat each other, so the first one stays.
+                            let is_first = j < i || more(&moves[i], &moves[j]).is_none();
+                            holds && set & !allowed == 0 && is_first
+                        })
+                    });
+                    left.map(|i| size(&moves[i])).sum()
+                };
+                let left = [by_child(u8::MAX, true), by_child(!2, false)];
                 let mut sample = MoveCounts {
                     sampled: moves.iter().map(size).sum(),
                     needed: needed(0..cells),
+                    by_child: left[0],
+                    by_child_same_second: left[1],
+                    claims,
                     ..MoveCounts::default()
                 };
                 for t in 1..layers {
@@ -235,6 +298,13 @@ impl<N: Node> Growing<N, Points> {
             counts.best += sample.best;
             counts.layer_sampled += sample.layer_sampled;
             counts.layer_needed += sample.layer_needed;
+            counts.by_child += sample.by_child;
+            counts.by_child_same_second += sample.by_child_same_second;
+            for (set, [all, wrong]) in sample.claims {
+                let claim = counts.claims.entry(set).or_default();
+                claim[0] += all;
+                claim[1] += wrong;
+            }
         }
         counts
     }

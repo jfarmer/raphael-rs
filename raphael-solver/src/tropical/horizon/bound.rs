@@ -791,6 +791,31 @@ pub(super) struct PriceTable {
     id: usize,
 }
 
+/// What makes a node better if it grows, and the rest.
+fn node_parts(node: &State) -> ([u8; 8], u64) {
+    let buffs = node.buffs;
+    let parts = [
+        buffs.inner_quiet(),
+        buffs.waste_not(),
+        buffs.innovation(),
+        buffs.veneration(),
+        buffs.great_strides(),
+        buffs.stellar_steady_hand(),
+        buffs.heart_and_soul_active().into(),
+        buffs.expedience().into(),
+    ];
+    let rest = buffs
+        .with_inner_quiet(0)
+        .with_waste_not(0)
+        .with_innovation(0)
+        .with_veneration(0)
+        .with_great_strides(0)
+        .with_stellar_steady_hand(0)
+        .with_heart_and_soul_active(false)
+        .with_expedience(false);
+    (parts, rest.into_bits() ^ u64::from(node.loss) << 63)
+}
+
 /// The same function under several names, so that Callgrind tells the calls apart.
 macro_rules! fills {
     ($($name:ident $number:literal),*) => {$(
@@ -1075,7 +1100,11 @@ impl Bound {
                 .collect();
             probe::log(format!("margins {} {margins:?}", table.id));
             if cfg!(feature = "count") {
-                probe::log(format!("moves {} {:?}", table.id, table.table.count_moves()));
+                probe::log(format!(
+                    "moves {} {:?}",
+                    table.id,
+                    table.table.count_moves(node_parts)
+                ));
             }
         }
         // Give up at most one of these prices for longer tables.
