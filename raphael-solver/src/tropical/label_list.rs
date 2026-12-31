@@ -36,6 +36,15 @@ impl<L> LabelList<L> {
         Self::start(chunk + 1) - Self::start(chunk)
     }
 
+    pub fn capacity(&self) -> usize {
+        Self::start(self.chunks.len())
+    }
+
+    /// The number of labels for which there is memory after `add_chunk`.
+    pub fn next_capacity(&self) -> usize {
+        Self::start(self.chunks.len() + 1)
+    }
+
     /// Whether `push` needs another chunk.
     #[inline]
     pub fn is_full(&self) -> bool {

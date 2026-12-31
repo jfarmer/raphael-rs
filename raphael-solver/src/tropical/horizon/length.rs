@@ -7,7 +7,11 @@ use super::{
     bound::{self, RemainingLayers},
     duration, into_parts, quality_bound_is_due, search_work,
 };
-use crate::tropical::layer::{PendingLabel, most_at_once};
+use crate::tropical::{
+    bound_table::most_child_bytes,
+    layer::{PendingLabel, most_at_once},
+};
+use dp_tables::memory::Reservation;
 use rayon::prelude::*;
 use std::num::NonZeroU8;
 
@@ -25,6 +29,8 @@ pub(super) struct FixedLength<'a> {
 struct Frontier {
     pending: Pending<Label>,
     trace: Trace,
+    /// For the children of a part.
+    _children: Reservation,
     fastest: Option<Label>,
     counts: LabelCounts,
     written_bytes: usize,
@@ -65,7 +71,9 @@ impl<'a> FixedLength<'a> {
         if self.query.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
-        while self.query.memory().left() < self.frontier.next_bytes() {
+        while self.query.memory().left() + self.frontier.pending.advance_bytes()
+            < self.frontier.next_bytes()
+        {
             self.free_memory()?;
         }
         let (_, layer) = self.frontier.pending.advance().into_depth_and_layer();
@@ -194,7 +202,7 @@ impl<'a> FixedLength<'a> {
 
 impl Frontier {
     fn from_root(settings: HorizonSettings, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        let mut pending = Pending::new(memory);
+        let mut pending = Pending::new(memory)?;
         let root = Label {
             state: SimulationState::new(&settings.simulator_settings),
             slow_steps: 0,
@@ -205,6 +213,7 @@ impl Frontier {
         Ok(Self {
             pending,
             trace: Trace::new(memory),
+            _children: memory.reserve(most_child_bytes::<Label>(PART))?,
             fastest: None,
             counts: LabelCounts::default(),
             written_bytes: 0,

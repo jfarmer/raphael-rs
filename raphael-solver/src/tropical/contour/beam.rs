@@ -11,7 +11,8 @@ use super::{
     expand::{BATCH, Cut, Expansion},
     layers::{Layers, SortedLabels},
 };
-use dp_tables::memory::OutOfMemory;
+use crate::tropical::bound_table::most_child_bytes;
+use dp_tables::memory::{OutOfMemory, Reservation};
 
 /// The duration of a macro with more steps might not fit in a `u16`. No action takes more
 /// than 3 seconds.
@@ -29,6 +30,8 @@ pub(super) struct Beam<'a> {
     pending: Pending<Label>,
     pub best_finish: Option<Candidate>,
     trace: Trace,
+    /// For the children of a block.
+    _children: Reservation,
 }
 
 impl<'a> Beam<'a> {
@@ -42,9 +45,10 @@ impl<'a> Beam<'a> {
             quality_bound,
             breakpoints: Breakpoints::new(*query.settings()),
             layers: Layers::new(Label::root(query, quality_bound.ceiling()), memory)?,
-            pending: Pending::new(memory),
+            pending: Pending::new(memory)?,
             best_finish: None,
             trace: Trace::new(memory),
+            _children: memory.reserve(most_child_bytes::<Label>(BLOCK))?,
         })
     }
 
@@ -66,7 +70,7 @@ impl<'a> Beam<'a> {
         width: NonZeroUsize,
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
-        self.pending = Pending::new(self.query.memory());
+        self.pending = Pending::new(self.query.memory())?;
         let ceiling = self.quality_bound.ceiling();
         while let Some(layer) = self.next_length(width)? {
             let depth = layer.depth();
@@ -198,7 +202,9 @@ impl<'a> Beam<'a> {
         if depth > MAX_STEPS - 3 {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
-        while self.query.memory().left() < self.layers.take_best_bytes(&self.pending, width) {
+        while self.query.memory().left() + self.pending.advance_bytes()
+            < self.layers.take_best_bytes(&self.pending, width)
+        {
             self.free_memory()?;
         }
         Ok(Some(self.pending.advance()))

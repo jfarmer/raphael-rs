@@ -403,7 +403,7 @@ fn a_queued_label_waits_for_its_depth() {
         (2, ActionCombo::StandardTouch),
         (3, ActionCombo::AdvancedTouch),
     ] {
-        let mut pending = Pending::new(&MemoryBudget::unlimited());
+        let mut pending = Pending::new(&MemoryBudget::unlimited()).unwrap();
         let label = Label::from(LabelFields {
             state,
             duration: 3,

@@ -6,10 +6,17 @@ use super::{
     state_block::{StateBlock, States},
     trace::Recorded,
 };
+use crate::actions::FULL_SEARCH_ACTIONS;
 use dp_tables::memory::OutOfMemory;
 use raphael_sim::Effects;
 use std::num::NonZeroU8;
 use wide::{CmpLt, i32x8};
+
+/// The most bytes that the children of `labels` labels take. A `Vec` that grows gets up to twice the
+/// memory that it needs.
+pub(super) const fn most_child_bytes<L>(labels: usize) -> usize {
+    2 * labels * FULL_SEARCH_ACTIONS.len() * size_of::<L>()
+}
 
 pub(super) trait BoundTable: Copy {
     type Frozen: FrozenBound;

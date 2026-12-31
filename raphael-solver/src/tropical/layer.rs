@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 
 use super::label_list::LabelList;
 use crate::actions::ActionCombo;
-use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
+use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory, Reservation};
 
 pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
@@ -237,6 +237,11 @@ impl<L: PendingLabel + Send> Layer<L> {
         }
     }
 
+    /// The number of labels for which each group has memory.
+    fn capacities(&self) -> [usize; GROUPS] {
+        self.groups.each_ref().map(LabelList::capacity)
+    }
+
     /// Split each group into parts of at most `part` labels.
     pub fn prune(mut self, rule: L::Rule, part: usize) -> Result<PrunedLayer<L>, OutOfMemory> {
         let threads = Threads::for_labels(self.count());
@@ -304,19 +309,23 @@ pub(super) struct Pending<L> {
     /// The labels are pruned when there are more than this.
     limit: usize,
     memory: MemoryBudget,
+    /// Enough for `prune`. It grows together with the memory for the labels, so the labels can always be
+    /// pruned.
+    index: Reservation,
     /// Whether `prune_once` was called since the last `advance`.
     pruned_once: bool,
 }
 
 impl<L: PendingLabel + Send> Pending<L> {
-    pub fn new(memory: &MemoryBudget) -> Self {
-        Self {
+    pub fn new(memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
+        Ok(Self {
             next_depth: 0,
             layers: std::array::from_fn(|_| Layer::new(memory)),
             limit: LARGE_PENDING_LABELS,
             memory: memory.clone(),
+            index: memory.reserve(0)?,
             pruned_once: false,
-        }
+        })
     }
 
     /// The layer and the group of a label.
@@ -329,22 +338,55 @@ impl<L: PendingLabel + Send> Pending<L> {
     /// `label` must be the initial label, or a child of a label that has the depth of the layer that
     /// `advance` returned last. The next `advance` returns a label without an action.
     ///
-    /// If there is no memory for the label, return it.
+    /// If there is no memory for the label or for pruning it, return the label.
     #[inline]
     pub fn push(&mut self, label: L) -> Result<(), L> {
         let [layer, group] = Self::place(&label);
-        let group = &mut self.layers[layer].groups[group];
-        if group.is_full() && group.add_chunk().is_err() {
+        if self.layers[layer].groups[group].is_full() && self.add_chunk([layer, group]).is_err() {
             return Err(label);
         }
-        group.push(label);
+        self.layers[layer].groups[group].push(label);
         Ok(())
+    }
+
+    #[cold]
+    fn add_chunk(&mut self, [layer, group]: [usize; 2]) -> Result<(), OutOfMemory> {
+        let before = self.index.bytes();
+        self.index
+            .try_resize(self.index_bytes(Some([layer, group])))?;
+        let added = self.layers[layer].groups[group].add_chunk();
+        if added.is_err() {
+            self.index.try_resize(before)?;
+        }
+        added
     }
 
     // The closure makes formal verification easier than a method path does.
     #[expect(clippy::redundant_closure_for_method_calls)]
     fn count(&self) -> usize {
         self.layers.iter().map(|layer| layer.count()).sum()
+    }
+
+    /// The most bytes that `prune` allocates, also after `grown` gets another chunk. The layers are
+    /// pruned one after the other.
+    fn index_bytes(&self, grown: Option<[usize; 2]>) -> usize {
+        let layers = self.layers.iter().enumerate().map(|(i, layer)| {
+            let mut capacities = layer.capacities();
+            if let Some([layer, group]) = grown
+                && layer == i
+            {
+                capacities[group] = self.layers[layer].groups[group].next_capacity();
+            }
+            most_at_once(capacities).saturating_mul(L::INDEX_BYTES)
+        });
+        layers.max().unwrap_or(0)
+    }
+
+    /// The bytes that `advance` frees, because the layer that it returns is not pruned with the others.
+    pub fn advance_bytes(&self) -> usize {
+        let others = self.layers[1..].iter();
+        let index = others.map(|layer| most_at_once(layer.capacities()) * L::INDEX_BYTES);
+        self.index.bytes() - index.max().unwrap_or(0)
     }
 
     /// The sizes of the groups of the layer that `advance` returns next.
@@ -368,6 +410,7 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.layers.rotate_left(1);
         self.next_depth = depth + 1;
         self.pruned_once = false;
+        self.shrink_index();
         QueuedLayer { depth, layer }
     }
 
@@ -379,6 +422,13 @@ impl<L: PendingLabel + Send> Pending<L> {
         for layer in &mut self.layers {
             layer.retain(&keep);
         }
+        self.shrink_index();
+    }
+
+    /// Give back the memory that `prune` does not need any more.
+    fn shrink_index(&mut self) {
+        let resized = self.index.try_resize(self.index_bytes(None));
+        resized.expect("`index` is large enough for all labels");
     }
 
     /// Prune the labels to free memory. This is refused if it was already done for this depth. A label
@@ -393,9 +443,14 @@ impl<L: PendingLabel + Send> Pending<L> {
     /// The new limit is twice the number of labels that are left, so the total cost of pruning
     /// is in proportion to the number of labels that are added.
     pub fn prune(&mut self, rule: L::Rule) -> Result<(), OutOfMemory> {
+        let memory = MemoryBudget::new(self.index.bytes());
         for layer in &mut self.layers {
-            layer.prune_in_place(rule, &self.memory)?;
+            let pruned = layer.prune_in_place(rule, &memory);
+            debug_assert!(pruned.is_ok(), "`INDEX_BYTES` is too low");
+            pruned?;
         }
+        debug_assert_eq!(memory.left(), self.index.bytes());
+        self.shrink_index();
         self.limit = LARGE_PENDING_LABELS.max(2 * self.count());
         Ok(())
     }
