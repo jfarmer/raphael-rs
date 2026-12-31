@@ -977,12 +977,23 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             .sum()
     }
 
-    /// The memory of the cells and the moves, without the parts that other tables also use.
-    pub fn own_bytes(&self) -> usize {
-        self.table.own_bytes()
-            + self.plan.moves.own_bytes()
+    fn workspace_bytes(&self) -> usize {
+        self.plan.moves.own_bytes()
             + self.plan.layout.bytes()
             + self.buffers.as_ref().map_or(0, Buffers::bytes)
+    }
+
+    /// The memory of the cells and the moves, without the parts that other tables also use.
+    pub fn own_bytes(&self) -> usize {
+        self.table.own_bytes() + self.workspace_bytes()
+    }
+
+    /// Estimate the bytes before run packing to compare the cost of refilling tables.
+    pub fn dense_own_bytes(&self) -> usize {
+        let headers = self.table.layout.bytes() + vec_bytes(&self.table.groups.dense);
+        dense_bytes::<C::Cell>(self.filled_cells())
+            .saturating_add(headers)
+            .saturating_add(self.workspace_bytes())
     }
 
     /// A complete walk that earns the bound of `from`. If ending it is worth as much as going on, it

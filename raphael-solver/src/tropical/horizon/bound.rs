@@ -721,6 +721,13 @@ impl PriceTables {
         self.graph.bytes + tables.sum::<usize>()
     }
 
+    fn refill_bytes(&self) -> usize {
+        self.tables
+            .iter()
+            .map(|t| t.table.dense_own_bytes())
+            .fold(self.graph.bytes, usize::saturating_add)
+    }
+
     /// Free the lengths above `end`. `extend_to` fills them again.
     fn shorten_to(&mut self, end: u8) {
         for table in &mut self.tables {
@@ -1104,13 +1111,11 @@ impl SearchMemory for RemainingLayers<'_> {
 }
 
 impl RemainingLayers<'_> {
-    /// `written_bytes` is the size of the labels of the earlier layers. If the tables take
-    /// fewer bytes, free the part that this layer and the later ones do not read. If this search
-    /// fails, the search for the next length fills that part again, which writes fewer than
-    /// `written_bytes`.
+    /// The next length would refill discarded layers densely before packing them again.
+    /// Only trim voluntarily once earlier labels have cost more writes than that refill.
     pub(super) fn next_layer(&mut self, written_bytes: usize) -> Option<LayerBound<'_>> {
         self.remaining = self.remaining.checked_sub(1)?;
-        if written_bytes > self.bound.prices.bytes() {
+        if written_bytes > self.bound.prices.refill_bytes() {
             // A child of these labels has fewer than `remaining` steps left.
             self.bound.prices.shorten_to(self.remaining);
         }
