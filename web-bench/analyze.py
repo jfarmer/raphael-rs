@@ -37,7 +37,10 @@ def compare(title,f,pick):
         w=lambda v,h:sum(C[g]*st.fmean(h(c) for c in v[g]) for g in range(4)); r=[[B[g][i] for g in range(4)] for i in range(K)]; dd=[w(v,x)-w(v,y) for v in r]; pp=[100*(w(v,x)/w(v,y)-1) for v in r]; p,q=w(G,x),w(G,y)
         print(f'  weighted to {sum(C)} crafts: {q:.0f} -> {p:.0f} s, {p-q:+.0f} s [{span(dd)[0]:+.0f}, {span(dd)[1]:+.0f}], {100*(p/q-1):+.1f}% [{span(pp)[0]:+.1f}, {span(pp)[1]:+.1f}]')
 for t,f in solve.items(): compare(t,f,lambda c,v:c[v])
-compare('second solve, with a limit of 3,000 states: `new` if the check passes within it, otherwise base-again',solve['second solve'],lambda c,v:c[v] if v!='new' or passed(c) and checked(c)<=3000 else c['base-again'])
+def limited(c,v):
+    if v!='new' or passed(c) and checked(c)<=3000: return c[v]
+    r=c['base-again']; return dict(r,seconds=[x+timer(c['new'],'First Bound',i)*min(1,3000/checked(c)) for i,x in enumerate(r['seconds'])])
+compare('second solve, derived for a limit of 3,000 states: `new` if the check passes within it, otherwise base-again and that part of the check',solve['second solve'],limited)
 print('\n== the check in the second solve')
 for g,n in enumerate(NAMES):
     for k in(True,False):
