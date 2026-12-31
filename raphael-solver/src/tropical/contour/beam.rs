@@ -205,7 +205,11 @@ impl<'a> Beam<'a> {
         while self.query.memory().left() + self.pending.advance_bytes()
             < self.layers.take_best_bytes(&self.pending, width)
         {
-            self.free_memory()?;
+            // `take_best` can need less, because it first removes the labels that cannot improve
+            // `best_finish`.
+            if self.free_memory().is_err() {
+                break;
+            }
         }
         Ok(Some(self.pending.advance()))
     }
@@ -249,5 +253,40 @@ mod tests {
                 (expanded, finished)
             );
         }
+    }
+
+    /// The finish is better than all waiting labels, so taking the layer needs almost no memory.
+    #[test]
+    fn labels_that_cannot_improve_the_finish_need_no_memory() {
+        let settings = synthesis_only();
+        let stop = AtomicFlag::new();
+        let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
+            .unwrap()
+            .without_table();
+        let quality = query
+            .quality_with_cp_and_durability(&mut Statistics::default())
+            .unwrap();
+        let labels: Vec<_> = (0..1000)
+            .map(|progress| Label {
+                progress,
+                ..Label::root(&query, quality.ceiling())
+            })
+            .collect();
+        let mut beam = Beam {
+            layers: Layers::with_waiting(labels, quality.ceiling()),
+            ..Beam::from_root(&query, quality).unwrap()
+        };
+        let score = Score {
+            quality: query.settings().max_quality(),
+            steps: 0,
+            duration: 0,
+        };
+        let max_quality = query.settings().max_quality();
+        (beam.trace).consider(&mut beam.best_finish, max_quality, score, None);
+        assert!(beam.best_finish.is_some());
+        let memory = query.memory();
+        let _held = memory.reserve(memory.left() - (16 << 10)).unwrap();
+        let result = beam.search_pass(NonZeroUsize::MAX, &mut Statistics::default());
+        assert!(result.is_ok(), "{result:?}");
     }
 }
