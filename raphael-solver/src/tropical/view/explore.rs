@@ -947,7 +947,9 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
             } else {
                 self.cells.reserve()?.fill(stop)?
             };
+        let bytes = cells.own_bytes() + cells.shared_bytes() + cells.node_map().bytes();
         Ok(Table {
+            bytes,
             setup: self.setup,
             view: self.view,
             weights: self.weights,
@@ -959,6 +961,7 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
 
 /// A filled table and what a lookup needs.
 pub struct Table<V> {
+    bytes: usize,
     setup: Setup,
     view: V,
     weights: Weights,
@@ -981,7 +984,7 @@ pub const NO_WALK: i32 = -1;
 
 impl<V: Fn(&Craft) -> View> Table<V> {
     pub fn bytes(&self) -> usize {
-        self.cells.own_bytes() + self.cells.shared_bytes() + self.cells.node_map().bytes()
+        self.bytes
     }
 
     /// Return `None` if the table has no crafts with these buffs.
