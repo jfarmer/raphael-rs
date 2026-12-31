@@ -1,0 +1,28 @@
+full
+  time: 1.68 s; with comparisons 0.000 s 0.00% [0.00, 0.00] mean 0.00%; without 0.000 s 0.00% mean 0.00%; unchanged 0.00 M, below the width 0.00 M
+  keep: 1.80 s; with comparisons 0.000 s 0.00% [0.00, 0.00] mean 0.00%; without 0.000 s 0.00% mean 0.00%; unchanged 0.00 M, below the width 0.00 M
+  one: 3.25 s; with comparisons 0.000 s 0.00% [0.00, 0.00] mean 0.00%; without 0.000 s 0.00% mean 0.00%; unchanged 0.00 M, below the width 0.00 M
+specialist
+  time: 7.68 s; with comparisons 0.275 s 3.59% [1.93, 4.23] mean 0.41%; without 0.141 s 1.83% mean 0.20%; unchanged 7.19 M, below the width 5.73 M
+  keep: 7.77 s; with comparisons 0.256 s 3.29% [1.87, 3.93] mean 0.38%; without 0.122 s 1.57% mean 0.18%; unchanged 7.19 M, below the width 5.73 M
+  one: 15.65 s; with comparisons 0.412 s 2.63% [1.37, 3.21] mean 0.29%; without 0.175 s 1.12% mean 0.12%; unchanged 7.19 M, below the width 5.73 M
+below
+  time: 17.19 s; with comparisons 0.290 s 1.69% [1.33, 2.07] mean 1.42%; without 0.110 s 0.64% mean 0.54%; unchanged 6.56 M, below the width 5.12 M
+  keep: 17.13 s; with comparisons 0.290 s 1.69% [1.33, 2.05] mean 1.42%; without 0.111 s 0.65% mean 0.54%; unchanged 6.56 M, below the width 5.12 M
+  one: 30.68 s; with comparisons 0.298 s 0.97% [0.73, 1.20] mean 0.83%; without 0.110 s 0.36% mean 0.31%; unchanged 6.56 M, below the width 5.12 M
+charges
+  time: 62.03 s; with comparisons 0.461 s 0.74% [0.49, 0.99] mean 0.47%; without 0.181 s 0.29% mean 0.18%; unchanged 11.20 M, below the width 8.57 M
+  keep: 61.22 s; with comparisons 0.472 s 0.77% [0.52, 1.03] mean 0.49%; without 0.189 s 0.31% mean 0.20%; unchanged 11.20 M, below the width 8.57 M
+  one: 131.98 s; with comparisons 0.524 s 0.40% [0.25, 0.56] mean 0.25%; without 0.192 s 0.15% mean 0.09%; unchanged 11.20 M, below the width 8.57 M
+adversarial
+  time: 5.55 s; with comparisons 0.027 s 0.49% [0.04, 0.78] mean 0.04%; without 0.011 s 0.20% mean 0.02%; unchanged 0.67 M, below the width 0.50 M
+  keep: 5.40 s; with comparisons 0.027 s 0.50% [0.04, 0.82] mean 0.04%; without 0.011 s 0.21% mean 0.02%; unchanged 0.67 M, below the width 0.50 M
+  one: 10.85 s; with comparisons 0.028 s 0.26% [0.02, 0.42] mean 0.02%; without 0.011 s 0.10% mean 0.01%; unchanged 0.67 M, below the width 0.50 M
+most work
+  time: 170.34 s; with comparisons 9.412 s 5.53% [4.76, 6.35] mean 5.92%; without 5.903 s 3.47% mean 3.66%; unchanged 310.63 M, below the width 223.11 M
+  keep: 172.65 s; with comparisons 8.443 s 4.89% [4.16, 5.68] mean 5.27%; without 4.932 s 2.86% mean 3.03%; unchanged 310.63 M, below the width 223.11 M
+  one: 382.64 s; with comparisons 15.592 s 4.07% [3.44, 4.80] mean 4.51%; without 7.263 s 1.90% mean 2.09%; unchanged 310.63 M, below the width 223.11 M
+most work, other modes
+  time: 251.76 s; with comparisons 8.703 s 3.46% [2.87, 4.00] mean 3.40%; without 5.262 s 2.09% mean 2.00%; unchanged 321.67 M, below the width 230.79 M
+  keep: 252.29 s; with comparisons 8.160 s 3.23% [2.73, 3.75] mean 3.22%; without 4.743 s 1.88% mean 1.85%; unchanged 321.67 M, below the width 230.79 M
+  one: 597.71 s; with comparisons 15.254 s 2.55% [2.16, 2.95] mean 2.56%; without 6.699 s 1.12% mean 1.10%; unchanged 321.67 M, below the width 230.79 M

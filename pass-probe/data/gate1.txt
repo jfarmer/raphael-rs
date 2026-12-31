@@ -1,0 +1,91 @@
+310 crafts, 0 with a failure or different work
+
+Possible saving and upper limit, % of the solve
+full: 50 crafts, 1.68 s (base 1.70, off 1.68)
+   passes: 0 50, 1 0, more 0 (median 0); Contour 0.00 s
+   saving, sum: 0.000 s 0.00% [0.00, 0.00]; mean of crafts 0.00% [0.00, 0.00]; largest 0.00%
+   all, sum: 0.000 s 0.00%, mean 0.00%; work on new 0.000 s; history 0.000 s; take_best 0.000 s
+   saving with kept memory 0.00% of 1.80 s, one thread 0.00% of 3.25 s; all: 0.00%, 0.00%
+   all, ms: back 0.0, last 0.0, new_vs_waiting 0.0, merge 0.0, rank 0.0, select 0.0, copy 0.0, free 0.0
+   saved, ms: back 0.0, last 0.0, new_vs_waiting 0.0, merge 0.0, rank 0.0, select 0.0, copy 0.0, free 0.0
+   labels, M: waiting 0.00, eligible 0.00, after_last 0.00, kept 0.00, new 0.00, new_eligible 0.00, new_pruned 0.00, new_kept 0.00, expanded 0.00, expanded_waiting 0.00
+specialist: 50 crafts, 7.68 s (base 7.65, off 7.66)
+   passes: 0 45, 1 0, more 5 (median 16); Contour 5.47 s
+   saving, sum: 0.347 s 4.51% [2.45, 5.33]; mean of crafts 0.51% [0.11, 1.00]; largest 6.32%
+   all, sum: 0.628 s 8.17%, mean 0.93%; work on new 1.284 s; history 0.100 s; take_best 1.932 s
+   saving with kept memory 4.14% of 7.77 s, one thread 3.35% of 15.65 s; all: 7.37%, 5.75%
+   all, ms: back 34.9, last 98.7, new_vs_waiting 132.2, merge 139.6, rank 24.3, select 51.7, copy 142.8, free 3.8
+   saved, ms: back 20.9, last 70.2, new_vs_waiting 98.7, merge 58.8, rank 10.8, select 22.9, copy 63.4, free 1.1
+   labels, M: waiting 13.20, eligible 9.09, after_last 8.96, kept 8.66, new 13.07, new_eligible 13.06, new_pruned 10.85, new_kept 8.62, expanded 4.09, expanded_waiting 1.48
+   of the waiting: unchanged 54.5%, expanded 11.2%, cut 31.1%, covered by last 1.0%, by new 2.2%; per expanded 3.23; rows without a kept new label 102 of 1689
+below: 50 crafts, 17.19 s (base 17.29, off 17.24)
+   passes: 0 3, 1 0, more 47 (median 13); Contour 12.79 s
+   saving, sum: 0.376 s 2.19% [1.73, 2.64]; mean of crafts 1.84% [1.50, 2.19]; largest 6.14%
+   all, sum: 0.698 s 4.06%, mean 3.38%; work on new 1.862 s; history 0.121 s; take_best 2.615 s
+   saving with kept memory 2.19% of 17.13 s, one thread 1.26% of 30.68 s; all: 4.07%, 2.36%
+   all, ms: back 57.6, last 152.5, new_vs_waiting 197.6, merge 118.8, rank 15.9, select 49.2, copy 98.8, free 7.8
+   saved, ms: back 30.3, last 96.9, new_vs_waiting 136.2, merge 44.9, rank 6.5, select 19.8, copy 39.5, free 2.3
+   labels, M: waiting 12.69, eligible 8.55, after_last 8.46, kept 8.22, new 14.64, new_eligible 14.61, new_pruned 11.98, new_kept 9.96, expanded 5.48, expanded_waiting 1.66
+   of the waiting: unchanged 51.7%, expanded 13.1%, cut 32.6%, covered by last 0.7%, by new 1.9%; per expanded 2.32; rows without a kept new label 857 of 10323
+charges: 50 crafts, 62.03 s (base 62.09, off 62.03)
+   passes: 0 21, 1 0, more 29 (median 13); Contour 32.88 s
+   saving, sum: 0.608 s 0.98% [0.65, 1.30]; mean of crafts 0.61% [0.40, 0.83]; largest 2.39%
+   all, sum: 1.122 s 1.81%, mean 1.12%; work on new 2.953 s; history 0.151 s; take_best 4.142 s
+   saving with kept memory 1.01% of 61.22 s, one thread 0.53% of 131.98 s; all: 1.87%, 0.98%
+   all, ms: back 79.6, last 230.8, new_vs_waiting 315.7, merge 202.0, rank 29.4, select 81.2, copy 176.0, free 7.7
+   saved, ms: back 44.2, last 148.7, new_vs_waiting 220.7, merge 77.6, rank 12.0, select 32.8, copy 69.9, free 2.5
+   labels, M: waiting 21.80, eligible 14.60, after_last 14.41, kept 13.74, new 25.14, new_eligible 25.11, new_pruned 20.19, new_kept 16.44, expanded 8.38, expanded_waiting 2.54
+   of the waiting: unchanged 51.4%, expanded 11.7%, cut 33.0%, covered by last 0.9%, by new 3.1%; per expanded 2.60; rows without a kept new label 611 of 8920
+adversarial: 50 crafts, 5.55 s (base 5.40, off 5.41)
+   passes: 0 46, 1 0, more 4 (median 14.0); Contour 3.19 s
+   saving, sum: 0.037 s 0.66% [0.06, 1.07]; mean of crafts 0.05% [0.00, 0.13]; largest 1.44%
+   all, sum: 0.074 s 1.33%, mean 0.11%; work on new 0.213 s; history 0.014 s; take_best 0.293 s
+   saving with kept memory 0.66% of 5.40 s, one thread 0.36% of 10.85 s; all: 1.33%, 0.71%
+   all, ms: back 6.1, last 15.8, new_vs_waiting 19.5, merge 12.9, rank 1.9, select 5.5, copy 11.2, free 0.8
+   saved, ms: back 3.2, last 9.2, new_vs_waiting 12.3, merge 4.7, rank 0.8, select 2.2, copy 4.4, free 0.2
+   labels, M: waiting 1.27, eligible 0.90, after_last 0.89, kept 0.87, new 1.59, new_eligible 1.59, new_pruned 1.29, new_kept 1.09, expanded 0.69, expanded_waiting 0.20
+   of the waiting: unchanged 52.9%, expanded 15.4%, cut 29.4%, covered by last 0.7%, by new 1.5%; per expanded 1.85; rows without a kept new label 73 of 872
+most work: 40 crafts, 170.34 s (base 170.63, off 170.56)
+   passes: 0 0, 1 0, more 40 (median 19.0); Contour 164.16 s
+   saving, sum: 12.826 s 7.53% [6.67, 8.43]; mean of crafts 7.76% [7.09, 8.47]; largest 13.58%
+   all, sum: 26.098 s 15.32%, mean 15.35%; work on new 49.722 s; history 4.870 s; take_best 76.146 s
+   saving with kept memory 6.75% of 172.65 s, one thread 5.66% of 382.64 s; all: 13.60%, 10.64%
+   all, ms: back 984.2, last 3237.0, new_vs_waiting 3960.1, merge 5929.3, rank 1098.9, select 2366.5, copy 8344.0, free 178.2
+   saved, ms: back 588.0, last 2096.7, new_vs_waiting 2766.2, merge 2360.8, rank 452.0, select 965.0, copy 3536.8, free 60.9
+   labels, M: waiting 566.65, eligible 430.08, after_last 419.32, kept 402.19, new 842.56, new_eligible 840.63, new_pruned 602.28, new_kept 432.51, expanded 268.05, expanded_waiting 91.56
+   of the waiting: unchanged 54.8%, expanded 16.2%, cut 24.1%, covered by last 1.9%, by new 3.0%; per expanded 2.11; rows without a kept new label 1086 of 18747
+most work, other modes: 20 crafts, 251.76 s (base 252.46, off 251.36)
+   passes: 0 0, 1 0, more 20 (median 20.0); Contour 227.45 s
+   saving, sum: 12.263 s 4.87% [4.03, 5.62]; mean of crafts 4.74% [4.16, 5.39]; largest 7.53%
+   all, sum: 26.068 s 10.35%, mean 9.82%; work on new 49.198 s; history 6.465 s; take_best 75.494 s
+   saving with kept memory 4.52% of 252.29 s, one thread 3.62% of 597.71 s; all: 9.37%, 7.18%
+   all, ms: back 940.3, last 3630.3, new_vs_waiting 4174.8, merge 5742.1, rank 1280.4, select 2666.3, copy 7482.6, free 151.3
+   saved, ms: back 556.7, last 2112.5, new_vs_waiting 2697.4, merge 2177.3, rank 524.9, select 1094.8, copy 3052.8, free 46.2
+   labels, M: waiting 559.64, eligible 487.32, after_last 475.88, kept 460.17, new 788.85, new_eligible 788.80, new_pruned 593.26, new_kept 407.57, expanded 308.10, expanded_waiting 138.50
+   of the waiting: unchanged 57.5%, expanded 24.7%, cut 12.9%, covered by last 2.0%, by new 2.8%; per expanded 1.82; rows without a kept new label 502 of 10744
+
+Crafts with the largest saving
+  2.259 s  most work, other modes  634,70,12500,33500,202,225,100,1,3,1,0,0  solve 36.463 s, saving 2.259 s, all 5.555 s, contour 36.263 s, passes 23, waiting 81.96 M, expanded 56.26 M
+  1.120 s  most work, other modes  634,70,12500,33500,202,225,100,1,2,1,0,0  solve 14.884 s, saving 1.120 s, all 2.382 s, contour 14.716 s, passes 21, waiting 43.05 M, expanded 16.65 M
+  1.031 s  most work  634,65,12000,32300,202,225,100,0,3,0,0,0  solve 16.578 s, saving 1.031 s, all 2.457 s, contour 16.550 s, passes 22, waiting 36.96 M, expanded 30.17 M
+  0.958 s  most work, other modes  634,50,9800,27900,202,225,100,1,2,1,0,0  solve 13.217 s, saving 0.958 s, all 1.868 s, contour 13.011 s, passes 21, waiting 40.60 M, expanded 15.16 M
+  0.934 s  most work  655,80,9000,23000,294,311,100,0,3,0,0,0  solve 8.575 s, saving 0.934 s, all 1.799 s, contour 8.551 s, passes 20, waiting 38.96 M, expanded 11.33 M
+  0.927 s  most work, other modes  757,60,11000,29100,269,304,100,1,3,1,0,0  solve 16.925 s, saving 0.927 s, all 1.877 s, contour 16.738 s, passes 21, waiting 40.53 M, expanded 22.22 M
+  0.734 s  most work  634,80,7200,22600,192,198,100,0,3,0,0,0  solve 7.379 s, saving 0.734 s, all 1.438 s, contour 7.357 s, passes 20, waiting 31.92 M, expanded 10.30 M
+  0.662 s  most work  655,80,7400,26300,249,247,100,0,3,0,0,0  solve 6.920 s, saving 0.662 s, all 1.305 s, contour 6.896 s, passes 20, waiting 26.59 M, expanded 11.08 M
+  0.619 s  most work, other modes  619,70,12500,33500,276,296,100,1,3,0,0,0  solve 11.239 s, saving 0.619 s, all 1.394 s, contour 11.124 s, passes 21, waiting 25.33 M, expanded 21.06 M
+  0.602 s  most work, other modes  634,60,11000,29100,202,225,100,1,2,1,0,0  solve 10.152 s, saving 0.602 s, all 1.248 s, contour 9.932 s, passes 20, waiting 25.59 M, expanded 10.96 M
+  0.598 s  most work  649,80,9900,20300,324,338,100,0,3,0,0,0  solve 5.268 s, saving 0.598 s, all 1.117 s, contour 4.864 s, passes 19, waiting 21.31 M, expanded 5.88 M
+  0.596 s  most work, other modes  760,70,12500,33500,295,320,100,1,3,1,0,0  solve 10.122 s, saving 0.596 s, all 1.121 s, contour 9.921 s, passes 20, waiting 28.85 M, expanded 10.46 M
+  13.584 %  most work  655,80,7200,22600,249,247,100,0,3,0,0,0  solve 2.952 s, saving 0.401 s, all 0.707 s, contour 2.930 s, passes 17, waiting 16.16 M, expanded 1.75 M
+  12.743 %  most work  655,80,7200,24100,249,247,100,0,3,0,0,0  solve 2.801 s, saving 0.357 s, all 0.622 s, contour 2.777 s, passes 17, waiting 16.16 M, expanded 1.75 M
+  11.360 %  most work  649,80,9900,20300,324,338,100,0,3,0,0,0  solve 5.268 s, saving 0.598 s, all 1.117 s, contour 4.864 s, passes 19, waiting 21.31 M, expanded 5.88 M
+  10.893 %  most work  655,80,9000,23000,294,311,100,0,3,0,0,0  solve 8.575 s, saving 0.934 s, all 1.799 s, contour 8.551 s, passes 20, waiting 38.96 M, expanded 11.33 M
+  10.008 %  most work  634,80,7200,24100,192,198,100,0,3,0,0,0  solve 4.910 s, saving 0.491 s, all 0.958 s, contour 4.895 s, passes 20, waiting 31.92 M, expanded 10.30 M
+  9.951 %  most work  634,80,7200,22600,192,198,100,0,3,0,0,0  solve 7.379 s, saving 0.734 s, all 1.438 s, contour 7.357 s, passes 20, waiting 31.92 M, expanded 10.30 M
+  9.635 %  most work  649,80,9000,23000,324,338,100,0,3,0,0,0  solve 2.447 s, saving 0.236 s, all 0.423 s, contour 2.073 s, passes 17, waiting 10.63 M, expanded 1.84 M
+  9.571 %  most work  655,80,7400,26300,249,247,100,0,3,0,0,0  solve 6.920 s, saving 0.662 s, all 1.305 s, contour 6.896 s, passes 20, waiting 26.59 M, expanded 11.08 M
+  8.821 %  most work  634,70,6600,12000,192,198,100,0,3,0,0,0  solve 1.536 s, saving 0.135 s, all 0.245 s, contour 1.520 s, passes 18, waiting 8.05 M, expanded 2.53 M
+  8.741 %  most work  655,55,9700,11600,249,247,100,0,3,0,0,0  solve 2.603 s, saving 0.228 s, all 0.425 s, contour 2.581 s, passes 18, waiting 8.62 M, expanded 2.27 M
+  8.640 %  most work  634,80,4620,16680,192,198,100,0,3,0,0,0  solve 2.120 s, saving 0.183 s, all 0.346 s, contour 2.097 s, passes 17, waiting 8.89 M, expanded 2.02 M
+  8.597 %  most work  649,80,9600,17400,309,299,100,0,3,0,0,0  solve 4.298 s, saving 0.369 s, all 0.718 s, contour 3.704 s, passes 19, waiting 16.45 M, expanded 5.58 M

@@ -1,0 +1,93 @@
+310 crafts
+  DIFFERENT actions most work 634,80,7200,24100,192,198,100,0,3,0,0,0 ['[QuickInnovation,Reflect,Veneration,WasteNot,Groundwork,Groundwork,Groundwork,CarefulSynthesis,Innovation,BasicTouch,StandardTouch,AdvancedTouch,ImmaculateMend,Innovation,DelicateSynthesis,BasicTouch,StandardTouch,AdvancedTouch,Innovation,DelicateSynthesis,TrainedFinesse,GreatStrides,ByregotsBlessing,TrainedPerfection,Veneration,Groundwork,CarefulSynthesis,PrudentSynthesis,HeartAndSoul,IntensiveSynthesis]', '[QuickInnovation,Reflect,Veneration,WasteNot,Groundwork,Groundwork,Groundwork,CarefulSynthesis,Innovation,BasicTouch,StandardTouch,AdvancedTouch,ImmaculateMend,Innovation,DelicateSynthesis,BasicTouch,StandardTouch,AdvancedTouch,Innovation,DelicateSynthesis,TrainedFinesse,GreatStrides,ByregotsBlessing,TrainedPerfection,Veneration,Groundwork,PrudentSynthesis,CarefulSynthesis,HeartAndSoul,IntensiveSynthesis]']
+  DIFFERENT actions most work, other modes 760,60,11000,29100,295,320,100,1,3,1,0,0 ['[QuickInnovation,Reflect,PrudentTouch,PrudentTouch,PrudentTouch,Veneration,StellarSteadyHand,RapidSynthesis,RapidSynthesis,RapidSynthesis,ImmaculateMend,Veneration,TrainedPerfection,Groundwork,HeartAndSoul,IntensiveSynthesis,DelicateSynthesis,Innovation,PrudentTouch,BasicTouch,StandardTouch,AdvancedTouch,ImmaculateMend,Innovation,TrainedFinesse,BasicTouch,StandardTouch,AdvancedTouch,Observe,AdvancedTouch,Innovation,PrudentTouch,TrainedFinesse,TrainedFinesse,ByregotsBlessing,BasicSynthesis]', '[QuickInnovation,Reflect,PrudentTouch,PrudentTouch,PrudentTouch,Veneration,StellarSteadyHand,RapidSynthesis,RapidSynthesis,RapidSynthesis,ImmaculateMend,Veneration,TrainedPerfection,Groundwork,HeartAndSoul,IntensiveSynthesis,DelicateSynthesis,Innovation,PrudentTouch,BasicTouch,StandardTouch,AdvancedTouch,ImmaculateMend,Innovation,TrainedFinesse,BasicTouch,StandardTouch,AdvancedTouch,Observe,AdvancedTouch,Innovation,TrainedFinesse,PrudentTouch,TrainedFinesse,ByregotsBlessing,BasicSynthesis]']
+  DIFFERENT actions most work 634,60,9300,22500,202,225,100,0,3,0,0,0 ['[MuscleMemory,Veneration,HeartAndSoul,IntensiveSynthesis,DelicateSynthesis,DelicateSynthesis,PrudentSynthesis,CarefulSynthesis,ImmaculateMend,PrudentTouch,Innovation,BasicTouch,RefinedTouch,BasicTouch,StandardTouch,GreatStrides,QuickInnovation,ByregotsBlessing,ImmaculateMend,Veneration,CarefulSynthesis,PrudentSynthesis,CarefulSynthesis,CarefulSynthesis,TrainedPerfection,Veneration,Groundwork,CarefulSynthesis,CarefulSynthesis,CarefulSynthesis]', '[MuscleMemory,Veneration,HeartAndSoul,IntensiveSynthesis,DelicateSynthesis,DelicateSynthesis,PrudentSynthesis,CarefulSynthesis,ImmaculateMend,PrudentTouch,Innovation,BasicTouch,RefinedTouch,BasicTouch,StandardTouch,GreatStrides,QuickInnovation,ByregotsBlessing,ImmaculateMend,Veneration,PrudentSynthesis,CarefulSynthesis,CarefulSynthesis,CarefulSynthesis,TrainedPerfection,Veneration,Groundwork,CarefulSynthesis,CarefulSynthesis,CarefulSynthesis]']
+  DIFFERENT actions most work 634,80,7200,22600,192,198,100,0,3,0,0,0 ['[QuickInnovation,Reflect,Veneration,WasteNot,Groundwork,Groundwork,Groundwork,CarefulSynthesis,Innovation,BasicTouch,StandardTouch,AdvancedTouch,ImmaculateMend,Innovation,DelicateSynthesis,BasicTouch,StandardTouch,AdvancedTouch,Innovation,DelicateSynthesis,TrainedFinesse,GreatStrides,ByregotsBlessing,TrainedPerfection,Veneration,Groundwork,CarefulSynthesis,PrudentSynthesis,HeartAndSoul,IntensiveSynthesis]', '[QuickInnovation,Reflect,Veneration,WasteNot,Groundwork,Groundwork,Groundwork,CarefulSynthesis,Innovation,BasicTouch,StandardTouch,AdvancedTouch,ImmaculateMend,Innovation,DelicateSynthesis,BasicTouch,StandardTouch,AdvancedTouch,Innovation,DelicateSynthesis,TrainedFinesse,GreatStrides,ByregotsBlessing,TrainedPerfection,Veneration,Groundwork,PrudentSynthesis,CarefulSynthesis,HeartAndSoul,IntensiveSynthesis]']
+  DIFFERENT actions most work 649,80,9600,17400,309,299,100,0,3,0,0,0 ['[QuickInnovation,Reflect,TrainedPerfection,Innovation,PreparatoryTouch,BasicTouch,StandardTouch,AdvancedTouch,Veneration,WasteNot,Groundwork,Groundwork,Groundwork,CarefulSynthesis,ImmaculateMend,Innovation,BasicTouch,StandardTouch,AdvancedTouch,TrainedFinesse,GreatStrides,Innovation,Observe,AdvancedTouch,GreatStrides,ByregotsBlessing,Veneration,BasicSynthesis,CarefulSynthesis,PrudentSynthesis,HeartAndSoul,IntensiveSynthesis]', '[QuickInnovation,Reflect,TrainedPerfection,Innovation,PreparatoryTouch,BasicTouch,StandardTouch,AdvancedTouch,Veneration,WasteNot,Groundwork,Groundwork,Groundwork,CarefulSynthesis,ImmaculateMend,Innovation,BasicTouch,StandardTouch,AdvancedTouch,TrainedFinesse,GreatStrides,Innovation,Observe,AdvancedTouch,GreatStrides,ByregotsBlessing,Veneration,BasicSynthesis,PrudentSynthesis,CarefulSynthesis,HeartAndSoul,IntensiveSynthesis]']
+most work, other modes 20
+   taken back: 559.64 -> 265.04 M, runs taken 21217, runs left 118843
+   G instructions: 12 crafts, 2298.359 -> 2702.177 (+403.818), sum +17.57% [+15.69, +19.69], mean +18.05% [+16.02, +19.98]
+   seconds, all, new against both bases: 20 crafts, 242.199 -> 282.892 (+40.693), sum +16.80% [+15.18, +18.28], mean +16.82% [+15.41, +18.11]
+   seconds, all, base again: 20 crafts, 241.843 -> 242.556 (+0.714), sum +0.30% [-0.23, +0.73], mean +0.16% [-0.33, +0.63]
+   seconds, with passes, new against both bases: 20 crafts, 242.199 -> 282.892 (+40.693), sum +16.80% [+15.26, +18.23], mean +16.82% [+15.46, +18.17]
+   seconds, with passes, base again: 20 crafts, 241.843 -> 242.556 (+0.714), sum +0.30% [-0.24, +0.76], mean +0.16% [-0.32, +0.66]
+   peak GiB: 20 crafts, 29.765 -> 30.620 (+0.855), sum +2.87% [+1.85, +4.02], mean +2.94% [+1.79, +4.25]
+   largest peak 2.774078369140625 2.8938369750976562 largest rise (0.11975860595703125, '634,70,12500,33500,202,225,100,1,3,1,0,0')
+   slowest and fastest ratio
+      +10.0% 16.223 s 791,55,7600,21100,316,306,100,2,3,1,0,0
+      +12.3% 13.022 s 687,55,7600,21100,246,242,100,2,3,1,0,0
+      +21.3% 9.997 s 760,70,12500,33500,295,320,100,1,3,1,0,0
+      +22.1% 14.788 s 634,70,12500,33500,202,225,100,1,2,1,0,0
+most work 40
+   taken back: 566.65 -> 203.91 M, runs taken 34500, runs left 190582
+   G instructions: 39 crafts, 2811.603 -> 3668.136 (+856.533), sum +30.46% [+26.47, +34.11], mean +32.38% [+28.92, +36.05]
+   seconds, all, new against both bases: 40 crafts, 163.003 -> 204.488 (+41.485), sum +25.45% [+22.71, +28.15], mean +26.91% [+24.34, +29.32]
+   seconds, all, base again: 40 crafts, 162.993 -> 163.012 (+0.019), sum +0.01% [-0.33, +0.36], mean -0.05% [-0.35, +0.31]
+   seconds, with passes, new against both bases: 40 crafts, 163.003 -> 204.488 (+41.485), sum +25.45% [+22.70, +28.05], mean +26.91% [+24.46, +29.21]
+   seconds, with passes, base again: 40 crafts, 162.993 -> 163.012 (+0.019), sum +0.01% [-0.31, +0.37], mean -0.05% [-0.36, +0.28]
+   peak GiB: 40 crafts, 23.525 -> 24.785 (+1.260), sum +5.36% [+3.91, +6.74], mean +5.86% [+4.44, +7.35]
+   largest peak 1.514923095703125 1.6024627685546875 largest rise (0.109344482421875, '634,80,7200,22600,192,198,100,0,3,0,0,0')
+   slowest and fastest ratio
+      +1.9% 5.434 s 655,80,23400,700,280,274,100,0,3,0,0,0
+      +17.2% 6.846 s 634,60,10890,5280,192,198,100,0,3,0,0,0
+      +42.8% 1.608 s 776,50,9000,23000,324,344,100,0,3,0,0,0
+      +43.9% 2.748 s 655,80,7200,22600,249,247,100,0,3,0,0,0
+charges 50
+   taken back: 21.80 -> 5.37 M, runs taken 10267, runs left 67567
+   G instructions: 29 crafts, 810.196 -> 840.994 (+30.798), sum +3.80% [+2.69, +4.87], mean +3.08% [+2.13, +4.18]
+   seconds, all, new against both bases: 50 crafts, 61.941 -> 64.924 (+2.983), sum +4.82% [+2.94, +6.63], mean +3.19% [+2.09, +4.40]
+   seconds, all, base again: 50 crafts, 61.868 -> 62.014 (+0.146), sum +0.24% [-0.36, +0.80], mean -0.12% [-0.60, +0.39]
+   seconds, with passes, new against both bases: 29 crafts, 46.938 -> 49.894 (+2.956), sum +6.30% [+4.48, +7.93], mean +4.97% [+3.36, +6.64]
+   seconds, with passes, base again: 29 crafts, 46.910 -> 46.967 (+0.057), sum +0.12% [-0.45, +0.75], mean +0.02% [-0.76, +0.87]
+   peak GiB: 29 crafts, 28.831 -> 28.831 (+0.000), sum +0.00% [-0.02, +0.02], mean -0.00% [-0.02, +0.02]
+   largest peak 1.7916183471679688 1.7919273376464844 largest rise (0.001323699951171875, '649,55,7600,21100,315,299,100,2,0,0,0,0')
+   slowest and fastest ratio
+      -4.3% 0.958 s 672,35,8000,22000,257,273,100,1,0,0,0,0
+      -1.2% 1.278 s 649,55,7600,21100,315,299,100,2,0,0,0,0
+      +12.3% 1.084 s 636,70,12500,33500,323,328,100,1,0,0,0,0
+      +16.2% 2.555 s 595,70,9700,17300,300,304,100,1,1,0,0,0
+below 50
+   taken back: 12.69 -> 3.39 M, runs taken 11703, runs left 65936
+   G instructions: 47 crafts, 246.670 -> 263.257 (+16.587), sum +6.72% [+4.60, +8.94], mean +5.40% [+4.01, +7.10]
+   seconds, all, new against both bases: 50 crafts, 16.459 -> 18.151 (+1.692), sum +10.28% [+7.84, +13.00], mean +8.43% [+6.34, +10.71]
+   seconds, all, base again: 50 crafts, 16.470 -> 16.448 (-0.022), sum -0.14% [-0.44, +0.20], mean -0.08% [-0.40, +0.30]
+   seconds, with passes, new against both bases: 47 crafts, 16.077 -> 17.765 (+1.688), sum +10.50% [+7.85, +12.93], mean +8.93% [+6.87, +11.35]
+   seconds, with passes, base again: 47 crafts, 16.090 -> 16.064 (-0.026), sum -0.16% [-0.45, +0.17], mean -0.13% [-0.45, +0.23]
+   peak GiB: 47 crafts, 10.301 -> 10.309 (+0.007), sum +0.07% [-0.02, +0.20], mean +0.09% [-0.01, +0.22]
+   largest peak 0.5097694396972656 0.5100250244140625 largest rise (0.0044097900390625, '640,55,10000,12000,247,246,100,0,0,0,0,0')
+   slowest and fastest ratio
+      +0.7% 0.409 s 478,60,3102,5640,141,149,100,0,0,0,0,0
+      +0.7% 0.130 s 640,60,600,21100,260,279,100,0,0,0,0,0
+      +34.0% 0.207 s 700,70,2300,24700,282,298,100,0,0,0,0,0
+      +39.5% 0.450 s 620,80,7200,22600,261,266,100,0,0,0,0,0
+adversarial 50
+   taken back: 1.27 -> 0.41 M, runs taken 1040, runs left 5532
+   G instructions: 4 crafts, 58.582 -> 60.146 (+1.564), sum +2.67% [+0.47, +4.20], mean +1.78% [+0.47, +3.56]
+   seconds, all, new against both bases: 50 crafts, 4.965 -> 5.129 (+0.165), sum +3.31% [+0.31, +5.51], mean +0.81% [+0.22, +1.44]
+   seconds, all, base again: 50 crafts, 4.975 -> 4.955 (-0.020), sum -0.40% [-0.90, -0.06], mean -0.34% [-0.79, +0.14]
+   seconds, with passes, new against both bases: 4 crafts, 3.460 -> 3.616 (+0.156), sum +4.50% [+0.41, +7.12], mean +2.75% [+0.11, +6.19]
+   seconds, with passes, base again: 4 crafts, 3.466 -> 3.453 (-0.013), sum -0.38% [-1.21, +0.16], mean -0.38% [-1.22, +0.21]
+   peak GiB: 4 crafts, 1.983 -> 1.983 (+0.000), sum +0.01% [-0.01, +0.02], mean +0.01% [-0.01, +0.02]
+   largest peak 0.7368202209472656 0.736968994140625 largest rise (0.000148773193359375, '760,55,9700,11600,266,241,100,0,0,1,0,0')
+   slowest and fastest ratio
+      -0.7% 0.437 s 478,70,6600,12000,141,149,100,0,0,1,0,0
+      +1.5% 0.658 s 560,70,10040,21200,234,233,100,0,0,1,0,0
+      +2.5% 0.675 s 640,70,8700,18000,279,273,100,0,0,1,0,0
+      +7.8% 1.690 s 760,55,9700,11600,266,241,100,0,0,1,0,0
+specialist 50
+   taken back: 13.20 -> 3.66 M, runs taken 2599, runs left 15939
+   G instructions: 5 crafts, 93.665 -> 114.412 (+20.747), sum +22.15% [+15.58, +27.26], mean +20.55% [+12.93, +26.34]
+   seconds, all, new against both bases: 50 crafts, 6.547 -> 7.721 (+1.174), sum +17.92% [+8.54, +21.33], mean +2.18% [+0.59, +4.04]
+   seconds, all, base again: 50 crafts, 6.538 -> 6.556 (+0.018), sum +0.27% [-0.35, +0.73], mean +0.03% [-0.49, +0.55]
+   seconds, with passes, new against both bases: 5 crafts, 5.423 -> 6.591 (+1.168), sum +21.54% [+17.65, +24.93], mean +20.99% [+16.11, +24.88]
+   seconds, with passes, base again: 5 crafts, 5.415 -> 5.432 (+0.017), sum +0.31% [-0.33, +0.84], mean +0.26% [-0.42, +0.94]
+   peak GiB: 5 crafts, 1.763 -> 1.789 (+0.026), sum +1.47% [-0.02, +4.58], mean +2.23% [-0.03, +4.66]
+   largest peak 0.6838874816894531 0.6837348937988281 largest rise (0.014019012451171875, '634,50,7100,11800,192,198,100,0,3,0,0,0')
+   slowest and fastest ratio
+      +12.5% 0.622 s 634,35,6500,19200,202,225,100,0,3,0,0,0
+      +18.9% 1.701 s 655,60,7480,13620,261,280,100,0,3,0,0,0
+      +24.7% 1.390 s 655,60,7600,13600,249,247,100,0,3,0,0,0
+      +25.7% 1.023 s 634,50,7100,11800,192,198,100,0,3,0,0,0
+full 50
+   seconds, all, new against both bases: 50 crafts, 1.761 -> 1.759 (-0.002), sum -0.10% [-0.59, +0.43], mean -0.13% [-0.64, +0.45]
+   seconds, all, base again: 50 crafts, 1.759 -> 1.763 (+0.004), sum +0.20% [-0.45, +0.81], mean +0.17% [-0.60, +1.06]
