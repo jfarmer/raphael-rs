@@ -1,0 +1,59 @@
+name: Prices of the cap check
+
+on:
+  push:
+    branches: ["bench/cap-check-prices"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the program
+        run: |
+          cd price-probe
+          rustup toolchain install
+          RUSTFLAGS=-Ctarget-cpu=x86-64-v2 cargo build --release
+          cp target/release/price-probe solve
+      - run: python3 price-probe/select6.py price-probe/solve price-probe/crafts.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: |
+            price-probe/solve
+            price-probe/crafts.json
+
+  count:
+    needs: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [0, 1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+          path: program
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - run: |
+          chmod +x program/solve
+          python3 price-probe/count.py program/solve program/crafts.json ${{ matrix.machine }} 7 counts-${{ matrix.machine }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: counts-${{ matrix.machine }}
+          path: counts-${{ matrix.machine }}.jsonl
