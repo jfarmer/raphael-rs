@@ -77,6 +77,7 @@ fn main() {
                 let state = SimulationState::from_macro(&settings, &actions).unwrap();
                 assert!(state.progress >= settings.max_progress);
                 let duration: u32 = actions.iter().map(|x| u32::from(x.time_cost())).sum();
+                println!("ACTIONS {actions:?}");
                 format!("{},{},{duration}", state.quality.min(settings.max_quality), actions.len())
             }
             Err(error) => format!("{error:?}").replace(' ', ""),
