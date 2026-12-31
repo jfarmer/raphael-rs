@@ -162,7 +162,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4]
+        part: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -172,7 +172,7 @@ jobs:
           name: site
           path: web-bench/site
       - run: python3 web-bench/bench.py 0 1 trial
-      - run: python3 web-bench/bench.py ${{ matrix.part }} 5 results-${{ matrix.part }}.jsonl
+      - run: python3 web-bench/bench.py ${{ matrix.part }} 4 results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
