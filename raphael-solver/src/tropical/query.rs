@@ -9,7 +9,7 @@ use super::{
     MEMORY, Statistics,
     contour::{ColumnWidth, PlannedBound, PooledQualityBound},
     horizon::RewardRule,
-    view::QualityRule,
+    view::{ByInnerQuiet, QualityRule},
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use dp_tables::memory::SearchMemory;
@@ -212,6 +212,11 @@ impl<'a> Query<'a> {
         let value = read(&planned);
         self.planned.set(Some(planned));
         Ok(value)
+    }
+
+    /// See `PlannedBound::estimate_work`.
+    pub(super) fn estimate_quality_bound_work(&self, moves: &ByInnerQuiet) -> u64 {
+        PlannedBound::estimate_work(self.settings, self.quality, moves, self.stop)
     }
 
     /// See `PlannedBound::work`.

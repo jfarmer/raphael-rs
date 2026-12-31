@@ -2,7 +2,7 @@
 //! durability in one budget and rounds progress to a grid.
 //! If no table fits, the quality cap is the upper bound of every state.
 use crate::tropical::view::{
-    self, ContourTable, PlannedContour, QualityRule, Selection, contour::CP_STEP,
+    self, ByInnerQuiet, ContourTable, PlannedContour, QualityRule, Selection, contour::CP_STEP,
 };
 use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES};
 use crate::utils::ScopedTimer;
@@ -45,13 +45,34 @@ impl PlannedBound {
     }
 
     /// Filling a table of this bound seldom takes fewer cell updates than this. The table has at
-    /// least `BLOCK` columns in every layer. `moves` is the number of moves in the graph of
-    /// Horizon, which is similar, but merges the nodes for each number of unused charges. There are
-    /// only some of these nodes before a charge is used, so those do not count.
-    pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> u64 {
+    /// least `BLOCK` columns in every layer. The graph of Horizon is similar, but merges the nodes
+    /// for each number of unused charges. There are only some of these nodes before a charge is
+    /// used, so those do not count.
+    pub(in crate::tropical) fn small_work(sim: &Settings, moves: &ByInnerQuiet) -> u64 {
         let layers = i32::from(sim.max_cp) / CP_STEP;
         let charges = sim.stellar_steady_hand_charges.max(1);
-        moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64
+        moves.iter().sum::<u64>() * u64::from(charges) * BLOCK as u64 * layers as u64
+    }
+
+    /// An estimate of `work` that takes much less time than a plan. It is usually too low, because
+    /// Contour has more moves than Horizon and `view::updates_per_move` leaves out progress. It can
+    /// be too high for a craft with so few CP that it cannot reach many of the nodes, or if the
+    /// table with the first width is too large. Return 0 if there is no estimate.
+    pub(in crate::tropical) fn estimate_work(
+        settings: CraftSettings,
+        quality: QualityRule,
+        moves: &ByInnerQuiet,
+        stop: &AtomicFlag,
+    ) -> u64 {
+        let sim = &settings.simulator_settings;
+        let Ok(updates) = view::updates_per_move(sim, stop, quality) else {
+            return 0;
+        };
+        let updates = updates
+            .iter()
+            .zip(moves)
+            .map(|(updates, moves)| updates * moves);
+        u64::from(sim.stellar_steady_hand_charges.max(1)) * updates.sum::<u64>()
     }
 
     /// The memory that `build` needs for the table and for filling it.

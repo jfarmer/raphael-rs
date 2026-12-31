@@ -544,9 +544,11 @@ impl<'a> HorizonSolver<'a> {
     ) -> Result<Option<Bound>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
         let craft = query.settings();
+        let estimate = OnceCell::new();
         // The search retries a failed estimate when it needs Contour's bound.
-        let contour_is_cheaper = |work| {
+        let contour_is_cheaper = |work, moves: &_| {
             craft.allow_non_max_quality_solutions
+                && work > *estimate.get_or_init(|| query.estimate_quality_bound_work(moves))
                 && query
                     .quality_bound_work()
                     .map_or(true, |cost| cost.is_some_and(|cost| cost <= work))

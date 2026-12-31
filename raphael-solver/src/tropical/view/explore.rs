@@ -1,7 +1,7 @@
 //! Explores each view once instead of each set of buffs.
 use super::{
-    Amounts, CP, Craft, DURABILITY, Losses, MOST_LOSSES, State, Steps, View, Weights, numbers,
-    play, round_up, weigh, weights_at,
+    Amounts, ByInnerQuiet, CP, Craft, DURABILITY, Losses, MOST_LOSSES, State, Steps, View, Weights,
+    numbers, play, round_up, weigh, weights_at,
 };
 use crate::{
     tropical::{
@@ -14,7 +14,9 @@ use dp_tables::{
     AtomicFlag, BuildError, Capped, Estimate, Graph, Outcomes, Place, Plan, Position, Recurrence,
     Refusal, Scratch, Table as Filled,
 };
-use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
+use raphael_sim::{
+    Action, ActionImpl, BasicTouch, Combo, Effects, Settings, SimulationState, SpecialQualityState,
+};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::num::NonZeroUsize;
@@ -759,6 +761,8 @@ pub(in crate::tropical) type QualityRule =
 pub struct Merged<'g, V> {
     explorer: Explorer<'g, V>,
     budget_step: i32,
+    pooled_cp: u16,
+    graph: Graph<State, PooledEdge>,
     quality: Recurrence<State, PooledEdge>,
 }
 
@@ -818,8 +822,33 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         Ok(Self {
             explorer,
             budget_step,
+            pooled_cp,
+            graph,
             quality,
         })
+    }
+
+    /// The mean number of cell updates that a table takes for one move of a node, for each number of
+    /// Inner Quiet stacks of the node. This assumes that a craft pays for a Basic Touch for each
+    /// stack, so that it needs fewer layers. The graph must not have nodes with stacks.
+    pub fn updates_per_move(
+        &self,
+        needs_step: i32,
+        stop: &AtomicFlag,
+    ) -> Result<ByInnerQuiet, BuildError> {
+        let scratch = Scratch {
+            bytes: usize::MAX,
+            stop,
+        };
+        let cells = self.quality.layout_at(needs_step, &scratch)?;
+        let Weights { cp, durability, .. } = self.explorer.weights;
+        let moves = self.graph.nodes().flat_map(|(_, moves)| moves).count() as u64;
+        let touch = cp[0] * i32::from(BasicTouch::CP_COST) + durability[0] * 2;
+        Ok(std::array::from_fn(|stacks| {
+            let spent = stacks as i32 * touch / self.budget_step;
+            let left = u16::try_from(i32::from(self.pooled_cp) - spent);
+            left.map_or(0, |budget| cells.update_count(budget) / moves)
+        }))
     }
 
     /// Offer `accept` each whole table that fits in `bytes`, until it takes one. At most `most_shared`

@@ -7,7 +7,9 @@ mod explore;
 pub(super) mod horizon;
 
 use crate::actions::finish_combo;
-pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
+pub(super) use contour::{
+    ColumnWidth, ContourTable, PlannedContour, Selection, select, updates_per_move,
+};
 pub(super) use counted::{Change, Counted, Edge, Way};
 pub(super) use explore::{BoxedView, Frozen, PooledEdge, QualityRule, Setup};
 use raphael_sim::{
@@ -31,6 +33,9 @@ pub struct View {
     /// least the quality of the craft.
     pub value: i32,
 }
+
+/// A number for each number of Inner Quiet stacks.
+pub type ByInnerQuiet = [u64; 11];
 
 /// The one set of buffs that represents a view in `Counted::explore`. Choosing the wrong set
 /// can invalidate the bounds. Contour searches for its own sources.

@@ -20,7 +20,9 @@ use crate::tropical::{
     contour::PlannedBound,
     repair::{MANIPULATION_UNITS, Repair, durability_units},
     state_block::States,
-    view::{self, Change, Counted, Craft, Edge, Losses, Setup, State, horizon::Terms},
+    view::{
+        self, ByInnerQuiet, Change, Counted, Craft, Edge, Losses, Setup, State, horizon::Terms,
+    },
 };
 use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
 pub(super) use classes::Excluded;
@@ -344,17 +346,13 @@ impl PriceGraph {
         root
     }
 
-    /// The number of moves if each way is a move of its own. A move with two outcomes counts twice.
-    pub(super) fn way_count(&self) -> usize {
-        let moves = self.graph.nodes().flat_map(|(_, moves)| moves);
-        let counts = moves.map(|outcomes| match outcomes {
-            Outcomes::Single((_, edge)) => edge.ways(&self.ways).len(),
-            Outcomes::Worst(pair) => pair
-                .map(|(_, edge)| edge.ways(&self.ways).len())
-                .iter()
-                .sum(),
-        });
-        counts.sum()
+    /// The number of moves of all nodes with each number of Inner Quiet stacks.
+    fn move_counts(&self) -> ByInnerQuiet {
+        let mut counts = ByInnerQuiet::default();
+        for (node, moves) in self.graph.nodes() {
+            counts[usize::from(node.buffs.inner_quiet())] += moves.count() as u64;
+        }
+        counts
     }
 
     /// `None` if the graph does not have the node. This hashes the node.
@@ -916,12 +914,12 @@ impl Bound {
     }
 
     /// Stop adding tables once `enough` returns true for the number of cell updates that filled the
-    /// tables so far.
+    /// tables so far. It also gets the moves of the graph.
     pub(super) fn build(
         settings: HorizonSettings,
         axis: Axis,
         reward_in_exact_steps: super::RewardRule,
-        enough: impl Fn(u64) -> bool,
+        enough: impl Fn(u64, &ByInnerQuiet) -> bool,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, BoundError> {
@@ -933,8 +931,8 @@ impl Bound {
         let mut price = Prices::default();
         let mut current = 1;
         let mut stopped_early = false;
-        let small_work =
-            PlannedBound::small_work(&settings.simulator_settings, prices.graph.way_count());
+        let moves = prices.graph.move_counts();
+        let small_work = PlannedBound::small_work(&settings.simulator_settings, &moves);
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
             match prices.add(price) {
@@ -971,7 +969,7 @@ impl Bound {
             }
             let work = prices.filled_work();
             // `enough` can plan Contour's bound, which takes time too.
-            if work > small_work && enough(work) {
+            if work > small_work && enough(work, &moves) {
                 stopped_early = true;
                 break;
             }

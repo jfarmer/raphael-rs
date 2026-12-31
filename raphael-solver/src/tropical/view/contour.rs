@@ -1,6 +1,6 @@
 //! The function of Contour's table.
 use super::{
-    Craft, Losses, View,
+    ByInnerQuiet, Craft, Losses, View,
     explore::{BoxedView, Merged, Planned, QualityRule, Setup, Table, accepted},
 };
 use crate::{
@@ -8,7 +8,7 @@ use crate::{
     utils::maximum_muscle_memory_utilization,
 };
 use dp_tables::{BLOCK, BuildError, Refusal};
-use raphael_sim::{Settings, TricksOfTheTrade};
+use raphael_sim::{Action, Settings, TricksOfTheTrade};
 use std::num::NonZeroUsize;
 
 // The widths of a column in thousandths of the base progress, the best one first. Most actions are a
@@ -170,6 +170,47 @@ fn setup(settings: &Settings) -> Setup {
     }
 }
 
+fn merged<'g>(
+    setup: &'g Setup,
+    stop: &AtomicFlag,
+    quality: QualityRule,
+) -> Result<Merged<'g, impl Fn(&Craft) -> View + Copy + Send + Sync + use<>>, BuildError> {
+    let settings = &setup.settings;
+    let repair = Durability::new(settings);
+    let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
+    let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
+    Merged::new(setup, view, BUDGET_STEP * repair.per, stop, quality)
+}
+
+/// See `Merged::updates_per_move`. This is for a table with the first width and with only the actions
+/// that make progress cheap. They lead to few nodes. Their walks are also walks of the whole table, so
+/// that table has at least as many columns in each layer.
+pub fn updates_per_move(
+    settings: &Settings,
+    stop: &AtomicFlag,
+    quality: QualityRule,
+) -> Result<ByInnerQuiet, BuildError> {
+    let actions = [
+        Action::BasicSynthesis,
+        Action::CarefulSynthesis,
+        Action::PrudentSynthesis,
+        Action::Groundwork,
+        Action::Veneration,
+        Action::WasteNot,
+        Action::WasteNot2,
+    ];
+    let setup = Setup {
+        settings: Settings {
+            stellar_steady_hand_charges: 0,
+            ..*settings
+        },
+        actions: actions.map(|action| vec![action]).to_vec(),
+        losses: Losses::NONE_AND_ANY,
+    };
+    let needs_step = WIDTHS[0] * i32::from(settings.base_progress);
+    merged(&setup, stop, quality)?.updates_per_move(needs_step, stop)
+}
+
 /// Offer `accept` the tables that fit in `bytes`, the tightest one first, until it takes one.
 pub fn select<T>(
     settings: &Settings,
@@ -179,12 +220,8 @@ pub fn select<T>(
     mut accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, BuildError> {
     let setup = setup(settings);
-    let repair = Durability::new(settings);
-    let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
-    let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
     let mut refusals = Vec::new();
-    let merged = Merged::new(&setup, view, BUDGET_STEP * repair.per, stop, quality);
-    if let Some(merged) = accepted(merged, &mut refusals)? {
+    if let Some(merged) = accepted(merged(&setup, stop, quality), &mut refusals)? {
         for (step, width) in widths(settings) {
             let needs_step = step * i32::from(settings.base_progress);
             let accept = |planned: Planned<_>| {
