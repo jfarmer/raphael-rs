@@ -1,0 +1,99 @@
+310
+
+== full: 50 crafts, 0 with passes, solve 1.66 s
+
+== specialist: 50 crafts, 5 with passes, solve 7.24 s
+  time        6.05 -> 6.16 s  +0.10 s = +1.4% of the solve; expanded 4.1->4.1 M, generated 13.1->13.1; peak 0.68->0.68; other answers 0 [] other macros 0
+  known       6.05 -> 4.63 s  -1.43 s = -19.7% of the solve; expanded 4.1->3.1 M, generated 13.1->4.8; peak 0.68->0.68; other answers 0 [] other macros 0
+  known-wide  6.05 -> 3.25 s  -2.81 s = -38.8% of the solve; expanded 4.1->3.0 M, generated 13.1->4.8; peak 0.68->0.68; other answers 0 [] other macros 1
+  contour 5.20 passes 4.34 take_best 1.91 (26.4%), record 0.00 (0.1%), expand 2.31 (31.9%), accept 0.11 (1.6%), room 0.00 (0.0%), setup 1.19 (16.4%), check 1.93 (26.6%), children 5.09 (70.2%)
+  expanded 4.09M 100.0%, expanded_below 1.03M 25.1%, expanded_late 0.00M 0.0%, expanded_equal 0.23M 5.6%, stale 0.00M 0.0% {'tot': 4089370, 'before answer': 1865222, 'before quality': 1865222}
+  children 13.07M 100.0%, children_below 8.26M 63.2%, children_late 0.00M 0.0%, finishes 0.00M 0.0%
+  batches 0.03M 3.4%, runs 0.96M 100.0%, short_runs 0.79M 82.0%, actions 4.55M 473.1% short_labels 1.49M 36.4%
+  lanes 68.47M 100.0%, unpaid 1.26M 1.8%, finished 0.12M 0.2%
+  kept 10.75M 100.0%, fast 7.54M 70.1%, slow_live 0.06M 0.6%, slow_dead 2.12M 19.7%, slow_error 0.92M 8.5%, slow_finish_low 0.11M 1.1%, slow_finish 0.00M 0.0%, cut 27.42M 255.1%
+  short 55.19M 100.0%, short_live 32.89M 59.6%, short_dead 3.66M 6.6%, short_error 18.49M 33.5%, short_finish_low 0.15M 0.3%, short_finish 0.00M 0.0%
+  order 0 blocks0 10.28M 100.0%, dropped0 7.47M 72.7%, dropped_low0 7.50M 73.0%, corner0 1.84M 17.9%
+  order 1 blocks1 10.28M 100.0%, dropped1 7.46M 72.6%, dropped_low1 7.50M 73.0%, corner1 1.84M 17.9%
+  order 2 blocks2 10.28M 100.0%, dropped2 7.46M 72.6%, dropped_low2 7.49M 72.9%, corner2 1.96M 19.0%
+   run_corner 0.53M 5.2% corner_wrong 0.00M 0.0%
+
+== below: 50 crafts, 47 with passes, solve 16.69 s
+  time        16.32 -> 16.64 s  +0.32 s = +1.9% of the solve; expanded 5.7->5.7 M, generated 15.0->15.0; peak 0.51->0.51; other answers 0 [] other macros 0
+  known       16.32 -> 14.31 s  -2.01 s = -12.1% of the solve; expanded 5.7->4.4 M, generated 15.0->7.0; peak 0.51->0.51; other answers 0 [] other macros 5
+  known-wide  16.32 -> 12.36 s  -3.96 s = -23.7% of the solve; expanded 5.7->4.3 M, generated 15.0->6.9; peak 0.51->0.51; other answers 0 [] other macros 22
+  contour 12.83 passes 6.58 take_best 2.74 (16.4%), record 0.00 (0.0%), expand 3.67 (22.0%), accept 0.15 (0.9%), room 0.00 (0.0%), setup 1.50 (9.0%), check 2.44 (14.6%), children 6.30 (37.7%)
+  expanded 5.48M 100.0%, expanded_below 1.22M 22.2%, expanded_late 0.00M 0.0%, expanded_equal 0.49M 9.0%, stale 0.00M 0.0% {'tot': 5480184, 'before answer': 2531321, 'before quality': 2511411}
+  children 14.64M 100.0%, children_below 8.01M 54.7%, children_late 0.00M 0.0%, finishes 0.00M 0.0%
+  batches 0.05M 3.9%, runs 1.32M 100.0%, short_runs 1.08M 81.9%, actions 5.73M 434.8% short_labels 2.06M 37.6%
+  lanes 82.26M 100.0%, unpaid 1.57M 1.9%, finished 0.41M 0.5%
+  kept 11.22M 100.0%, fast 7.79M 69.5%, slow_live 0.01M 0.1%, slow_dead 2.03M 18.1%, slow_error 0.99M 8.9%, slow_finish_low 0.38M 3.4%, slow_finish 0.00M 0.0%, cut 34.42M 306.9%
+  short 76.34M 100.0%, short_live 41.25M 54.0%, short_dead 4.17M 5.5%, short_error 30.30M 39.7%, short_finish_low 0.61M 0.8%, short_finish 0.00M 0.0%
+  order 0 blocks0 12.45M 100.0%, dropped0 9.52M 76.5%, dropped_low0 9.62M 77.3%, corner0 2.88M 23.1%
+  order 1 blocks1 12.45M 100.0%, dropped1 9.51M 76.4%, dropped_low1 9.62M 77.2%, corner1 2.87M 23.1%
+  order 2 blocks2 12.45M 100.0%, dropped2 9.51M 76.4%, dropped_low2 9.60M 77.1%, corner2 3.05M 24.5%
+   run_corner 0.93M 7.5% corner_wrong 0.00M 0.0%
+
+== charges: 50 crafts, 29 with passes, solve 59.66 s
+  time        46.27 -> 46.85 s  +0.58 s = +1.0% of the solve; expanded 14.3->14.3 M, generated 35.0->35.0; peak 1.79->1.79; other answers 0 [] other macros 0
+  known       46.27 -> 43.20 s  -3.07 s = -5.1% of the solve; expanded 14.3->13.3 M, generated 35.0->21.2; peak 1.79->1.78; other answers 0 [] other macros 0
+  known-wide  46.27 -> 40.02 s  -6.26 s = -10.5% of the solve; expanded 14.3->13.1 M, generated 35.0->21.0; peak 1.79->1.79; other answers 0 [] other macros 9
+  contour 33.18 passes 10.67 take_best 4.29 (7.2%), record 0.01 (0.0%), expand 6.10 (10.2%), accept 0.24 (0.4%), room 0.00 (0.0%), setup 2.81 (4.7%), check 3.92 (6.6%), children 13.13 (22.0%)
+  expanded 8.38M 100.0%, expanded_below 1.07M 12.8%, expanded_late 0.00M 0.0%, expanded_equal 0.22M 2.6%, stale 0.00M 0.0% {'tot': 8378778, 'before answer': 2894662, 'before quality': 2436063}
+  children 25.14M 100.0%, children_below 13.83M 55.0%, children_late 0.00M 0.0%, finishes 0.00M 0.0%
+  batches 0.07M 3.0%, runs 2.39M 100.0%, short_runs 2.05M 85.8%, actions 9.60M 401.6% short_labels 3.75M 44.7%
+  lanes 131.52M 100.0%, unpaid 8.03M 6.1%, finished 1.09M 0.8%
+  kept 14.78M 100.0%, fast 11.27M 76.3%, slow_live 0.08M 0.5%, slow_dead 1.50M 10.2%, slow_error 0.86M 5.8%, slow_finish_low 1.07M 7.2%, slow_finish 0.00M 0.0%, cut 73.41M 496.6%
+  short 138.66M 100.0%, short_live 87.20M 62.9%, short_dead 7.52M 5.4%, short_error 42.32M 30.5%, short_finish_low 1.62M 1.2%, short_finish 0.00M 0.0%
+  order 0 blocks0 19.99M 100.0%, dropped0 16.03M 80.2%, dropped_low0 16.32M 81.6%, corner0 4.70M 23.5%
+  order 1 blocks1 19.99M 100.0%, dropped1 16.01M 80.1%, dropped_low1 16.30M 81.6%, corner1 4.90M 24.5%
+  order 2 blocks2 19.99M 100.0%, dropped2 15.86M 79.3%, dropped_low2 16.17M 80.9%, corner2 5.34M 26.7%
+   run_corner 1.98M 9.9% corner_wrong 0.00M 0.0%
+
+== adversarial: 50 crafts, 4 with passes, solve 4.94 s
+  time        3.43 -> 3.43 s  -0.01 s = -0.1% of the solve; expanded 0.7->0.7 M, generated 1.6->1.6; peak 0.74->0.74; other answers 0 [] other macros 0
+  known       3.43 -> 3.10 s  -0.34 s = -6.8% of the solve; expanded 0.7->0.5 M, generated 1.6->0.7; peak 0.74->0.74; other answers 0 [] other macros 0
+  known-wide  3.43 -> 2.92 s  -0.52 s = -10.4% of the solve; expanded 0.7->0.4 M, generated 1.6->0.7; peak 0.74->0.74; other answers 0 [] other macros 0
+  contour 2.78 passes 0.81 take_best 0.30 (6.1%), record 0.00 (0.0%), expand 0.49 (9.9%), accept 0.02 (0.3%), room 0.00 (0.0%), setup 0.23 (4.7%), check 0.47 (9.5%), children 0.79 (16.0%)
+  expanded 0.69M 100.0%, expanded_below 0.24M 34.3%, expanded_late 0.00M 0.1%, expanded_equal 0.08M 12.0%, stale 0.00M 0.0% {'tot': 686726, 'before answer': 434478, 'before quality': 288834}
+  children 1.59M 100.0%, children_below 0.88M 55.1%, children_late 0.00M 0.1%, finishes 0.00M 0.0%
+  batches 0.01M 4.5%, runs 0.14M 100.0%, short_runs 0.10M 75.8%, actions 0.79M 579.6% short_labels 0.21M 31.2%
+  lanes 11.35M 100.0%, unpaid 0.14M 1.3%, finished 0.06M 0.5%
+  kept 1.44M 100.0%, fast 0.95M 66.4%, slow_live 0.00M 0.3%, slow_dead 0.28M 19.2%, slow_error 0.15M 10.3%, slow_finish_low 0.05M 3.8%, slow_finish 0.00M 0.0%, cut 3.76M 261.8%
+  short 7.93M 100.0%, short_live 4.39M 55.4%, short_dead 0.43M 5.5%, short_error 3.05M 38.5%, short_finish_low 0.05M 0.6%, short_finish 0.00M 0.0%
+  order 0 blocks0 1.72M 100.0%, dropped0 1.34M 77.9%, dropped_low0 1.36M 78.8%, corner0 0.40M 23.1%
+  order 1 blocks1 1.72M 100.0%, dropped1 1.34M 77.9%, dropped_low1 1.35M 78.7%, corner1 0.40M 23.0%
+  order 2 blocks2 1.72M 100.0%, dropped2 1.34M 77.7%, dropped_low2 1.35M 78.5%, corner2 0.43M 25.0%
+   run_corner 0.12M 6.7% corner_wrong 0.00M 0.0%
+
+== most work: 40 crafts, 40 with passes, solve 168.40 s
+  time        168.40 -> 176.75 s  +8.35 s = +5.0% of the solve; expanded 272.3->272.3 M, generated 851.1->851.1; peak 1.52->1.50; other answers 0 [] other macros 0
+  known       168.40 -> 117.24 s  -51.16 s = -30.4% of the solve; expanded 272.3->209.8 M, generated 851.1->431.1; peak 1.52->1.32; other answers 0 [] other macros 4
+  known-wide  168.40 -> 82.02 s  -86.39 s = -51.3% of the solve; expanded 272.3->204.6 M, generated 851.1->422.7; peak 1.52->0.85; other answers 0 [] other macros 26
+  contour 170.84 passes 162.97 take_best 82.10 (48.7%), record 0.41 (0.2%), expand 73.98 (43.9%), accept 6.38 (3.8%), room 0.03 (0.0%), setup 37.81 (22.5%), check 150.52 (89.4%), children 89.88 (53.4%)
+  expanded 268.05M 100.0%, expanded_below 62.38M 23.3%, expanded_late 0.10M 0.0%, expanded_equal 11.57M 4.3%, stale 0.29M 0.1% {'tot': 268053087, 'before answer': 151608331, 'before quality': 132888993}
+  children 842.56M 100.0%, children_below 419.71M 49.8%, children_late 0.29M 0.0%, finishes 0.00M 0.0%
+  batches 2.10M 14.5%, runs 14.49M 100.0%, short_runs 7.51M 51.8%, actions 181.99M 1255.6% short_labels 16.48M 6.1%
+  lanes 6603.91M 100.0%, unpaid 205.05M 3.1%, finished 31.11M 0.5%
+  kept 1032.45M 100.0%, fast 774.56M 75.0%, slow_live 0.33M 0.0%, slow_dead 165.92M 16.1%, slow_error 62.18M 6.0%, slow_finish_low 29.46M 2.9%, slow_finish 0.00M 0.0%, cut 297.35M 28.8%
+  short 609.69M 100.0%, short_live 365.02M 59.9%, short_dead 32.11M 5.3%, short_error 209.05M 34.3%, short_finish_low 3.52M 0.6%, short_finish 0.00M 0.0%
+  order 0 blocks0 895.16M 100.0%, dropped0 648.49M 72.4%, dropped_low0 654.58M 73.1%, corner0 145.72M 16.3%
+  order 1 blocks1 895.16M 100.0%, dropped1 648.36M 72.4%, dropped_low1 654.40M 73.1%, corner1 146.44M 16.4%
+  order 2 blocks2 895.16M 100.0%, dropped2 652.90M 72.9%, dropped_low2 659.23M 73.6%, corner2 197.64M 22.1%
+   run_corner 23.84M 2.7% corner_wrong 0.00M 0.0%
+
+== most work, other modes: 20 crafts, 20 with passes, solve 248.90 s
+  time        248.90 -> 261.71 s  +12.81 s = +5.1% of the solve; expanded 311.7->311.7 M, generated 801.1->801.1; peak 2.77->2.76; other answers 0 [] other macros 0
+  known       248.90 -> 228.61 s  -20.29 s = -8.2% of the solve; expanded 311.7->284.4 M, generated 801.1->602.2; peak 2.77->2.77; other answers 0 [] other macros 2
+  known-wide  248.90 -> 176.40 s  -72.50 s = -29.1% of the solve; expanded 311.7->279.4 M, generated 801.1->593.4; peak 2.77->2.23; other answers 0 [] other macros 10
+  contour 238.11 passes 206.25 take_best 83.22 (33.4%), record 0.50 (0.2%), expand 115.99 (46.6%), accept 6.46 (2.6%), room 0.03 (0.0%), setup 69.26 (27.8%), check 233.11 (93.7%), children 141.05 (56.7%)
+  expanded 308.10M 100.0%, expanded_below 27.42M 8.9%, expanded_late 0.00M 0.0%, expanded_equal 6.86M 2.2%, stale 0.00M 0.0% {'tot': 308100786, 'before answer': 96224336, 'before quality': 81852624}
+  children 788.85M 100.0%, children_below 198.99M 25.2%, children_late 0.01M 0.0%, finishes 0.00M 0.0%
+  batches 2.41M 12.3%, runs 19.56M 100.0%, short_runs 11.36M 58.1%, actions 223.71M 1143.8% short_labels 24.18M 7.8%
+  lanes 7787.30M 100.0%, unpaid 80.04M 1.0%, finished 32.52M 0.4%
+  kept 977.39M 100.0%, fast 705.08M 72.1%, slow_live 3.90M 0.4%, slow_dead 151.10M 15.5%, slow_error 85.97M 8.8%, slow_finish_low 31.34M 3.2%, slow_finish 0.00M 0.0%, cut 498.31M 51.0%
+  short 894.73M 100.0%, short_live 578.18M 64.6%, short_dead 45.89M 5.1%, short_error 262.66M 29.4%, short_finish_low 8.00M 0.9%, short_finish 0.00M 0.0%
+  order 0 blocks0 1057.22M 100.0%, dropped0 797.94M 75.5%, dropped_low0 804.37M 76.1%, corner0 157.54M 14.9%
+  order 1 blocks1 1057.22M 100.0%, dropped1 798.11M 75.5%, dropped_low1 804.52M 76.1%, corner1 167.31M 15.8%
+  order 2 blocks2 1057.22M 100.0%, dropped2 796.55M 75.3%, dropped_low2 804.36M 76.1%, corner2 235.07M 22.2%
+   run_corner 28.93M 2.7% corner_wrong 0.02M 0.0%

@@ -1,0 +1,30 @@
+== specialist 5
+  off           5.13 -> 5.13 s +0.00 (+0.0% [+0.0,+0.0] of these, +0.0% of all) expanded 4.1 M generated 13.1 M; found after 83% (median), labels to find it x1.00; worst 1.00 655,60,7600,13600,249,247,100,0,3,0,0,0; bad 0 peak 0.68
+  path          5.13 -> 6.27 s +1.14 (+22.2% [-7.3,+61.1] of these, +18.0% of all) expanded 6.7 M generated 16.7 M; found after 96% (median), labels to find it x1.93; worst 1.99 634,35,6500,19200,202,225,100,0,3,0,0,0; bad 0 peak 0.68
+  mix           5.13 -> 5.55 s +0.42 (+8.1% [-5.7,+22.7] of these, +6.6% of all) expanded 4.9 M generated 14.1 M; found after 98% (median), labels to find it x1.29; worst 1.27 634,50,7100,11800,192,198,100,0,3,0,0,0; bad 0 peak 0.68
+  prefixes      5.13 -> 7.11 s +1.98 (+38.5% [+33.9,+44.5] of these, +31.3% of all) expanded 4.1 M generated 12.6 M; found after 83% (median), labels to find it x1.00; worst 1.50 634,35,6500,19200,202,225,100,0,3,0,0,0; bad 0 peak 0.68
+== below 47
+  off           14.84 -> 14.84 s +0.00 (+0.0% [+0.0,+0.0] of these, +0.0% of all) expanded 5.7 M generated 15.0 M; found after 80% (median), labels to find it x1.00; worst 1.00 773,70,12500,33500,324,334,100,0,0,0,0,0; bad 0 peak 0.51
+  path          14.84 -> 17.49 s +2.65 (+17.9% [+8.9,+28.9] of these, +17.4% of all) expanded 9.8 M generated 29.7 M; found after 93% (median), labels to find it x1.78; worst 2.56 619,60,11250,31520,200,224,100,0,0,0,0,0; bad 0 peak 0.51
+  mix           14.84 -> 15.41 s +0.58 (+3.9% [+1.1,+6.7] of these, +3.8% of all) expanded 6.1 M generated 16.5 M; found after 82% (median), labels to find it x1.14; worst 1.23 619,55,5077,14321,257,297,100,0,0,0,0,0; bad 0 peak 0.51
+  prefixes      14.84 -> 18.17 s +3.33 (+22.5% [+18.3,+26.2] of these, +21.9% of all) expanded 5.6 M generated 14.3 M; found after 80% (median), labels to find it x1.00; worst 1.48 640,55,10000,12000,247,246,100,0,0,0,0,0; bad 0 peak 0.51
+== charges 29
+  off           44.07 -> 44.07 s +0.00 (+0.0% [+0.0,+0.0] of these, +0.0% of all) expanded 14.3 M generated 35.0 M; found after 94% (median), labels to find it x1.00; worst 1.00 791,60,11000,29100,325,337,100,1,1,0,0,0; bad 0 peak 1.79
+  path          44.07 -> 45.84 s +1.77 (+4.0% [+1.4,+7.0] of these, +3.1% of all) expanded 15.7 M generated 47.0 M; found after 93% (median), labels to find it x1.04; worst 1.37 634,50,9800,27900,202,225,100,1,1,0,0,0; bad 0 peak 1.79
+  mix           44.07 -> 45.01 s +0.95 (+2.1% [+0.5,+3.8] of these, +1.6% of all) expanded 15.0 M generated 37.7 M; found after 91% (median), labels to find it x1.02; worst 1.10 595,70,9700,17300,300,304,100,1,1,0,0,0; bad 0 peak 1.79
+  prefixes      44.07 -> 50.93 s +6.86 (+15.6% [+7.8,+24.4] of these, +11.9% of all) expanded 14.3 M generated 34.8 M; found after 94% (median), labels to find it x1.00; worst 1.57 687,45,6900,22100,246,242,100,4,3,0,0,0; bad 0 peak 1.79
+== adversarial 4
+  off           3.22 -> 3.22 s +0.00 (+0.0% [+0.0,+0.0] of these, +0.0% of all) expanded 0.7 M generated 1.6 M; found after 55% (median), labels to find it x1.00; worst 1.00 760,55,9700,11600,266,241,100,0,0,1,0,0; bad 0 peak 0.74
+  path          3.22 -> 3.31 s +0.10 (+3.0% [+1.1,+4.2] of these, +2.0% of all) expanded 0.8 M generated 2.4 M; found after 47% (median), labels to find it x1.13; worst 1.04 560,70,10040,21200,234,233,100,0,0,1,0,0; bad 0 peak 0.74
+  mix           3.22 -> 3.40 s +0.19 (+5.8% [+3.5,+9.2] of these, +3.9% of all) expanded 0.8 M generated 2.1 M; found after 51% (median), labels to find it x1.12; worst 1.13 478,70,6600,12000,141,149,100,0,0,1,0,0; bad 0 peak 0.74
+  prefixes      3.22 -> 3.69 s +0.48 (+14.9% [+8.7,+17.8] of these, +10.1% of all) expanded 0.7 M generated 1.6 M; found after 55% (median), labels to find it x1.00; worst 1.19 640,70,8700,18000,279,273,100,0,0,1,0,0; bad 0 peak 0.74
+== most work 40
+  off           151.86 -> 151.86 s +0.00 (+0.0% [+0.0,+0.0] of these, +0.0% of all) expanded 272.3 M generated 851.1 M; found after 100% (median), labels to find it x1.00; worst 1.00 788,50,10600,17100,310,297,100,0,3,0,0,0; bad 0 peak 1.55
+  path          151.86 -> 141.45 s -10.41 (-6.9% [-13.8,+0.8] of these, -6.9% of all) expanded 289.6 M generated 775.8 M; found after 78% (median), labels to find it x0.92; worst 2.09 655,55,9700,11600,249,247,100,0,3,0,0,0; bad 0 peak 1.44
+  mix           151.86 -> 148.20 s -3.66 (-2.4% [-8.6,+3.1] of these, -2.4% of all) expanded 273.9 M generated 746.5 M; found after 89% (median), labels to find it x0.97; worst 1.43 634,70,12500,33500,202,225,100,0,3,0,0,0; bad 0 peak 1.60
+  prefixes      151.86 -> 215.45 s +63.59 (+41.9% [+37.6,+45.9] of these, +41.9% of all) expanded 257.9 M generated 811.1 M; found after 92% (median), labels to find it x1.00; worst 1.65 655,80,7400,26300,280,274,100,0,3,0,0,0; bad 0 peak 1.55
+== most work, other modes 20
+  off           224.59 -> 224.59 s +0.00 (+0.0% [+0.0,+0.0] of these, +0.0% of all) expanded 311.7 M generated 801.1 M; found after 44% (median), labels to find it x1.00; worst 1.00 791,70,12500,33500,332,346,100,1,3,1,0,0; bad 0 peak 2.77
+  path          224.59 -> 249.31 s +24.72 (+11.0% [-1.0,+22.5] of these, +11.0% of all) expanded 372.7 M generated 1017.4 M; found after 51% (median), labels to find it x1.27; worst 2.06 634,50,9800,27900,202,225,100,1,3,1,0,0; bad 0 peak 3.51
+  mix           224.59 -> 235.86 s +11.27 (+5.0% [+0.1,+10.3] of these, +5.0% of all) expanded 328.2 M generated 822.5 M; found after 42% (median), labels to find it x1.01; worst 1.36 634,70,12500,33500,202,225,100,1,2,1,0,0; bad 0 peak 2.87
+  prefixes      224.59 -> 309.25 s +84.66 (+37.7% [+31.6,+42.9] of these, +37.7% of all) expanded 308.6 M generated 785.2 M; found after 34% (median), labels to find it x1.00; worst 1.52 634,70,12500,33500,202,225,100,1,3,1,0,0; bad 0 peak 2.81
