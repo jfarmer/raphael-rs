@@ -22,7 +22,7 @@ use crate::tropical::{
     state_block::States,
     view::{self, Change, Counted, Craft, Edge, Losses, Setup, State, horizon::Terms},
 };
-use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
+use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS, probe};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
@@ -504,6 +504,117 @@ impl PriceDomain {
         Ok(simplex.solution())
     }
 }
+/// A part of the cells of a table.
+#[derive(Clone, Copy)]
+struct Share {
+    part: usize,
+    whole: usize,
+}
+
+impl Share {
+    fn of(self, amount: usize) -> usize {
+        (amount as u128 * self.part as u128 / self.whole as u128) as usize
+    }
+
+    /// The amount of which `part` is this share.
+    fn whole(self, part: usize) -> usize {
+        (part as u128 * self.whole as u128 / self.part as u128) as usize
+    }
+}
+
+/// How much a walk covers in the graph. This is a count for the experiment.
+struct Covers {
+    /// The most that a walk from the root covers in at most each number of steps.
+    from_root: Vec<usize>,
+    /// The most that a complete walk from any node covers in exactly each number of steps.
+    to_end: Vec<Option<usize>>,
+}
+
+impl Covers {
+    /// Each node has the moves of `stand_in`.
+    #[inline(never)]
+    fn new(graph: &PriceGraph, stand_in: impl Fn(State) -> State) -> Self {
+        type Step = (usize, usize, usize, bool);
+        let ids: std::collections::HashMap<State, usize> = (graph.graph.nodes().enumerate())
+            .map(|(id, (&node, _))| (node, id))
+            .collect();
+        let owner = |node: State| ids.get(&stand_in(node)).copied().unwrap_or(ids[&node]);
+        let step = |(&to, edge): (&State, &Edge)| -> Step {
+            let cover = usize::from(edge.toward_target);
+            (owner(to), usize::from(edge.steps), cover, edge.can_end)
+        };
+        let moves = graph.graph.nodes().map(|(&node, moves)| {
+            let is_row = owner(node) == ids[&node];
+            let moves = moves.filter(|_| is_row);
+            moves.map(|outcomes| outcomes.map(step)).collect()
+        });
+        let moves: Vec<Vec<Outcomes<Step>>> = moves.collect();
+        let most = usize::from(MAX_HORIZON);
+        let mut reached = vec![vec![None; moves.len()]; most + 1];
+        reached[0][owner(graph.root())] = Some(0);
+        let mut left = vec![vec![None; moves.len()]; most + 1];
+        for t in 0..=most {
+            for (node, moves) in moves.iter().enumerate() {
+                let covered: Option<usize> = reached[t][node];
+                let after = |(to, steps, cover, can_end): Step| {
+                    let rest = t.checked_sub(steps)?;
+                    let end = (rest == 0 && can_end).then_some(0);
+                    let walk: Option<usize> = left[rest][to];
+                    walk.max(end).map(|rest| rest + cover)
+                };
+                let mut best = None;
+                for outcomes in moves {
+                    best = best.max(match *outcomes {
+                        Outcomes::Single(step) => after(step),
+                        Outcomes::Worst([a, b]) => after(a).min(after(b)),
+                    });
+                    for &(to, steps, cover, _) in outcomes.as_slice() {
+                        if let Some(covered) = covered
+                            && t + steps <= most
+                        {
+                            let next = &mut reached[t + steps][to];
+                            *next = (*next).max(Some(covered + cover));
+                        }
+                    }
+                }
+                left[t][node] = best;
+            }
+        }
+        let mut furthest = 0;
+        let from_root = reached.iter().map(|nodes| {
+            furthest = furthest.max(nodes.iter().copied().flatten().max().unwrap_or(0));
+            furthest
+        });
+        Self {
+            from_root: from_root.collect(),
+            to_end: (left.iter())
+                .map(|nodes| nodes.iter().copied().flatten().max())
+                .collect(),
+        }
+    }
+
+    /// The part of the cells that a table for `length` steps needs.
+    fn share(&self, demand: usize, length: usize, size: probe::Size) -> Share {
+        const BLOCK: usize = 8;
+        let width = |left: usize| {
+            let low = match size {
+                probe::Size::Range => demand.saturating_sub(self.from_root[length - left]),
+                probe::Size::Whole | probe::Size::Top => 0,
+            };
+            let high = match size {
+                probe::Size::Whole => demand,
+                probe::Size::Top | probe::Size::Range => self.to_end[left].unwrap_or(0),
+            };
+            let low = low / BLOCK * BLOCK;
+            ((high.max(low) / BLOCK + 1) * BLOCK).min(demand + 1) - low
+        };
+        Share {
+            part: (0..=length).map(width).sum(),
+            whole: (length + 1) * (demand + 1),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PricePlan {
     /// How many lengths fit in the memory, over all tables.
@@ -517,9 +628,10 @@ impl PricePlan {
     }
 
     /// The plan for tables with the values of `shape` for each length.
-    fn for_shape(shape: &Shape<State, Edge>) -> Option<Self> {
+    /// Only `kept` of the cells count.
+    fn for_shape(shape: &Shape<State, Edge>, kept: Share) -> Option<Self> {
         let bytes = shape.cells_per_budget().saturating_mul(size_of::<i32>());
-        Self::new(TABLE_BYTES.0 / bytes)
+        Self::new(kept.whole(TABLE_BYTES.0) / bytes)
     }
 
     // The number of prices whose tables all fit when they reach length `end`.
@@ -584,10 +696,12 @@ pub(super) struct PriceTables {
     /// The plan never drops tables if there are at most this many.
     least_tables: usize,
     pub(super) tables: Vec<PriceTable>,
+    /// The part of the cells that counts as memory.
+    kept: Share,
 }
 
 impl PriceTables {
-    fn new(graph: PriceGraph, plan: PricePlan) -> Result<Self, BoundError> {
+    fn new(graph: PriceGraph, plan: PricePlan, kept: Share) -> Result<Self, BoundError> {
         let model = &graph.model;
         let sim = &model.settings.simulator_settings;
         let (demand, reward) = model.terms.root(sim);
@@ -603,6 +717,7 @@ impl PriceTables {
             domain: PriceDomain::new(sim).map_err(|Unsolved| BoundError::Unavailable)?,
             plan,
             least_tables: 0,
+            kept,
             tables: Vec::with_capacity(plan.price_limit(DEFAULT_HORIZON)),
             graph,
         })
@@ -670,6 +785,7 @@ impl PriceTables {
             lower,
         } = proposal;
         let mut added = PriceTable::new(&self.graph, price)?;
+        added.log_new("replace", length);
         // Drop the old table before filling the new one, which can then use its memory.
         if self.tables.len() >= self.least_tables {
             let indices = 0..self.tables.len();
@@ -680,11 +796,14 @@ impl PriceTables {
                 cuts.into_iter().all(|cut| lower.is_slack(cut))
             });
             if let Some(dropped) = slack.or_else(|| others.next()) {
-                self.tables.remove(dropped);
+                let dropped = self.tables.remove(dropped);
+                probe::log(format!("drop replace {}", dropped.id));
             }
         }
         added.extend(length, stop, stats)?;
         self.tables.push(added);
+        let bytes = self.tables.iter().map(|table| table.table.own_bytes());
+        probe::log(format!("bytes {} {length}", bytes.sum::<usize>()));
         Ok(())
     }
 
@@ -704,28 +823,36 @@ impl PriceTables {
         self.tables.iter().rev()
     }
 
-    fn add(&mut self, price: Prices) -> Result<(), BuildError> {
-        self.tables.push(PriceTable::new(&self.graph, price)?);
+    fn add(&mut self, price: Prices, length: u8) -> Result<(), BuildError> {
+        let added = PriceTable::new(&self.graph, price)?;
+        added.log_new("build", length);
+        self.tables.push(added);
         Ok(())
     }
 
     /// The memory without the `NodeMap`.
     fn bytes(&self) -> usize {
         let tables = self.tables.iter().map(|table| table.table.own_bytes());
-        self.graph.bytes + tables.sum::<usize>()
+        self.graph.bytes + self.kept.of(tables.sum::<usize>())
     }
 
     /// Free the lengths above `end`. `extend_to` fills them again.
     fn shorten_to(&mut self, end: u8) {
         for table in &mut self.tables {
+            let before = table.table.filled_cells();
             table.table.shorten_to(end.into());
+            let after = table.table.filled_cells();
+            if after < before {
+                probe::log(format!("shorten {} {before} {after}", table.id));
+            }
         }
     }
 
     /// Drop the oldest table, but keep the last one.
     fn drop_oldest(&mut self) -> Option<()> {
         (self.tables.len() > 1).then(|| {
-            self.tables.remove(0);
+            let dropped = self.tables.remove(0);
+            probe::log(format!("drop memory {}", dropped.id));
         })
     }
 
@@ -758,13 +885,17 @@ impl PriceTables {
         mut more: impl FnMut(&PriceTable) -> bool,
     ) -> Result<(), BuildError> {
         let excess = self.tables.len().saturating_sub(self.limit(end));
-        self.tables.drain(..excess);
+        for dropped in self.tables.drain(..excess) {
+            probe::log(format!("drop plan {}", dropped.id));
+        }
         for table in self.tables.iter_mut().rev() {
             table.extend(end, stop, stats)?;
             if !more(table) {
                 break;
             }
         }
+        let bytes = self.tables.iter().map(|table| table.table.own_bytes());
+        probe::log(format!("bytes {} {end}", bytes.sum::<usize>()));
         Ok(())
     }
 }
@@ -774,6 +905,9 @@ pub(super) struct PriceTable {
     /// `Prices::perfection` for each `perfection_index`.
     perfection: [MaxPlus<i32>; 4],
     pub(super) table: Growing<State, Points>,
+    id: usize,
+    /// The number of cells for one number of steps.
+    layer_cells: usize,
 }
 
 impl PriceTable {
@@ -794,9 +928,23 @@ impl PriceTable {
             price,
             perfection,
             table: plan.into_growing(),
+            id: probe::next_table(),
+            layer_cells: shape.cells_per_budget(),
         })
     }
 
+    fn log_new(&self, maker: &str, length: u8) {
+        let shape = if self.price.dur == 0 { "free" } else { "exact" };
+        let Self {
+            id, layer_cells, ..
+        } = self;
+        let price = self.price.coordinates();
+        probe::log(format!(
+            "new {id} {maker} {length} {shape} {layer_cells} {price:?}"
+        ));
+    }
+
+    #[inline(never)]
     pub(super) fn extend(
         &mut self,
         end: u8,
@@ -807,6 +955,13 @@ impl PriceTable {
         let result = self.table.extend_to(end.into(), stop);
         let added = self.table.filled_cells() - filled;
         stats.bound_values = stats.bound_values.saturating_add(added);
+        if added > 0 {
+            probe::log(format!(
+                "extend {} {end} {filled} {}",
+                self.id,
+                filled + added
+            ));
+        }
         result
     }
 
@@ -829,6 +984,7 @@ impl PriceTable {
     }
 
     fn upper(&self, s: SimulationState, k: u8, places: Places, demand: i32) -> i32 {
+        probe::read(k, demand);
         let value = self.bounds(k, places).bound(demand, NO_WALK);
         if value == NO_WALK {
             return NO_WALK;
@@ -926,9 +1082,30 @@ impl Bound {
         stats: &mut Statistics,
     ) -> Result<Self, BoundError> {
         let graph = PriceGraph::new(*settings, axis, reward_in_exact_steps, stop)?;
-        let plan = PricePlan::for_shape(&graph.exact).ok_or(BoundError::Unavailable)?;
+        let mut kept = Share { part: 1, whole: 1 };
+        if probe::needs_ranges() {
+            let covers = [
+                Covers::new(&graph, |node| node),
+                Covers::new(&graph, |node| State {
+                    buffs: node.buffs.with_waste_not(0),
+                    ..node
+                }),
+            ];
+            let (demand, _) = graph.model.terms.root(&graph.model.settings.simulator_settings);
+            let length = usize::from(DEFAULT_HORIZON);
+            kept = covers[0].share(demand as usize, length, probe::size());
+            for (name, covers) in ["exact", "free"].iter().zip(covers) {
+                let to_end = covers.to_end.iter().map(|x| x.map_or(-1, |x| x as i64));
+                probe::log(format!(
+                    "covers {name} {demand} {:?} {:?}",
+                    covers.from_root,
+                    to_end.collect::<Vec<_>>()
+                ));
+            }
+        }
+        let plan = PricePlan::for_shape(&graph.exact, kept).ok_or(BoundError::Unavailable)?;
         let mut horizon = DEFAULT_HORIZON;
-        let mut prices = PriceTables::new(graph, plan)?;
+        let mut prices = PriceTables::new(graph, plan, kept)?;
         let root = prices.root;
         let mut price = Prices::default();
         let mut current = 1;
@@ -937,7 +1114,7 @@ impl Bound {
             PlannedBound::small_work(&settings.simulator_settings, prices.graph.way_count());
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
-            match prices.add(price) {
+            match prices.add(price, current) {
                 Ok(()) => {}
                 Err(BuildError::Interrupted) => return Err(BoundError::Interrupted),
                 Err(_) => break,
@@ -973,9 +1150,11 @@ impl Bound {
             // `enough` can plan Contour's bound, which takes time too.
             if work > small_work && enough(work) {
                 stopped_early = true;
+                probe::log(format!("built enough {current}"));
                 break;
             }
             let Some(proposal) = prices.propose(&mut RootCuts::new(current)) else {
+                probe::log(format!("built done {current}"));
                 break;
             };
             price = proposal.price;
@@ -994,6 +1173,9 @@ impl Bound {
         }
         if prices.tables.is_empty() {
             return Err(BoundError::Unavailable);
+        }
+        if prices.full(current) {
+            probe::log(format!("built full {current}"));
         }
         // Give up at most one of these prices for longer tables.
         let last_candidate_length = if horizon == DEFAULT_HORIZON {
@@ -1026,7 +1208,10 @@ impl Bound {
         let prices = &mut self.prices;
         let work = prices.table_work(k);
         let affordable = |chosen_work| work <= search_work.saturating_sub(chosen_work);
+        probe::log_reads();
+        probe::log(format!("length {k}"));
         if !affordable(self.chosen_work) {
+            probe::log("chosen unaffordable".into());
             return Ok(Verdict::Unknown);
         }
         prices.least_tables = LARGE_SEARCH_PRICES;
@@ -1037,9 +1222,11 @@ impl Bound {
         let mut cuts = RootCuts::new(k);
         while !prices.excludes(k) {
             if !affordable(self.chosen_work) {
+                probe::log("chosen unaffordable".into());
                 return Ok(Verdict::Unknown);
             }
             let Some(proposal) = prices.propose(&mut cuts) else {
+                probe::log("chosen done".into());
                 return Ok(Verdict::Unknown);
             };
             self.chosen_work += work;
@@ -1047,6 +1234,7 @@ impl Bound {
                 return Ok(Verdict::Unknown);
             }
         }
+        probe::log("chosen excluded".into());
         Ok(Verdict::Excluded)
     }
 
@@ -1059,6 +1247,8 @@ impl Bound {
         // The first transition spends at least one step. No live successor
         // can ask for the whole horizon.
         self.prices.extend_all_to(horizon.get() - 1, stop, stats)?;
+        probe::log_reads();
+        probe::log(format!("search {horizon}"));
         Ok(RemainingLayers {
             bound: self,
             remaining: horizon.get(),
@@ -1237,6 +1427,9 @@ impl FrozenBound for Frozen<'_> {
         self.nodes.least(&states, |places, earned| {
             let (demand, reward) = (model.terms).project(progress, (quality - earned).at_least(0));
             let demand = demand.to_array();
+            for demand in demand {
+                probe::read(k, demand);
+            }
             let target = reward * UNIT;
             let mut excess = i32x8::MAX;
             for table in bound.prices.newest_first() {
