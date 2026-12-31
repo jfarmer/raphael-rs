@@ -27,7 +27,8 @@ pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
 use dp_tables::{
-    Bounds, BuildError, Graph, Growing, Outcomes, Place, Points, Position, Refusal, Scratch, Shape,
+    Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
+    Scratch, Shape,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive};
@@ -311,11 +312,15 @@ impl PriceGraph {
         };
         let exact = reward_in_exact_steps(&graph, target)?
             .layout(&scratch)?
-            .rank(State::rank);
+            .rank(State::rank)
+            .move_storage(MoveStorage::OwnFromShape);
         let free_durability = exact.stand_in(|node| State {
             buffs: node.buffs.with_waste_not(0),
             ..*node
         });
+        // Few crafts have more than one table with free durability, so finding the beaten moves of its
+        // shape costs more than it saves.
+        let free_durability = free_durability.move_storage(MoveStorage::SharedShape);
         Ok(Self {
             bytes: graph.bytes()
                 + exact.cost_and_cover_bytes()

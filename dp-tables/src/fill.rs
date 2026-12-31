@@ -75,6 +75,12 @@ impl<W> MoveList<W> {
         all
     }
 
+    /// The number of moves in the rows before `row`.
+    pub fn count_before(&self, row: usize) -> usize {
+        let [singles, pairs] = self.ends[row];
+        singles + pairs
+    }
+
     /// Where the moves of `row` are in `singles` and in `pairs`.
     fn ranges(&self, row: usize) -> [Range<usize>; 2] {
         let [from, to] = [self.ends[row], self.ends[row + 1]];

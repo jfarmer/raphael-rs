@@ -846,12 +846,6 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         };
         let scratch = Scratch { bytes, stop };
         let cells = self.quality.layout_at(needs_step, &scratch)?;
-        // The budget has a credit that depends on the buffs. A better node must not need more of it.
-        let cells = cells.rank(|node| {
-            let (others, amounts) = node.rank();
-            let constants = numbers(view(&Craft::empty(node.buffs)));
-            ((others, constants), amounts)
-        });
         if cells.cell_bytes::<Capped>(most_shared) > bytes {
             return Err(Refusal::TooLarge.into());
         }

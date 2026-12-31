@@ -17,7 +17,7 @@ use std::{
     hash::{Hash, Hasher},
     iter::{once, repeat_n},
     num::NonZeroUsize,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 /// What a move takes from the budget.
@@ -378,7 +378,9 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             layers: self.layers,
             ranks: (0..owners.len() as u32).map(Rank::alone).collect(),
             owners,
+            storage: MoveStorage::Own,
             shared_moves: None,
+            rivals: OnceLock::new(),
         })
     }
 
@@ -435,8 +437,11 @@ pub struct Shape<N, E> {
     owners: Vec<NodeId>,
     /// See `rank`. Without a claim, each node has its own group.
     ranks: Vec<Rank>,
-    /// The moves with `MoveStorage::SharedShape`.
+    storage: MoveStorage,
+    /// All moves, unless the storage is `MoveStorage::Own`.
     shared_moves: Option<Arc<MoveList<()>>>,
+    /// Those of `shared_moves`. Only `MoveStorage::OwnFromShape` needs them, from its first plan on.
+    rivals: OnceLock<Rivals>,
 }
 
 /// Of two nodes in the same group, the one with at least as much of each amount is the better one.
@@ -469,6 +474,9 @@ pub enum MoveStorage {
     /// beaten moves, because other weights can beat other moves. `Growing::best_walk` can then return
     /// another walk with the same score.
     SharedShape,
+    /// Each plan has its own moves, as with `Own`. The shape has all moves and finds once which of them
+    /// can beat which, so that a plan only compares their weights.
+    OwnFromShape,
 }
 
 impl<N: Node, E: Send + Sync> Shape<N, E> {
@@ -477,9 +485,13 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     pub fn move_storage(self, storage: MoveStorage) -> Self {
         let shared_moves = match storage {
             MoveStorage::Own => None,
-            MoveStorage::SharedShape => Some(self.packing.move_list()),
+            MoveStorage::SharedShape | MoveStorage::OwnFromShape => {
+                let moves = self.shared_moves;
+                Some(moves.unwrap_or_else(|| self.packing.move_list()))
+            }
         };
         Self {
+            storage,
             shared_moves,
             ..self
         }
@@ -494,6 +506,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             + self.packing.rows.bytes()
             + self.layout.bytes()
             + moves
+            + self.rivals.get().map_or(0, Rivals::bytes)
     }
 
     /// The memory of the costs and the covers. All shapes that `stand_in` makes from the same
@@ -600,6 +613,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         });
         Self {
             ranks: ranks.collect(),
+            rivals: OnceLock::new(),
             ..self
         }
     }
@@ -622,12 +636,11 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             layers: self.layers,
             owners,
             ranks: self.ranks.clone(),
+            storage: MoveStorage::Own,
             shared_moves: None,
+            rivals: OnceLock::new(),
         };
-        match self.shared_moves {
-            Some(_) => shape.move_storage(MoveStorage::SharedShape),
-            None => shape,
-        }
+        shape.move_storage(self.storage)
     }
 
     /// Fix what the moves are worth and how a cell stores it. The plan does not need the graph, which
@@ -679,7 +692,25 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             return Err(Refusal::NoHeadroom.into());
         }
         let moves = match &self.shared_moves {
-            Some(list) => Moves::shared(list, weight),
+            Some(list) => {
+                let shared = Moves::shared(list, weight);
+                if self.storage == MoveStorage::SharedShape {
+                    shared
+                } else {
+                    let rivals = self.rivals.get_or_init(|| {
+                        let moves = Moves::shared(list, |_| ());
+                        Rivals::new(&moves, &ranked, self.complete)
+                    });
+                    let moves = (0..ranked.len()).into_par_iter().map(|row| {
+                        let moves: Vec<_> = shared.with_edges(row).collect();
+                        let beats =
+                            |a: &Move<_>, b: &Move<_>| a.beats(b, &ranked, self.complete, cells);
+                        rivals.unbeaten(list.count_before(row), &moves, beats)
+                    });
+                    let moves: Vec<_> = moves.collect();
+                    Moves::Own(MoveList::new(moves.into_iter()))
+                }
+            }
             None => {
                 let moves = packing.rows.nodes.par_iter().map(|&node| {
                     let moves = moves_of(node);
@@ -890,6 +921,66 @@ pub(crate) fn highest_costs<I: Iterator<Item = (u32, u16)>>(
     })
 }
 
+/// For each move of a shape, the others of its row that beat it if they are worth as much.
+struct Rivals {
+    /// Where the rivals of each move end in `moves`. The first entry is for the moves before the
+    /// first one.
+    ends: Vec<u32>,
+    /// Each one is an index in the row of the move.
+    moves: Vec<u16>,
+}
+
+impl Rivals {
+    fn new(moves: &Moves<()>, ranked: &[RankedRow], complete: Complete) -> Self {
+        let rows = (0..ranked.len()).into_par_iter().map(|row| {
+            let moves: Vec<_> = moves.with_edges(row).collect();
+            let rivals = moves.iter().enumerate().map(|(i, beaten)| {
+                let others = moves.iter().enumerate();
+                let rivals =
+                    others.filter(|&(j, m)| j != i && m.can_beat(beaten, ranked, complete));
+                rivals.map(|(j, _)| j as u16).collect::<Vec<_>>()
+            });
+            rivals.collect::<Vec<_>>()
+        });
+        let rows: Vec<_> = rows.collect();
+        let mut all = Self {
+            ends: vec![0],
+            moves: Vec::new(),
+        };
+        for rivals in rows.iter().flatten() {
+            all.moves.extend(rivals);
+            all.ends.push(all.moves.len() as u32);
+        }
+        all
+    }
+
+    fn of(&self, m: usize) -> &[u16] {
+        &self.moves[self.ends[m] as usize..self.ends[m + 1] as usize]
+    }
+
+    /// Those of `moves` that no other one beats. `first` is the number of moves in the rows before.
+    /// The first one of equal moves stays.
+    fn unbeaten<W: Copy>(
+        &self,
+        first: usize,
+        moves: &[Move<W>],
+        beats: impl Fn(&Move<W>, &Move<W>) -> bool,
+    ) -> Vec<Move<W>> {
+        let is_beaten = |i: usize| {
+            self.of(first + i).iter().any(|&j| {
+                let j = usize::from(j);
+                beats(&moves[j], &moves[i]) && (j < i || !beats(&moves[i], &moves[j]))
+            })
+        };
+        let kept = (0..moves.len()).filter(|&i| !is_beaten(i));
+        kept.map(|i| moves[i]).collect()
+    }
+
+    fn bytes(&self) -> usize {
+        vec_bytes(&self.ends) + vec_bytes(&self.moves)
+    }
+}
+
 /// The moves that no other one beats. The first one of equal moves stays.
 fn without_beaten<C: Encoding>(
     moves: &[Move<C::Weight>],
@@ -985,6 +1076,11 @@ impl<W: Copy> Packed<W> {
         complete: Complete,
         cells: C,
     ) -> bool {
+        cells.is_at_least(self.weight, other.weight) && self.can_beat(other, ranked, complete)
+    }
+
+    /// `beats` if the weight is at least that of `other`.
+    fn can_beat(&self, other: &Self, ranked: &[RankedRow], complete: Complete) -> bool {
         let [child, other_child] = [self, other].map(|m| ranked[m.child.row() as usize]);
         // `Packed::cost` includes the shifts of both nodes.
         let spends = u32::from(self.cost) + u32::from(child.shift);
@@ -1001,7 +1097,6 @@ impl<W: Copy> Packed<W> {
             && self.needs <= other.needs
             && self.cover >= other.cover
             && (self.child.ends() || !other.child.ends())
-            && cells.is_at_least(self.weight, other.weight)
     }
 }
 
@@ -1019,6 +1114,14 @@ impl<W: Copy> Move<W> {
         self.as_slice().iter().all(|(a, _)| {
             let mut others = other.as_slice().iter();
             others.any(|(b, _)| a.beats(b, ranked, complete, cells))
+        })
+    }
+
+    /// Whether `beats` is possible with some weights.
+    fn can_beat(&self, other: &Self, ranked: &[RankedRow], complete: Complete) -> bool {
+        self.as_slice().iter().all(|(a, _)| {
+            let mut others = other.as_slice().iter();
+            others.any(|(b, _)| a.can_beat(b, ranked, complete))
         })
     }
 }

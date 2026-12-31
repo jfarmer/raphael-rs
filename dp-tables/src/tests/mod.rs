@@ -24,7 +24,11 @@ const COMPLETES: [Complete; 3] = [
     Complete::Exactly,
     Complete::Whenever,
 ];
-const STORAGES: [MoveStorage; 2] = [MoveStorage::Own, MoveStorage::SharedShape];
+const STORAGES: [MoveStorage; 3] = [
+    MoveStorage::Own,
+    MoveStorage::SharedShape,
+    MoveStorage::OwnFromShape,
+];
 const BUDGET: u16 = 6;
 const TARGET: u16 = 4;
 
