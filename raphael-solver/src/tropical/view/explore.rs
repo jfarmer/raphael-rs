@@ -43,6 +43,8 @@ enum Enough {
 
 /// A table with more nodes is not built.
 const NODE_LIMIT: usize = 1 << 20;
+/// The most nodes that `Explorer::explore` expands before it counts the memory of their moves.
+const NODES_AT_ONCE: usize = 1 << 12;
 /// The most durability that a step costs, in units of 5 points.
 const MOST_COST: i32 = 4;
 /// Indices in `BUFFS`.
@@ -499,16 +501,23 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
-    /// Adds the sources of the nodes in `level`. Returns whether some buff now needs all of its values,
-    /// so that the sources so far are not enough.
-    fn find_sources(&mut self, level: &[State], sources: &mut FxHashMap<Effects, Sources>) -> bool {
+    /// Adds the sources of the nodes in `level`, and returns the memory of their lists. Returns `None`
+    /// if some buff now needs all of its values, so that the sources so far are not enough.
+    fn find_sources(
+        &mut self,
+        level: &[State],
+        sources: &mut FxHashMap<Effects, Sources>,
+    ) -> Option<usize> {
         let mut new: Vec<_> = level.iter().map(|node| node.buffs).collect();
         new.retain(|buffs| !sources.contains_key(buffs));
         new.sort_unstable_by_key(|buffs| buffs.into_bits());
         new.dedup();
         sources.par_extend(new.par_iter().map(|&buffs| (buffs, self.sources(buffs))));
+        let mut bytes = 0;
         for buffs in &new {
-            for (buff, found) in self.buffs.iter_mut().zip(&sources[buffs].found) {
+            let of_buffs = &sources[buffs];
+            bytes += vec_bytes(&of_buffs.buffs);
+            for (buff, found) in self.buffs.iter_mut().zip(&of_buffs.found) {
                 buff.found.uneven |= found.uneven;
                 buff.found.used_fewer |= found.used_fewer;
             }
@@ -520,7 +529,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 needs_more = true;
             }
         }
-        needs_more
+        (!needs_more).then_some(bytes)
     }
 
     /// Calls `expand` for each node that the start of the craft can reach. It returns the moves of the
@@ -540,18 +549,26 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             let mut sources: FxHashMap<Effects, Sources> = FxHashMap::default();
             let mut counted = memory.reserve(0)?;
             let mut move_bytes = 0;
+            let mut source_bytes = 0;
+            let mut level_end = 0;
             while moves.len() < nodes.len() {
-                let level = &nodes[moves.len()..];
                 if stop.is_set() {
                     return Err(BuildError::Interrupted);
                 }
                 if nodes.len() > node_limit {
                     return Err(Refusal::TooManyNodes.into());
                 }
-                if self.find_sources(level, &mut sources) {
-                    continue 'again;
+                if moves.len() == level_end {
+                    level_end = nodes.len();
+                    let level = &nodes[moves.len()..];
+                    let Some(bytes) = self.find_sources(level, &mut sources) else {
+                        continue 'again;
+                    };
+                    source_bytes += bytes;
                 }
-                let expanded: Vec<_> = level
+                // The moves are counted only after they are numbered, so expand a part of the level.
+                let part = &nodes[moves.len()..level_end.min(moves.len() + NODES_AT_ONCE)];
+                let expanded: Vec<_> = part
                     .par_iter()
                     .map(|&node| expand(self, node, &sources[&node.buffs].buffs))
                     .collect();
@@ -575,14 +592,13 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                     move_bytes += vec_bytes(&numbered);
                     moves.push(numbered);
                 }
-                let of_sources = sources.values().map(|found| vec_bytes(&found.buffs));
                 counted.try_resize(
                     vec_bytes(&nodes)
                         + vec_bytes(&moves)
                         + move_bytes
                         + map_bytes::<State, u32>(nodes.len())
                         + map_bytes::<Effects, Sources>(sources.len())
-                        + of_sources.sum::<usize>(),
+                        + source_bytes,
                 )?;
             }
             counted.try_resize(vec_bytes(&nodes) + vec_bytes(&moves) + move_bytes)?;
@@ -891,6 +907,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
                 weights,
                 size,
                 cells,
+                estimate,
             };
             if let Some(accepted) = accepted(accept(planned), refusals)? {
                 return Ok(Some(accepted));
@@ -907,7 +924,6 @@ impl<V: Fn(&Craft) -> View + Sync> Explorer<'_, V> {
         let least = budgets.map(|buffs| self.constant(buffs).budget).min();
         least.expect("not empty") + 2 * self.weights.durability[0]
     }
-                estimate,
 }
 
 /// `None` if the table is refused. Another one may still work, so `refusals` gets the reason.
@@ -934,6 +950,8 @@ pub struct Planned<V> {
     weights: Weights,
     size: Steps,
     cells: Plan<State, Capped>,
+    /// The estimate of `cells`.
+    estimate: Estimate,
 }
 
 impl<V: Fn(&Craft) -> View> Planned<V> {
@@ -948,10 +966,9 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
             weights: self.weights,
             size: self.size,
             cells: self.cells,
+            estimate: self.estimate,
         }
     }
-    /// The estimate of `cells`.
-    estimate: Estimate,
 
     pub fn estimate(&self) -> Estimate {
         self.estimate
@@ -966,7 +983,6 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
             cells: self.cells.reserve()?.fill(stop)?,
         })
     }
-            estimate: self.estimate,
 }
 
 /// A filled table and what a lookup needs.
