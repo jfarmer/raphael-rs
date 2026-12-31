@@ -148,6 +148,13 @@ fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
     narrow.into_iter().chain(wide)
 }
 
+/// The columns of a layer in the table that is tried first.
+pub fn most_columns(settings: &Settings) -> u64 {
+    let width = WIDTHS[0] as u64 * u64::from(settings.base_progress);
+    let columns = (1000 * u64::from(settings.max_progress)).div_ceil(width);
+    columns.next_multiple_of(BLOCK as u64)
+}
+
 pub struct Selection<T> {
     pub accepted: Option<T>,
     /// The reason for each table that was refused before the accepted one.
