@@ -1,0 +1,41 @@
+name: Recheck Chrome timing outliers
+
+on:
+  push:
+    branches: ["bench/recurrences-chrome-20261230"]
+    paths:
+      - ".github/workflows/storage-recheck.yml"
+      - "solver-bench/recheck.py"
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  recheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: solver-bench
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52988561813
+          pattern: wasm-*
+          merge-multiple: true
+          path: dist
+      - name: Replay the timing outliers in Chrome
+        run: |
+          google-chrome --version
+          sha256sum dist/*/solver_bench_bg.wasm
+          python3 -B solver-bench/recheck.py dist
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: storage-recheck
+          path: recheck.jsonl
+          if-no-files-found: error
+          retention-days: 14

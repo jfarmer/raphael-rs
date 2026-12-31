@@ -3,6 +3,10 @@ name: Tropical table storage on Mac and Chrome
 on:
   push:
     branches: ["bench/recurrences-chrome-20261230"]
+    paths-ignore:
+      - ".github/workflows/recurrences-chrome.yml"
+      - ".github/workflows/storage-recheck.yml"
+      - "solver-bench/recheck.py"
 
 permissions:
   contents: read
