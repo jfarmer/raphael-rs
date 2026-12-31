@@ -105,9 +105,10 @@ def run(port, name, flags, way, jobs):
                 if known and not known & set(now):
                     gone = gone or time.monotonic()
                     if time.monotonic() - gone > 5:
-                        done.append(dict(end="renderer is gone", solved=solved, before=samples[-12:]))
+                        # Another renderer, without a page, is still there.
+                        done.append(dict(end="renderer is gone", solved=solved, before=[x for x in samples if x["pid"] in known][-12:]))
                         break
-                elif waited > job["limit"] + 60:
+                elif waited > job["limit"] + job["wait"] + 60:
                     out["threads"] = threads(main) if main in now else None
                     done.append(dict(end="no reply, renderer is alive" if main in now else "no reply, no renderer", solved=solved, before=samples[-12:]))
                     break
