@@ -10,12 +10,12 @@ use super::label_list::LabelList;
 use crate::actions::ActionCombo;
 use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory, Reservation};
 
-pub(super) const GROUPS: usize = 32;
+pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
 
 /// Pruning a group creates an index of its labels, so this limits the extra memory. The groups can
 /// have different sizes, above all in Horizon.
-const GROUPS_AT_ONCE: usize = 8;
+const GROUPS_AT_ONCE: usize = 4;
 
 /// The threads that work on the groups of a layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
