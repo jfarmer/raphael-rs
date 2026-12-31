@@ -1,0 +1,18 @@
+[package]
+name = "tables-compare"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+peak_alloc = "0.3"
+raphael-sim = { path = "../raphael-sim" }
+raphael-solver = { path = "../raphael-solver" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+overflow-checks = false
+codegen-units = 1
+panic = "abort"
