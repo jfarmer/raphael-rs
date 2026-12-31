@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        round: [100]
+        round: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,7 +57,7 @@ jobs:
           name: site
           path: web-bench/site
       - run: |
-          python3 web-bench/plan.py ${{ matrix.round }} 1 plan.json
+          python3 web-bench/plan.py ${{ matrix.round }} 3 plan.json
           python3 web-bench/failures.py plan.json chrome-${{ matrix.round }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()

@@ -16,8 +16,8 @@ BIG = [find("687,50,"), find("791,50,"), find("788,35,")]
 SHORT = find("776,50,")
 
 
-def page(*crafts, threads=4, limit=120):
-    return dict(crafts=crafts, threads=threads, limit=limit)
+def page(*crafts, threads=4, limit=120, wait=0):
+    return dict(crafts=crafts, threads=threads, limit=limit, wait=wait)
 
 
 def run(name, jobs, way="navigate", flags=()):
@@ -33,6 +33,7 @@ def plan():
         run("fourth-776", [*fourth, page(SHORT)]),
         run("many", many),
         run("many-reload", many, way="reload"),
+        run("many-reload-slow", [page(SHORT, wait=20)] * 6, way="reload"),
         run("many-no-bfcache", many, flags=["--disable-features=BackForwardCache"]),
         run("many-no-sandbox", many, flags=["--no-sandbox"]),
         run("website", [page(*BIG, SHORT, find("760,35,"), find("649,70,9700"), find("776,55,"), find("687,50,"), threads=2)]),
