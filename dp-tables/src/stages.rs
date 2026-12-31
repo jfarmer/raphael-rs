@@ -376,7 +376,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             scope: self.scope,
             complete: self.complete,
             layers: self.layers,
-            ranks: Arc::new((0..owners.len() as u32).map(Rank::alone).collect()),
+            ranks: (0..owners.len() as u32).map(Rank::alone).collect(),
             owners,
             shared_moves: None,
         })
@@ -434,7 +434,7 @@ pub struct Shape<N, E> {
     /// The node whose row each node reads.
     owners: Vec<NodeId>,
     /// See `rank`. Without a claim, each node has its own group.
-    ranks: Arc<Vec<Rank>>,
+    ranks: Vec<Rank>,
     /// The moves with `MoveStorage::SharedShape`.
     shared_moves: Option<Arc<MoveList<()>>>,
 }
@@ -599,7 +599,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             Rank { group, amounts }
         });
         Self {
-            ranks: Arc::new(ranks.collect()),
+            ranks: ranks.collect(),
             ..self
         }
     }
@@ -621,7 +621,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             complete: self.complete,
             layers: self.layers,
             owners,
-            ranks: Arc::clone(&self.ranks),
+            ranks: self.ranks.clone(),
             shared_moves: None,
         };
         match self.shared_moves {
