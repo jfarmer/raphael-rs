@@ -240,8 +240,6 @@ impl<C: Encoding> Source<'_, C> {
 /// An earlier layer, as the moves to a row of `width` columns read it.
 struct Earlier<'a, C: Encoding> {
     cells: &'a [C::Cell],
-    /// See `Filled::ends`.
-    ends: &'a [u32],
     /// The number of columns of each row in `cells`.
     len: usize,
     /// The value of the columns before the first one of these rows, or `None` if that is demand 0.
@@ -258,13 +256,7 @@ struct Earlier<'a, C: Encoding> {
 
 impl<'a, C: Encoding> Earlier<'a, C> {
     /// `cells` has rows with the demands of `from`.
-    fn new(
-        encoding: C,
-        filled: Filled<'a, C::Cell>,
-        [from, to]: [Strip; 2],
-        can_end: bool,
-    ) -> Self {
-        let Filled { cells, ends } = filled;
+    fn new(encoding: C, cells: &'a [C::Cell], [from, to]: [Strip; 2], can_end: bool) -> Self {
         // With other strips, the values of a move could be too low.
         assert!(from.lo() <= to.lo(), "the new row begins too early");
         let has_first = from.lo() == 0;
@@ -272,7 +264,6 @@ impl<'a, C: Encoding> Earlier<'a, C> {
         let start = offset.min(from.width());
         Self {
             cells,
-            ends,
             len: from.width(),
             before: (!has_first).then(|| encoding.most()),
             end: (can_end && has_first).then(|| encoding.complete()),
@@ -282,46 +273,40 @@ impl<'a, C: Encoding> Earlier<'a, C> {
         }
     }
 
-    /// The values that `m` gives, or `None` if there are none. Column `c` reads column `c - m.cover` of
-    /// the child. If a walk can end with the move, it can end with every column that the move covers.
+    /// The values that `m` gives. Column `c` reads column `c - m.cover` of the child. If a walk can end
+    /// with the move, it can end with every column that the move covers.
     #[inline]
-    fn source(&self, encoding: C, m: Packed<C::Weight>) -> Option<Source<'a, C>> {
-        let child = m.child.row() as usize;
-        let first = child * self.len;
-        let filled = self.ends[child] as usize;
+    fn source(&self, encoding: C, m: Packed<C::Weight>) -> Source<'a, C> {
+        let first = m.child.row() as usize * self.len;
         let cover = usize::from(m.cover);
         // Most moves cover nothing.
         if cover == 0 && !m.child.ends() {
             let Range { start, end } = self.uncovered;
-            let end = end.min(filled);
-            return (start < end).then(|| Source {
+            return Source {
                 covered: 0,
                 covered_value: encoding.most(),
                 cells: &self.cells[first + start..first + end],
                 weight: m.weight,
-            });
+            };
         }
         let row = &self.cells[first..][..self.len];
         let end = self.end.filter(|_| m.child.ends());
-        if filled == 0 && end.is_none() && self.before.is_none() {
-            return None;
-        }
         // If a walk can end here, column `cover` gets the same value as the columns before it.
         let start = usize::from(end.is_some());
         let covered = (cover + start).saturating_sub(self.offset).min(self.width);
         // The first column of the child that the new row reads.
-        let start = start.max(self.offset.saturating_sub(cover)).min(filled);
+        let start = start.max(self.offset.saturating_sub(cover)).min(row.len());
         let value = match end {
             Some(end) => encoding.better(row[0], end),
             None => self.before.unwrap_or(row[0]),
         };
-        let size = (self.width - covered).min(filled - start);
-        Some(Source {
+        let size = (self.width - covered).min(row.len() - start);
+        Source {
             covered,
             covered_value: encoding.earn(value, m.weight),
             cells: &row[start..][..size],
             weight: m.weight,
-        })
+        }
     }
 }
 
@@ -333,9 +318,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         &self,
         t: usize,
         rows: usize,
-        earlier: impl Iterator<Item = Filled<'a, C::Cell>>,
+        earlier: impl Iterator<Item = &'a Buffer<C::Cell>>,
         layer: &mut Buffer<C::Cell>,
-        ends: &mut Vec<u32>,
     ) where
         C: 'a,
     {
@@ -355,14 +339,11 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         let size = rows * to.width();
         let old = layer.len().min(size);
         layer.resize(size, self.nothing());
-        ends.clear();
-        ends.resize(rows, 0);
         let cells = Cells {
             t,
             width: to.width(),
             old,
             cells: layer,
-            ends,
         };
         match &*self.moves {
             Moves::Own(list) => self.fill_rows(&earlier, cells, |row| {
@@ -404,44 +385,34 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             width,
             old,
             cells,
-            ends,
         } = layer;
         // `None` if the move needs more budget.
         let source = |m: Packed<C::Weight>| {
             (usize::from(m.needs) <= t)
                 .then(|| earlier[usize::from(m.cost) - 1].source(self.cells, m))
-                .flatten()
         };
         cells
             .par_chunks_exact_mut(width)
-            .zip(ends)
             .zip(&self.rows.last[..])
             .enumerate()
             .with_min_len(self.rows_per_task(width))
             // No move from a needed cell leads to the rows that are left out.
             .filter(|&(_, (_, &last))| t <= last.into())
-            .for_each(|(row, ((cells, filled), _))| {
+            .for_each(|(row, (cells, _))| {
                 if row * width < old {
                     cells.fill(self.nothing());
                 }
                 let (singles, pairs) = moves(row);
-                let mut end = match self.complete {
-                    Complete::Whenever => width,
-                    Complete::WithLeftovers | Complete::Exactly => 0,
-                };
                 for m in singles {
                     if let Some(source) = source(m) {
-                        end = end.max(source.end());
                         source.raise(self.cells, cells);
                     }
                 }
                 for [a, b] in pairs {
                     if let (Some(a), Some(b)) = (source(a), source(b)) {
-                        end = end.max(a.end().min(b.end()));
                         a.raise_to_worse(&b, self.cells, cells);
                     }
                 }
-                *filled = end as u32;
             });
     }
 }
@@ -454,15 +425,4 @@ struct Cells<'a, V> {
     /// cell to which no move leads.
     old: usize,
     cells: &'a mut [V],
-    /// See `Filled::ends`.
-    ends: &'a mut [u32],
-}
-
-/// The rows of a layer that is filled.
-#[derive(Clone, Copy)]
-pub(crate) struct Filled<'a, V> {
-    pub cells: &'a [V],
-    /// The number of columns of each row that have a walk. These come first, because a walk that covers a
-    /// demand also covers the lower ones.
-    pub ends: &'a [u32],
 }
