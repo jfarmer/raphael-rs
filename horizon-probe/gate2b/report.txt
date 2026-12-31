@@ -1,0 +1,13 @@
+290 crafts
+                                             full          specialist               below             charges         adversarial               heavy
+none                                2.41    +0.0%       0.57    +0.0%       0.18    +0.0%      12.21    +0.0%       0.09    +0.0%     338.20    +0.0%  heavy: generated 617 M, pairs 0 M for 0 M labels, swaps 0 of 0 M
+all                                 1.37   -43.2%       0.38   -33.4%       0.09   -48.2%       8.97   -26.5%       0.07   -24.0%     243.71   -27.9%  heavy: generated 481 M, pairs 412315 M for 284 M labels, swaps 0 of 0 M
+all, equal CP                       1.59   -33.8%       0.42   -26.2%       0.13   -25.2%       9.63   -21.1%       0.08   -12.0%     253.44   -25.1%  heavy: generated 494 M, pairs 4318 M for 289 M labels, swaps 0 of 0 M
+all, equal CP, quality              1.73   -28.0%       0.45   -21.9%       0.14   -20.5%       9.95   -18.5%       0.08    -7.8%     264.41   -21.8%  heavy: generated 509 M, pairs 341 M for 296 M labels, swaps 0 of 0 M
+all, equal CP, quality, slow        1.75   -27.3%       0.45   -21.8%       0.14   -19.8%       9.97   -18.3%       0.08    -7.7%     265.06   -21.6%  heavy: generated 510 M, pairs 300 M for 296 M labels, swaps 0 of 0 M
+all without Waste Not, Inn.         1.58   -34.5%       0.42   -25.8%       0.10   -41.7%       9.78   -19.9%       0.07   -16.0%     261.24   -22.8%  heavy: generated 514 M, pairs 51618 M for 292 M labels, swaps 0 of 0 M
+swap                                2.07   -14.0%       0.52    -9.3%       0.16   -12.1%      11.19    -8.4%       0.08    -5.4%     287.91   -14.9%  heavy: generated 501 M, pairs 323 M for 288 M labels, swaps 49 of 550 M
+swap + all                          1.37   -43.2%       0.38   -33.4%       0.09   -48.2%       8.97   -26.5%       0.07   -24.0%     243.71   -27.9%  heavy: generated 437 M, pairs 384645 M for 265 M labels, swaps 44 of 481 M
+swap + durability                   1.65   -31.4%       0.44   -23.8%       0.11   -38.3%      10.28   -15.8%       0.07   -14.2%     267.27   -21.0%  heavy: generated 472 M, pairs 1776 M for 276 M labels, swaps 47 of 519 M
+swap + all, equal CP, q., s.        1.72   -28.5%       0.44   -22.4%       0.14   -20.6%       9.90   -18.9%       0.08    -8.0%     261.01   -22.8%  heavy: generated 459 M, pairs 265 M for 274 M labels, swaps 46 of 506 M
+wrong answers: []
