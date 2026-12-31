@@ -4,44 +4,11 @@
 //! The bits of actions are 1 Heart and Soul, 2 Quick Innovation, 4 Trained Eye.
 use raphael_sim::{Action, ActionMask, Settings, SimulationState};
 use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver, probe};
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
-    time::{Duration, Instant},
-};
-
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-
-/// The system's allocator, and the most bytes that were allocated at the same time.
-struct Counting;
-
-fn grow(bytes: usize) {
-    PEAK.fetch_max(LIVE.fetch_add(bytes, Relaxed) + bytes, Relaxed);
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        grow(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        grow(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Relaxed);
-        unsafe { System.dealloc(pointer, layout) }
-    }
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        LIVE.fetch_sub(layout.size(), Relaxed);
-        grow(size);
-        unsafe { System.realloc(pointer, layout, size) }
-    }
-}
+use peak_alloc::PeakAlloc;
+use std::time::{Duration, Instant};
 
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: PeakAlloc = PeakAlloc;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -103,7 +70,7 @@ fn solve(settings: Settings, solver_settings: SolverSettings, interrupt: AtomicF
     );
     let result = solver.solve();
     let seconds = timer.elapsed().as_secs_f64();
-    let peak = PEAK.load(Relaxed);
+    let peak = ALLOCATOR.peak_usage();
     let (answer, actions) = match result {
         Ok(actions) => {
             let state = SimulationState::from_macro(&settings, &actions).unwrap();

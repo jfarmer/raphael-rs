@@ -9,6 +9,7 @@ edition = "2024"
 log-reads = ["raphael-solver/log-reads"]
 
 [dependencies]
+peak_alloc = "0.3"
 rayon = "1.11"
 raphael-sim = { path = "../raphael-sim" }
 raphael-solver = { path = "../raphael-solver" }
