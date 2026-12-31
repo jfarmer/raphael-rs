@@ -84,7 +84,11 @@ impl<'a> MacroSolver<'a> {
         let initial_state = SimulationState::new(&self.settings.simulator_settings);
 
         let timer = ScopedTimer::new("Quality UB Solver");
-        quality_ub_solver.precompute()?;
+        // The table rarely tells states apart if the bound of the initial state is max Quality and
+        // is cheap to find. The search starts without the table in that case.
+        if !quality_ub_solver.initial_state_is_maximal()? {
+            quality_ub_solver.precompute()?;
+        }
         drop(timer);
 
         // The StepLbSolver is only queried when a state has the potential to reach max_quality.
@@ -102,7 +106,7 @@ impl<'a> MacroSolver<'a> {
 
         let timer = ScopedTimer::new("Search");
         let actions = self
-            .do_solve(&quality_ub_solver, &mut step_lb_solver, initial_state)?
+            .do_solve(&mut quality_ub_solver, &mut step_lb_solver, initial_state)?
             .actions();
         drop(timer);
 
@@ -113,13 +117,14 @@ impl<'a> MacroSolver<'a> {
 
     fn do_solve(
         &mut self,
-        quality_ub_solver: &QualityUbSolver,
+        quality_ub_solver: &mut QualityUbSolver,
         step_lb_solver: &mut StepLbSolver,
         state: SimulationState,
     ) -> Result<Solution, SolverException> {
         let mut search_queue = SearchQueue::new(self.settings, state);
         let mut solution: Option<Solution> = None;
         let mut min_accepted_score = SearchScore::MIN;
+        let precomputed_step_lb_states = step_lb_solver.num_states();
 
         while let Some(Batch {
             max_score: score,
@@ -129,6 +134,16 @@ impl<'a> MacroSolver<'a> {
         {
             if self.interrupt_signal.is_set() {
                 return Err(SolverException::Interrupted);
+            }
+
+            // The search can turn out to be slow without the table. Continue to precompute the table
+            // until it has taken as much work as the search, and start over once it is complete.
+            let work = search_queue.runtime_stats().processed_nodes + step_lb_solver.num_states()
+                - precomputed_step_lb_states;
+            if quality_ub_solver.precompute_up_to(work)? {
+                log::debug!("Restarting the search with the Quality UB Solver");
+                search_queue = SearchQueue::new(self.settings, state);
+                continue;
             }
 
             if score.quality_upper_bound >= self.settings.max_quality()

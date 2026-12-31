@@ -1,3 +1,4 @@
+mod first_bound;
 mod solver;
 mod state;
 mod template_graph;

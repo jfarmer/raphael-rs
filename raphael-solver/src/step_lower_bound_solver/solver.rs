@@ -456,9 +456,13 @@ impl StepLbSolver {
         }
     }
 
+    pub fn num_states(&self) -> usize {
+        self.solved_states.len()
+    }
+
     pub fn runtime_stats(&self) -> StepLbSolverStats {
         StepLbSolverStats {
-            states: self.solved_states.len(),
+            states: self.num_states(),
             values: self
                 .solved_states
                 .values()
