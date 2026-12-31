@@ -1,6 +1,6 @@
 //! The labels of one depth that wait for expansion. Both searches sort a layer to remove
 //! the dominated labels. `Layer` splits it into groups, so that sorting copies only a part.
-use std::{collections::TryReserveError, hash::Hash, ops::Range};
+use std::{collections::TryReserveError, hash::Hash, ops::Range, sync::Mutex};
 
 use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
@@ -214,12 +214,12 @@ impl<L: PendingLabel + Send> Layer<L> {
     /// Call `prune` with the labels and the item of `with` for each group.
     pub fn prune_with<T: Copy + Send>(
         mut self,
-        mut with: [T; GROUPS],
+        with: [T; GROUPS],
         threads: Threads,
         prune: impl Fn(SameDepth<L>, T) -> Result<Vec<L>, TryReserveError> + Sync,
     ) -> Result<[Vec<L>; GROUPS], TryReserveError> {
         let prune =
-            |((group, &mut with), pruned): ((&mut LabelList<L>, &mut T), &mut Vec<L>)|
+            |((group, with), pruned): ((&mut LabelList<L>, T), &mut Vec<L>)|
              -> Result<(), TryReserveError> {
                 *pruned = prune(SameDepth(std::mem::take(group).into_vec()?), with)?;
                 // `prune` often removes more than half of the labels. Free that memory before the
@@ -231,13 +231,17 @@ impl<L: PendingLabel + Send> Layer<L> {
                 Ok(())
             };
         let mut groups: [Vec<L>; GROUPS] = Default::default();
-        for ((from, with), to) in (self.groups.chunks_mut(GROUPS_AT_ONCE))
-            .zip(with.chunks_mut(GROUPS_AT_ONCE))
-            .zip(groups.chunks_mut(GROUPS_AT_ONCE))
-        {
-            match threads {
-                Threads::One => (from.iter_mut().zip(with).zip(to)).try_for_each(prune)?,
-                Threads::All => (from.par_iter_mut().zip(with).zip(to)).try_for_each(prune)?,
+        let mut rest = self.groups.iter_mut().zip(with).zip(&mut groups);
+        match threads {
+            Threads::One => rest.try_for_each(prune)?,
+            Threads::All => {
+                // Each task takes the next group when it finishes one, because the groups can have
+                // different sizes.
+                let rest = Mutex::new(rest);
+                let next = || rest.lock().unwrap().next();
+                (0..GROUPS_AT_ONCE)
+                    .into_par_iter()
+                    .try_for_each(|_| std::iter::from_fn(next).try_for_each(prune))?;
             }
         }
         Ok(groups)
