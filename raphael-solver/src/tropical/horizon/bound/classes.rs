@@ -183,6 +183,17 @@ impl ClassPrices {
         Ok(prices)
     }
 
+    /// The prices that the tables have too, in the order of `Prices`. A step without an action has no
+    /// price here, because the classes do not count steps.
+    fn resources(&self) -> Solution<4> {
+        let [cp, durability, _, _, heart, ..] = self.values.map(i64::from);
+        Solution {
+            level: 0,
+            prices: [cp, durability, 0, heart],
+            denominator: self.denominator.into(),
+        }
+    }
+
     /// The value of `term` times the denominator.
     fn value(&self, term: Holdings) -> Result<i64, Unsolved> {
         let mut value = i64::from(term.coefficient) * i64::from(self.denominator);
@@ -216,6 +227,18 @@ pub(super) enum CapCheck {
     /// No prices exclude the cap. It can still be out of reach.
     Unknown,
     Interrupted,
+}
+
+/// What `Classes::search` has found, for the experiment.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Found {
+    pub(super) rounds: usize,
+    /// The prices of the last solution of the simplex.
+    pub(super) last: Option<Solution<4>>,
+    /// The prices with the lowest value, and that value in rewards.
+    pub(super) best: Option<(Solution<4>, f64)>,
+    /// The least level that the cuts allow, in rewards.
+    pub(super) level: f64,
 }
 
 pub(super) struct Classes<'a> {
@@ -273,13 +296,27 @@ impl<'a> Classes<'a> {
     ///
     /// This holds for the settings of the graph. `HorizonSettings` can have less CP and durability
     /// than the craft, so longer macros can still reach the reward.
+    #[cfg(test)]
     pub(super) fn check_cap(&self, stop: &AtomicFlag) -> CapCheck {
-        // An error means that no prices satisfy the cuts or that a number does not fit. Neither
-        // excludes the cap.
-        self.search(stop).unwrap_or(CapCheck::Unknown)
+        self.check_and_find(stop, false).0
     }
 
-    fn search(&self, stop: &AtomicFlag) -> Result<CapCheck, Unsolved> {
+    /// `check_cap`, and what the search has found. If `converge` is set, the search does not stop
+    /// when it knows that no prices exclude the cap, but only at the best prices.
+    pub(super) fn check_and_find(&self, stop: &AtomicFlag, converge: bool) -> (CapCheck, Found) {
+        let mut found = Found::default();
+        // An error means that no prices satisfy the cuts or that a number does not fit. Neither
+        // excludes the cap.
+        let check = self.search(stop, converge, &mut found);
+        (check.unwrap_or(CapCheck::Unknown), found)
+    }
+
+    fn search(
+        &self,
+        stop: &AtomicFlag,
+        converge: bool,
+        found: &mut Found,
+    ) -> Result<CapCheck, Unsolved> {
         let model = &self.graph.model;
         let sim = &model.settings.simulator_settings;
         let (demand, reward) = model.terms.root(sim);
@@ -300,14 +337,25 @@ impl<'a> Classes<'a> {
             let common = prices.into_iter().fold(denominator, gcd);
             let prices = ClassPrices::new(prices.map(|x| x / common), denominator / common)?;
             let target = i64::from(reward) * i64::from(prices.denominator);
+            found.rounds += 1;
+            found.last = Some(prices.resources());
+            found.level = (level / common) as f64 / f64::from(prices.denominator);
             // No prices give less than this level.
-            if level / common >= target {
+            if level / common >= target && (!converge || found.rounds >= 1000) {
                 return Ok(CapCheck::Unknown);
             }
             match self.value(&prices)? {
                 Value::Finite(value, walk) => {
-                    if add(value, prices.value(start)?)? < target {
+                    let value = add(value, prices.value(start)?)?;
+                    if value < target {
                         return Ok(CapCheck::Excluded(Excluded(())));
+                    }
+                    let reward = value as f64 / f64::from(prices.denominator);
+                    if found.best.is_none_or(|(_, best)| reward < best) {
+                        found.best = Some((prices.resources(), reward));
+                    }
+                    if value <= level / common {
+                        return Ok(CapCheck::Unknown);
                     }
                     cuts.bound(join(start, walk)?)?;
                 }

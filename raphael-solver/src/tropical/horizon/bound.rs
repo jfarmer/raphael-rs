@@ -684,6 +684,7 @@ impl PriceTables {
             }
         }
         added.extend(length, stop, stats)?;
+        crate::probe::count_later_table();
         self.tables.push(added);
         Ok(())
     }
@@ -935,13 +936,19 @@ impl Bound {
         let mut stopped_early = false;
         let small_work =
             PlannedBound::small_work(&settings.simulator_settings, prices.graph.way_count());
+        let values_before = stats.bound_values;
+        let mut end = "full";
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
             match prices.add(price) {
                 Ok(()) => {}
                 Err(BuildError::Interrupted) => return Err(BoundError::Interrupted),
-                Err(_) => break,
+                Err(_) => {
+                    end = "refused";
+                    break;
+                }
             }
+            crate::probe::note(format!("table {:?} {current}", price.coordinates()));
             // A length excluded at any price never becomes feasible again.
             // Only the first surviving length supplies the next price cuts.
             loop {
@@ -973,28 +980,86 @@ impl Bound {
             // `enough` can plan Contour's bound, which takes time too.
             if work > small_work && enough(work) {
                 stopped_early = true;
+                end = "enough";
                 break;
             }
             let Some(proposal) = prices.propose(&mut RootCuts::new(current)) else {
+                end = "tolerance";
                 break;
             };
             price = proposal.price;
             // The first price is enough for easy crafts. For the others, check whether a macro of
             // any length can reach the cap before building more tables.
             if first_price {
-                match Classes::new(&prices.graph).check_cap(stop) {
+                use crate::probe::{self, Second};
+                let classes = Classes::new(&prices.graph);
+                let (check, found) = classes.check_and_find(stop, false);
+                let rounded = |solution: Solution<4>| prices.domain.prices(solution);
+                let last = found.last.and_then(rounded);
+                let best = found.best.and_then(|(solution, _)| rounded(solution));
+                let second = probe::second();
+                let mut converged = None;
+                let show = |p: Option<Prices>| p.map_or([-1; 4], Prices::coordinates);
+                if check == CapCheck::Unknown && (probe::detail() || second == Second::Converged) {
+                    let (_, all) = classes.check_and_find(stop, true);
+                    converged = all.best.and_then(|(solution, _)| rounded(solution));
+                    probe::note(format!(
+                        "converged {} {} {:?} {:?}",
+                        all.rounds,
+                        all.level,
+                        all.best.map_or(-1.0, |(_, value)| value),
+                        show(converged),
+                    ));
+                }
+                probe::note(format!(
+                    "check {check:?} {} {} {:?} {} {:?} {:?} {:?}",
+                    found.rounds,
+                    found.level,
+                    found.best.map_or(-1.0, |(_, value)| value),
+                    root.target / UNIT,
+                    show(last),
+                    show(best),
+                    price.coordinates(),
+                ));
+                let other = match second {
+                    Second::Proposed => None,
+                    Second::Last => last,
+                    Second::Best => best,
+                    Second::Converged => converged,
+                    Second::Given([cp, dur, tick, heart]) => Some(Prices {
+                        cp,
+                        dur,
+                        tick,
+                        heart,
+                    }),
+                };
+                match check {
                     CapCheck::Excluded(proof) => {
                         let proof = settings.exclude_cap(proof).ok_or(BoundError::Unavailable)?;
                         return Err(BoundError::CapExcluded(proof));
                     }
                     CapCheck::Interrupted => return Err(BoundError::Interrupted),
-                    CapCheck::Unknown => {}
+                    CapCheck::Unknown => {
+                        if let Some(other) = other
+                            && prices.tables.iter().all(|table| table.price != other)
+                        {
+                            price = other;
+                        }
+                    }
                 }
             }
         }
         if prices.tables.is_empty() {
             return Err(BoundError::Unavailable);
         }
+        let uppers: Vec<_> = (prices.tables.iter())
+            .map(|table| (table.price.coordinates(), root.upper(table, current)))
+            .collect();
+        crate::probe::note(format!(
+            "end {end} {current} {} {} {uppers:?}",
+            root.target,
+            stats.bound_values - values_before,
+        ));
         // Give up at most one of these prices for longer tables.
         let last_candidate_length = if horizon == DEFAULT_HORIZON {
             plan.extended_horizon(prices.tables.len())
