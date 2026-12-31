@@ -9,7 +9,11 @@ use crate::tropical::layer::{
     EffectsKey, GROUPS, Threads, copy_bytes, for_each_group, most_at_once,
 };
 use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
-use std::{cmp::Reverse, num::NonZeroUsize, sync::Arc};
+use std::{
+    cmp::{Ordering, Reverse},
+    num::NonZeroUsize,
+    sync::Arc,
+};
 use tropical_algebra::skyline::{Kept, Skyline};
 
 /// Labels in the groups of a `Layer`, each sorted by `Label::key`. The groups are separate, so that
@@ -91,33 +95,59 @@ impl SortedLabels {
         if len <= width {
             return Ok((self, Self::default()));
         }
-        let labels = || self.groups.iter().flatten();
-        let mut ranks = memory.buffer(len)?;
-        for group in &self.groups {
-            ranks.extend(group.iter().map(Label::rank));
-        }
+        let threads = Threads::for_labels(len);
+        let mut ranks = memory.zeroed::<u64>(len)?;
+        let mut rest = &mut *ranks;
+        let parts = self.group_counts().map(|count| {
+            let (part, after) = std::mem::take(&mut rest).split_at_mut(count);
+            rest = after;
+            part
+        });
+        for_each_group(self.groups.iter().zip(parts), threads, |(group, ranks)| {
+            for (rank, label) in ranks.iter_mut().zip(group) {
+                *rank = label.rank();
+            }
+            Ok(())
+        })?;
         let (better, &mut rank, _) = ranks.select_nth_unstable_by_key(width - 1, |&x| Reverse(x));
         let better = better.iter().filter(|&&x| x > rank).count();
+        drop(ranks);
         // No two labels have the same rank, key and durability, because one of them would cover
         // the other.
         let tie = |label: &Label| (label.key(), label.durability);
-        let tied = ranks.iter().filter(|&&x| x == rank).count();
-        drop(ranks);
-        let mut ties = memory.buffer(tied)?;
-        for label in labels().filter(|x| x.rank() == rank) {
-            ties.push(tie(label));
+        let mut worse = [0; GROUPS];
+        let mut ties: [Buffer<_>; GROUPS] = Default::default();
+        let parts = worse.iter_mut().zip(&mut ties);
+        for_each_group(self.groups.iter().zip(parts), threads, |(group, parts)| {
+            let (worse, ties) = parts;
+            *ties = memory.buffer(0)?;
+            for label in group {
+                match label.rank().cmp(&rank) {
+                    Ordering::Less => *worse += 1,
+                    Ordering::Equal => ties.push_or_grow(tie(label))?,
+                    Ordering::Greater => {}
+                }
+            }
+            Ok(())
+        })?;
+        let mut all = memory.buffer(ties.iter().map(|ties| ties.len()).sum())?;
+        for ties in &ties {
+            all.extend(ties.iter().copied());
         }
-        let (_, &mut last, _) = ties.select_nth_unstable(width - better - 1);
+        let (_, &mut last, _) = all.select_nth_unstable(width - better - 1);
+        drop(all);
+        let waiting: [usize; GROUPS] =
+            std::array::from_fn(|i| worse[i] + ties[i].iter().filter(|&&tie| tie > last).count());
         drop(ties);
         let waits =
             |label: &Label| label.rank() < rank || (label.rank() == rank && tie(label) > last);
         let (mut best, mut others) = (Self::default(), Self::default());
-        let parts = best.groups.iter_mut().zip(&mut others.groups);
-        for (group, (best, others)) in self.groups.into_iter().zip(parts) {
-            let waiting = group.iter().filter(|label| waits(label)).count();
+        let parts = best.groups.iter_mut().zip(&mut others.groups).zip(waiting);
+        let groups = self.groups.into_iter().zip(parts);
+        for_each_group(groups, threads, |(group, ((best, others), waiting))| {
             if waiting == 0 || waiting == group.len() {
                 *if waiting == 0 { best } else { others } = group;
-                continue;
+                return Ok(());
             }
             *best = memory.buffer(group.len() - waiting)?;
             *others = memory.buffer(waiting)?;
@@ -129,7 +159,8 @@ impl SortedLabels {
                 }
                 .push(label);
             }
-        }
+            Ok(())
+        })?;
         debug_assert_eq!(best.len(), width);
         Ok((best, others))
     }
@@ -318,8 +349,7 @@ impl Layers {
         let join = copy_bytes::<Label>(counts);
         let count = counts.iter().sum::<usize>();
         let split = if count > width.get() {
-            let largest = counts.iter().max().map_or(0, |count| count * LABEL);
-            largest.max(count * size_of::<u64>())
+            (most_at_once(counts) * LABEL).max(count * size_of::<u64>())
         } else {
             0
         };
