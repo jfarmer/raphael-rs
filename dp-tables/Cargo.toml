@@ -13,7 +13,6 @@ bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 rayon = { workspace = true }
 rustc-hash = "2.1.1"
 tropical-algebra = { workspace = true }
-web-time = { workspace = true }
 wide = { workspace = true }
 
 [dev-dependencies]

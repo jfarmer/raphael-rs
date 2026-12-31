@@ -320,29 +320,6 @@ pub(crate) struct Schedule<N, E> {
 }
 
 impl<N: Node, E: Send + Sync> Schedule<N, E> {
-    pub fn sketch(&self, limits: &[(Cost, Cover)]) -> [u64; 6] {
-        let mut sums = [0; 6];
-        sums[5] = self.layers.count as u64;
-        for (moves, layers) in self.graph.parts.moves.iter().zip(&self.node_layers) {
-            let Some(NodeLayers { shift, last }) = *layers else {
-                continue;
-            };
-            let most = i32::from(last - shift);
-            let possible = moves.iter().filter(|outcomes| {
-                let mut edges = outcomes.as_slice().iter();
-                edges.all(|&(_, EdgeId(edge))| limits[edge as usize].0.needs <= most)
-            });
-            let count = moves.iter().map(|m| m.as_slice().len() as u64).sum::<u64>();
-            let possible = possible.map(|m| m.as_slice().len() as u64).sum::<u64>();
-            sums[0] += 1;
-            sums[1] += count;
-            sums[2] += u64::from(last) + 1;
-            sums[3] += count * u64::from(last);
-            sums[4] += possible * u64::from(last);
-        }
-        sums
-    }
-
     pub fn node_order<K: Ord>(mut self, key: impl Fn(&N) -> K) -> Self {
         let nodes = &self.graph.parts.nodes;
         (self.order).sort_by_cached_key(|&NodeId(node)| key(&nodes[node as usize]));
@@ -406,15 +383,12 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             packed
         };
         let moves: Vec<_> = rows.par_iter().map(|&row| moves(row)).collect();
-        crate::probe::stage("pack_moves");
         let merged = Merged::new(rows.iter().zip(moves).map(|(&row, moves)| {
             let NodeId(node) = nodes[row];
             let group = self.reach_groups[node as usize];
             (most_cover::RowId(row), group, moves.into_iter())
         }));
-        crate::probe::stage("merge_rows");
         let reach = Reach::new(&merged, self.layers.count - 1, scratch)?;
-        crate::probe::stage("reach");
         let strips = reach.strips(shape.demand.into());
         strips.ok_or(BuildError::NoWalk(NoWalk(())))
     }
@@ -444,10 +418,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             owners,
             shared_moves: None,
         };
-        crate::probe::stage("rows");
-        let shape = shape.sort_rows();
-        crate::probe::stage("row_order");
-        shape
+        shape.sort_rows()
     }
 }
 
@@ -579,11 +550,6 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         let rows = self.rows.nodes.iter().zip(&self.rows.last);
         let rows = rows.map(|(&node, &last)| (last, self.move_count_of(node)));
         self.layout.updates(filled, rows)
-    }
-
-    /// For the experiment.
-    pub fn most_demand(&self) -> u64 {
-        self.demand.into()
     }
 
     /// The most cells that a table has for one amount of budget. A solver uses this to decide how many
