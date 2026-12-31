@@ -132,6 +132,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        run: [1, 2]
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
       - uses: actions/checkout@v7
@@ -142,9 +143,11 @@ jobs:
           name: site
           path: web-bench/site
       - name: Solve
-        run: python3 web-bench/bench.py ${{ matrix.part }} 20 results-${{ matrix.part }}.jsonl
+        env:
+          RUN: ${{ matrix.run }}
+        run: python3 web-bench/bench.py ${{ matrix.part }} 20 results-${{ matrix.run }}-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: results-${{ matrix.part }}
-          path: results-${{ matrix.part }}.jsonl
+          name: results-${{ matrix.run }}-${{ matrix.part }}
+          path: results-${{ matrix.run }}-${{ matrix.part }}.jsonl

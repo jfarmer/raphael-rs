@@ -1,11 +1,15 @@
-"""analyze.py <folder with results-*.jsonl>: the first and the second solve of each craft, as paired log ratios with bootstrap intervals that resample machines and then crafts."""
+"""analyze.py <folder with results-*.jsonl> [runs, such as 1,2]: the times of a craft are the means of the runs. the first and the second solve of each craft, as paired log ratios with bootstrap intervals that resample machines and then crafts."""
 import collections,glob,json,math,random,re,statistics as st,sys
 sys.path.insert(0,sys.path[0]+'/../bench-reads'); import run
 NAMES=['under 10 ms','10 to 100 ms','0.1 to 1 s','1 s and more','adversarial','node limit']; N=len(NAMES); PAIRS=[('new','base'),('base-again','base'),('new','base-again')]
 S=run.saved(); C=[sum(run.group(r['seconds'])==g for r in S.values()) for g in range(4)]
 jobs=collections.defaultdict(lambda:collections.defaultdict(dict)); ends=collections.Counter()
 for f in sorted(glob.glob(sys.argv[1]+'/**/results-*.jsonl',recursive=True)):
-    for r in map(json.loads,open(f)): jobs[r['job']][r['craft']][r['version']]=r; ends[NAMES[r['group']],r['version'],r['end'][:60]]+=1
+    for r in map(json.loads,open(f)):
+        if len(sys.argv)>2 and str(r.get('run',0)) not in sys.argv[2].split(','): continue
+        jobs[r['job']][r['craft']].setdefault(r['version'],[]).append(r); ends[NAMES[r['group']],r['version'],r['end'][:60]]+=1
+def merge(v): return dict(v[0],end='finished' if all(r['end']=='finished' for r in v) else 'failed',answers=[a for r in v for a in r['answers']],seconds=[st.fmean(r['seconds'][i] for r in v) for i in(0,1)] if all(len(r['seconds'])>1 for r in v) else [],bytes=max(r['bytes'] for r in v))
+jobs={j:{c:{k:merge(v) for k,v in x.items()} for c,x in y.items()} for j,y in jobs.items()}
 print('ends:',{k:v for k,v in ends.items() if k[2]!='finished'} or 'all finished',sum(ends.values()),'pages; machines',collections.Counter((r['cpu'],r['cpus'],r['threads']) for j in jobs.values() for c in j.values() for r in list(c.values())[:1]))
 good={j:[c for c in v.values() if len(c)==3 and all(r['end']=='finished' for r in c.values())] for j,v in jobs.items()}
 all_=[c for v in good.values() for c in v]; print(len(all_),'crafts with all three versions')
