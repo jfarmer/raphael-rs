@@ -1,6 +1,7 @@
 //! The fill. Each cell gets the best over all moves of an earlier cell plus the score of the move.
 use crate::{
     BLOCK, Complete, Encoding, Node, Outcomes, Plan,
+    cells::TOGETHER,
     graph::EdgeId,
     layout::Strip,
     memory::{Buffer, MemoryBudget, OutOfMemory},
@@ -403,10 +404,24 @@ impl<N: Node, C: Encoding> Plan<N, C> {
                     cells.fill(self.nothing());
                 }
                 let (singles, pairs) = moves(row);
+                let mut waiting = [(&[][..], None); TOGETHER];
+                let mut count = 0;
                 for m in singles {
-                    if let Some(source) = source(m) {
+                    let Some(source) = source(m) else { continue };
+                    if source.covered > 0 || source.cells.len() < BLOCK {
                         source.raise(self.cells, cells);
+                        continue;
                     }
+                    waiting[count] = (source.cells, Some(source.weight));
+                    count += 1;
+                    if count == TOGETHER {
+                        raise_together(self.cells, cells, waiting);
+                        count = 0;
+                    }
+                }
+                for (from, weight) in &waiting[..count] {
+                    let weight = weight.expect("the first moves are set");
+                    self.cells.raise(&mut cells[..from.len()], from, weight);
                 }
                 for [a, b] in pairs {
                     if let (Some(a), Some(b)) = (source(a), source(b)) {
@@ -414,6 +429,27 @@ impl<N: Node, C: Encoding> Plan<N, C> {
                     }
                 }
             });
+    }
+}
+
+/// Raise `row` with several moves that cover nothing. Each one has at least `BLOCK` cells.
+#[inline]
+fn raise_together<C: Encoding>(
+    encoding: C,
+    row: &mut [C::Cell],
+    moves: [(&[C::Cell], Option<C::Weight>); TOGETHER],
+) {
+    let moves = moves.map(|(from, weight)| (from, weight.expect("all moves are set")));
+    let common = moves.map(|(from, _)| from.len());
+    let common = common.into_iter().min().unwrap_or(0);
+    let first = moves.map(|(from, weight)| (&from[..common], weight));
+    encoding.raise_together(&mut row[..common], first);
+    for (from, weight) in moves {
+        if from.len() > common {
+            // Raising a cell twice changes nothing, and a whole block is faster than single cells.
+            let rest = common.min(from.len() - BLOCK)..from.len();
+            encoding.raise(&mut row[rest.clone()], &from[rest], weight);
+        }
     }
 }
 

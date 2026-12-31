@@ -1,10 +1,13 @@
 //! How a cell stores a bound. An encoding is a value and not only a type, because `Capped` needs its
 //! cap.
 use bytemuck::Zeroable;
-use wide::u16x8;
+use wide::{i32x8, u16x8};
 
 /// The number of cells that `Encoding::raise` handles together.
 pub const BLOCK: usize = 8;
+
+/// The number of moves of `Encoding::raise_together`.
+pub const TOGETHER: usize = 4;
 
 pub trait Encoding: Copy + Send + Sync {
     type Cell: Copy + Send + Sync + Zeroable;
@@ -53,6 +56,19 @@ pub trait Encoding: Copy + Send + Sync {
         );
     }
 
+    /// `raise` for several moves in one pass over `row`. All slices must have the same length, which
+    /// is at least `BLOCK`.
+    #[inline]
+    fn raise_together(
+        self,
+        row: &mut [Self::Cell],
+        from: [(&[Self::Cell], Self::Weight); TOGETHER],
+    ) {
+        for (from, weight) in from {
+            self.raise(row, from, weight);
+        }
+    }
+
     /// `raise` for a block of a move with two outcomes. Each cell gets the worse one.
     #[inline]
     fn raise_to_worse(
@@ -92,6 +108,31 @@ fn raise_blocks<T: Copy>(
     // The last block overlaps the one before it. Raising a cell twice changes nothing.
     if !is_whole && let Some(block) = row.last_chunk_mut() {
         raise_block(block, last);
+    }
+}
+
+/// Raise each block of `row` to the blocks next to it in `from`. All slices must have the same length,
+/// which is at least `BLOCK`.
+#[inline]
+fn raise_blocks_together<T: Copy>(
+    row: &mut [T],
+    from: [&[T]; TOGETHER],
+    raise: impl Fn(&mut [T; BLOCK], [&[T; BLOCK]; TOGETHER]),
+) {
+    let from = from.map(|from| &from[..row.len()]);
+    let [a, b, c, d] = from.map(|from| from.as_chunks().0);
+    let (blocks, rest) = row.as_chunks_mut();
+    let is_whole = rest.is_empty();
+    let sources = a.iter().zip(b).zip(c).zip(d);
+    for (block, (((a, b), c), d)) in blocks.iter_mut().zip(sources) {
+        raise(block, [a, b, c, d]);
+    }
+    // The last block overlaps the one before it. Raising a cell twice changes nothing.
+    if !is_whole && let Some(block) = row.last_chunk_mut() {
+        raise(
+            block,
+            from.map(|from| from.last_chunk().expect("the slices have the same length")),
+        );
     }
 }
 
@@ -141,6 +182,16 @@ impl Encoding for Points {
     #[inline]
     fn worse(self, a: i32, b: i32) -> i32 {
         a.min(b)
+    }
+
+    #[inline]
+    fn raise_together(self, row: &mut [i32], from: [(&[i32], i32); TOGETHER]) {
+        let weights = from.map(|(_, weight)| i32x8::splat(weight));
+        raise_blocks_together(row, from.map(|(from, _)| from), |block, from| {
+            let earned = std::array::from_fn(|i| i32x8::new(*from[i]) + weights[i]);
+            let [a, b, c, d]: [i32x8; TOGETHER] = earned;
+            *block = i32x8::new(*block).max(a.max(b)).max(c.max(d)).to_array();
+        });
     }
 
     fn is_at_least(self, a: i32, b: i32) -> bool {
@@ -235,6 +286,29 @@ impl Encoding for Capped {
         } else {
             raise_blocks(row, from, raise, |to, from| {
                 store(to, earn_all(*from, added))
+            });
+        }
+    }
+
+    #[inline]
+    fn raise_together(self, row: &mut [u16], from: [(&[u16], u16); TOGETHER]) {
+        let weights = from.map(|(_, weight)| u16x8::splat(weight));
+        let all_have_walks = from.iter().all(|(from, _)| from.last() != Some(&0));
+        let from = from.map(|(from, _)| from);
+        let best = |row: &[u16; BLOCK], [a, b, c, d]: [u16x8; TOGETHER]| {
+            u16x8::new(*row).max(a.max(b)).max(c.max(d)).to_array()
+        };
+        if all_have_walks {
+            raise_blocks_together(row, from, |block, from| {
+                let earned = |i: usize| u16x8::new(*from[i]).saturating_add(weights[i]);
+                *block = best(block, std::array::from_fn(earned));
+            });
+        } else {
+            raise_blocks_together(row, from, |block, from| {
+                *block = best(
+                    block,
+                    std::array::from_fn(|i| earn_all(*from[i], weights[i])),
+                );
             });
         }
     }
