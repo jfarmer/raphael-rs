@@ -31,7 +31,7 @@ use durability::{DurabilityGraph, ProgressInSteps};
 use length::FixedLength;
 use raphael_sim::{Action, Effects, Settings, SimulationState};
 use rayon::prelude::*;
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use settings::{CapExcluded, HorizonSettings};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -270,7 +270,7 @@ impl Label {
             state.unreliable_quality,
         ]);
         let effects = without_timers(state.effects).into_bits();
-        (FxBuildHasher.hash_one((effects, numbers, self.slow_steps)) >> 32) as u32
+        FxBuildHasher.hash_one((effects, numbers, self.slow_steps)) as u32
     }
     /// Whether this unfinished macro can still be better than the finished macro `best`, which has
     /// the same length. It still needs a final synthesis, which is a slow step.
@@ -352,33 +352,38 @@ fn prune(same_depth: &mut SameDepth<Label>) {
 /// and removes few more labels. The labels must be those that `prune` keeps, so that no two of
 /// them cover each other. If there is no memory, keep all labels.
 fn remove_shorter_timers(same_depth: &mut SameDepth<Label>, rule: WasteNotRule) {
+    const NONE: u32 = u32::MAX;
     let labels = same_depth.as_mut_slice();
-    // The fingerprint and the index of each label.
-    let mut order: Vec<u64> = Vec::new();
-    if u32::try_from(labels.len()).is_err() || order.try_reserve_exact(labels.len()).is_err() {
+    let len = labels.len();
+    // The last label with each fingerprint, and for each label the one before it.
+    let mut last = FxHashMap::default();
+    let mut previous = Vec::new();
+    let mut covered = Vec::new();
+    if len > NONE as usize
+        || last.try_reserve(len).is_err()
+        || previous.try_reserve_exact(len).is_err()
+        || covered.try_reserve_exact(len).is_err()
+    {
         return;
     }
-    let indexed = labels.iter().zip(0u64..);
-    order.extend(indexed.map(|(v, i)| u64::from(v.fingerprint()) << 32 | i));
-    order.par_sort_unstable();
-    let index = |entry: u64| entry as u32 as usize;
-    let mut removed = Vec::new();
-    for run in order.chunk_by(|a, b| a >> 32 == b >> 32) {
-        for &x in run {
-            let covers_x = |&y: &u64| x != y && labels[index(y)].covers(&labels[index(x)], rule);
-            if run.iter().any(covers_x) {
-                if removed.try_reserve(1).is_err() {
-                    return;
-                }
-                removed.push(index(x));
+    for (x, i) in labels.iter().zip(0..) {
+        let last = last.entry(x.fingerprint()).or_insert(NONE);
+        let mut other = *last;
+        let mut x_is_covered = false;
+        while other != NONE && !x_is_covered {
+            let y = &labels[other as usize];
+            x_is_covered = y.covers(x, rule);
+            if x.covers(y, rule) {
+                covered[other as usize] = true;
             }
+            other = previous[other as usize];
         }
+        covered.push(x_is_covered);
+        previous.push(std::mem::replace(last, i));
     }
-    removed.sort_unstable();
-    let mut removed = removed.into_iter().peekable();
     let mut used = 0;
-    for i in 0..labels.len() {
-        if removed.next_if_eq(&i).is_none() {
+    for i in 0..len {
+        if !covered[i] {
             labels[used] = labels[i];
             used += 1;
         }
