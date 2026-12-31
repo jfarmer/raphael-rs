@@ -1,0 +1,50 @@
+<!doctype html>
+<script type="module">
+  // Solves one craft at least twice and up to `runs` times and posts the results to `bench.py`.
+  const query = new URLSearchParams(location.search);
+  const id = query.get("id"), craft = query.get("craft"), limit = 1000 * query.get("limit"), runs = query.get("runs");
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  const out = { answers: [], seconds: [], logs: [], stats: [], bytes: null, threads: null, end: "finished" };
+  try {
+    const module = await import(`./${query.get("version")}/web_bench.js`);
+    const { memory } = await module.default({});
+    out.threads = 4;
+    out.cores = navigator.hardwareConcurrency;
+    await module.initThreadPool(out.threads);
+    await sleep(Number(query.get("wait") ?? 0));
+    const begin = performance.now();
+    while (out.end === "finished" && out.seconds.length < runs && (out.seconds.length < 2 || performance.now() - begin < 2000)) {
+      const start = performance.now();
+      let asked = start, interrupted = false, result;
+      module.start(craft);
+      while (!(result = module.result())) {
+        await sleep(5);
+        const now = performance.now();
+        if (now - start > limit && !interrupted) { module.interrupt(); interrupted = true; }
+        if (now - start > limit + 8000) break;
+        // A panic in a worker does not reach this page, so ask `bench.py`, which reads the log of Chrome.
+        if (now - asked > 500) {
+          asked = now;
+          if (await (await fetch(`/crashed?id=${id}`)).text() === "1") { out.end = "crashed"; break; }
+        }
+      }
+      // The memory never shrinks, so only the first solve tells what one solve needs.
+      out.bytes ??= memory.buffer.byteLength;
+      if (interrupted) out.end = "stopped";
+      if (!result || out.end !== "finished") break;
+      const [answer, seconds, logs, stats] = result.split(";");
+      out.answers.push(answer);
+      out.seconds.push(Number(seconds));
+      out.logs.push(JSON.parse(logs));
+      // The numbers of `Statistics`.
+      out.stats.push(stats.match(/\d+/g).map(Number));
+    }
+  } catch (error) {
+    out.end = `error: ${error}`;
+  }
+  const next = await (await fetch(`/done?id=${id}`, { method: "POST", body: JSON.stringify(out) })).text();
+  if (next) {
+    query.set("craft", next);
+    location.search = query;
+  }
+</script>
