@@ -9,7 +9,7 @@
     const module = await import("./solver/web_bench.js");
     const { memory } = await module.default({});
     await module.initThreadPool(job.threads);
-    await sleep(300);
+    await sleep(1000 * job.wait + 300);
     for (const craft of job.crafts) {
       const start = performance.now();
       let interrupted = false, result;
