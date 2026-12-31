@@ -6,6 +6,7 @@ use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
 
 use crate::actions::ActionCombo;
+use crate::probe::{id, timed};
 use dp_tables::label_list::{LabelList, append};
 
 pub(super) const GROUPS: usize = 16;
@@ -59,7 +60,7 @@ const _: () = assert!(KEY_FACTOR % 2 == 1);
 /// Different effects have different keys, because the factor is odd. The high bits depend on
 /// all effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct EffectsKey(u64);
+pub(super) struct EffectsKey(pub u64);
 
 impl EffectsKey {
     pub fn new(effects: Effects) -> Self {
@@ -141,15 +142,18 @@ impl<L: PendingLabel + Send> Layer<L> {
         let small = self.count() <= SMALL_LAYER;
         let prune =
             |(group, pruned): (&mut LabelList<L>, &mut Vec<L>)| -> Result<(), TryReserveError> {
-                let mut labels = SameDepth(std::mem::take(group).into_vec()?);
+                let list = std::mem::take(group);
+                let mut labels = SameDepth(timed(const { id("cpu_collect") }, || list.into_vec())?);
                 L::prune(&mut labels, rule);
                 *pruned = labels.0;
                 // `prune` often removes more than half of the labels. Free that memory before the
                 // same thread copies the next group, unless there is no memory for the copy.
-                let mut kept = Vec::new();
-                if pruned.len() < pruned.capacity() && append(&mut kept, pruned).is_ok() {
-                    *pruned = kept;
-                }
+                timed(const { id("cpu_shrink") }, || {
+                    let mut kept = Vec::new();
+                    if pruned.len() < pruned.capacity() && append(&mut kept, pruned).is_ok() {
+                        *pruned = kept;
+                    }
+                });
                 Ok(())
             };
         let mut groups: [Vec<L>; GROUPS] = Default::default();

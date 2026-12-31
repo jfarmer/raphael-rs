@@ -6,6 +6,7 @@ mod expand;
 mod layers;
 mod progress;
 mod quality_bound;
+mod variants;
 
 #[cfg(test)]
 use std::cmp::Reverse;
@@ -27,6 +28,7 @@ use crate::{
 use crate::{
     SolverException,
     actions::ActionCombo,
+    probe::{COUNT, VARIANTS, id, is, timed},
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
@@ -84,7 +86,8 @@ pub(super) fn best_at_any_length(
 ) -> Result<Candidate, SolverException> {
     let _timer = ScopedTimer::new("Tropical / Contour");
     query.drop_bound_if_out_of_memory();
-    let best = solve(query, stats)?;
+    crate::probe::reset();
+    let best = timed(const { id("contour") }, || solve(query, stats))?;
     if query.stop().is_set() {
         return Err(SolverException::Interrupted);
     }
@@ -139,8 +142,16 @@ impl PendingLabel for Label {
 
     fn prune(labels: &mut SameDepth<Self>, ceiling: Ceiling) {
         let sorted = labels.as_mut_slice();
-        order_labels(sorted);
-        let used = skyline::remove_covered(sorted, Steps::Same(ceiling));
+        if is(COUNT) {
+            variants::count_prune(sorted, ceiling);
+        }
+        if is(VARIANTS) {
+            variants::time_variants(sorted, ceiling);
+        }
+        timed(const { id("cpu_sort") }, || order_labels(sorted));
+        let used = timed(const { id("cpu_cover") }, || {
+            skyline::remove_covered(sorted, Steps::Same(ceiling))
+        });
         labels.truncate(used);
     }
 }

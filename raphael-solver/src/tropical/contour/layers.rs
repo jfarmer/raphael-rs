@@ -1,5 +1,6 @@
 //! The labels of one depth and the history of expanded ones.
 use super::{Label, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling};
+use crate::probe::{self, count, id, timed};
 use crate::tropical::layer::{EffectsKey, GROUPS, SMALL_LAYER};
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::Arc};
@@ -152,7 +153,12 @@ fn into_sources(
 ) -> Result<SortedLabels, TryReserveError> {
     let (depth, mut layer) = queued.into_depth_and_layer();
     let small = layer.count() + waiting.len() <= SMALL_LAYER;
-    layer.retain(|label| cut.eligible(label.upper, depth));
+    probe::set_large(!small);
+    count(const { id("takes") }, || 1);
+    count(const { id("new") }, || layer.count());
+    timed(const { id("cut_new") }, || {
+        layer.retain(|label| cut.eligible(label.upper, depth))
+    });
     let (last_depth, last) = &expanded.last;
     let last = if last_depth + 1 == depth {
         last.as_slice()
@@ -170,28 +176,49 @@ fn into_sources(
     // expanded before this pass, so only `last` and the new labels can cover them.
     let add_waiting = |(mut new, waiting): (Vec<Label>, &[Label])| {
         let mut old = Vec::new();
-        old.try_reserve_exact(waiting.len())?;
-        old.extend((waiting.iter()).filter(|label| cut.eligible(label.upper, depth)));
-        remove_covered(last, &mut old, Steps::Fewer);
-        remove_covered(shorter, &mut new, Steps::Fewer);
-        remove_covered(same, &mut new, steps);
-        remove_covered(&old, &mut new, steps);
-        remove_covered(&new, &mut old, steps);
+        timed(const { id("cpu_back") }, || {
+            old.try_reserve_exact(waiting.len())?;
+            old.extend((waiting.iter()).filter(|label| cut.eligible(label.upper, depth)));
+            Ok::<_, TryReserveError>(())
+        })?;
+        count(const { id("pruned") }, || new.len());
+        timed(const { id("cpu_last_waiting") }, || {
+            remove_covered(last, &mut old, Steps::Fewer)
+        });
+        timed(const { id("cpu_new_shorter") }, || {
+            remove_covered(shorter, &mut new, Steps::Fewer)
+        });
+        count(const { id("after_shorter") }, || new.len());
+        timed(const { id("cpu_new_same") }, || {
+            remove_covered(same, &mut new, steps)
+        });
+        count(const { id("after_same") }, || new.len());
+        timed(const { id("cpu_new_waiting") }, || {
+            remove_covered(&old, &mut new, steps)
+        });
+        count(const { id("after_waiting") }, || new.len());
+        timed(const { id("cpu_waiting_new") }, || {
+            remove_covered(&new, &mut old, steps)
+        });
         Ok::<_, TryReserveError>((old, new))
     };
-    let new = layer.prune(ceiling)?.into_groups();
-    let groups: Vec<_> = if small {
-        let groups = new.into_iter().zip(waiting.groups());
-        groups.map(add_waiting).collect::<Result<_, _>>()?
-    } else {
-        let groups = new.into_par_iter().zip(waiting.groups());
-        groups.map(add_waiting).collect::<Result<_, _>>()?
-    };
-    drop(waiting);
-    let groups: Vec<_> = (groups.iter())
+    let new = timed(const { id("prune_new") }, || layer.prune(ceiling))?.into_groups();
+    let groups: Vec<_> = timed(const { id("compare") }, || {
+        if small {
+            let groups = new.into_iter().zip(waiting.groups());
+            groups.map(add_waiting).collect::<Result<_, _>>()
+        } else {
+            let groups = new.into_par_iter().zip(waiting.groups());
+            groups.map(add_waiting).collect::<Result<_, _>>()
+        }
+    })?;
+    timed(const { id("free") }, || drop(waiting));
+    let slices: Vec<_> = (groups.iter())
         .map(|(old, new)| (old.as_slice(), new.as_slice()))
         .collect();
-    SortedLabels::merge(&groups)
+    let merged = timed(const { id("merge") }, || SortedLabels::merge(&slices));
+    timed(const { id("free") }, || drop(groups));
+    merged
 }
 
 /// Add empty rows until `rows` has the index `row`.
@@ -308,14 +335,16 @@ impl Layers {
         grow(&mut self.waiting, row)?;
         let waiting = std::mem::take(&mut self.waiting[row]);
         let sources = into_sources(queued, waiting, cut, ceiling, &self.expanded)?;
-        let (sources, waiting) = sources.split(width)?;
+        let (sources, waiting) = timed(const { id("split") }, || sources.split(width))?;
         self.waiting[row] = waiting;
         // A later pass finds new labels of this depth only if labels of a shorter length wait. Only
         // new labels are compared with the rows before this depth.
-        if self.waiting[..row].iter().all(SortedLabels::is_empty) {
-            self.expanded.free_before(depth);
-        }
-        self.expanded.add(depth, sources)
+        timed(const { id("history") }, || {
+            if self.waiting[..row].iter().all(SortedLabels::is_empty) {
+                self.expanded.free_before(depth);
+            }
+            self.expanded.add(depth, sources)
+        })
     }
 }
 

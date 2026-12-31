@@ -3,6 +3,7 @@
 //! macro is optimal when no label waits.
 use std::{collections::TryReserveError, num::NonZeroUsize};
 
+use crate::probe::{COUNT, count, id, is, timed};
 use crate::{SolverException, actions::ActionCombo};
 
 use super::{
@@ -77,7 +78,9 @@ impl<'a> Beam<'a> {
         while let Some(layer) = self.next_length()? {
             let depth = layer.depth();
             let cut = self.score_to_beat();
-            let best = self.layers.take_best(layer, width, cut, ceiling)?;
+            let best = timed(const { id("take_best") }, || {
+                self.layers.take_best(layer, width, cut, ceiling)
+            })?;
             self.expand(best.as_slice(), depth, cut, stats)?;
         }
         Ok(())
@@ -96,6 +99,7 @@ impl<'a> Beam<'a> {
         let sim = &self.query.settings().simulator_settings;
         for child in children {
             if child.progress >= sim.max_progress {
+                count(const { id("finished") }, || 1);
                 let steps = child.action.map_or(0, ActionCombo::steps);
                 let score = Score {
                     quality: child.quality,
@@ -134,7 +138,9 @@ impl<'a> Beam<'a> {
     ) -> Result<(), SolverException> {
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        let recorded = self.trace.record(prefixes, |label| label.entry())?;
+        let recorded = timed(const { id("record") }, || {
+            self.trace.record(prefixes, |label| label.entry())
+        })?;
         for block in recorded.chunks(BLOCK) {
             if self.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
@@ -147,13 +153,20 @@ impl<'a> Beam<'a> {
                 depth,
                 cut,
             );
-            let batches = expansion.block(&block)?;
+            let batches = timed(const { id("expand") }, || expansion.block(&block))?;
+            if is(COUNT) {
+                super::variants::count_batches(&batches, self.quality_bound.ceiling());
+            }
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
-            self.accept_all(depth, batches, stats)?;
+            timed(const { id("accept") }, || {
+                self.accept_all(depth, batches, stats)
+            })?;
             if self.pending.exceeds_limit() {
                 // A label that is dominated now cannot lead to a better result than the label
                 // that dominates it, so it does not have to wait until its layer is taken.
-                self.pending.prune(self.quality_bound.ceiling())?;
+                timed(const { id("prune_pending") }, || {
+                    self.pending.prune(self.quality_bound.ceiling())
+                })?;
             }
         }
         self.query.report(stats.expanded_labels);

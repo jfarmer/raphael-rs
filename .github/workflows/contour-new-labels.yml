@@ -1,0 +1,61 @@
+name: New labels of Contour
+
+on:
+  push:
+    branches: ["bench/contour-new-labels"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    if: contains(github.event.head_commit.message, '[phases]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build the programs
+        run: |
+          export RUSTFLAGS=-Ctarget-cpu=x86-64-v2
+          mkdir program
+          git worktree add ../base e5649504
+          cp -r label-probe ../base/
+          (cd ../base/label-probe && rustup toolchain install && cargo build --release)
+          (cd label-probe && cargo build --release --features probe)
+          cp ../base/label-probe/target/release/label-probe program/base
+          cp label-probe/target/release/label-probe program/probe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: program
+
+  measure:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+          path: program
+      - run: |
+          chmod +x program/base program/probe
+          python3 label-probe/measure.py program/base program/probe label-probe/crafts.json ${{ matrix.machine }} 5 results-${{ matrix.machine }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.machine }}
+          path: results-${{ matrix.machine }}.jsonl
