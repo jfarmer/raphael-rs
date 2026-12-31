@@ -183,12 +183,19 @@ struct Source<'a, C: Encoding> {
     covered_value: C::Cell,
     /// The earlier cells for the next columns.
     cells: &'a [C::Cell],
+    /// The column after the last one with a walk.
+    end: usize,
     weight: C::Weight,
+}
+
+/// Round up to whole blocks, but not above `most`.
+fn whole_blocks(columns: usize, most: usize) -> usize {
+    columns.next_multiple_of(BLOCK).min(most)
 }
 
 impl<C: Encoding> Source<'_, C> {
     /// The column after the last one with a value.
-    fn end(&self) -> usize {
+    fn cells_end(&self) -> usize {
         self.covered + self.cells.len()
     }
 
@@ -215,7 +222,7 @@ impl<C: Encoding> Source<'_, C> {
     #[inline(never)]
     fn raise_to_worse(&self, other: &Self, encoding: C, row: &mut [C::Cell]) {
         // From this column on, one of the moves gives nothing.
-        let end = self.end().min(other.end());
+        let end = self.cells_end().min(other.cells_end());
         let row = &mut row[..end];
         let first = self.covered.max(other.covered).min(end);
         let worse = |column| {
@@ -293,11 +300,11 @@ impl<'a, C: Encoding> Earlier<'a, C> {
         // Most moves cover nothing.
         if cover == 0 && !m.child.ends() {
             let Range { start, end } = self.uncovered;
-            let end = end.min(filled);
-            return (start < end).then(|| Source {
+            return (start < filled).then(|| Source {
                 covered: 0,
                 covered_value: encoding.most(),
-                cells: &self.cells[first + start..first + end],
+                cells: &self.cells[first + start..][..whole_blocks(filled - start, end - start)],
+                end: end.min(filled) - start,
                 weight: m.weight,
             });
         }
@@ -310,16 +317,18 @@ impl<'a, C: Encoding> Earlier<'a, C> {
         let start = usize::from(end.is_some());
         let covered = (cover + start).saturating_sub(self.offset).min(self.width);
         // The first column of the child that the new row reads.
-        let start = start.max(self.offset.saturating_sub(cover)).min(filled);
+        let start = start.max(self.offset.saturating_sub(cover)).min(row.len());
         let value = match end {
             Some(end) => encoding.better(row[0], end),
             None => self.before.unwrap_or(row[0]),
         };
-        let size = (self.width - covered).min(filled - start);
+        let size = (self.width - covered).min(row.len() - start);
+        let filled = filled.saturating_sub(start);
         Some(Source {
             covered,
             covered_value: encoding.earn(value, m.weight),
-            cells: &row[start..][..size],
+            cells: &row[start..][..whole_blocks(filled, size)],
+            end: covered + filled.min(size),
             weight: m.weight,
         })
     }
@@ -431,13 +440,13 @@ impl<N: Node, C: Encoding> Plan<N, C> {
                 };
                 for m in singles {
                     if let Some(source) = source(m) {
-                        end = end.max(source.end());
+                        end = end.max(source.end);
                         source.raise(self.cells, cells);
                     }
                 }
                 for [a, b] in pairs {
                     if let (Some(a), Some(b)) = (source(a), source(b)) {
-                        end = end.max(a.end().min(b.end()));
+                        end = end.max(a.end.min(b.end));
                         a.raise_to_worse(&b, self.cells, cells);
                     }
                 }

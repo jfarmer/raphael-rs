@@ -233,8 +233,20 @@ impl Encoding for Capped {
                 store(to, u16x8::new(*from).saturating_add(added));
             });
         } else {
+            // The fill leaves out the blocks without walks, so mostly only the last block has them.
+            let most = from.len().saturating_sub(BLOCK);
+            let checked = if most > 0 && from[most - 1] != 0 {
+                most
+            } else {
+                0
+            };
+            let (row, row_end) = row.split_at_mut(checked);
+            let (from, from_end) = from.split_at(checked);
             raise_blocks(row, from, raise, |to, from| {
-                store(to, earn_all(*from, added))
+                store(to, u16x8::new(*from).saturating_add(added));
+            });
+            raise_blocks(row_end, from_end, raise, |to, from| {
+                store(to, earn_all(*from, added));
             });
         }
     }
