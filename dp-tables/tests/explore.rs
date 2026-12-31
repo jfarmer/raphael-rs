@@ -183,6 +183,40 @@ fn a_graph_cannot_be_used_after_an_error_and_frees_its_memory() {
 }
 
 #[test]
+#[should_panic(expected = "an earlier batch returned an error")]
+fn a_graph_does_not_finish_after_an_interruption_even_with_all_moves() {
+    let stop = AtomicFlag::new();
+    let mut graph = GraphBuilder::new(0, 1, &MemoryBudget::unlimited(), &stop).unwrap();
+    let append = |()| {
+        stop.set();
+        Ok([Single((0, ()))])
+    };
+    let result = graph.next_batch().unwrap().expand_with(|_| (), append);
+    assert_eq!(result, Err(BuildError::Interrupted));
+    graph.finish();
+}
+
+#[test]
+fn an_interrupted_batch_expands_nothing() {
+    let stop = AtomicFlag::new();
+    let mut graph = GraphBuilder::<_, ()>::new(0, 1, &MemoryBudget::unlimited(), &stop).unwrap();
+    let batch = graph.next_batch().unwrap();
+    stop.set();
+    let result = batch.expand(|_| -> [_; 0] { unreachable!() });
+    assert_eq!(result, Err(BuildError::Interrupted));
+}
+
+#[test]
+fn a_node_above_the_limit_needs_no_memory() {
+    let stop = AtomicFlag::new();
+    // The map of the nodes is full with 7 of them, and the budget is too small for a larger one.
+    let mut graph = GraphBuilder::new(0, 7, &MemoryBudget::new(400), &stop).unwrap();
+    let batch = graph.next_batch().unwrap();
+    let result = batch.expand(|_| (1..8).map(|to| Single((to, ()))));
+    assert_eq!(result, Err(BuildError::Refused(Refusal::TooManyNodes)));
+}
+
+#[test]
 fn interruption_during_expansion_skips_append() {
     let stop = AtomicFlag::new();
     let mut appended = false;

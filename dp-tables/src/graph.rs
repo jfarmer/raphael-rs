@@ -6,7 +6,6 @@ use crate::{
 };
 use rustc_hash::FxHashMap;
 use std::{
-    collections::hash_map::Entry,
     hash::Hash,
     sync::{
         Arc,
@@ -245,7 +244,7 @@ const BATCH: usize = 1 << 12;
 /// # let (memory, stop) = (MemoryBudget::unlimited(), AtomicFlag::new());
 /// let mut graph = GraphBuilder::new(1_u32, 100, &memory, &stop)?;
 /// while let Some(batch) = graph.next_batch() {
-///     batch.expand(|node| [2 * node, node + 1].map(|to| Single((to.min(20), ()))))?;
+///     batch.expand(|node| (2 * node..2 * node + 2).filter(|&to| to <= 20).map(|to| Single((to, ()))))?;
 /// }
 /// assert_eq!(graph.finish().node_count(), 20);
 /// # Ok::<_, dp_tables::BuildError>(())
@@ -261,8 +260,8 @@ pub struct GraphBuilder<'s, N, E> {
     // Consecutive outcomes often lead to the same node. Skip the second lookup.
     last: (N, NodeId),
     limit: usize,
-    /// Whether adding the moves of a batch has begun and not ended.
-    incomplete: bool,
+    /// Whether a batch has begun to expand and not ended, or returned an error.
+    poisoned: bool,
 }
 
 /// The next nodes that a solver expands.
@@ -302,8 +301,8 @@ impl<N: Node, E> Batch<'_, '_, N, E> {
     ///
     /// # Errors
     ///
-    /// Returns [`BuildError::Interrupted`] if `stop` is set after the calls of `expand` or after the moves
-    /// of any node. This takes priority over an error with the same node.
+    /// Returns [`BuildError::Interrupted`] if `stop` is set before or after the calls of `expand`, or after
+    /// the moves of any node. This takes priority over an error with the same node.
     /// Returns the errors of `append`. The graph is refused with [`Refusal::TooManyNodes`] on discovering
     /// more nodes than the limit, or [`Refusal::TooLarge`] if the node or edge count would exceed
     /// `u32::MAX`.
@@ -315,18 +314,19 @@ impl<N: Node, E> Batch<'_, '_, N, E> {
         mut append: impl FnMut(R) -> Result<M, BuildError>,
     ) -> Result<(), BuildError> {
         use rayon::prelude::*;
+        self.graph.poisoned = true;
+        check_stop(self.graph.stop)?;
         let nodes = self.nodes();
         let mut results = self.graph.memory.buffer(nodes.len())?;
         results.par_extend(nodes.par_iter().map(|&node| expand(node)));
         let graph = self.graph;
         check_stop(graph.stop)?;
-        graph.incomplete = true;
         for result in results.drain(..) {
-            let added = append(result).and_then(|moves| Ok(graph.push_row(moves.into_iter())?));
+            let added = append(result).and_then(|row| graph.push_row(row));
             check_stop(graph.stop)?;
             added?;
         }
-        graph.incomplete = false;
+        graph.poisoned = false;
         Ok(())
     }
 }
@@ -362,7 +362,7 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
             moves: NodeMoves::new(memory, 0, 0)?,
             last: first,
             limit,
-            incomplete: false,
+            poisoned: false,
         })
     }
 
@@ -370,14 +370,14 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
     ///
     /// # Panics
     ///
-    /// Panics if an earlier batch returned an error while its moves were added.
+    /// Panics if an earlier batch returned an error.
     pub fn next_batch(&mut self) -> Option<Batch<'_, 's, N, E>> {
-        self.assert_complete();
+        self.assert_usable();
         (!self.pending().is_empty()).then_some(Batch { graph: self })
     }
 
-    fn assert_complete(&self) {
-        assert!(!self.incomplete, "a batch was not added completely");
+    fn assert_usable(&self) {
+        assert!(!self.poisoned, "an earlier batch returned an error");
     }
 
     fn pending(&self) -> &[N] {
@@ -387,27 +387,28 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
     #[inline]
     fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
         if self.last.0 != to {
-            let ids = &self.node_map.ids;
-            if ids.len() == ids.capacity() && !ids.contains_key(&to) {
-                self.grow_node_map()?;
-            }
-            let id = match self.node_map.ids.entry(to) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => {
-                    if self.nodes.len() >= self.limit {
-                        return Err(Refusal::TooManyNodes);
-                    }
-                    let id = NodeId(next_id(self.nodes.len())?);
-                    self.nodes.push_or_grow(to)?;
-                    entry.insert(id);
-                    id
-                }
+            let id = match self.node_map.ids.get(&to) {
+                Some(&id) => id,
+                None => self.add_node(to)?,
             };
             self.last = (to, id);
         }
         let id = EdgeId(next_id(self.edges.len())?);
         self.edges.push_or_grow(edge)?;
         Ok((self.last.1, id))
+    }
+
+    fn add_node(&mut self, node: N) -> Result<NodeId, Refusal> {
+        if self.nodes.len() >= self.limit {
+            return Err(Refusal::TooManyNodes);
+        }
+        let id = NodeId(next_id(self.nodes.len())?);
+        if self.node_map.ids.len() == self.node_map.ids.capacity() {
+            self.grow_node_map()?;
+        }
+        self.nodes.push_or_grow(node)?;
+        self.node_map.ids.insert(node, id);
+        Ok(id)
     }
 
     #[cold]
@@ -420,7 +421,10 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
         Ok(())
     }
 
-    fn push_row(&mut self, row: impl Iterator<Item = Outcomes<(N, E)>>) -> Result<(), Refusal> {
+    fn push_row(
+        &mut self,
+        row: impl IntoIterator<Item = Outcomes<(N, E)>>,
+    ) -> Result<(), BuildError> {
         for outcomes in row {
             let numbered = match outcomes {
                 Outcomes::Single(a) => Outcomes::Single(self.add_edge(a)?),
@@ -433,9 +437,9 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
 
     /// # Panics
     ///
-    /// Panics if a node is not expanded, or if a batch returned an error while its moves were added.
+    /// Panics if a node is not expanded, or if a batch returned an error.
     pub fn finish(mut self) -> Graph<N, E> {
-        self.assert_complete();
+        self.assert_usable();
         assert!(self.pending().is_empty(), "a node is not expanded");
         self.nodes.shrink_to_fit();
         self.edges.shrink_to_fit();
