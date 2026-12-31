@@ -1,0 +1,35 @@
+diff --git a/web-bench/src/lib.rs b/web-bench/src/lib.rs
+index 8fc93c77..959636d7 100644
+--- a/web-bench/src/lib.rs
++++ b/web-bench/src/lib.rs
+@@ -1,7 +1,7 @@
+ use std::sync::{Mutex, OnceLock};
+ 
+ use raphael_sim::{Action, ActionMask, Settings, SimulationState};
+-use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver as Solver};
++use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver as Solver, probe};
+ use wasm_bindgen::prelude::*;
+ use web_time::Instant;
+ 
+@@ -44,6 +44,7 @@ pub fn start(craft: &str) {
+     let interrupt = INTERRUPT.get_or_init(AtomicFlag::new).clone();
+     RESULT.lock().unwrap().clear();
+     rayon::spawn(move || {
++        probe::take();
+         let timer = Instant::now();
+         let mut solver = Solver::new(
+             solver_settings,
+@@ -53,7 +54,12 @@ pub fn start(craft: &str) {
+         );
+         let result = solver.solve();
+         let seconds = timer.elapsed().as_secs_f64();
+-        let stats = format!("{:?}", solver.runtime_stats()).replace(' ', "");
++        let log = probe::take();
++        let time = |name| log.iter().find(|entry| entry.name == name).map(|entry| entry.time);
++        let estimate = time("estimate_start").zip(time("estimate_work"));
++        let estimate = estimate.map_or(0.0, |(start, end)| (end - start).as_secs_f64());
++        let (plans, plan_seconds) = probe::plans(&log);
++        let stats = format!("{estimate},{plans},{plan_seconds}");
+         let answer = match result {
+             Ok(actions) => {
+                 let state = SimulationState::from_macro(&settings, &actions).unwrap();

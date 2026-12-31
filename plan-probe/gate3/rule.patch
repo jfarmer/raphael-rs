@@ -1,0 +1,32 @@
+diff --git a/raphael-solver/src/tropical/contour/bound.rs b/raphael-solver/src/tropical/contour/bound.rs
+index fdad1f1..354db7f 100644
+--- a/raphael-solver/src/tropical/contour/bound.rs
++++ b/raphael-solver/src/tropical/contour/bound.rs
+@@ -51,7 +51,8 @@ impl PlannedBound {
+     pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> u64 {
+         let layers = i32::from(sim.max_cp) / CP_STEP;
+         let charges = sim.stellar_steady_hand_charges.max(1);
+-        moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64
++        let small = moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64;
++        small.max(small / BLOCK as u64 * view::contour::most_columns(sim) * 3 / 10)
+     }
+ 
+     /// The memory that `build` needs for the table and for filling it.
+diff --git a/raphael-solver/src/tropical/view/contour.rs b/raphael-solver/src/tropical/view/contour.rs
+index 5ac668c..e1ada89 100644
+--- a/raphael-solver/src/tropical/view/contour.rs
++++ b/raphael-solver/src/tropical/view/contour.rs
+@@ -146,6 +146,13 @@ fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
+     narrow.into_iter().chain(wide)
+ }
+ 
++/// The columns of the root in a table with the first width.
++pub fn most_columns(settings: &Settings) -> u64 {
++    let width = WIDTHS[0].unsigned_abs() * u32::from(settings.base_progress);
++    let demand = (1000 * u32::from(settings.max_progress)).div_ceil(width);
++    u64::from(demand + 1).next_multiple_of(BLOCK as u64)
++}
++
+ pub struct Selection<T> {
+     pub accepted: Option<T>,
+     /// The reason for each table that was refused before the accepted one.

@@ -131,7 +131,7 @@ index 00000000..70aa146e
 +    for Entry { name, values, .. } in log {
 +        let mut values = values.clone();
 +        match *name {
-+            "first_tables" => _ = values.remove(3),
++            "first_tables" => _ = (values.remove(3), values.remove(1)),
 +            "wide" | "built" | "filled" | "horizon_end" => {}
 +            _ => continue,
 +        }
