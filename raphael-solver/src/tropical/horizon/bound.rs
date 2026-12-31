@@ -935,6 +935,14 @@ impl Bound {
         let mut stopped_early = false;
         let small_work =
             PlannedBound::small_work(&settings.simulator_settings, prices.graph.way_count());
+        let moves = || prices.graph.graph.nodes().flat_map(|(_, moves)| moves);
+        let pairs = moves().filter(|m| matches!(m, Outcomes::Worst(_))).count();
+        let numbers = [
+            prices.graph.graph.node_count() as u64,
+            (moves().count() + pairs) as u64,
+            prices.graph.way_count() as u64,
+        ];
+        probe::note("horizon_graph", &numbers);
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
             match prices.add(price) {
