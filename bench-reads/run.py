@@ -13,7 +13,7 @@ def run(craft,build,env):
     return p,int(i[1]),int(m[1])/2**30
 def reads(r,env={}):
     p,_,peak=run(r['craft'],'reads',env); j=re.search(r'READS (.*)',p.stdout); a=re.search(r'RESULT (\S+) [\d.]+ threads \d+ (.*)',p.stdout)
-    out=dict(craft=r['craft'],answer=a and a[1],same=bool(a) and a[1]==r['answer'] and numbers(a[2])==numbers(r['stats']),peak=peak,**(json.loads(j[1]) if j else {}))
+    out=dict(craft=r['craft'],text=a and a[1],same=bool(a) and a[1]==r['answer'] and numbers(a[2])==numbers(r['stats']),peak=peak,**(json.loads(j[1]) if j else {}))
     if not j: out['error']=p.stdout[-300:]+p.stderr[:300]
     return out
 def phases(r):
@@ -22,12 +22,13 @@ def phases(r):
     return out
 if __name__=='__main__':
     kind=sys.argv[1]; F=f'{H}/data/{kind}.jsonl'; os.makedirs(H+'/data',exist_ok=True); R=saved(); todo=sorted(R.values(),key=lambda r:r['craft']); random.Random(1).shuffle(todo)
-    if kind=='phases': todo=[r for g,n in enumerate([100,100,100,60]) for r in [r for r in todo if group(r['seconds'])==g][:n]]
+    if kind=='phases': todo=[r for g,n in enumerate([150,150,150,100]) for r in [r for r in todo if group(r['seconds'])==g][:n]]
     if kind=='steps': low={j['craft'] for j in map(json.loads,open(H+'/data/reads.jsonl')) if j['initial']<j['max']}; todo=[r for r in todo if r['craft'] in low][:120]
     done={json.loads(l)['craft'] for l in open(F)} if os.path.exists(F) else set(); todo=[r for r in todo if r['craft'] not in done]; print(len(todo),'to do',flush=True)
     work=dict(reads=reads,phases=phases,steps=lambda r:reads(r,{'STEP_TABLE':'1'}))[kind]; room=threading.Condition(); state=dict(used=0,running=0); out=open(F,'a')
     def one(r,need):
-        line=json.dumps(work(r)); 
+        try: line=json.dumps(work(r))
+        except Exception as e: line=json.dumps(dict(craft=r['craft'],error=repr(e)))
         with room: out.write(line+'\n'); out.flush(); state['used']-=need; state['running']-=1; room.notify_all()
     for r in todo:
         need=r['peak']*1.5+.1

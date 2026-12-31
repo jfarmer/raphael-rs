@@ -69,7 +69,7 @@ fn main() {
             rayon::current_num_threads(),
             solver.runtime_stats()
         );
-        if cfg!(feature = "reads") || elapsed > Duration::from_millis(100) {
+        if cfg!(any(feature = "reads", feature = "phases")) || elapsed > Duration::from_millis(100) {
             break;
         }
     }
