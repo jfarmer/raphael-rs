@@ -1,7 +1,7 @@
 use std::sync::{Mutex, OnceLock};
 
 use raphael_sim::{Action, ActionMask, Settings, SimulationState};
-use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver as Solver, probe};
+use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver as Solver};
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
@@ -12,13 +12,7 @@ static INTERRUPT: OnceLock<AtomicFlag> = OnceLock::new();
 
 /// Starts a solve on the thread pool. `craft` is a value from the `craft` column of `crafts.csv`.
 #[wasm_bindgen]
-pub fn start(craft: &str, mode: &str) {
-    probe::set_mode(match mode {
-        "base" => probe::Mode::Base,
-        "replay" => probe::Mode::Replay,
-        "early" => probe::Mode::Early,
-        _ => panic!("no such mode"),
-    });
+pub fn start(craft: &str) {
     let values: Vec<u16> = craft.split(',').map(|x| x.parse().unwrap()).collect();
     let mut allowed_actions = ActionMask::regular();
     for (bit, action) in [
@@ -50,7 +44,6 @@ pub fn start(craft: &str, mode: &str) {
     let interrupt = INTERRUPT.get_or_init(AtomicFlag::new).clone();
     RESULT.lock().unwrap().clear();
     rayon::spawn(move || {
-        probe::take();
         let timer = Instant::now();
         let mut solver = Solver::new(
             solver_settings,
@@ -60,21 +53,19 @@ pub fn start(craft: &str, mode: &str) {
         );
         let result = solver.solve();
         let seconds = timer.elapsed().as_secs_f64();
-        let log = probe::take();
-        let (plans, plan_seconds) = probe::plans(&log);
         let stats = format!("{:?}", solver.runtime_stats()).replace(' ', "");
-        let decisions = format!("{}{stats}", probe::decisions(&log));
         let answer = match result {
             Ok(actions) => {
                 let state = SimulationState::from_macro(&settings, &actions).unwrap();
                 assert!(state.progress >= settings.max_progress);
                 let quality = state.quality.min(settings.max_quality);
                 let duration: u32 = actions.iter().map(|x| u32::from(x.time_cost())).sum();
-                format!("{quality},{},{duration}", actions.len())
+                let names = format!("{actions:?}").replace(' ', "");
+                format!("{quality},{},{duration},{names}", actions.len())
             }
             Err(error) => format!("{error:?}").replace(' ', ""),
         };
-        *RESULT.lock().unwrap() = format!("{answer} {seconds} {plans} {plan_seconds} {decisions}");
+        *RESULT.lock().unwrap() = format!("{answer} {seconds} {stats}");
     });
 }
 

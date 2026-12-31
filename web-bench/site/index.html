@@ -4,9 +4,9 @@
   const query = new URLSearchParams(location.search);
   const id = query.get("id"), craft = query.get("craft"), limit = 1000 * query.get("limit"), runs = query.get("runs");
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-  const out = { answers: [], seconds: [], plans: [], plan_seconds: [], decisions: [], bytes: null, threads: null, end: "finished" };
+  const out = { answers: [], seconds: [], stats: [], bytes: null, threads: null, end: "finished" };
   try {
-    const module = await import("./solver/web_bench.js");
+    const module = await import(`./${query.get("version")}/web_bench.js`);
     const { memory } = await module.default({});
     // The website would choose 2 on a machine with 4 cores.
     out.threads = 4;
@@ -15,7 +15,7 @@
     while (out.end === "finished" && out.seconds.length < runs) {
       const start = performance.now();
       let asked = start, interrupted = false, result;
-      module.start(craft, query.get("mode"));
+      module.start(craft);
       while (!(result = module.result())) {
         await sleep(5);
         const now = performance.now();
@@ -31,11 +31,9 @@
       out.bytes ??= memory.buffer.byteLength;
       if (interrupted) out.end = "stopped";
       if (!result || out.end !== "finished") break;
-      const [answer, seconds, plans, plan_seconds, decisions] = result.split(" ");
+      const [answer, seconds, stats] = result.split(" ");
       out.answers.push(answer);
-      out.plans.push(Number(plans));
-      out.plan_seconds.push(Number(plan_seconds));
-      out.decisions.push(decisions);
+      out.stats.push(stats);
       out.seconds.push(Number(seconds));
     }
   } catch (error) {
@@ -43,9 +41,9 @@
   }
   const next = await (await fetch(`/done?id=${id}`, { method: "POST", body: JSON.stringify(out) })).text();
   if (next) {
-    const [craft, mode] = next.split(" ");
+    const [craft, version] = next.split(" ");
     query.set("craft", craft);
-    query.set("mode", mode);
+    query.set("version", version);
     location.search = query;
   }
 </script>

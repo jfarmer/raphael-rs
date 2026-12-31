@@ -1,4 +1,4 @@
-"""bench.py <round> <output>: solves the crafts of plan-probe/gate2/crafts.json in headless Chrome with each way to treat the plan.
+"""bench.py <machine> <machines> <output>: solves the crafts of plan-probe/gate3/crafts.json in headless Chrome with each build.
 
 Each pair of solves is on a new page. Writes one JSON line for each version of each craft.
 """
@@ -9,10 +9,10 @@ from urllib.parse import parse_qs, urlencode, urlparse
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
 # `again` is the same as `base`, so the difference between the two is noise.
-ORDER = [("base", "base"), ("replay", "replay"), ("early", "early"), ("again", "base")]
+ORDER = ["base", "calculated", "rule", "again"]
 BATCH = 8
 LIMIT = 60
-# The first solve of a page is the warm-up, and with `replay` it records the answers of the plan.
+# The first solve of a page is also a measurement, because the website often solves once.
 RUNS = 2
 # Chrome is still busy when a page has just loaded.
 WAIT = 300
@@ -73,7 +73,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 def solve_all(port, jobs):
-    """Solves the jobs (craft, mode) in one Chrome, each on a new page. Starts a new Chrome after one that fails."""
+    """Solves the jobs (craft, version) in one Chrome, each on a new page. Starts a new Chrome after one that fails."""
     done = []
     while len(done) < len(jobs):
         done += solve_some(port, jobs[len(done):])
@@ -83,7 +83,7 @@ def solve_all(port, jobs):
 def solve_some(port, jobs):
     id, profile = str(time.time_ns()), Path(tempfile.mkdtemp(prefix="web-bench-"))
     logs[id], replies[id], waiting[id] = profile / "log", [], [" ".join(job) for job in jobs[1:]]
-    url = f"http://127.0.0.1:{port}/?" + urlencode(dict(craft=jobs[0][0], mode=jobs[0][1], limit=LIMIT, runs=RUNS, id=id, wait=WAIT))
+    url = f"http://127.0.0.1:{port}/?" + urlencode(dict(craft=jobs[0][0], version=jobs[0][1], limit=LIMIT, runs=RUNS, id=id, wait=WAIT))
     flags = ["--headless=new", f"--user-data-dir={profile}", "--no-first-run", "--disable-extensions", "--disable-sync",
              "--disable-background-networking", "--disable-component-update", "--use-mock-keychain", "--enable-logging=stderr"]
     with open(logs[id], "w") as log:
@@ -94,7 +94,7 @@ def solve_some(port, jobs):
                     # Leaves time for Chrome to start and for the last solve to stop.
                     if not arrived.wait_for(lambda: len(replies[id]) > i, RUNS * LIMIT + 50):
                         end = "no reply: " + logs[id].read_text(errors="replace")[-600:]
-                        return replies[id] + [dict(answers=[], seconds=[], plans=[], plan_seconds=[], decisions=[], bytes=None, threads=None, end=end)]
+                        return replies[id] + [dict(answers=[], seconds=[], stats=[], bytes=None, threads=None, end=end)]
                     if replies[id][i]["end"] != "finished":
                         break
             return replies[id]
@@ -111,8 +111,10 @@ def cpu():
     return names[0] if names else platform.processor()
 
 
-def main(round, output):
-    crafts = json.loads((HERE / "../plan-probe/gate2/crafts.json").read_text())
+def main(round, parts, output):
+    crafts = json.loads((HERE / "../plan-probe/gate3/crafts.json").read_text())
+    # Each craft is solved on several machines, see `draw_timed.py`.
+    crafts = [x for x in crafts if round % parts in x["rounds"]]
     random.Random(round).shuffle(crafts)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -123,12 +125,12 @@ def main(round, output):
             jobs = []
             for j, x in enumerate(crafts[i:i + BATCH]):
                 first = (i + j + round) % len(ORDER)
-                jobs += [(x, name, mode) for name, mode in ORDER[first:] + ORDER[:first]]
-            for (x, name, mode), reply in zip(jobs, solve_all(server.server_port, [(x["craft"], mode) for x, _, mode in jobs])):
+                jobs += [(x, name) for name in ORDER[first:] + ORDER[:first]]
+            for (x, name), reply in zip(jobs, solve_all(server.server_port, [(x["craft"], name) for x, name in jobs])):
                 out.write(json.dumps(dict(x, version=name, round=round, cpu=cpu(), cpus=os.cpu_count(), **reply)) + "\n")
             out.flush()
             print(min(i + BATCH, len(crafts)), "of", len(crafts), flush=True)
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]), sys.argv[2])
+    main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3])
