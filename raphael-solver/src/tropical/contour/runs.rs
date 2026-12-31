@@ -62,43 +62,43 @@ impl<'a> Rest<'a> {
     }
 }
 
-/// The fields of a label that `join` compares, in the order of the sort, and the index of the label.
-/// `join` reads these numbers instead of the labels, which are twice as large.
+/// The fields of a label that `join` compares, and the index of the label. `join` reads these entries
+/// instead of the labels, which are twice as large.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Packed(u128);
+pub(super) struct Packed {
+    /// The progress, CP, durability and quality as one number.
+    key: u64,
+    duration: u16,
+    best_quality: u16,
+    index: u32,
+}
+
+const _: () = assert!(size_of::<Packed>() == 16);
 
 impl Packed {
     fn new(label: &Label, index: u32) -> Self {
         let fields = [label.cp, label.durability, label.quality].map(reversed);
         let [cp, durability, quality] = fields;
-        let key = sort_key([label.progress, cp, durability, quality]);
-        let best = reversed(label.quality.saturating_add(label.unreliable_quality));
-        let rest = sort_key([0, 0, label.duration, best]);
-        Self(u128::from(key) << 64 | u128::from(rest) << 32 | u128::from(index))
-    }
-
-    /// All fields without the index.
-    fn fields(self) -> u128 {
-        self.0 >> 32
+        Self {
+            key: sort_key([label.progress, cp, durability, quality]),
+            duration: label.duration,
+            best_quality: label.quality.saturating_add(label.unreliable_quality),
+            index,
+        }
     }
 
     fn progress(self) -> u16 {
-        (self.0 >> 112) as u16
-    }
-
-    fn index(self) -> u32 {
-        self.0 as u32
+        (self.key >> 48) as u16
     }
 
     /// See `Label::term`.
     fn term(self, steps: Steps) -> Monomial<4> {
-        let field = |shift: u32| (self.0 >> shift) as u16;
         TermFields {
-            cp: reversed(field(96)),
-            durability: reversed(field(80)),
-            quality: reversed(field(64)),
-            duration: field(48),
-            best_quality: reversed(field(32)),
+            cp: reversed((self.key >> 32) as u16),
+            durability: reversed((self.key >> 16) as u16),
+            quality: reversed(self.key as u16),
+            best_quality: self.best_quality,
+            duration: self.duration,
         }
         .term(steps)
     }
@@ -117,13 +117,13 @@ impl Runs {
     fn new(labels: &LabelList<Label>, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
         let (mut order, effects) = group_by_effects(labels, EffectsKey::new, Packed::new, memory)?;
         let rest = |x: &Packed| {
-            let label = labels.get(x.index() as usize);
-            (label.upper, label.parent)
+            let label = labels.get(x.index as usize);
+            let best = reversed(x.best_quality);
+            (x.duration, best, label.upper, label.parent)
         };
         for (_, range) in &effects {
-            order[range.clone()].sort_unstable_by(|a, b| {
-                (a.fields().cmp(&b.fields())).then_with(|| rest(a).cmp(&rest(b)))
-            });
+            order[range.clone()]
+                .sort_unstable_by(|a, b| (a.key.cmp(&b.key)).then_with(|| rest(a).cmp(&rest(b))));
         }
         Ok(Self { order, effects })
     }
@@ -170,7 +170,7 @@ pub(super) fn join(
         left.extend(waiting.below(key));
         let (old, shorter, same) = (waiting.run(key), shorter.run(key), same.run(key));
         if run.len() == 1 && old.is_empty() && shorter.is_empty() && same.is_empty() {
-            left.push(new_start + run[0].index());
+            left.push(new_start + run[0].index);
             continue;
         }
         kept.clear();
@@ -189,7 +189,7 @@ pub(super) fn join(
             let term = x.term(steps);
             if !kept.covers(term) {
                 kept.push(term);
-                left.push(new_start + x.index());
+                left.push(new_start + x.index);
                 if !old.is_empty() {
                     added.push(term);
                 }
