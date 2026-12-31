@@ -1,8 +1,6 @@
 name: Price tables of Horizon
 
-on:
-  push:
-    branches: ["bench/horizon-tables"]
+on: workflow_dispatch
 
 permissions:
   contents: read
