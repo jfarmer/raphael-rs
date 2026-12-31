@@ -68,6 +68,16 @@ impl SortedLabels {
     /// often much larger than the best labels. The choice does not depend on the order of labels
     /// with the same key.
     fn split(self, width: NonZeroUsize, order: Order) -> Result<(Self, Self), TryReserveError> {
+        if let Order::Mix { part, whole } = order {
+            let half = NonZeroUsize::new(width.get().div_ceil(2)).unwrap();
+            let (first, others) = self.split(half, Order::Upper)?;
+            let Some(half) = NonZeroUsize::new(width.get() / 2) else {
+                return Ok((first, others));
+            };
+            let (second, others) = others.split(half, Order::Part { part, whole })?;
+            let groups: Vec<_> = first.groups().into_iter().zip(second.groups()).collect();
+            return Ok((Self::merge(&groups)?, others));
+        }
         let Self(labels) = self;
         let width = width.get();
         if labels.len() <= width {
@@ -80,6 +90,7 @@ impl SortedLabels {
             Order::Part { part, whole } => {
                 ranks.extend(labels.iter().map(|x| x.rank_by_part(part, whole)));
             }
+            Order::Mix { .. } => unreachable!(),
             Order::Key => {
                 let mut run = Vec::new();
                 for labels in labels.chunk_by(|a, b| a.key() == b.key()) {

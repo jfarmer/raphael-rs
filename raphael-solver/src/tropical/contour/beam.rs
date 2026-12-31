@@ -1,12 +1,16 @@
 //! A pass visits the macro lengths in increasing order and expands at most `width` labels of
 //! each length. The other labels wait for the next pass, which has a larger width. The best
 //! macro is optimal when no label waits.
-use std::{collections::TryReserveError, num::NonZeroUsize};
+use std::{collections::TryReserveError, num::NonZeroUsize, sync::Arc};
 
-use crate::{SolverException, actions::ActionCombo};
+use crate::{
+    SolverException,
+    actions::{ActionCombo, finish_combo},
+};
+use raphael_sim::{Action, Combo, Condition, SimulationState};
 
 use super::{
-    Breakpoints, Candidate, Label, Pending, PooledQualityBound, Query, QueuedLayer, Score,
+    Breakpoints, Candidate, Label, LabelFields, Pending, PooledQualityBound, Query, QueuedLayer, Score,
     Statistics, Trace,
     expand::{Cut, Expansion},
     layers::Layers,
@@ -24,7 +28,7 @@ const BLOCK: usize = 32_768;
 
 pub(super) struct Beam<'a> {
     query: &'a Query<'a>,
-    breakpoints: Breakpoints,
+    breakpoints: Arc<Breakpoints>,
     quality_bound: &'a PooledQualityBound,
     layers: Layers,
     pending: Pending<Label>,
@@ -47,7 +51,7 @@ impl<'a> Beam<'a> {
         Self {
             query,
             quality_bound,
-            breakpoints: Breakpoints::new(*query.settings()),
+            breakpoints: Arc::new(Breakpoints::new(*query.settings())),
             layers: Layers::new(Label::root(query, quality_bound.ceiling())),
             pending: Pending::new(),
             best_finish: None,
@@ -75,17 +79,120 @@ impl<'a> Beam<'a> {
     ) -> Result<(), SolverException> {
         self.pending = Pending::new();
         let ceiling = self.quality_bound.ceiling();
+        let shares = if matches!(probe::mode(), Mode::Path | Mode::Mix) {
+            self.shares()
+        } else {
+            Vec::new()
+        };
         while let Some(layer) = self.next_length()? {
             let depth = layer.depth();
             let cut = self.score_to_beat();
             let best = self.best_finish.as_ref().map(|best| best.score.quality);
-            let order = Order::new(best, ceiling.upper());
+            let order = Order::new(
+                best,
+                ceiling.upper(),
+                shares.get(usize::from(depth)).copied(),
+            );
             let best = timed(Phase::take_best, || {
                 self.layers.take_best(layer, width, cut, ceiling, order)
             })?;
             self.expand(best.as_slice(), depth, cut, stats)?;
         }
         Ok(())
+    }
+
+    /// The state and the duration after each step of `actions`, or `None` inside a combo.
+    fn walk(&self, actions: &[Action]) -> Vec<Option<(SimulationState, u16)>> {
+        let sim = &self.query.settings().simulator_settings;
+        let mut state = SimulationState::new(sim);
+        let mut duration = 0;
+        let mut states = vec![Some((state, duration))];
+        for &action in &actions[..actions.len() - 1] {
+            state = state.use_action(action, Condition::Normal, sim).unwrap();
+            duration += u16::from(action.time_cost());
+            let outside = state.effects.combo() == Combo::None;
+            states.push(outside.then(|| (finish_combo(state), duration)));
+        }
+        states
+    }
+
+    /// For each depth, what the best macro earned after it and what its bound promised there.
+    fn shares(&self) -> Vec<(u32, u32)> {
+        let Some(best) = &self.best_finish else {
+            return Vec::new();
+        };
+        let cap = self.query.settings().max_quality();
+        let mut upper = u32::from(self.quality_bound.ceiling().upper());
+        let mut share = (1, 1);
+        let states = self.walk(&best.actions).into_iter().map(|state| {
+            if let Some((state, _)) = state {
+                upper = upper.min(self.quality_bound.upper(state).unwrap_or(0));
+                let earned = u32::from(best.score.quality.min(cap)).saturating_sub(state.quality.into());
+                let promised = upper.saturating_sub(state.quality.into());
+                share = if earned < promised { (earned, promised) } else { (1, 1) };
+            }
+            share
+        });
+        states.collect()
+    }
+
+    /// Search from each prefix of the best macro, with a part of `width`. Return whether that found a
+    /// better macro.
+    pub fn improve(
+        &mut self,
+        width: NonZeroUsize,
+        stats: &mut Statistics,
+    ) -> Result<bool, SolverException> {
+        let Some(best) = &self.best_finish else {
+            return Ok(false);
+        };
+        let (actions, score) = (best.actions.clone(), best.score);
+        let width = NonZeroUsize::new(width.get() / actions.len()).unwrap_or(NonZeroUsize::MIN);
+        for (depth, state) in self.walk(&actions).into_iter().enumerate().skip(1) {
+            let Some((mut state, duration)) = state else {
+                continue;
+            };
+            let upper = self.quality_bound.upper(state).unwrap_or(0);
+            let upper = upper.min(self.quality_bound.ceiling().upper().into()) as u16;
+            state.progress = self.breakpoints.round_down(state);
+            let label = Label::from(LabelFields {
+                state,
+                duration,
+                upper,
+                parent: 0,
+                action: None,
+            });
+            let start = Score {
+                steps: score.steps - depth as u16,
+                ..score
+            };
+            let mut beam = Beam {
+                query: self.query,
+                breakpoints: Arc::clone(&self.breakpoints),
+                quality_bound: self.quality_bound,
+                layers: Layers::new(label),
+                pending: Pending::new(),
+                best_finish: Some(Candidate {
+                    score: start,
+                    actions: Vec::new(),
+                }),
+                trace: Trace::new(),
+            };
+            beam.search_pass(width, stats)?;
+            if let Some(found) = beam.best_finish
+                && !found.actions.is_empty()
+            {
+                self.best_finish = Some(Candidate {
+                    score: Score {
+                        steps: found.score.steps + depth as u16,
+                        ..found.score
+                    },
+                    actions: [&actions[..depth], &found.actions].concat(),
+                });
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn score_to_beat(&self) -> Cut {

@@ -43,13 +43,13 @@ def orders(job):
         return dict(job, first=first)
     quality, steps, _ = map(int, first["answer"].split(","))
     base = int(craft.split(",")[5])
-    modes = dict(off=["off"], estimate=["estimate"], half=["half"], key=["key"])
-    for name, part in [("wide", 0), ("wide-quarter", 0.25), ("wide-half", 0.5), ("wide-one", 1)]:
+    modes = dict(off=["off"], path=["path"], mix=["mix"], prefixes=["prefixes"])
+    for name, part in []:
         known = max(0, quality - round(part * base))
         modes[name] = ["known-wide", f"{known},{steps if part == 0 else 65535}"]
     names = list(modes)
     for turn in range(2):
-        for name in names[4 * turn:] + names[:4 * turn]:
+        for name in names[2 * turn:] + names[:2 * turn]:
             runs[name].append(run([f"{programs}/probe", craft, "300", *modes[name]], 4))
     return dict(job, cpu=cpu, machine=int(machine), runs=runs)
 

@@ -79,13 +79,21 @@ fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>,
     while beam.has_waiting_prefixes() {
         let start = std::time::Instant::now();
         beam.search_pass(width, stats)?;
+        let nanos = start.elapsed().as_nanos() as u64;
+        let start = std::time::Instant::now();
+        let mut extra = Statistics::default();
+        if probe::mode() == probe::Mode::Prefixes {
+            while beam.has_waiting_prefixes() && beam.improve(width, &mut extra)? {}
+        }
+        let extra = (start.elapsed().as_nanos() as u64, extra.expanded_labels);
         let best = beam.best_finish.as_ref();
         let best = best.map(|x| (x.score.quality, x.score.steps));
         probe::end_pass(
             width.get(),
             best,
-            start.elapsed().as_nanos() as u64,
+            nanos,
             stats.expanded_labels,
+            extra,
         );
         width = width.saturating_mul(TWICE);
     }

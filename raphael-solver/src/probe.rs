@@ -18,6 +18,10 @@ pub enum Mode {
     Estimate,
     Half,
     Key,
+    Path,
+    Mix,
+    /// After each pass, search from every prefix of the best macro.
+    Prefixes,
 }
 
 /// How a pass chooses labels.
@@ -29,12 +33,23 @@ pub(crate) enum Order {
     Part { part: u32, whole: u32 },
     /// The best label of each key first, then the second one of each key.
     Key,
+    /// Half of the labels with `Upper`, then half of the others with `Part`.
+    Mix { part: u32, whole: u32 },
 }
 
 impl Order {
     /// `best` is the quality of the best macro so far, and `ceiling` the bound of the initial state.
-    pub fn new(best: Option<u16>, ceiling: u16) -> Self {
+    /// `share` is what the best macro earned after this depth, and what its bound promised there.
+    pub fn new(best: Option<u16>, ceiling: u16, share: Option<(u32, u32)>) -> Self {
         match (mode(), best) {
+            (Mode::Path, Some(_)) => {
+                let (part, whole) = share.unwrap_or((1, 1));
+                Self::Part { part, whole }
+            }
+            (Mode::Mix, Some(_)) => {
+                let (part, whole) = share.unwrap_or((1, 1));
+                Self::Mix { part, whole }
+            }
             (Mode::Estimate, Some(best)) if best < ceiling => Self::Part {
                 part: best.into(),
                 whole: ceiling.into(),
@@ -86,6 +101,8 @@ pub struct Pass {
     pub nanos: u64,
     /// The labels expanded since the start.
     pub expanded: usize,
+    /// The nanoseconds and the expanded labels of the searches from the prefixes.
+    pub extra: (u64, usize),
     pub phases: Vec<u64>,
     pub counts: Vec<u64>,
 }
@@ -103,6 +120,9 @@ pub fn start(mode: &str, answer: Option<(u16, u16)>) {
         "estimate" => Mode::Estimate,
         "half" => Mode::Half,
         "key" => Mode::Key,
+        "path" => Mode::Path,
+        "mix" => Mode::Mix,
+        "prefixes" => Mode::Prefixes,
         _ => panic!("unknown mode {mode}"),
     };
     assert!(MODE.set((mode, answer)).is_ok());
@@ -165,13 +185,14 @@ impl Drop for Local {
     }
 }
 
-pub(crate) fn end_pass(width: usize, best: Option<(u16, u16)>, nanos: u64, expanded: usize) {
+pub(crate) fn end_pass(width: usize, best: Option<(u16, u16)>, nanos: u64, expanded: usize, extra: (u64, usize)) {
     let take = |values: &[AtomicU64]| values.iter().map(|x| x.swap(0, Relaxed)).collect();
     PASSES.lock().unwrap().push(Pass {
         width,
         best,
         nanos,
         expanded,
+        extra,
         phases: take(&NANOS),
         counts: take(&NUMBERS),
     });
