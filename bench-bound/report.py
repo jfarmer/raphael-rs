@@ -21,3 +21,8 @@ for g,name in enumerate(NAMES):
             print(f"{'':20} BEST SAVING sum {sum(saved):.3f} s = {100*sum(saved)/T:.2f}%, mean craft {100*st.fmean(s/total(x['']) for s,x in zip(saved,X)):.2f}% | search measured {sum(search(x[v]) for x in X):.2f} s ({100*(sum(search(x[v]) for x in X)/S-1):+.1f}%) | other answer {d('answer')}, other uncapped quality {d('uncapped')}, other macro {d('actions')}")
     top=sorted(X,key=lambda x:-search(x['']))[:4]
     for x in top: print('   ',x['']['craft'],x['']['answer'],f"{total(x['']):.2f} s, search {search(x['']):.2f} s",[f"{n(x[v]):,}" for v in ['']+V],n(x[''],'classes'))
+print('\n== limit for a better bound on the seconds: processed nodes that `duration,steps` still expands only because their seconds could be lower than those of the answer')
+for g,name in enumerate(NAMES):
+    X=G[g]; v='duration,steps'; T=sum(total(x['']) for x in X); saved=[n(x[v],'classes')[2]/n(x[v])*search(x['']) for x in X]
+    slack=[int(x['']['answer'].split(',')[2])-2*int(x['']['answer'].split(',')[1])-1 for x in X]
+    print(f"  {name:13} {sum(n(x[v],'classes')[2] for x in X):,} of {sum(n(x[v]) for x in X):,} nodes; {sum(saved):.2f} s of {T:.2f} s = {100*sum(saved)/T:.1f}%, mean craft {100*st.fmean(s/total(x['']) for s,x in zip(saved,X)):.1f}%; seconds of the answer above 2 x steps + 1: median {st.median(slack):.0f}, {min(slack)} to {max(slack)}")

@@ -1,0 +1,130 @@
+280 crafts
+without counts: [((2, '478,70,12500,33500,148,172,100,0,0,0,0,0'), {'duration,steps': 'NoSolution', 'duration,steps,ties': 'NoSolution', '': 'NoSolution', 'duration': 'NoSolution', 'steps': 'NoSolution'}), ((2, '478,25,9504,1200,141,149,100,0,0,0,0,0'), {'duration,steps,ties': 'NoSolution', '': 'NoSolution', 'duration': 'NoSolution', 'steps': 'NoSolution', 'duration,steps': 'NoSolution'}), ((2, '478,25,8448,8160,141,149,100,0,0,0,0,0'), {'duration,steps,ties': 'NoSolution', '': 'NoSolution', 'duration': 'NoSolution', 'steps': 'NoSolution', 'duration,steps': 'NoSolution'})]
+
+== full: 50 crafts, 7.01 s, search 1.28 s = 18.3% (mean share 6.0%), extension 0.10 s, full quality reached on 50
+today                processed     764,688   +0.0% | inserted    13,463,637   +0.0% | dropped 12,123,313, popped 1,340,324
+                     better quality/steps/seconds, equal, worse: 0.0%, 0.9%, 86.7%, 0.7%, 11.6% | median craft -0.0%, more nodes on 0
+duration             processed     734,916   -3.9% | inserted    12,802,660   -4.9% | dropped 11,541,624, popped 1,261,036
+                     better quality/steps/seconds, equal, worse: 0.0%, 0.9%, 75.5%, 11.1%, 12.4% | median craft -0.0%, more nodes on 4
+                     BEST SAVING sum 0.045 s = 0.65%, mean craft 0.24% | search measured 1.26 s (-1.4%) | other answer 0, other uncapped quality 0, other macro 5
+steps                processed     764,688   +0.0% | inserted    13,463,146   -0.0% | dropped 12,122,822, popped 1,340,324
+                     better quality/steps/seconds, equal, worse: 0.0%, 0.9%, 86.7%, 0.7%, 11.6% | median craft -0.0%, more nodes on 0
+                     BEST SAVING sum 0.000 s = 0.00%, mean craft 0.00% | search measured 1.29 s (+0.3%) | other answer 0, other uncapped quality 0, other macro 0
+duration,steps       processed     734,916   -3.9% | inserted    12,802,509   -4.9% | dropped 11,541,473, popped 1,261,036
+                     better quality/steps/seconds, equal, worse: 0.0%, 0.9%, 75.5%, 11.1%, 12.4% | median craft -0.0%, more nodes on 4
+                     BEST SAVING sum 0.045 s = 0.65%, mean craft 0.24% | search measured 1.29 s (+0.8%) | other answer 0, other uncapped quality 0, other macro 5
+duration,steps,ties  processed     732,976   -4.1% | inserted    12,799,741   -4.9% | dropped 11,541,172, popped 1,258,569
+                     better quality/steps/seconds, equal, worse: 0.0%, 1.0%, 75.7%, 10.9%, 12.4% | median craft -0.0%, more nodes on 3
+                     BEST SAVING sum 0.049 s = 0.69%, mean craft 0.25% | search measured 1.27 s (-0.9%) | other answer 0, other uncapped quality 1, other macro 6
+    544,80,2240,10004,228,256,91,0,0,0,0,0 10004,15,38 0.54 s, search 0.27 s ['189,376', '179,541', '189,376', '179,541', '179,537'] [1, 1745, 182702, 645, 4283]
+    604,70,4000,11200,262,261,100,0,0,0,0,0 11200,17,45 0.68 s, search 0.24 s ['147,316', '147,430', '147,316', '147,430', '145,536'] [1, 1688, 144028, 208, 1391]
+    640,45,3498,9360,279,273,100,0,0,0,0,0 9360,15,39 0.54 s, search 0.23 s ['152,851', '150,186', '152,851', '150,186', '150,186'] [1, 697, 149369, 602, 2182]
+    511,60,2838,4080,205,200,100,0,0,0,0,0 4080,12,31 0.37 s, search 0.18 s ['123,574', '107,344', '123,574', '107,344', '107,343'] [1, 1280, 117913, 3019, 1361]
+
+== specialist: 50 crafts, 58.28 s, search 23.53 s = 40.4% (mean share 5.3%), extension 0.27 s, full quality reached on 45
+today                processed  13,669,917   +0.0% | inserted    60,922,397   +0.0% | dropped 31,905,329, popped 29,017,068
+                     better quality/steps/seconds, equal, worse: 6.4%, 5.0%, 86.8%, 0.0%, 1.8% | median craft -0.0%, more nodes on 0
+duration             processed  13,649,356   -0.2% | inserted    60,735,445   -0.3% | dropped 31,798,341, popped 28,937,104
+                     better quality/steps/seconds, equal, worse: 6.4%, 5.0%, 85.7%, 1.2%, 1.7% | median craft -0.0%, more nodes on 1
+                     BEST SAVING sum 0.063 s = 0.11%, mean craft 0.09% | search measured 23.72 s (+0.8%) | other answer 0, other uncapped quality 0, other macro 1
+steps                processed  13,669,913   -0.0% | inserted    60,922,378   -0.0% | dropped 31,905,317, popped 29,017,061
+                     better quality/steps/seconds, equal, worse: 6.4%, 5.0%, 86.8%, 0.0%, 1.8% | median craft -0.0%, more nodes on 0
+                     BEST SAVING sum 0.000 s = 0.00%, mean craft 0.00% | search measured 23.58 s (+0.2%) | other answer 0, other uncapped quality 0, other macro 0
+duration,steps       processed  13,649,352   -0.2% | inserted    60,735,425   -0.3% | dropped 31,798,328, popped 28,937,097
+                     better quality/steps/seconds, equal, worse: 6.4%, 5.0%, 85.7%, 1.2%, 1.7% | median craft -0.0%, more nodes on 1
+                     BEST SAVING sum 0.063 s = 0.11%, mean craft 0.09% | search measured 23.82 s (+1.2%) | other answer 0, other uncapped quality 0, other macro 1
+duration,steps,ties  processed  13,594,284   -0.6% | inserted    60,702,713   -0.4% | dropped 31,882,319, popped 28,820,394
+                     better quality/steps/seconds, equal, worse: 6.5%, 5.0%, 86.0%, 0.8%, 1.7% | median craft -0.0%, more nodes on 0
+                     BEST SAVING sum 0.149 s = 0.26%, mean craft 0.11% | search measured 23.46 s (-0.3%) | other answer 0, other uncapped quality 3, other macro 4
+    788,25,19800,1100,310,297,100,0,3,0,0,0 1100,24,63 19.80 s, search 17.62 s ['11,385,885', '11,417,384', '11,385,885', '11,417,384', '11,364,018'] [1, 616459, 10768999, 426, 0]
+    649,70,7400,19400,309,299,100,0,3,0,0,0 16646,31,85 4.34 s, search 1.56 s ['574,652', '574,652', '574,652', '574,652', '574,652'] [531637, 11639, 0, 0, 31376]
+    776,55,1200,19000,309,305,100,0,3,0,0,0 19000,20,50 3.97 s, search 1.50 s ['730,869', '692,628', '730,869', '692,628', '692,110'] [1, 7407, 718317, 3484, 1660]
+    655,60,6600,15368,261,280,100,0,3,0,0,0 14063,28,77 3.73 s, search 0.87 s ['327,831', '327,831', '327,831', '327,831', '327,831'] [280562, 1671, 0, 0, 45598]
+
+== below: 47 crafts, 53.32 s, search 27.15 s = 50.9% (mean share 33.9%), extension 0.05 s, full quality reached on 0
+today                processed  11,057,065   +0.0% | inserted   191,768,937   +0.0% | dropped 169,396,175, popped 22,372,762
+                     better quality/steps/seconds, equal, worse: 84.5%, 7.0%, 0.0%, 0.0%, 8.5% | median craft -0.0%, more nodes on 0
+duration             processed  11,057,087   +0.0% | inserted   191,769,180   +0.0% | dropped 169,396,382, popped 22,372,798
+                     better quality/steps/seconds, equal, worse: 84.5%, 7.0%, 0.0%, 0.0%, 8.5% | median craft -0.0%, more nodes on 1
+                     BEST SAVING sum -0.000 s = -0.00%, mean craft -0.00% | search measured 27.18 s (+0.1%) | other answer 0, other uncapped quality 0, other macro 0
+steps                processed  11,056,378   -0.0% | inserted   191,761,856   -0.0% | dropped 169,390,356, popped 22,371,500
+                     better quality/steps/seconds, equal, worse: 84.5%, 6.9%, 0.0%, 0.0%, 8.5% | median craft -0.0%, more nodes on 0
+                     BEST SAVING sum 0.001 s = 0.00%, mean craft 0.00% | search measured 27.10 s (-0.2%) | other answer 0, other uncapped quality 0, other macro 0
+duration,steps       processed  11,056,400   -0.0% | inserted   191,762,099   -0.0% | dropped 169,390,563, popped 22,371,536
+                     better quality/steps/seconds, equal, worse: 84.5%, 6.9%, 0.0%, 0.0%, 8.5% | median craft -0.0%, more nodes on 0
+                     BEST SAVING sum 0.001 s = 0.00%, mean craft 0.00% | search measured 27.24 s (+0.3%) | other answer 0, other uncapped quality 0, other macro 0
+duration,steps,ties  processed  11,054,448   -0.0% | inserted   191,754,081   -0.0% | dropped 169,386,207, popped 22,367,874
+                     better quality/steps/seconds, equal, worse: 84.5%, 6.9%, 0.0%, 0.0%, 8.5% | median craft -0.0%, more nodes on 0
+                     BEST SAVING sum 0.004 s = 0.01%, mean craft 0.01% | search measured 27.24 s (+0.3%) | other answer 0, other uncapped quality 0, other macro 0
+    640,70,7500,16500,279,273,100,0,0,0,0,0 12766,27,73 4.04 s, search 3.43 s ['1,406,519', '1,406,519', '1,406,519', '1,406,519', '1,406,519'] [1376266, 4251, 0, 0, 26002]
+    619,80,9000,23000,200,224,100,0,0,0,0,0 6726,27,74 4.06 s, search 3.35 s ['1,518,924', '1,518,924', '1,518,852', '1,518,852', '1,518,847'] [1492856, 14191, 0, 0, 11877]
+    720,70,9240,20066,307,323,100,0,0,0,0,0 16662,34,94 3.79 s, search 3.02 s ['1,150,002', '1,150,002', '1,150,002', '1,150,002', '1,150,002'] [1052453, 67557, 0, 0, 29992]
+    636,70,8700,22000,323,328,100,0,0,0,0,0 15323,29,79 2.59 s, search 1.99 s ['807,595', '807,595', '807,595', '807,595', '807,595'] [750358, 24622, 0, 0, 32615]
+
+== charges: 50 crafts, 403.26 s, search 21.00 s = 5.2% (mean share 5.1%), extension 3.12 s, full quality reached on 27
+today                processed   7,323,882   +0.0% | inserted   156,882,259   +0.0% | dropped 145,178,759, popped 11,703,500
+                     better quality/steps/seconds, equal, worse: 30.5%, 4.2%, 48.8%, 0.1%, 16.4% | median craft -0.0%, more nodes on 0
+duration             processed   7,173,752   -2.0% | inserted   154,980,656   -1.2% | dropped 143,645,194, popped 11,335,462
+                     better quality/steps/seconds, equal, worse: 31.1%, 4.4%, 48.6%, 1.3%, 14.6% | median craft -0.0%, more nodes on 6
+                     BEST SAVING sum 0.343 s = 0.09%, mean craft 0.11% | search measured 21.25 s (+1.2%) | other answer 0, other uncapped quality 0, other macro 9
+steps                processed   7,323,879   -0.0% | inserted   156,882,139   -0.0% | dropped 145,178,645, popped 11,703,494
+                     better quality/steps/seconds, equal, worse: 30.5%, 4.2%, 48.8%, 0.1%, 16.4% | median craft -0.0%, more nodes on 0
+                     BEST SAVING sum 0.000 s = 0.00%, mean craft 0.00% | search measured 21.12 s (+0.5%) | other answer 0, other uncapped quality 0, other macro 0
+duration,steps       processed   7,173,749   -2.0% | inserted   154,980,530   -1.2% | dropped 143,645,074, popped 11,335,456
+                     better quality/steps/seconds, equal, worse: 31.1%, 4.4%, 48.6%, 1.3%, 14.6% | median craft -0.0%, more nodes on 6
+                     BEST SAVING sum 0.343 s = 0.09%, mean craft 0.11% | search measured 21.19 s (+0.9%) | other answer 0, other uncapped quality 0, other macro 9
+duration,steps,ties  processed   7,167,895   -2.1% | inserted   154,972,970   -1.2% | dropped 143,644,901, popped 11,328,069
+                     better quality/steps/seconds, equal, worse: 31.2%, 4.4%, 48.7%, 1.2%, 14.6% | median craft -0.0%, more nodes on 6
+                     BEST SAVING sum 0.357 s = 0.09%, mean craft 0.12% | search measured 21.39 s (+1.8%) | other answer 0, other uncapped quality 4, other macro 12
+    687,50,6700,14200,246,242,100,2,2,0,0,0 14200,27,68 16.02 s, search 3.32 s ['1,550,037', '1,545,142', '1,550,037', '1,545,142', '1,543,541'] [1, 79488, 1449844, 46, 20658]
+    664,70,12500,33500,325,331,100,1,2,0,0,0 18242,33,92 8.39 s, search 1.76 s ['577,265', '577,265', '577,265', '577,265', '577,264'] [515993, 27660, 0, 0, 33612]
+    634,60,5600,10800,192,198,100,2,1,0,0,0 10800,25,65 18.13 s, search 1.75 s ['603,456', '606,301', '603,456', '606,301', '606,295'] [1, 7244, 510513, 13, 85685]
+    619,60,11000,29100,276,296,100,1,2,0,0,0 13295,30,83 9.42 s, search 1.30 s ['320,812', '320,812', '320,812', '320,812', '320,812'] [264018, 8529, 0, 0, 48265]
+
+== adversarial: 50 crafts, 37.45 s, search 3.47 s = 9.3% (mean share 3.0%), extension 0.45 s, full quality reached on 45
+today                processed   1,101,028   +0.0% | inserted    21,330,751   +0.0% | dropped 19,591,394, popped 1,739,357
+                     better quality/steps/seconds, equal, worse: 70.3%, 11.6%, 7.1%, 0.0%, 10.9% | median craft -0.0%, more nodes on 0
+duration             processed   1,105,183   +0.4% | inserted    21,281,572   -0.2% | dropped 19,536,890, popped 1,744,682
+                     better quality/steps/seconds, equal, worse: 70.0%, 11.6%, 7.0%, 0.1%, 11.3% | median craft -0.0%, more nodes on 1
+                     BEST SAVING sum -0.006 s = -0.01%, mean craft -0.01% | search measured 3.44 s (-1.0%) | other answer 0, other uncapped quality 0, other macro 1
+steps                processed   1,101,002   -0.0% | inserted    21,330,655   -0.0% | dropped 19,591,360, popped 1,739,295
+                     better quality/steps/seconds, equal, worse: 70.3%, 11.6%, 7.1%, 0.0%, 10.9% | median craft -0.0%, more nodes on 0
+                     BEST SAVING sum 0.000 s = 0.00%, mean craft 0.00% | search measured 3.40 s (-2.1%) | other answer 0, other uncapped quality 0, other macro 0
+duration,steps       processed   1,105,157   +0.4% | inserted    21,281,487   -0.2% | dropped 19,536,867, popped 1,744,620
+                     better quality/steps/seconds, equal, worse: 70.0%, 11.6%, 7.0%, 0.1%, 11.3% | median craft -0.0%, more nodes on 1
+                     BEST SAVING sum -0.006 s = -0.01%, mean craft -0.01% | search measured 3.46 s (-0.3%) | other answer 0, other uncapped quality 0, other macro 1
+duration,steps,ties  processed   1,105,086   +0.4% | inserted    21,281,348   -0.2% | dropped 19,536,862, popped 1,744,486
+                     better quality/steps/seconds, equal, worse: 70.0%, 11.6%, 7.0%, 0.1%, 11.3% | median craft -0.0%, more nodes on 1
+                     BEST SAVING sum -0.005 s = -0.01%, mean craft -0.01% | search measured 3.49 s (+0.5%) | other answer 0, other uncapped quality 0, other macro 1
+    760,55,9700,11600,266,241,100,0,0,1,0,0 8571,28,78 4.64 s, search 1.39 s ['360,808', '360,808', '360,808', '360,808', '360,807'] [316207, 2074, 0, 0, 42527]
+    655,55,10000,12000,249,247,100,0,3,1,0,0 7080,28,78 10.36 s, search 0.82 s ['265,200', '265,200', '265,200', '265,200', '265,200'] [223011, 13019, 0, 0, 29170]
+    655,60,7480,13620,294,311,100,0,3,1,0,0 13620,30,85 15.60 s, search 0.52 s ['148,036', '146,190', '148,036', '146,190', '146,190'] [1, 102671, 12746, 2, 32616]
+    511,65,4200,14600,215,228,100,0,0,1,0,0 7896,23,64 1.40 s, search 0.51 s ['220,855', '220,855', '220,845', '220,845', '220,831'] [214218, 4071, 0, 0, 2566]
+
+== most search: 30 crafts, 1010.46 s, search 912.17 s = 90.3% (mean share 88.5%), extension 1.95 s, full quality reached on 14
+today                processed 424,726,628   +0.0% | inserted 5,330,424,523   +0.0% | dropped 4,332,791,145, popped 997,633,378
+                     better quality/steps/seconds, equal, worse: 49.3%, 9.2%, 41.4%, 0.0%, 0.0% | median craft -0.0%, more nodes on 0
+duration             processed 425,688,254   +0.2% | inserted 5,340,032,264   +0.2% | dropped 4,339,656,465, popped 1,000,375,799
+                     better quality/steps/seconds, equal, worse: 49.4%, 9.2%, 41.1%, 0.3%, 0.0% | median craft +0.1%, more nodes on 18
+                     BEST SAVING sum -1.993 s = -0.20%, mean craft -0.17% | search measured 915.80 s (+0.4%) | other answer 0, other uncapped quality 0, other macro 13
+steps                processed 424,704,886   -0.0% | inserted 5,330,140,758   -0.0% | dropped 4,332,580,872, popped 997,559,886
+                     better quality/steps/seconds, equal, worse: 49.3%, 9.2%, 41.4%, 0.0%, 0.0% | median craft -0.0%, more nodes on 0
+                     BEST SAVING sum 0.041 s = 0.00%, mean craft 0.01% | search measured 909.40 s (-0.3%) | other answer 0, other uncapped quality 0, other macro 0
+duration,steps       processed 425,666,497   +0.2% | inserted 5,339,748,926   +0.2% | dropped 4,339,446,654, popped 1,000,302,272
+                     better quality/steps/seconds, equal, worse: 49.4%, 9.2%, 41.1%, 0.3%, 0.0% | median craft +0.1%, more nodes on 17
+                     BEST SAVING sum -1.952 s = -0.19%, mean craft -0.16% | search measured 917.42 s (+0.6%) | other answer 0, other uncapped quality 0, other macro 13
+duration,steps,ties  processed 425,130,695   +0.1% | inserted 5,339,231,198   +0.2% | dropped 4,339,889,624, popped 999,341,574
+                     better quality/steps/seconds, equal, worse: 49.4%, 9.2%, 41.2%, 0.1%, 0.0% | median craft -0.0%, more nodes on 9
+                     BEST SAVING sum -0.952 s = -0.09%, mean craft -0.05% | search measured 918.00 s (+0.6%) | other answer 0, other uncapped quality 0, other macro 13
+    634,60,400,21000,202,225,100,0,3,0,0,0 15635,29,81 124.50 s, search 123.05 s ['36,295,263', '36,295,263', '36,295,263', '36,295,263', '36,295,263'] [36014027, 255555, 0, 0, 25681]
+    760,60,600,21100,279,273,100,0,0,0,0,0 21043,33,92 87.21 s, search 86.72 s ['37,891,485', '38,323,520', '37,891,485', '38,323,520', '38,323,520'] [37867694, 13977, 0, 0, 9814]
+    773,80,9900,20300,324,334,100,0,3,0,0,0 20300,30,80 67.14 s, search 61.96 s ['39,013,106', '39,061,653', '39,013,106', '39,061,653', '38,965,836'] [1, 4997441, 34013272, 2392, 0]
+    655,60,400,21000,261,280,100,0,3,0,0,0 20440,29,80 45.02 s, search 43.37 s ['17,327,421', '17,429,714', '17,327,421', '17,429,714', '17,429,714'] [16937420, 365624, 0, 0, 24377]
+
+== limit for a better bound on the seconds: processed nodes that `duration,steps` still expands only because their seconds could be lower than those of the answer
+  full          555,111 of 734,916 nodes; 0.92 s of 7.01 s = 13.2%, mean craft 4.2%; seconds of the answer above 2 x steps + 1: median 1, 0 to 13
+  specialist    11,692,243 of 13,649,352 nodes; 18.82 s of 58.28 s = 32.3%, mean craft 3.2%; seconds of the answer above 2 x steps + 1: median 1, 0 to 25
+  below         1,409 of 11,056,400 nodes; 0.00 s of 53.32 s = 0.0%, mean craft 0.0%; seconds of the answer above 2 x steps + 1: median 17, 8 to 28
+  charges       3,487,555 of 7,173,749 nodes; 8.73 s of 403.26 s = 2.2%, mean craft 1.7%; seconds of the answer above 2 x steps + 1: median 15, 3 to 26
+  adversarial   77,109 of 1,105,157 nodes; 0.17 s of 37.45 s = 0.4%, mean craft 0.4%; seconds of the answer above 2 x steps + 1: median 1, 0 to 24
+  most search   174,971,141 of 425,666,497 nodes; 311.66 s of 1010.46 s = 30.8%, mean craft 35.2%; seconds of the answer above 2 x steps + 1: median 20, 11 to 27
