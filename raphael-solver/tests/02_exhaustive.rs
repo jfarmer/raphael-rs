@@ -91,8 +91,8 @@ fn rinascita_3700_3280() {
                 processed_nodes: 9351,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 1008289,
-                values: 21956989,
+                states: 1011744,
+                values: 21962864,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -139,8 +139,8 @@ fn pactmaker_3240_3130() {
                 processed_nodes: 11270,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 870089,
-                values: 17472044,
+                states: 873544,
+                values: 17477875,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -189,8 +189,8 @@ fn pactmaker_3240_3130_heart_and_soul() {
                 processed_nodes: 2730,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 1787037,
-                values: 36979369,
+                states: 1793947,
+                values: 36993156,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -237,8 +237,8 @@ fn diadochos_4021_3660() {
                 processed_nodes: 10653,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 939189,
-                values: 22812449,
+                states: 942644,
+                values: 22818304,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -285,8 +285,8 @@ fn indagator_3858_4057() {
                 processed_nodes: 1264,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 1022109,
-                values: 20433821,
+                states: 1025566,
+                values: 20439697,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -333,8 +333,8 @@ fn rarefied_tacos_de_carne_asada_4785_4758() {
                 processed_nodes: 827526,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 950958,
-                values: 20552639,
+                states: 954413,
+                values: 20558601,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 49596,
@@ -383,8 +383,8 @@ fn stuffed_peppers_2() {
                 processed_nodes: 7916,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 684872,
-                values: 10057857,
+                states: 688327,
+                values: 10063819,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 26512,
@@ -435,8 +435,8 @@ fn stuffed_peppers_2_heart_and_soul() {
                 processed_nodes: 7995,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 1320517,
-                values: 19762564,
+                states: 1327426,
+                values: 19776715,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 48697,
@@ -487,8 +487,8 @@ fn stuffed_peppers_2_quick_innovation() {
                 processed_nodes: 8158,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 1404516,
-                values: 20793865,
+                states: 1411690,
+                values: 20806194,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 35270,
@@ -535,8 +535,8 @@ fn rakaznar_lapidary_hammer_4462_4391() {
                 processed_nodes: 113377,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 707828,
-                values: 10330659,
+                states: 711283,
+                values: 10336620,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 31146,
@@ -583,8 +583,8 @@ fn black_star_4048_3997() {
                 processed_nodes: 9470,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 413261,
-                values: 2653494,
+                states: 416716,
+                values: 2658907,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 13774,
@@ -631,8 +631,8 @@ fn claro_walnut_lumber_4900_4800() {
                 processed_nodes: 17578,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 587432,
-                values: 4859327,
+                states: 590888,
+                values: 4865186,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 20764,
@@ -679,8 +679,8 @@ fn rakaznar_lapidary_hammer_4900_4800() {
                 processed_nodes: 10486,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 615277,
-                values: 7446224,
+                states: 618734,
+                values: 7452196,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 24242,
@@ -727,8 +727,8 @@ fn rarefied_tacos_de_carne_asada_4966_4817() {
                 processed_nodes: 67337,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 578831,
-                values: 6343100,
+                states: 582286,
+                values: 6349000,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 24242,
@@ -775,8 +775,8 @@ fn archeo_kingdom_broadsword_4966_4914() {
                 processed_nodes: 49008,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 810307,
-                values: 13914825,
+                states: 813762,
+                values: 13920582,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 34600,
@@ -823,8 +823,8 @@ fn hardened_survey_plank_5558_5216() {
                 processed_nodes: 1459647,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 981235,
-                values: 14695448,
+                states: 984690,
+                values: 14701573,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 50776,
@@ -871,8 +871,8 @@ fn hardened_survey_plank_5558_5216_heart_and_soul_quick_innovation() {
                 processed_nodes: 74605,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 2587722,
-                values: 37757412,
+                states: 2602068,
+                values: 37785725,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -920,8 +920,8 @@ fn ceviche_4900_4800_no_quality() {
                 processed_nodes: 34,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 428992,
-                values: 428992,
+                states: 432448,
+                values: 432448,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 4510,
@@ -970,8 +970,8 @@ fn ce_high_progress_zero_achieved_quality() {
                 processed_nodes: 548137,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 1000095,
-                values: 2293350,
+                states: 1003550,
+                values: 2297111,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -1019,8 +1019,8 @@ fn ce_stellar_steady_hand() {
                 processed_nodes: 358302,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 2559731,
-                values: 48693045,
+                states: 2573136,
+                values: 48723257,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 197481,
@@ -1068,8 +1068,8 @@ fn ce_stellar_steady_hand_2() {
                 processed_nodes: 102192,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 4514007,
-                values: 73647779,
+                states: 4537363,
+                values: 73702227,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 270754,
