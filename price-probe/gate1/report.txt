@@ -1,0 +1,154 @@
+crafts 290 answers Counter({'NoSolution': 3})
+other quality, steps or duration: []
+other actions: Counter({('charges', 'converged'): 8, ('charges', 'ceiling'): 8, ('charges', 'best'): 7, ('charges', 'last'): 6, ('three tables', 'last'): 6, ('three tables', 'best'): 6, ('three tables', 'converged'): 5, ('full', 'last'): 4, ('full', 'ceiling'): 4, ('three tables', 'ceiling'): 3, ('full', 'best'): 3, ('full', 'converged'): 3, ('adversarial', 'converged'): 1})
+runs with Valgrind that differ or failed: []
+
+group | crafts | tables of the base | second table | check Unknown, Excluded | how build ended | later tables
+full | 50 | {1: 40, 4: 8, 5: 2} | 10 | {'Unknown': 10} | {'tolerance': 50} | 0
+specialist | 50 | {1: 39, 3: 2, 4: 4, 5: 3, 7: 2} | 11 | {'Unknown': 11, 'Excluded': 3} | {'tolerance': 45, 'none': 4, 'enough': 1} | 0
+below | 50 | {1: 40, 4: 1, 5: 5, 6: 1, 7: 1, 8: 2} | 10 | {'Excluded': 36, 'Unknown': 10} | {'none': 40, 'enough': 9, 'tolerance': 1} | 0
+charges | 50 | {1: 23, 2: 1, 3: 3, 4: 11, 5: 8, 6: 4} | 27 | {'Excluded': 21, 'Unknown': 27} | {'none': 22, 'tolerance': 16, 'full': 12} | 7
+adversarial | 50 | {1: 38, 3: 3, 4: 5, 5: 3, 7: 1} | 12 | {'Unknown': 12, 'Excluded': 3} | {'tolerance': 46, 'none': 4} | 0
+three tables | 40 | {3: 5, 4: 12, 5: 19, 6: 1, 7: 1, 8: 2} | 40 | {'Unknown': 40} | {'tolerance': 35, 'enough': 5} | 2
+
+group, prices | affected crafts | tables build | later | cells | generated | expanded | instructions: sum, mean of all, mean of affected, worst, best
+full, last | 10 | 82 -> 89 | 0 -> 0 | 176.5 -> 221.4 M (+25.4%) | 4.5 -> 4.0 M (-11.0%) | 2.4 -> 2.2 M (-8.5%) | 27.7 -> 28.5 G (+3.1%), +1.5%, +8.0%, +59%, -6%
+full, best | 10 | 82 -> 90 | 0 -> 0 | 176.5 -> 221.5 M (+25.5%) | 4.5 -> 4.2 M (-6.6%) | 2.4 -> 2.3 M (-4.7%) | 27.7 -> 29.1 G (+5.2%), +1.8%, +9.5%, +59%, -1%
+full, converged | 10 | 82 -> 89 | 0 -> 0 | 176.5 -> 221.4 M (+25.4%) | 4.5 -> 4.0 M (-9.8%) | 2.4 -> 2.2 M (-7.6%)
+full, ceiling | 10 | 82 -> 69 | 0 -> 0 | 176.5 -> 109.9 M (-37.7%) | 4.5 -> 4.9 M (+10.7%) | 2.4 -> 2.7 M (+11.5%) | 27.7 -> 27.3 G (-1.2%), -5.0%, -22.5%, +14%, -62%
+specialist, last | 11 | 90 -> 99 | 0 -> 0 | 881.1 -> 928.1 M (+5.3%) | 14.0 -> 14.0 M (-0.0%) | 4.7 -> 4.7 M (-0.0%) | 110.9 -> 113.6 G (+2.4%), +4.5%, +22.3%, +73%, -0%
+specialist, best | 8 | 90 -> 96 | 0 -> 0 | 881.1 -> 899.1 M (+2.0%) | 14.0 -> 14.0 M (-0.0%) | 4.7 -> 4.7 M (-0.0%) | 110.9 -> 112.4 G (+1.4%), +3.7%, +25.3%, +73%, -0%
+specialist, converged | 8 | 90 -> 97 | 0 -> 0 | 881.1 -> 901.7 M (+2.3%) | 14.0 -> 14.0 M (-0.0%) | 4.7 -> 4.7 M (-0.0%)
+specialist, ceiling | 10 | 90 -> 77 | 0 -> 0 | 881.1 -> 824.2 M (-6.5%) | 14.0 -> 14.4 M (+2.7%) | 4.7 -> 4.9 M (+4.9%) | 110.9 -> 110.1 G (-0.8%), -4.8%, -21.6%, +15%, -45%
+below, last | 10 | 98 -> 86 | 0 -> 0 | 4141.9 -> 3893.7 M (-6.0%) | 15.0 -> 15.0 M (-0.0%) | 5.7 -> 5.7 M (-0.0%) | 249.5 -> 240.5 G (-3.6%), -3.7%, -17.4%, +14%, -47%
+below, best | 10 | 98 -> 95 | 0 -> 0 | 4141.9 -> 4091.8 M (-1.2%) | 15.0 -> 15.0 M (+0.0%) | 5.7 -> 5.7 M (+0.0%) | 249.5 -> 247.7 G (-0.7%), -1.0%, -5.0%, +19%, -32%
+below, converged | 10 | 98 -> 89 | 0 -> 0 | 4141.9 -> 3958.6 M (-4.4%) | 15.0 -> 15.0 M (-0.0%) | 5.7 -> 5.7 M (-0.0%)
+below, ceiling | 9 | 98 -> 96 | 0 -> 0 | 4141.9 -> 4093.0 M (-1.2%) | 15.0 -> 15.0 M (-0.0%) | 5.7 -> 5.7 M (-0.0%) | 249.5 -> 247.7 G (-0.7%), -0.8%, -4.5%, +9%, -29%
+charges, last | 27 | 142 -> 152 | 7 -> 7 | 16169.4 -> 16438.3 M (+1.7%) | 44.8 -> 53.5 M (+19.4%) | 20.7 -> 25.2 M (+21.6%) | 1063.8 -> 1108.7 G (+4.2%), +9.9%, +19.1%, +253%, -17%
+charges, best | 22 | 142 -> 154 | 7 -> 6 | 16169.4 -> 16256.2 M (+0.5%) | 44.8 -> 46.4 M (+3.5%) | 20.7 -> 21.6 M (+4.2%) | 1063.8 -> 1071.8 G (+0.8%), +6.6%, +15.7%, +79%, -21%
+charges, converged | 22 | 142 -> 154 | 7 -> 8 | 16169.4 -> 16473.7 M (+1.9%) | 44.8 -> 52.7 M (+17.5%) | 20.7 -> 25.0 M (+20.7%)
+charges, ceiling | 25 | 142 -> 127 | 7 -> 5 | 16169.4 -> 15593.9 M (-3.6%) | 44.8 -> 47.3 M (+5.5%) | 20.7 -> 22.0 M (+6.2%) | 1063.8 -> 1056.0 G (-0.7%), -4.3%, -8.4%, +22%, -24%
+adversarial, last | 12 | 89 -> 93 | 0 -> 0 | 1175.2 -> 1078.6 M (-8.2%) | 1.7 -> 1.7 M (-0.6%) | 0.8 -> 0.8 M (-0.8%) | 79.9 -> 77.8 G (-2.6%), +3.5%, +15.5%, +64%, -19%
+adversarial, best | 12 | 89 -> 96 | 0 -> 0 | 1175.2 -> 1259.3 M (+7.2%) | 1.7 -> 1.7 M (-1.0%) | 0.8 -> 0.8 M (-1.3%) | 79.9 -> 85.4 G (+6.8%), +3.9%, +17.1%, +63%, -11%
+adversarial, converged | 12 | 89 -> 93 | 0 -> 0 | 1175.2 -> 1078.6 M (-8.2%) | 1.7 -> 1.7 M (-0.6%) | 0.8 -> 0.8 M (-0.8%)
+adversarial, ceiling | 11 | 89 -> 74 | 0 -> 0 | 1175.2 -> 1125.3 M (-4.2%) | 1.7 -> 1.7 M (+0.1%) | 0.8 -> 0.8 M (+0.1%) | 79.9 -> 74.9 G (-6.2%), -8.5%, -33.4%, +0%, -53%
+three tables, last | 40 | 187 -> 202 | 2 -> 2 | 1249.5 -> 1310.8 M (+4.9%) | 6.6 -> 6.0 M (-9.1%) | 3.5 -> 3.1 M (-11.3%) | 87.0 -> 88.7 G (+2.0%), +7.9%, +7.9%, +56%, -20%
+three tables, best | 39 | 187 -> 208 | 2 -> 3 | 1249.5 -> 1436.6 M (+15.0%) | 6.6 -> 6.0 M (-9.1%) | 3.5 -> 3.1 M (-11.2%) | 87.0 -> 92.5 G (+6.4%), +8.9%, +9.1%, +56%, -5%
+three tables, converged | 39 | 187 -> 204 | 2 -> 2 | 1249.5 -> 1427.4 M (+14.2%) | 6.6 -> 6.0 M (-9.0%) | 3.5 -> 3.1 M (-11.1%)
+three tables, ceiling | 38 | 187 -> 145 | 2 -> 2 | 1249.5 -> 1092.7 M (-12.5%) | 6.6 -> 6.5 M (-0.7%) | 3.5 -> 3.5 M (-0.8%) | 87.0 -> 79.9 G (-8.2%), -19.5%, -20.4%, +22%, -50%
+
+prices: ratio to the final price (the table with the lowest bound), median [quartiles], crafts with a check that ends with Unknown and a second table
+== full: 10 crafts, rounds of the check 18.5 (most 21); CP and durability price both within 25% of the final ones: {'last': 0, 'best': 0, 'proposed': 0, 'converged': 0}
+   last durability: 3.00 [2.76, 3.83] of 10
+   last tick: 0.00 [0.00, 0.00] of 10
+   best durability: 2.63 [1.68, 3.39] of 10
+   best tick: 0.00 [0.00, 0.00] of 10
+   proposed durability: 7.04 [3.98, 12.50] of 10
+   proposed tick: 8.48 [4.39, 13.79] of 10
+   converged durability: 3.15 [2.85, 4.18] of 10
+   converged tick: 0.00 [0.00, 0.00] of 10
+   last cp: 2.15 [2.15, 2.15] of 1
+   best cp: 2.92 [2.92, 2.92] of 1
+   proposed cp: 0.00 [0.00, 0.00] of 1
+   converged cp: 2.34 [2.34, 2.34] of 1
+== specialist: 10 crafts, rounds of the check 26.0 (most 27); CP and durability price both within 25% of the final ones: {'last': 0, 'best': 0, 'proposed': 0, 'converged': 0}
+   last durability: 2.87 [2.56, 4.43] of 10
+   last tick: 0.00 [0.00, 0.00] of 10
+   best durability: 2.41 [1.56, 4.22] of 10
+   best tick: 0.00 [-0.00, 0.00] of 10
+   proposed durability: 5.47 [3.67, 18.67] of 10
+   proposed tick: 7.30 [4.29, 18.67] of 10
+   converged durability: 2.82 [1.91, 4.44] of 10
+   converged tick: 0.00 [-0.00, 0.00] of 10
+   last cp: 1.92 [1.92, 1.92] of 1
+   last heart: 1.92 [1.92, 1.92] of 1
+   best cp: -0.00 [-0.00, -0.00] of 1
+   best heart: -0.00 [-0.00, -0.00] of 1
+   proposed cp: 1.61 [1.61, 1.61] of 1
+   proposed heart: 0.00 [0.00, 0.00] of 1
+   converged cp: -0.00 [-0.00, -0.00] of 1
+   converged heart: -0.00 [-0.00, -0.00] of 1
+== below: 9 crafts, rounds of the check 21 (most 21); CP and durability price both within 25% of the final ones: {'last': 9, 'best': 7, 'proposed': 0, 'converged': 9}
+   last cp: 1.04 [1.03, 1.09] of 9
+   last durability: 1.04 [1.01, 1.07] of 9
+   last tick: 0.00 [0.00, 0.50] of 5
+   best cp: 1.13 [1.10, 1.23] of 9
+   best durability: 0.97 [0.93, 1.02] of 9
+   best tick: 0.00 [0.00, 0.00] of 5
+   proposed cp: 1.08 [0.00, 1.46] of 9
+   proposed durability: 1.70 [1.44, 1.80] of 9
+   proposed tick: 38.96 [1.00, 7914.49] of 5
+   converged cp: 1.06 [1.04, 1.09] of 9
+   converged durability: 1.06 [1.04, 1.09] of 9
+   converged tick: 0.00 [0.00, 1.25] of 5
+== charges: 26 crafts, rounds of the check 25.0 (most 33); CP and durability price both within 25% of the final ones: {'last': 0, 'best': 0, 'proposed': 0, 'converged': 0}
+   last durability: 2.70 [1.58, 3.00] of 25
+   last tick: 0.00 [0.00, 0.00] of 25
+   best durability: 2.23 [1.53, 2.95] of 25
+   best tick: 0.00 [0.00, 0.00] of 25
+   proposed durability: 4.01 [2.14, 5.29] of 25
+   proposed tick: 4.60 [3.66, 6.36] of 25
+   converged durability: 2.70 [1.63, 3.00] of 25
+   converged tick: 0.00 [0.00, 0.00] of 25
+   last cp: 1.61 [1.52, 2.98] of 10
+   best cp: 1.71 [-0.00, 3.07] of 10
+   proposed cp: 1.57 [1.08, 2.72] of 10
+   converged cp: 1.58 [-0.00, 3.00] of 10
+== adversarial: 11 crafts, rounds of the check 22 (most 27); CP and durability price both within 25% of the final ones: {'last': 0, 'best': 0, 'proposed': 0, 'converged': 0}
+   last cp: 6.90 [6.90, 6.90] of 1
+   last durability: 2.87 [2.74, 3.27] of 11
+   last tick: 0.00 [0.00, 0.00] of 11
+   best cp: 20.45 [20.45, 20.45] of 1
+   best durability: 1.92 [1.31, 2.44] of 11
+   best tick: 0.00 [0.00, 0.00] of 11
+   proposed cp: 97.28 [97.28, 97.28] of 1
+   proposed durability: 5.85 [4.22, 9.30] of 11
+   proposed tick: 5.58 [4.02, 8.60] of 11
+   converged cp: 7.45 [7.45, 7.45] of 1
+   converged durability: 2.91 [2.74, 3.29] of 11
+   converged tick: 0.00 [0.00, 0.00] of 11
+== three tables: 40 crafts, rounds of the check 21.0 (most 27); CP and durability price both within 25% of the final ones: {'last': 4, 'best': 1, 'proposed': 0, 'converged': 4}
+   last durability: 2.84 [2.57, 3.14] of 38
+   last tick: 0.00 [0.00, 0.00] of 35
+   best durability: 2.52 [1.74, 2.99] of 38
+   best tick: 0.00 [0.00, 0.00] of 35
+   proposed durability: 6.22 [4.38, 11.25] of 38
+   proposed tick: 6.83 [4.74, 11.18] of 35
+   converged durability: 3.00 [2.64, 3.29] of 38
+   converged tick: 0.00 [0.00, 0.00] of 35
+   last cp: 1.13 [1.01, 1.53] of 6
+   best cp: 1.43 [1.30, 1.58] of 6
+   proposed cp: 2.09 [1.13, 12.67] of 6
+   converged cp: 1.18 [1.07, 1.54] of 6
+   last heart: 1.65 [1.65, 1.65] of 1
+   best heart: 1.65 [1.65, 1.65] of 1
+   proposed heart: 0.00 [0.00, 0.00] of 1
+   converged heart: 1.64 [1.64, 1.64] of 1
+
+bounds at the first length that survives, for a second table with `last` | second table no better than the free first one | final CP price is 0 | median of the bound over the target: first table, last, final
+full | 10 | 10 | 9 | [1.29, 2.82, 1.1]
+specialist | 10 | 9 | 9 | [1.33, 3.37, 1.15]
+below | 6 | 0 | 0 | [2.42, 1.03, 1.0]
+charges | 25 | 18 | 16 | [1.29, 1.53, 1.03]
+adversarial | 11 | 11 | 10 | [1.3, 2.33, 1.09]
+three tables | 38 | 34 | 34 | [1.26, 2.41, 1.09]
+
+instructions with 95% intervals that resample crafts: sum | mean of all | mean of the affected crafts | faster by over 2%, slower by over 2% | sum without the craft that changes most
+full, last | 27.7 -> 28.5 G, +3.1% [-3.0, +12.0] | +1.5% [-0.0, +3.9] | 10: +8.0% [+0.2, +19.8] | 1, 4 | -0.3%
+full, best | 27.7 -> 29.1 G, +5.2% [+0.0, +12.6] | +1.8% [+0.3, +4.2] | 10: +9.5% [+2.1, +20.6] | 0, 6 | +2.3%
+full, ceiling | 27.7 -> 27.3 G, -1.2% [-15.5, +5.7] | -5.0% [-10.2, -0.9] | 10: -22.5% [-37.8, -6.4] | 6, 2 | -5.0%
+specialist, last | 110.9 -> 113.6 G, +2.4% [+0.7, +7.7] | +4.5% [+1.5, +8.3] | 11: +22.3% [+11.2, +35.8] | 0, 9 | +1.7%
+specialist, best | 110.9 -> 112.4 G, +1.4% [+0.3, +4.6] | +3.7% [+0.8, +7.3] | 8: +25.3% [+10.4, +43.3] | 0, 6 | +1.0%
+specialist, ceiling | 110.9 -> 110.1 G, -0.8% [-4.6, +1.5] | -4.8% [-9.0, -1.0] | 10: -21.6% [-32.9, -8.2] | 7, 1 | -1.6%
+below, last | 249.5 -> 240.5 G, -3.6% [-7.3, -0.5] | -3.7% [-7.4, -0.7] | 10: -17.4% [-28.7, -5.3] | 6, 1 | -2.6%
+below, best | 249.5 -> 247.7 G, -0.7% [-2.7, +1.0] | -1.0% [-3.0, +0.6] | 10: -5.0% [-13.1, +2.8] | 4, 1 | -0.0%
+below, ceiling | 249.5 -> 247.7 G, -0.7% [-2.4, +0.5] | -0.8% [-2.4, +0.3] | 9: -4.5% [-12.3, +1.9] | 4, 2 | -0.1%
+charges, last | 1063.8 -> 1108.7 G, +4.2% [-1.8, +12.5] | +9.9% [+4.4, +17.3] | 27: +19.1% [+9.4, +33.3] | 3, 19 | +2.0%
+charges, best | 1063.8 -> 1071.8 G, +0.8% [-4.5, +6.5] | +6.6% [+3.0, +10.7] | 22: +15.7% [+8.2, +24.2] | 1, 16 | +3.6%
+charges, ceiling | 1063.8 -> 1056.0 G, -0.7% [-3.5, +1.8] | -4.3% [-7.1, -1.6] | 25: -8.4% [-13.0, -3.6] | 13, 7 | -1.6%
+adversarial, last | 79.9 -> 77.8 G, -2.6% [-11.1, +13.2] | +3.5% [+0.6, +7.2] | 12: +15.5% [+3.1, +29.1] | 1, 6 | +5.9%
+adversarial, best | 79.9 -> 85.4 G, +6.8% [+2.0, +13.4] | +3.9% [+1.0, +7.5] | 12: +17.1% [+6.1, +29.8] | 1, 7 | +5.6%
+adversarial, ceiling | 79.9 -> 74.9 G, -6.2% [-19.0, -2.2] | -8.5% [-13.4, -4.1] | 11: -33.4% [-39.2, -27.7] | 11, 0 | -5.3%
+three tables, last | 87.0 -> 88.7 G, +2.0% [-6.2, +9.6] | +7.9% [+3.9, +12.1] | 40: +7.9% [+4.0, +12.0] | 4, 23 | +6.4%
+three tables, best | 87.0 -> 92.5 G, +6.4% [+2.1, +12.1] | +8.9% [+5.6, +12.6] | 39: +9.1% [+5.7, +13.0] | 2, 23 | +4.0%
+three tables, ceiling | 87.0 -> 79.9 G, -8.2% [-14.5, -4.3] | -19.5% [-24.5, -13.9] | 38: -20.4% [-25.8, -15.0] | 30, 1 | -7.4%
