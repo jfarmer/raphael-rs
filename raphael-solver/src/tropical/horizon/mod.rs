@@ -9,7 +9,8 @@ mod length;
 mod settings;
 
 use super::{
-    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
+    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, TableCost, Updates,
+    best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
@@ -29,9 +30,9 @@ use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verd
 use dp_tables::{BuildError, Graph, Recurrence, Transition, label_list::append, one_if as done_if};
 use durability::{DurabilityGraph, ProgressInSteps};
 use length::FixedLength;
-use raphael_sim::{Action, Effects, Settings, SimulationState};
+use raphael_sim::{Action, Effects, SimulationState};
 use rustc_hash::{FxBuildHasher, FxHashMap};
-use settings::{CapExcluded, HorizonSettings};
+use settings::{CapExcluded, HorizonSettings, WasteNotRule};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
@@ -175,9 +176,7 @@ impl PendingLabel for Label {
     type Rule = WasteNotRule;
 
     fn prune(labels: SameDepth<Self>, rule: WasteNotRule) -> Result<Vec<Self>, TryReserveError> {
-        let mut kept = prune(&labels.into_vec())?;
-        remove_shorter_timers(&mut kept, rule);
-        Ok(kept)
+        prune(labels.into_vec(), rule)
     }
 }
 
@@ -189,31 +188,6 @@ fn without_timers(effects: Effects) -> Effects {
         .with_great_strides(0)
         .with_innovation(0)
         .with_stellar_steady_hand(0)
-}
-
-/// Whether a label with more turns of Waste Not can cover one with fewer.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WasteNotRule {
-    /// Waste Not prevents Prudent Touch and Prudent Synthesis. Basic Touch and Careful Synthesis
-    /// can replace them. They have the same effect, take less CP and, during Waste Not, the same
-    /// durability.
-    MoreIsBetter,
-    /// An action that would replace a prudent one is not allowed.
-    Equal,
-}
-
-impl WasteNotRule {
-    fn new(sim: &Settings) -> Self {
-        let replaced =
-            |prudent, other| !sim.allowed_actions.has(prudent) || sim.allowed_actions.has(other);
-        if replaced(Action::PrudentTouch, Action::BasicTouch)
-            && replaced(Action::PrudentSynthesis, Action::CarefulSynthesis)
-        {
-            Self::MoreIsBetter
-        } else {
-            Self::Equal
-        }
-    }
 }
 
 impl Label {
@@ -241,8 +215,9 @@ impl Label {
         )
     }
     /// Whether every finish of `other` also works from this label and is not slower. More
-    /// durability and more turns of these effects never make a later action worse. Veneration and
-    /// Muscle Memory must be equal, because more progress can finish the craft too early.
+    /// durability and more turns of these effects never make a later action worse, but Waste Not
+    /// and Innovation can prevent one (see `WasteNotRule` and below). Veneration and Muscle Memory
+    /// must be equal, because more progress can finish the craft too early.
     fn covers(&self, other: &Self, rule: WasteNotRule) -> bool {
         let (a, b) = (self.state.effects, other.state.effects);
         without_timers(a) == without_timers(b)
@@ -285,8 +260,8 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
-fn prune(labels: &[Label]) -> Result<Vec<Label>, TryReserveError> {
-    let (mut order, effects) = group_by_effects(labels, |effects| effects, Packed::new)?;
+fn prune(labels: Vec<Label>, rule: WasteNotRule) -> Result<Vec<Label>, TryReserveError> {
+    let (mut order, effects) = group_by_effects(&labels, |effects| effects, Packed::new)?;
     let slowest = labels.iter().map(|x| usize::from(x.slow_steps)).max();
     let slowest = slowest.unwrap_or(0);
     // best[t] is one more than the greatest quality of the earlier labels of this group with at
@@ -328,6 +303,9 @@ fn prune(labels: &[Label]) -> Result<Vec<Label>, TryReserveError> {
     let mut kept = Vec::new();
     kept.try_reserve_exact(used)?;
     kept.extend(order[..used].iter().map(|x| labels[x.index()]));
+    // Free this memory before the next step allocates.
+    drop((labels, order));
+    remove_shorter_timers(&mut kept, rule);
     Ok(kept)
 }
 
@@ -536,27 +514,34 @@ enum BoundTiming {
     AfterEqualWork,
 }
 
-/// The number of cell updates that take as long as expanding the labels so far.
-fn search_work(stats: &Statistics) -> u64 {
-    (stats.expanded_labels as u64).saturating_mul(UPDATES_PER_LABEL)
+impl Updates {
+    /// The work that takes as long as expanding `labels` labels.
+    fn for_labels(labels: u64) -> Self {
+        Self(labels.saturating_mul(UPDATES_PER_LABEL))
+    }
 }
 
-/// Whether the search has cost as much as filling the table of Contour's bound. The tables that
-/// `Bound::choose_prices` added are part of that cost.
+fn search_work(stats: &Statistics) -> Updates {
+    Updates::for_labels(stats.expanded_labels as u64)
+}
+
+/// Whether `work` costs as much as filling the table of Contour's bound. `layer_size` is the one of
+/// Horizon's bound.
 fn quality_bound_is_due(
     query: &Query<'_>,
-    bound: LayerBound<'_>,
-    stats: &Statistics,
+    layer_size: usize,
+    work: Updates,
 ) -> Result<bool, SolverException> {
     // Planning takes time too, so do not plan the bound for a small search. Tests always plan it.
-    let small = if cfg!(test) { 0 } else { bound.layer_size() };
-    let work = search_work(stats).saturating_add(bound.chosen_work());
-    if work <= (small as u64).saturating_mul(UPDATES_PER_LABEL) {
+    let small = if cfg!(test) { 0 } else { layer_size };
+    if work <= Updates::for_labels(small as u64) {
         return Ok(false);
     }
     // If no table fits then the bound costs nothing, and `search` stops once its work slows.
-    let table_work = query.quality_bound_work()?;
-    Ok(table_work.is_none_or(|table_work| work >= table_work))
+    Ok(match query.quality_bound_cost()? {
+        TableCost::NoTable => true,
+        TableCost::Fill(table_work) => work >= table_work,
+    })
 }
 
 /// The labels of a length that has no solution. The durability table can be built in the middle of
@@ -609,26 +594,6 @@ impl<'a> HorizonSolver<'a> {
         Ok(verdict == Verdict::Excluded)
     }
 
-    /// Whether the next length is expected to cost as much as filling the table of Contour's bound.
-    fn next_length_outweighs_quality_bound(
-        &self,
-        previous: LabelCounts,
-    ) -> Result<bool, SolverException> {
-        let labels = previous.forecast();
-        // Planning takes time too, so do not plan the bound for a small length. Tests always plan it.
-        let small = if cfg!(test) {
-            0
-        } else {
-            self.bound.layer_size()
-        };
-        if labels <= small as u64 {
-            return Ok(false);
-        }
-        let work = labels.saturating_mul(UPDATES_PER_LABEL);
-        let table_work = self.query.quality_bound_work()?;
-        Ok(table_work.is_none_or(|table_work| work >= table_work))
-    }
-
     fn should_switch_to_contour(
         &mut self,
         steps: NonZeroU8,
@@ -649,7 +614,10 @@ impl<'a> HorizonSolver<'a> {
             && (steps.get() - first >= MISSES
                 || stats.expanded_labels > self.bound.layer_size()
                 || match previous {
-                    Some(previous) => self.next_length_outweighs_quality_bound(previous)?,
+                    Some(previous) => {
+                        let work = Updates::for_labels(previous.forecast());
+                        quality_bound_is_due(self.query, self.bound.layer_size(), work)?
+                    }
                     None => false,
                 });
         // Wide columns seldom rule out full quality. Wait until the search justifies the cost.
@@ -709,9 +677,11 @@ impl<'a> HorizonSolver<'a> {
         // The search retries a failed estimate when it needs Contour's bound.
         let contour_is_cheaper = |work| {
             craft.allow_non_max_quality_solutions
-                && query
-                    .quality_bound_work()
-                    .map_or(true, |cost| cost.is_some_and(|cost| cost <= work))
+                && match query.quality_bound_cost() {
+                    Ok(TableCost::Fill(cost)) => cost <= work,
+                    Ok(TableCost::NoTable) => false,
+                    Err(_) => true,
+                }
         };
         match Bound::build(
             settings,
