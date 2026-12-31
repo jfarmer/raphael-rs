@@ -36,6 +36,11 @@ pub trait Encoding: Copy + Send + Sync {
     /// `None` for `no_walk`.
     fn score(self, cell: Self::Cell) -> Option<Self::Score>;
 
+    /// Set the cells of `row` without a walk to `no_walk`. The fill calls this after the last move of a
+    /// row, so `raise` can leave another value there that `better` prefers to no walk.
+    #[inline]
+    fn finish(self, _row: &mut [Self::Cell]) {}
+
     /// Raise each cell of `row` to the value next to it in `from` plus `weight`. This is the hot
     /// loop of the fill. An encoding can replace it with vector instructions. Both slices must have
     /// the same length.
@@ -203,6 +208,14 @@ impl Encoding for Capped {
     }
 
     #[inline]
+    fn finish(self, row: &mut [u16]) {
+        let complete = self.complete();
+        for cell in row {
+            *cell = if *cell < complete { 0 } else { *cell };
+        }
+    }
+
+    #[inline]
     fn better(self, a: u16, b: u16) -> u16 {
         a.max(b)
     }
@@ -225,10 +238,9 @@ impl Encoding for Capped {
         let store = |block: &mut [u16; BLOCK], values: u16x8| {
             *block = u16x8::new(*block).max(values).to_array();
         };
-        if weight == 0 {
-            raise_blocks(row, from, raise, |to, from| store(to, u16x8::new(*from)));
-        } else if from.last() != Some(&0) {
-            debug_assert!(!from.contains(&0));
+        // Choosing a loop by the values of `from` would be a branch that the processor cannot predict.
+        if weight < self.offset() {
+            // Without a walk, the sum stays below `offset`, and `finish` removes it.
             raise_blocks(row, from, raise, |to, from| {
                 store(to, u16x8::new(*from).saturating_add(added));
             });
@@ -339,11 +351,15 @@ mod tests {
                 for len in 0..=from.len() {
                     let mut row = before;
                     cells.raise(&mut row[..len], &from[..len], weight);
+                    assert_eq!(row[len..], before[len..]);
+                    let mut expected = before;
                     for i in 0..len {
                         let earned = cells.earn(from[i], weight);
-                        assert_eq!(row[i], cells.better(before[i], earned));
+                        expected[i] = cells.better(before[i], earned);
                     }
-                    assert_eq!(row[len..], before[len..]);
+                    cells.finish(&mut row);
+                    cells.finish(&mut expected);
+                    assert_eq!(row, expected);
                 }
                 let mut row = *before.first_chunk().unwrap();
                 let [a, b] = [from.first_chunk().unwrap(), from.last_chunk().unwrap()];
