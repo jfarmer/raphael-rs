@@ -172,8 +172,11 @@ impl PendingLabel for Label {
 
     type Rule = ();
 
-    fn prune(labels: &mut SameDepth<Self>, (): ()) {
-        prune(labels);
+    fn prune(labels: SameDepth<Self>, (): ()) -> Result<Vec<Self>, TryReserveError> {
+        let mut labels = labels.into_vec();
+        let used = prune(&mut labels);
+        labels.truncate(used);
+        Ok(labels)
     }
 }
 
@@ -215,10 +218,10 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
-fn prune(same_depth: &mut SameDepth<Label>) {
-    let labels = same_depth.as_mut_slice();
+// The labels to keep are moved to the front, and their number is returned.
+fn prune(labels: &mut [Label]) -> usize {
     let Some(slowest) = labels.iter().map(|x| usize::from(x.slow_steps)).max() else {
-        return;
+        return 0;
     };
     labels.par_sort_unstable_by_key(|x| {
         let (effects, progress, durability) = x.key();
@@ -270,7 +273,7 @@ fn prune(same_depth: &mut SameDepth<Label>) {
         labels[used] = x;
         used += 1;
     }
-    same_depth.truncate(used);
+    used
 }
 
 /// Split the labels into parts of at most `PART`. A part can hold several

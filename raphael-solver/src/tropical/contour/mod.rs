@@ -6,18 +6,15 @@ mod expand;
 mod layers;
 mod progress;
 mod quality_bound;
+mod runs;
 
 #[cfg(test)]
 use std::cmp::Reverse;
 
-use std::num::NonZeroUsize;
+use std::{collections::TryReserveError, num::NonZeroUsize};
 
 use raphael_sim::*;
-use rayon::prelude::*;
-use tropical_algebra::{
-    Monomial,
-    skyline::{self, Skyline},
-};
+use tropical_algebra::{Monomial, skyline::Skyline};
 
 #[cfg(test)]
 use crate::{
@@ -137,11 +134,8 @@ impl PendingLabel for Label {
 
     type Rule = Ceiling;
 
-    fn prune(labels: &mut SameDepth<Self>, ceiling: Ceiling) {
-        let sorted = labels.as_mut_slice();
-        order_labels(sorted);
-        let used = skyline::remove_covered(sorted, Steps::Same(ceiling));
-        labels.truncate(used);
+    fn prune(labels: SameDepth<Self>, ceiling: Ceiling) -> Result<Vec<Self>, TryReserveError> {
+        runs::join(&labels.into_vec(), &[], &[], &[], ceiling)
     }
 }
 
@@ -196,7 +190,8 @@ impl Label {
 enum Steps {
     Same(Ceiling),
     /// Any finish of the longer label also works from the shorter one. It then gives at least the
-    /// same quality in fewer steps, so the durations do not matter.
+    /// same quality in fewer steps, so the durations do not matter. The term of the shorter label
+    /// has the shortest duration, so it can also be compared with a term for `Same`.
     Fewer,
 }
 
@@ -219,7 +214,7 @@ impl Skyline<4> for Label {
                 let time = i32::from(u16::MAX - self.duration);
                 (time, if ceiling.below_cap() { 0 } else { time })
             }
-            Steps::Fewer => (0, 0),
+            Steps::Fewer => (u16::MAX.into(), u16::MAX.into()),
         };
         // One point of quality is worth more than any duration.
         let value = |quality: u16| ((i32::from(quality) - (1 << 15)) << 16) | time;
@@ -233,12 +228,6 @@ impl Skyline<4> for Label {
             ],
         )
     }
-}
-
-// Of two labels with the same state and duration, `prune` keeps the first one. It has the lower
-// `upper`, which is valid for both.
-fn order_labels(v: &mut [Label]) {
-    v.par_sort_unstable_by_key(|label| (label.key(), label.upper, label.parent));
 }
 
 impl Label {

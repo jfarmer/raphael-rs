@@ -1,6 +1,6 @@
 //! The labels of one depth and the history of expanded ones.
-use super::{Label, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling};
-use crate::tropical::layer::{EffectsKey, GROUPS, SMALL_LAYER};
+use super::{Label, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling, runs::skip_below};
+use crate::tropical::layer::{GROUPS, SMALL_LAYER};
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::Arc};
 use tropical_algebra::skyline::{Kept, Skyline};
@@ -94,17 +94,6 @@ impl SortedLabels {
         debug_assert_eq!(best.len(), width);
         Ok((Self(best), Self(others)))
     }
-}
-
-/// The labels from the first one whose key is not below `key`. It is usually near the start, so
-/// look there first.
-fn skip_below(labels: &[Label], key: (EffectsKey, u16)) -> &[Label] {
-    let mut size = 1;
-    while size < labels.len() && labels[size - 1].key() < key {
-        size *= 2;
-    }
-    let near = &labels[..size.min(labels.len())];
-    &labels[near.partition_point(|a| a.key() < key)..]
 }
 
 /// Remove the labels that a label of `covering` covers. Both are sorted by `Label::key`.
