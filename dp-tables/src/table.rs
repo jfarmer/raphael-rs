@@ -12,7 +12,6 @@ use crate::{
 use rayon::prelude::*;
 use std::{
     cmp::Reverse,
-    iter,
     num::NonZeroUsize,
     ops::Range,
     sync::{Arc, OnceLock},
@@ -650,27 +649,33 @@ impl<N: Node, C: Encoding> Table<N, C> {
         let mut next_group = || groups.next().expect("each new group has memory");
         for t in self.filled..count {
             if stop.is_set() {
-                if let Some(buffers) = &buffers {
-                    self.store(buffers.layers(), t, &mut next_group, plan);
-                }
                 return Err(Interrupted);
             }
+            let Layer { rows, group, .. } = self.layout.layers[t];
             if let Some(buffers) = &mut buffers {
                 let mut layer = buffers.next();
                 plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut layer);
-                // `push` drops the oldest layer that has all rows.
-                if t - self.filled == plan.window().full || t + 1 == count {
-                    let layers = iter::once(&layer).chain(buffers.layers());
-                    self.store(layers, t + 1, &mut next_group, plan);
+                if group == self.groups.len() {
+                    let mut cells = next_group();
+                    // `new_groups` returns either all cells or none.
+                    if cells.is_empty() {
+                        let size = self.layout.group_cells().nth(group);
+                        let size = size.expect("every layer has a group");
+                        // Use all threads, because this is the first write to the memory.
+                        cells.par_extend(rayon::iter::repeat_n(plan.nothing(), size));
+                    }
+                    self.groups.push(cells);
+                    self.store_first(t, &layer, plan);
+                } else {
+                    self.raise(t, &layer, plan);
                 }
                 buffers.push(layer, t, &self.layout);
             } else {
                 let mut layer = next_group();
-                let rows = self.layout.layers[t].rows;
                 plan.fill_layer(t, rows, self.groups.iter().rev(), &mut layer);
                 self.groups.push(layer);
-                self.filled += 1;
             }
+            self.filled += 1;
         }
         // No later layer reads the buffers.
         if count == self.layout.layers.len()
@@ -681,91 +686,58 @@ impl<N: Node, C: Encoding> Table<N, C> {
         Ok(())
     }
 
-    /// Store the layers from `filled` up to `end`. `layers` begins with these layers, the last one
-    /// first, with all rows in the order in which they are filled.
-    fn store<'a>(
-        &mut self,
-        layers: impl Iterator<Item = &'a Buffer<C::Cell>>,
-        end: usize,
-        mut next_group: impl FnMut() -> Buffer<C::Cell>,
-        plan: &Plan<N, C>,
-    ) where
-        C: 'a,
-    {
-        let mut layers: Vec<_> = (self.filled..end).rev().zip(layers).collect();
-        layers.reverse();
-        while self.groups.len() < self.layout.group_count(end) {
-            let mut cells = next_group();
-            // It can have zeros, see `new_groups`.
-            cells.clear();
-            self.groups.push(cells);
-        }
-        let Self {
-            cells: encoding,
+    /// Set all cells of the group of layer `t`, which is the first layer of the group. `layer` has all
+    /// rows in the order in which they are filled.
+    fn store_first(&mut self, t: usize, layer: &[C::Cell], plan: &Plan<N, C>) {
+        let Layer {
+            needed,
             rows,
-            layout,
-            groups,
-            ..
-        } = self;
-        let group = |&(t, _): &(usize, _)| layout.layers[t].group;
-        let first = layers.first().map_or(groups.len(), group);
-        // One thread writes a new group, because threads that are the first to write to the same
-        // allocation wait for each other in the operating system.
-        (groups[first..].par_iter_mut().enumerate()).for_each(|(i, cells)| {
-            let layers = layers.iter().filter(|layer| group(layer) == first + i);
-            for &(t, layer) in layers {
-                let to = layout.layers[t];
-                if cells.is_empty() {
-                    store_first(cells, to, layer, &rows.stored, plan.nothing());
-                } else {
-                    let rows_per_task = plan.rows_per_task(to.needed.width());
-                    raise(*encoding, cells, to, layer, &rows.stored, rows_per_task);
+            group,
+            stored,
+        } = self.layout.layers[t];
+        let width = needed.width();
+        let start = needed.lo() - stored.lo();
+        let stored_rows = &self.rows.stored[..rows];
+        (self.groups[group].par_chunks_exact_mut(stored.width()))
+            .enumerate()
+            .with_min_len(plan.rows_per_task(stored.width()))
+            .for_each(|(i, cells)| {
+                let Some(&row) = stored_rows.get(i) else {
+                    cells.fill(plan.nothing());
+                    return;
+                };
+                cells[..start].fill(plan.nothing());
+                cells[start..][..width].copy_from_slice(&layer[row as usize * width..][..width]);
+                cells[start + width..].fill(plan.nothing());
+            });
+    }
+
+    /// Raise the cells of layer `t` to the values in `layer`, which has all rows in the order in which
+    /// they are filled.
+    fn raise(&mut self, t: usize, layer: &[C::Cell], plan: &Plan<N, C>) {
+        let Layer {
+            needed,
+            rows,
+            group,
+            stored,
+        } = self.layout.layers[t];
+        let width = needed.width();
+        (self.groups[group].par_chunks_exact_mut(stored.width()))
+            .zip(&self.rows.stored[..rows])
+            .with_min_len(plan.rows_per_task(width))
+            .for_each(|(cells, &row)| {
+                let cells = &mut cells[needed.lo() - stored.lo()..][..width];
+                let values = &layer[row as usize * width..][..width];
+                for (cell, &value) in cells.iter_mut().zip(values) {
+                    *cell = self.cells.better(*cell, value);
                 }
-            }
-        });
-        self.filled = end;
+            });
     }
 
     fn assert_filled(&self, layer: usize, budget: usize) {
         let is_filled = layer < self.filled;
         assert!(is_filled, "the table is not filled up to budget {budget}");
     }
-}
-
-/// Write all cells of an empty group. `layer` is the first layer of the group and has all rows in the
-/// order in which they are filled. `stored` has the order in which they are stored.
-fn store_first<V: Copy>(cells: &mut Buffer<V>, to: Layer, layer: &[V], stored: &[u32], nothing: V) {
-    let width = to.needed.width();
-    let before = to.needed.lo() - to.stored.lo();
-    let after = to.stored.width() - before - width;
-    for &row in &stored[..to.rows] {
-        cells.extend(iter::repeat_n(nothing, before));
-        cells.extend(layer[row as usize * width..][..width].iter().copied());
-        cells.extend(iter::repeat_n(nothing, after));
-    }
-}
-
-/// Raise the cells of a group to the values in `layer`, which has all rows in the order in which they
-/// are filled. `stored` has the order in which they are stored.
-fn raise<C: Encoding>(
-    encoding: C,
-    cells: &mut [C::Cell],
-    to: Layer,
-    layer: &[C::Cell],
-    stored: &[u32],
-    rows_per_task: usize,
-) {
-    let width = to.needed.width();
-    (cells.par_chunks_exact_mut(to.stored.width()))
-        .zip(&stored[..to.rows])
-        .with_min_len(rows_per_task)
-        .for_each(|(cells, &row)| {
-            let cells = &mut cells[to.needed.lo() - to.stored.lo()..][..width];
-            let values = &layer[row as usize * width..][..width];
-            for (cell, &value) in cells.iter_mut().zip(values) {
-                *cell = encoding.better(*cell, value);
-            }
-        });
 }
 
 /// The bounds of the positions with one node and one budget, see `Table::bounds`.
