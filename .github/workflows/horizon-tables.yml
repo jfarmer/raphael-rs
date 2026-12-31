@@ -10,7 +10,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   BASE: e5649504
-  NEW: 50e8a2c56d885d3a0e9c07aed1e3596d7b332657
+  NEW: 156a1ad1a85f429d3dc0622583dd094759f89c9f
 
 jobs:
   build:
