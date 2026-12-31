@@ -7,11 +7,9 @@
 //! position: no complete walk from there earns more.
 //!
 //! Use [all] or [from_root] to [write the recurrence](recurrence) over the graph. Record the rule
-//! once, then reuse the layout for different scores.
+//! once, then reuse the layout for different scores:
 //!
-//! [Graph::plan] goes from a graph of [Move]s to a [Plan] in one call. The stages can do more:
-//!
-//! `Graph` -> `Costed` -> `Shape` -> `Plan` -> `Reserved` -> `Table`
+//! `Graph` -> `Recurrence` -> `Shape` -> `Plan` -> `Reserved` -> `Table`
 
 mod atomic_flag;
 mod buffers;
@@ -26,7 +24,6 @@ mod most_cover;
 mod plain;
 mod reach;
 pub mod recurrence;
-mod short;
 mod stages;
 mod table;
 #[cfg(test)]
@@ -37,8 +34,8 @@ pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
 pub use graph::{Graph, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk};
 pub use reach::MayHaveWalk;
 pub use recurrence::{Recurrence, Transition, all, from_root, one, one_if};
-pub use short::Move;
-pub use stages::{Complete, Cost, Costed, Cover, End, MoveStorage, Scope, Scratch, Shape, Time};
+pub(crate) use stages::{Complete, Scope, Time};
+pub use stages::{Cost, Cover, End, MoveStorage, Scratch, Shape};
 pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};
 
 /// One number for each of eight positions.
@@ -68,17 +65,18 @@ pub enum Refusal {
     InvalidRule {
         node: usize,
     },
-    /// A move does not lead to an earlier `Time`. These are the places of its nodes in `Graph::nodes`.
+    /// A move does not lead to an earlier layer of the fill order. These are the places of its nodes in
+    /// `Graph::nodes`.
     WrongOrder {
         from: usize,
         to: usize,
     },
     /// `Graph::may_have_walk` found a cycle that gives budget back.
     CheapCycle,
-    /// `Complete::Exactly` with a move that costs nothing or gives budget back.
+    /// The whole budget must be spent, but a move costs nothing or gives budget back.
     RefundWithExactBudget,
-    /// `Complete::Exactly` with a `Time` that is not the budget. The fill ends such a walk in layer 0,
-    /// which is budget 0 only if the key is 0.
+    /// The whole budget must be spent, but the fill order adds an offset to it. The fill ends such a walk
+    /// in layer 0, which is budget 0 only if the offset is 0.
     KeyWithExactBudget,
     /// The scores are so large that the cell of a position without a walk could look like a score.
     NoHeadroom,

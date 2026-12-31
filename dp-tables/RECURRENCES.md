@@ -733,8 +733,8 @@ impl<N, E> Shape<N, E> {
 The recorder reserves one contiguous vector for all outcomes. Its
 entries follow the graph's edge numbering. Unit demand resolution
 shares this vector. Coarser resolutions materialize a rounded copy.
-[The planner](src/stages.rs) also serves the staged API. The fill
-has no dependency on the rule closure.
+The [planner](src/stages.rs) and the fill do not depend on the rule
+closure.
 
 [The encoding](src/cells.rs) determines the cell, weight and score
 types at compile time. `Points` stores signed scores, `Capped` uses

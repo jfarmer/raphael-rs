@@ -485,6 +485,8 @@ impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
 }
 
 impl<N: Node, E: Send + Sync> Recurrence<N, E> {
+    /// Lever, speed only. With `from_root`, the crate puts nodes that expensive moves read first,
+    /// because that makes the buffers smallest. `key` orders the others.
     #[must_use]
     pub fn node_order<K: Ord>(self, key: impl Fn(&N) -> K) -> Self {
         Self {
@@ -493,6 +495,9 @@ impl<N: Node, E: Send + Sync> Recurrence<N, E> {
         }
     }
 
+    /// Lever, speed and memory only. Nodes of a group share a row while the crate computes which demands
+    /// each budget needs. A group whose nodes cover different amounts makes the table wider than
+    /// necessary. The crate never puts nodes with different shifts in one group.
     #[must_use]
     pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
         Self {

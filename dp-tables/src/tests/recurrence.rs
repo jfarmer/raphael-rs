@@ -189,7 +189,8 @@ fn stopping_anywhere_takes_the_best_for_each_score_independently() {
             |_, e, _| e.cost(),
         )
         .unwrap()
-        .without_demand();
+        .without_demand(&scratch(&AtomicFlag::new()))
+        .unwrap();
     let new = all(&graph)
         .budget(BUDGET)
         .max_plus(|moves, b, score| one() + moves.best(|a| a.gain * score(a.to, b - a.edge.spends)))

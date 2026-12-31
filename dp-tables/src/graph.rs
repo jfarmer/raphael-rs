@@ -414,8 +414,8 @@ impl<N: Node, E> Graph<N, E> {
     /// Lever, speed and memory only. Nodes with equal edges to equal nodes become one node. The graph
     /// still finds all of them, and `Graph::nodes` has the first one.
     ///
-    /// `E` must have everything that the closures of the later stages read, also what `Graph::costs`
-    /// reads from the nodes.
+    /// `E` must have everything that the rule and the later stages read, because a rule sees only one of
+    /// the equal nodes.
     #[must_use]
     pub fn merge_equal(&self) -> Self
     where

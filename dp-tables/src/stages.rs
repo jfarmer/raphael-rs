@@ -100,7 +100,7 @@ pub enum Scope {
 }
 
 /// The order in which a table is filled. The time of a position is its budget plus a key of its node,
-/// and every move must lead to an earlier time. `Graph::costs` checks this for every move.
+/// and every move must lead to an earlier time. `Graph::schedule` checks this for every move.
 ///
 /// The table has a layer for each time, so small keys keep it small.
 #[derive(Clone, Copy, Debug)]
@@ -142,23 +142,6 @@ pub(crate) fn read_edges<N: Node, E, T>(
 }
 
 impl<N: Node, E> Graph<N, E> {
-    /// Fix the budget of a table. `cost` gets the node before the move, the edge and the node
-    /// after it.
-    ///
-    /// The table is filled in the order of `time`. If a move does not lead to an earlier time, this
-    /// returns `Refusal::WrongOrder`.
-    pub fn costs(
-        &self,
-        scope: Scope,
-        complete: Complete,
-        time: Time<impl Fn(&N) -> u16>,
-        cost: impl Fn(&N, &E, &N) -> Cost,
-    ) -> Result<Costed<N, E>, BuildError> {
-        let costs = read_edges(self, cost);
-        let schedule = self.schedule(scope, complete, time, |EdgeId(i)| costs[i as usize])?;
-        Ok(Costed { schedule, costs })
-    }
-
     pub(crate) fn schedule(
         &self,
         scope: Scope,
@@ -322,12 +305,6 @@ impl Layers {
     }
 }
 
-/// A graph with a budget. It has everything that depends only on costs.
-pub struct Costed<N, E> {
-    schedule: Schedule<N, E>,
-    costs: Vec<Cost>,
-}
-
 /// The layers and row order shared by all demand resolutions.
 pub(crate) struct Schedule<N, E> {
     graph: Graph<N, E>,
@@ -340,55 +317,6 @@ pub(crate) struct Schedule<N, E> {
     order: Vec<NodeId>,
     /// The first node of the group of each node, see `reach_group`.
     reach_groups: Vec<NodeId>,
-}
-
-impl<N: Node, E: Send + Sync> Costed<N, E> {
-    /// Lever, speed only. With `Scope::FromRoot`, the crate puts nodes that expensive moves read first,
-    /// because that makes the buffers smallest. `key` orders the others.
-    #[must_use]
-    pub fn node_order<K: Ord>(self, key: impl Fn(&N) -> K) -> Self {
-        Self {
-            schedule: self.schedule.node_order(key),
-            ..self
-        }
-    }
-
-    /// Lever, speed and memory only. Nodes of a group share a row while the crate computes which demands
-    /// each budget needs. A group whose nodes cover different amounts makes the table wider than
-    /// necessary. The crate never puts nodes with different shifts in one group.
-    #[must_use]
-    pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
-        Self {
-            schedule: self.schedule.reach_group(group),
-            ..self
-        }
-    }
-
-    /// Fix the most demand of a table. A move that covers more counts as covering `demand`.
-    ///
-    /// With `Scope::FromRoot`, this returns `BuildError::NoWalk` if it finds a proof that no walk from
-    /// the root covers `demand`. With `Scope::Everything` it does not look for one, because the table
-    /// has the root with every budget.
-    pub fn covers(
-        &self,
-        demand: u16,
-        scratch: &Scratch<'_>,
-        cover: impl Fn(&E) -> Cover,
-    ) -> Result<Shape<N, E>, BuildError> {
-        let covers = self.schedule.graph.parts.edges.iter().map(cover);
-        let limits = self.costs.iter().copied().zip(covers).collect();
-        self.schedule.layout(demand, scratch, Arc::new(limits))
-    }
-
-    /// A table without a demand. A walk can end with every move.
-    pub fn without_demand(&self) -> Shape<N, E> {
-        let limits = self
-            .costs
-            .iter()
-            .map(|&cost| (cost, Cover::new(0, End::Allowed)))
-            .collect();
-        self.schedule.shape(0, Arc::new(limits))
-    }
 }
 
 impl<N: Node, E: Send + Sync> Schedule<N, E> {
@@ -538,7 +466,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         }
     }
 
-    /// With `Scope::FromRoot`, put the rows that expensive moves read first. See `Costed::node_order`.
+    /// With `Scope::FromRoot`, put the rows that expensive moves read first.
     fn sort_rows(self) -> Self {
         if let Scope::Everything(_) = self.scope {
             return self;
@@ -701,7 +629,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     /// CLAIM by the solver: `stand_in(s)` is worth at least as much as `s`. The row of `s` is
     /// dropped, and its lookups read the row of `stand_in(s)`. If the claim is wrong, the bound is too
     /// low and the solver can lose the best walk. A node keeps its row if the graph does not have
-    /// its stand-in, or if the stand-in has another key, see `Time`.
+    /// its stand-in, or if the stand-in has another offset in the fill order.
     ///
     /// The claim can depend on the weights. In a debug build `earns` checks that a move of the
     /// stand-in beats each move of `s`. It compares the costs before the shifts, and the children
@@ -709,12 +637,15 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     ///
     /// # Panics
     ///
-    /// Panics if a stand-in has another node as its own stand-in. Panics with `Scope::FromRoot`,
+    /// Panics if a stand-in has another node as its own stand-in. Panics with `from_root`,
     /// because a stand-in can cover more than its node and then need other demands.
     #[must_use]
     pub fn stand_in(&self, stand_in: impl Fn(&N) -> N) -> Self {
         let has_all_demands = matches!(self.scope, Scope::Everything(_));
-        assert!(has_all_demands, "a stand-in needs `Scope::Everything`");
+        assert!(
+            has_all_demands,
+            "a stand-in needs a recurrence over `all` nodes"
+        );
         let shift = |node| self.rows.place(node).map(|place| place.layers.shift);
         let find = |node: NodeId| {
             let stand_in = self
@@ -736,7 +667,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         // After a refund, a node can have more budget than its stand-in had before, and then the nodes
         // after the stand-in need more layers too.
         let layers = self.rows.places.iter().map(|place| {
-            let place = place.expect("`Scope::Everything` has every node");
+            let place = place.expect("a recurrence over `all` nodes has every node");
             place.layers
         });
         let shifts: Vec<_> = layers.clone().map(|layers| layers.shift.into()).collect();

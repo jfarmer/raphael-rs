@@ -770,12 +770,12 @@ pub struct Growing<N, C: Encoding> {
 }
 
 impl<N: Node, C: Encoding> Growing<N, C> {
-    /// Fill the table up to `budget`. With `Scope::FromRoot`, this is the budget of the root. After an
+    /// Fill the table up to `budget`. With `from_root`, this is the budget of the root. After an
     /// error, the budgets that are filled stay.
     ///
     /// # Panics
     ///
-    /// Panics if `budget` is above the one in `Scope`.
+    /// Panics if `budget` is above the one of the recurrence.
     pub fn extend_to(&mut self, budget: u16, stop: &AtomicFlag) -> Result<(), BuildError> {
         let layers = self.plan.layers.up_to(budget);
         let most = self.plan.layers.count;
@@ -849,7 +849,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
     /// # Panics
     ///
     /// Panics if the bound is unknown, because `NoWalk` is a proof, and if the demand is above the one
-    /// of the root. Panics with `Scope::FromRoot` if the walk reads a demand that the table leaves out.
+    /// of the root. Panics with `from_root` if the walk reads a demand that the table leaves out.
     /// No walk from the root does.
     pub fn best_walk(&self, from: Position<N>) -> Result<Walk, NoWalk>
     where

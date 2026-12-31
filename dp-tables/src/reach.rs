@@ -18,7 +18,7 @@ pub enum MayHaveWalk {
 impl<N: Node, E> Graph<N, E> {
     /// Whether `from` may have a complete walk.
     ///
-    /// This does not need a table. Unlike `costs`, it allows cycles that cost nothing, but not cycles
+    /// This does not need a table. Unlike a recurrence, it allows cycles that cost nothing, but not cycles
     /// that give budget back. It takes both outcomes of a move for moves of their own and lets a walk
     /// end with every move, and it does not look for a walk if the demand is 0. So it can miss that a
     /// position has no complete walk.

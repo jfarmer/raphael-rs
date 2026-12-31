@@ -1,5 +1,4 @@
 #!/bin/bash
-# The `crate` check of the runbook.
 set -e
 cd "$(dirname "$0")/.."
 crate=dp-tables
@@ -9,7 +8,7 @@ cargo clippy -p $crate --config .cargo/config_wasm.toml -- -Dwarnings
 # The oldest version that the workspace supports.
 cargo +1.92.0 check -p $crate
 cargo test -p $crate --all-targets
-for example in hello durability horizon contour sweep; do
+for example in durability horizon contour; do
     cargo run -q -p $crate --example $example
 done
 # The crate must not use the words of the game.
