@@ -1,5 +1,5 @@
 """bench.py <job> <jobs> <output>: solves its share of `crafts.txt` with each version in headless Chrome.
-bench.py 0 1 trial: solves four crafts, and fails unless the answers and the search are equal.
+bench.py 0 1 trial: solves four crafts, and fails unless the answers are equal.
 
 Every version of every craft opens a new Chrome with an empty profile, and solves the craft at least twice on one
 page. The versions run one after the other, and the first one rotates from craft to craft.
@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
-VERSIONS = ("base", "needed", "skip", "base-again")
+VERSIONS = ("base", "new", "base-again")
 TRIAL = ["638,80,1246,2852,252,348,80,0,0,0,0,0", "649,70,696,999,832,1127,100,0,4,0,0,0", "431,80,12672,600,221,223,100,0,0,0,0,0", "655,50,9800,27900,261,280,100,0,3,0,0,0"]
 # At most this many solves for each page. All after the second only run while the page is under 2 s.
 RUNS = 6
@@ -100,7 +100,7 @@ def solve_some(port, version, crafts, runs, wait=0):
                     # Leaves time for Chrome to start, for two solves, and for the last one to stop.
                     if not arrived.wait_for(lambda: len(replies[id]) > i, 2 * LIMIT + 60):
                         end = "no reply: " + logs[id].read_text(errors="replace")[-600:]
-                        return replies[id] + [dict(answers=[], seconds=[], phases=[], stats=[], bytes=None, threads=None, end=end)]
+                        return replies[id] + [dict(answers=[], seconds=[], logs=[], stats=[], bytes=None, threads=None, end=end)]
                     if replies[id][i]["end"] != "finished":
                         break
             return replies[id]
@@ -133,8 +133,7 @@ def main(job, jobs, output):
             for version, reply in done.items():
                 print(craft, version, reply, flush=True)
             assert all(x["end"] == "finished" for x in done.values())
-            assert len({(a, *s[:2]) for x in done.values() for a, s in zip(x["answers"], x["stats"])}) == 1
-            assert done["needed"]["stats"][1][2] < done["base"]["stats"][1][2]
+            assert len({a for x in done.values() for a in x["answers"]}) == 1
         return
     with open(output, "w") as out:
         for i, (place, (group, craft)) in enumerate(mine):

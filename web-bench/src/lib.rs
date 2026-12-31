@@ -8,6 +8,20 @@ use web_time::Instant;
 pub use wasm_bindgen_rayon::init_thread_pool;
 
 static RESULT: Mutex<String> = Mutex::new(String::new());
+/// The messages of the solver.
+struct Log(Mutex<Vec<String>>);
+static LOG: Log = Log(Mutex::new(Vec::new()));
+
+impl log::Log for Log {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record) {
+        self.0.lock().unwrap().push(record.args().to_string());
+    }
+    fn flush(&self) {}
+}
+
 static INTERRUPT: OnceLock<AtomicFlag> = OnceLock::new();
 
 /// Starts a solve on the thread pool. `craft` is a value from `crafts.txt`.
@@ -33,16 +47,20 @@ pub fn start(craft: &str) {
         base_quality: values[5],
         job_level: values[6] as u8,
         allowed_actions,
-        adversarial: false,
-        backload_progress: false,
+        adversarial: values[9] != 0,
+        backload_progress: values[11] != 0,
         stellar_steady_hand_charges: values[7] as u8,
     };
     let solver_settings = SolverSettings {
         simulator_settings: settings,
-        allow_non_max_quality_solutions: true,
+        allow_non_max_quality_solutions: values[10] == 0,
     };
     let interrupt = INTERRUPT.get_or_init(AtomicFlag::new).clone();
     RESULT.lock().unwrap().clear();
+    LOG.0.lock().unwrap().clear();
+    if log::set_logger(&LOG).is_ok() {
+        log::set_max_level(log::LevelFilter::Debug);
+    }
     rayon::spawn(move || {
         let timer = Instant::now();
         let mut solver = MacroSolver::new(
@@ -59,20 +77,20 @@ pub fn start(craft: &str) {
                 assert!(state.progress >= settings.max_progress);
                 let quality = state.quality.min(settings.max_quality);
                 let duration: u32 = actions.iter().map(|x| u32::from(x.time_cost())).sum();
-                format!("{quality},{},{duration}", actions.len())
+                format!("{quality},{},{duration},{actions:?}", actions.len())
             }
             Err(error) => format!("{error:?}").replace(' ', ""),
         };
         *RESULT.lock().unwrap() = format!(
             "{answer};{seconds};{:?};{:?}",
-            raphael_solver::phase_times(),
+            LOG.0.lock().unwrap(),
             solver.runtime_stats()
         );
     });
 }
 
-/// The answer (quality, steps and macro duration), the solve time in seconds, the times of the
-/// phases and the statistics, or an empty string.
+/// The answer (quality, steps, macro duration and actions), the solve time in seconds, the messages
+/// of the solver and the statistics, or an empty string.
 #[wasm_bindgen]
 pub fn result() -> String {
     RESULT.try_lock().map(|x| x.clone()).unwrap_or_default()

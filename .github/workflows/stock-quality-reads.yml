@@ -1,4 +1,4 @@
-name: Needed states of the quality table
+name: Search without the quality table
 
 on:
   push:
@@ -14,6 +14,68 @@ env:
   BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
 
 jobs:
+  # The checks run on the prototype branch, which has no scripts.
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: experiment/stock-quality-reads
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
+          rustup toolchain install
+      - run: git log -1 --format=%H
+      - run: cargo fmt --check
+      - run: cargo +1.92.0 check --workspace --all-features
+        if: always()
+      - run: cargo clippy --workspace --all-features -- -Dwarnings
+        if: always()
+      - run: cargo clippy --config ./.cargo/config_wasm.toml --package raphael-gui -- -Dwarnings
+        if: always()
+      - run: cargo clippy --package raphael-solver -- -Wclippy::pedantic -Wclippy::nursery 2>&1 | tee pedantic.txt
+        if: always()
+      - run: cargo test --verbose --workspace --no-fail-fast
+        if: always()
+      - name: New counts
+        if: always()
+        run: |
+          UPDATE_EXPECT=1 cargo test --package raphael-solver --no-fail-fast || true
+          git diff > counts.diff
+          if grep -E '^[-+] ' counts.diff | grep -vE 'states:|values:|_nodes:'; then exit 1; fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tests
+          path: |
+            counts.diff
+            pedantic.txt
+
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo build --release --manifest-path compare/Cargo.toml
+          compare/target/release/compare stress ${{ matrix.part }} 400 > stress-${{ matrix.part }}.jsonl
+          compare/target/release/compare crafts ${{ matrix.part }} 10 compare/crafts.txt > crafts-${{ matrix.part }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compare-${{ matrix.part }}
+          path: "*.jsonl"
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -21,6 +83,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install wasm-bindgen and wasm-opt
         run: |
           mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
@@ -34,9 +97,9 @@ jobs:
       - name: Build the versions
         run: |
           rustup toolchain install
-          web-bench/build.sh base
-          web-bench/build.sh needed
-          web-bench/build.sh skip
+          git worktree add ../stock 174ecb8e
+          web-bench/build.sh base ../stock
+          web-bench/build.sh new .
           cp -r web-bench/site/base web-bench/site/base-again
       - uses: actions/upload-artifact@v7
         with:
@@ -60,6 +123,7 @@ jobs:
 
   solve:
     needs: trial
+    if: contains(github.event.head_commit.message, '[time]')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:

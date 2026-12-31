@@ -8,14 +8,10 @@ edition = "2024"
 [lib]
 crate-type = ["cdylib"]
 
-[features]
-base = []
-needed = ["raphael-solver/needed"]
-skip = ["raphael-solver/skip"]
-
 [dependencies]
+log = "0.4"
 raphael-sim = { path = "../raphael-sim" }
-raphael-solver = { path = "../raphael-solver", features = ["times"] }
+raphael-solver = { path = "../raphael-solver" }
 rayon = "1"
 wasm-bindgen = "=0.2.114"
 wasm-bindgen-rayon = { version = "1.3", features = ["no-bundler"] }

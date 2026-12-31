@@ -1,0 +1,18 @@
+[package]
+name = "compare"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+log = "0.4"
+rand = { version = "0.9", features = ["small_rng"] }
+new-sim = { package = "raphael-sim", path = "../raphael-sim" }
+new-solver = { package = "raphael-solver", path = "../raphael-solver" }
+stock-sim = { package = "raphael-sim", git = "https://github.com/jfarmer/raphael-rs", rev = "174ecb8eaa3add05964a3ab69120feeaafbfd1a3" }
+stock-solver = { package = "raphael-solver", git = "https://github.com/jfarmer/raphael-rs", rev = "174ecb8eaa3add05964a3ab69120feeaafbfd1a3" }
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true

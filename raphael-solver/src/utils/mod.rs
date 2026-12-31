@@ -125,33 +125,3 @@ mod tests {
         assert_eq!(maximum_muscle_memory_utilization(&settings(274)), 987);
     }
 }
-
-/// Ends the process if `STOP_AFTER` is `phase`.
-#[cfg(feature = "phases")]
-pub fn end_of_phase(phase: &str) {
-    if std::env::var("STOP_AFTER").is_ok_and(|name| name == phase) {
-        std::process::exit(0);
-    }
-}
-
-#[cfg(feature = "times")]
-static PHASE_TIMES: std::sync::Mutex<Vec<web_time::Instant>> = std::sync::Mutex::new(Vec::new());
-
-/// Notes the end of a phase. The first call of a solve is with `is_start`.
-#[cfg(feature = "times")]
-pub fn note_time(is_start: bool) {
-    let mut times = PHASE_TIMES.lock().unwrap();
-    if is_start {
-        times.clear();
-    }
-    times.push(web_time::Instant::now());
-}
-
-/// The seconds that the graph, the quality table, the step table and the search of the last solve took.
-#[cfg(feature = "times")]
-pub fn phase_times() -> Vec<f64> {
-    let times = PHASE_TIMES.lock().unwrap();
-    (times.windows(2))
-        .map(|pair| (pair[1] - pair[0]).as_secs_f64())
-        .collect()
-}

@@ -55,11 +55,6 @@ impl ProgressScale {
         }
     }
 
-    #[cfg(any(feature = "reads", feature = "needed"))]
-    pub fn num_units(&self) -> usize {
-        self.max_units
-    }
-
     fn round_up(&self, progress: u16) -> usize {
         let units = (u32::from(progress) * 1000).div_ceil(self.unit_size) as usize;
         units.min(self.max_units)

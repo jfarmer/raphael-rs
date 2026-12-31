@@ -170,3 +170,49 @@ fn durability_not_multiple_of_five() {
     // This must not error (state must already be precomputed).
     solver.quality_upper_bound(state).unwrap();
 }
+
+/// The first bound must not be max Quality if the table says otherwise, and it must not break the
+/// table if the check gives up early.
+#[test_case::test_matrix(
+    [2000, 10000, 20000, 60000],
+    [REGULAR_ACTIONS, NO_MANIPULATION, WITH_SPECIALIST_ACTIONS],
+    [false, true]
+)]
+fn first_bound(max_quality: u16, allowed_actions: ActionMask, adversarial: bool) {
+    let simulator_settings = Settings {
+        max_progress: 2000,
+        max_quality,
+        max_durability: 40,
+        max_cp: 500,
+        base_progress: 100,
+        base_quality: 100,
+        job_level: 100,
+        allowed_actions,
+        adversarial,
+        backload_progress: false,
+        stellar_steady_hand_charges: 0,
+    };
+    let solver_settings = SolverSettings {
+        simulator_settings,
+        allow_non_max_quality_solutions: true,
+    };
+    let initial_state = SimulationState::new(&simulator_settings);
+    let allocator = BumpPool::default();
+    let new_solver = || {
+        QualityUbSolver::new(
+            solver_settings,
+            crate::utils::AtomicFlag::default(),
+            &allocator,
+        )
+    };
+    let mut table = new_solver();
+    table.precompute().unwrap();
+    let expected = table.quality_upper_bound(initial_state).unwrap();
+
+    let mut solver = new_solver();
+    if solver.initial_state_is_maximal().unwrap() {
+        assert_eq!(expected, Some(max_quality));
+    }
+    solver.precompute().unwrap();
+    assert_eq!(solver.quality_upper_bound(initial_state).unwrap(), expected);
+}

@@ -4,7 +4,7 @@
   const query = new URLSearchParams(location.search);
   const id = query.get("id"), craft = query.get("craft"), limit = 1000 * query.get("limit"), runs = query.get("runs");
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-  const out = { answers: [], seconds: [], phases: [], stats: [], bytes: null, threads: null, end: "finished" };
+  const out = { answers: [], seconds: [], logs: [], stats: [], bytes: null, threads: null, end: "finished" };
   try {
     const module = await import(`./${query.get("version")}/web_bench.js`);
     const { memory } = await module.default({});
@@ -32,10 +32,10 @@
       out.bytes ??= memory.buffer.byteLength;
       if (interrupted) out.end = "stopped";
       if (!result || out.end !== "finished") break;
-      const [answer, seconds, phases, stats] = result.split(";");
+      const [answer, seconds, logs, stats] = result.split(";");
       out.answers.push(answer);
       out.seconds.push(Number(seconds));
-      out.phases.push(JSON.parse(phases));
+      out.logs.push(JSON.parse(logs));
       // Inserted and processed nodes, states and values of the quality table, and of the step table.
       out.stats.push(stats.match(/\d+/g).map(Number));
     }
