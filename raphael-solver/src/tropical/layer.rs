@@ -133,11 +133,23 @@ impl<L: PendingLabel + Send> Layer<L> {
         }
     }
 
-    pub fn prune(mut self, rule: L::Rule) -> Result<PrunedLayer<L>, TryReserveError> {
+    pub fn prune(self, rule: L::Rule) -> Result<PrunedLayer<L>, TryReserveError> {
         let small = self.count() <= SMALL_LAYER;
+        let groups = self.prune_with([(); GROUPS], small, |labels, ()| L::prune(labels, rule))?;
+        Ok(PrunedLayer { groups })
+    }
+
+    /// Call `prune` with the labels and the item of `with` for each group.
+    pub fn prune_with<T: Copy + Send>(
+        mut self,
+        mut with: [T; GROUPS],
+        small: bool,
+        prune: impl Fn(SameDepth<L>, T) -> Result<Vec<L>, TryReserveError> + Sync,
+    ) -> Result<[Vec<L>; GROUPS], TryReserveError> {
         let prune =
-            |(group, pruned): (&mut LabelList<L>, &mut Vec<L>)| -> Result<(), TryReserveError> {
-                *pruned = L::prune(SameDepth(std::mem::take(group).into_vec()?), rule)?;
+            |((group, &mut with), pruned): ((&mut LabelList<L>, &mut T), &mut Vec<L>)|
+             -> Result<(), TryReserveError> {
+                *pruned = prune(SameDepth(std::mem::take(group).into_vec()?), with)?;
                 // `prune` often removes more than half of the labels. Free that memory before the
                 // same thread copies the next group, unless there is no memory for the copy.
                 let mut kept = Vec::new();
@@ -147,18 +159,17 @@ impl<L: PendingLabel + Send> Layer<L> {
                 Ok(())
             };
         let mut groups: [Vec<L>; GROUPS] = Default::default();
-        for (from, to) in self
-            .groups
-            .chunks_mut(GROUPS_AT_ONCE)
+        for ((from, with), to) in (self.groups.chunks_mut(GROUPS_AT_ONCE))
+            .zip(with.chunks_mut(GROUPS_AT_ONCE))
             .zip(groups.chunks_mut(GROUPS_AT_ONCE))
         {
             if small {
-                from.iter_mut().zip(to).try_for_each(prune)?;
+                (from.iter_mut().zip(with).zip(to)).try_for_each(prune)?;
             } else {
-                from.par_iter_mut().zip(to).try_for_each(prune)?;
+                (from.par_iter_mut().zip(with).zip(to)).try_for_each(prune)?;
             }
         }
-        Ok(PrunedLayer { groups })
+        Ok(groups)
     }
 }
 

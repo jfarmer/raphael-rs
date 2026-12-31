@@ -1,5 +1,10 @@
 //! The labels of one depth and the history of expanded ones.
-use super::{Label, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling, runs::skip_below};
+use super::{
+    Label, QueuedLayer, Steps,
+    expand::Cut,
+    quality_bound::Ceiling,
+    runs::{join, skip_below},
+};
 use crate::tropical::layer::{GROUPS, SMALL_LAYER};
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::Arc};
@@ -154,33 +159,18 @@ fn into_sources(
         .filter(|row| !row.is_empty())
         .unwrap_or(last);
     let same = row(depth);
-    let steps = Steps::Same(ceiling);
     // An earlier pass compared the waiting labels with each other and with the labels that were
     // expanded before this pass, so only `last` and the new labels can cover them.
-    let add_waiting = |(mut new, waiting): (Vec<Label>, &[Label])| {
+    let groups = layer.prune_with(waiting.groups(), small, |new, waiting| {
         let mut old = Vec::new();
         old.try_reserve_exact(waiting.len())?;
         old.extend((waiting.iter()).filter(|label| cut.eligible(label.upper, depth)));
         remove_covered(last, &mut old, Steps::Fewer);
-        remove_covered(shorter, &mut new, Steps::Fewer);
-        remove_covered(same, &mut new, steps);
-        remove_covered(&old, &mut new, steps);
-        remove_covered(&new, &mut old, steps);
-        Ok::<_, TryReserveError>((old, new))
-    };
-    let new = layer.prune(ceiling)?.into_groups();
-    let groups: Vec<_> = if small {
-        let groups = new.into_iter().zip(waiting.groups());
-        groups.map(add_waiting).collect::<Result<_, _>>()?
-    } else {
-        let groups = new.into_par_iter().zip(waiting.groups());
-        groups.map(add_waiting).collect::<Result<_, _>>()?
-    };
+        join(&new.into_vec(), &old, shorter, same, ceiling)
+    })?;
     drop(waiting);
-    let groups: Vec<_> = (groups.iter())
-        .map(|(old, new)| (old.as_slice(), new.as_slice()))
-        .collect();
-    SortedLabels::merge(&groups)
+    let none: &[Label] = &[];
+    SortedLabels::merge(&groups.each_ref().map(|group| (group.as_slice(), none)))
 }
 
 /// Add empty rows until `rows` has the index `row`.
