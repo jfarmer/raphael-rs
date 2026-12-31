@@ -181,6 +181,7 @@ impl<'a> Query<'a> {
     }
 
     /// Make room for the shared bound, which is not built yet, and build it.
+    #[cfg_attr(feature = "probe", inline(never))]
     pub(super) fn build_quality_bound(
         &self,
         other: usize,

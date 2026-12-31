@@ -169,6 +169,11 @@ impl<L: PendingLabel + Send> Layer<L> {
 }
 
 impl<L> PrunedLayer<L> {
+    #[cfg(feature = "probe")]
+    pub fn groups_mut(&mut self) -> &mut [Vec<L>; GROUPS] {
+        &mut self.groups
+    }
+
     pub fn into_groups(self) -> [Vec<L>; GROUPS] {
         self.groups
     }

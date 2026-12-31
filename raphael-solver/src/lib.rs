@@ -9,6 +9,8 @@ use step_lower_bound_solver::StepLbSolver;
 mod macro_solver;
 pub use macro_solver::MacroSolver;
 
+#[cfg(feature = "probe")]
+pub mod probe;
 mod tropical;
 pub use tropical::{Statistics as TropicalSolverStats, TropicalSolver};
 

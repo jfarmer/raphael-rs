@@ -6,6 +6,8 @@ use super::{
     bound::{self, RemainingLayers},
     duration, into_parts, quality_bound_is_due,
 };
+#[cfg(feature = "probe")]
+use crate::probe::{self, Count, Phase};
 use rayon::prelude::*;
 use std::num::NonZeroU8;
 
@@ -34,6 +36,8 @@ impl<'a> FixedLength<'a> {
         steps: NonZeroU8,
         stats: &mut Statistics,
     ) -> Result<Option<Self>, SolverException> {
+        #[cfg(feature = "probe")]
+        let _phase = Phase::new(Count::t_prepare);
         let prepared = solver.bound.prepare(steps, solver.query.stop(), stats);
         let Some(layers) = bound::optional(prepared)? else {
             return Ok(None);
@@ -64,7 +68,35 @@ impl<'a> FixedLength<'a> {
             return Err(SolverException::Interrupted);
         }
         let (_, layer) = self.frontier.pending.advance().into_depth_and_layer();
-        Ok(Some(layer.prune(())?))
+        #[cfg(not(feature = "probe"))]
+        return Ok(Some(layer.prune(())?));
+        #[cfg(feature = "probe")]
+        {
+            let mut layer = {
+                let _phase = Phase::new(Count::t_prune);
+                layer.prune(())?
+            };
+            let variant = probe::VARIANT.load(std::sync::atomic::Ordering::Relaxed);
+            let count = |layer: &mut PrunedLayer<Label>| -> usize {
+                layer.groups_mut().iter().map(Vec::len).sum()
+            };
+            if variant > 0 {
+                let _phase = Phase::new(Count::t_remove);
+                let before = count(&mut layer);
+                let cap = self.settings.max_quality();
+                super::stronger::remove(layer.groups_mut(), variant, cap);
+                probe::add(Count::before_removal, before);
+                probe::add(Count::removed, before - count(&mut layer));
+            }
+            let mut effects: Vec<u64> = (layer.groups_mut().iter())
+                .flat_map(|group| group.chunk_by(|a, b| a.state.effects == b.state.effects))
+                .map(|run| run[0].state.effects.into_bits())
+                .collect();
+            effects.sort_unstable();
+            effects.dedup();
+            probe::probe_layer(count(&mut layer), &effects);
+            Ok(Some(layer))
+        }
     }
 
     pub(super) fn expand(
@@ -72,7 +104,13 @@ impl<'a> FixedLength<'a> {
         prefixes: PrunedLayer<Label>,
         stats: &mut Statistics,
     ) -> Result<Verdict, SolverException> {
+        #[cfg(feature = "probe")]
+        let phase = Phase::new(Count::t_parts);
         let parts = into_parts(prefixes)?;
+        #[cfg(feature = "probe")]
+        drop(phase);
+        #[cfg(feature = "probe")]
+        let phase = Phase::new(Count::t_durability);
         let mut left = parts.iter().map(Vec::len).sum::<usize>();
         self.frontier.record_size(left);
         let progress = HorizonSolver::durability_bound(
@@ -89,6 +127,8 @@ impl<'a> FixedLength<'a> {
                 .durability_graph
                 .as_ref()
                 .map_or(0, DurabilityGraph::bytes);
+        #[cfg(feature = "probe")]
+        drop(phase);
         for part in parts {
             if self.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
@@ -103,6 +143,8 @@ impl<'a> FixedLength<'a> {
                 durability: progress,
             };
             self.frontier.expand_part(&part, &checks, stats)?;
+            #[cfg(feature = "probe")]
+            let _phase = Phase::new(Count::t_contour_bound);
             if self.needs_contour(&checks, stats)? {
                 let quality = self.query.build_quality_bound(
                     other + self.frontier.bytes(),
@@ -116,6 +158,10 @@ impl<'a> FixedLength<'a> {
                     .pending
                     .retain(|v| quality.may_reach_cap(v.state));
             }
+            #[cfg(feature = "probe")]
+            drop(_phase);
+            #[cfg(feature = "probe")]
+            let _phase = Phase::new(Count::t_prune_full);
             self.frontier.prune_if_full()?;
             left -= part.len();
         }
@@ -134,6 +180,22 @@ impl<'a> FixedLength<'a> {
             && (self.frontier.pending.exceeds_limit()
                 || self.timing == BoundTiming::AfterEqualWork
                     && quality_bound_is_due(self.query, checks.bound, stats)?))
+    }
+
+    #[cfg(feature = "probe")]
+    pub(super) fn describe(&self) -> String {
+        let counts = self.frontier.counts;
+        if self.frontier.fastest.is_some() {
+            probe::add(Count::counts_unused_solved, counts.expanded);
+        }
+        format!(
+            "{} {} {} {} {}",
+            self.frontier.fastest.is_some(),
+            counts.expanded,
+            counts.one_fewer,
+            counts.two_fewer,
+            probe::layer_sizes()
+        )
     }
 
     pub(super) fn finish(self) -> Result<AtLength, SolverException> {
@@ -193,6 +255,7 @@ impl Frontier {
         Ok(())
     }
 
+    #[cfg_attr(feature = "probe", inline(never))]
     fn expand_part(
         &mut self,
         prefixes: &[Label],
@@ -201,11 +264,24 @@ impl Frontier {
     ) -> Result<(), SolverException> {
         // The closure simplifies formal verification of the trace.
         #[expect(clippy::redundant_closure_for_method_calls)]
+        #[cfg(feature = "probe")]
+        let phase = Phase::new(Count::t_record);
         let input = self.trace.record(prefixes, |label| label.entry())?;
+        #[cfg(feature = "probe")]
+        let phase = {
+            drop(phase);
+            count_runs(prefixes);
+            Phase::new(Count::t_expand)
+        };
         let batches = input
             .par_chunks(CHUNK)
             .map(|chunk| Ok((checks.expand(&chunk)?, checks.count(chunk.labels()))))
             .collect::<Result<Vec<_>, TryReserveError>>()?;
+        #[cfg(feature = "probe")]
+        let _phase = {
+            drop(phase);
+            Phase::new(Count::t_merge)
+        };
         for (children, counts) in batches {
             self.counts += counts;
             stats.expanded_labels += counts.expanded;
@@ -221,5 +297,21 @@ impl Frontier {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "probe")]
+#[inline(never)]
+fn count_runs(labels: &[Label]) {
+    probe::add(Count::horizon_expanded, labels.len());
+    for chunk in labels.chunks(CHUNK) {
+        probe::add(Count::chunks, 1);
+        for run in chunk.chunk_by(|a, b| a.state.effects == b.state.effects) {
+            probe::add(Count::runs, 1);
+            if run.len() < 6 {
+                probe::add(Count::short_runs, 1);
+                probe::add(Count::short_run_labels, run.len());
+            }
+        }
     }
 }

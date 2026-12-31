@@ -1168,12 +1168,17 @@ struct Cases {
     poor: Option<Places>,
 }
 
+#[cfg_attr(feature = "probe", inline(never))]
+fn find_poor(graph: &PriceGraph, effects: Effects) -> Option<Places> {
+    graph.find(effects, ANY_LOSS)
+}
+
 impl Cases {
     /// Return `None` if the graph has no node for the Normal case.
     fn find(graph: &PriceGraph, effects: Effects) -> Option<Self> {
         Some(Self {
             normal: graph.find(effects, NO_LOSS)?,
-            poor: graph.find(effects, ANY_LOSS),
+            poor: find_poor(graph, effects),
         })
     }
 
@@ -1260,7 +1265,7 @@ impl ChildBound<'_> {
     }
 
     /// Whether every table allows a macro through `state` that reaches the cap.
-    #[inline]
+    #[cfg_attr(feature = "probe", inline(never))]
     pub(super) fn allows(self, state: SimulationState) -> bool {
         let graph = &self.bound.prices.graph;
         let allows = |(loss, more): (u8, i32)| {

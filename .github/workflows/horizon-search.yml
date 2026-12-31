@@ -1,0 +1,64 @@
+name: Search of Horizon
+
+on:
+  push:
+    branches: ["bench/horizon-search"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the program
+        run: |
+          cd horizon-probe
+          rustup toolchain install
+          export RUSTFLAGS="-Ctarget-cpu=x86-64-v2 -Csymbol-mangling-version=v0 -Cdebuginfo=1"
+          cargo build --release --features probe
+          cp target/release/horizon-probe solve
+      - name: Try two crafts
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy valgrind
+          echo '{"crafts":[{"group":"try","craft":"692,40,890,3680,491,598,100,0,4,0,0,0"},{"group":"try","craft":"776,60,8800,18040,324,344,100,0,3,0,0,0"}]}' > try.json
+          python3 horizon-probe/profile.py horizon-probe/solve try.json 0 1 try.jsonl
+          head -c 30000 try.jsonl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: horizon-probe/solve
+
+  profile:
+    needs: build
+    if: contains(github.event.head_commit.message, '[profile]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+          path: program
+      - run: |
+          chmod +x program/solve
+          sudo apt-get update -q && sudo apt-get install -qy valgrind
+          python3 horizon-probe/profile.py program/solve horizon-probe/crafts.json ${{ matrix.machine }} 5 profile-${{ matrix.machine }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: profile-${{ matrix.machine }}
+          path: profile-${{ matrix.machine }}.jsonl

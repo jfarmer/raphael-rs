@@ -7,6 +7,8 @@ mod bound;
 mod durability;
 mod length;
 mod settings;
+#[cfg(feature = "probe")]
+mod stronger;
 
 use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
@@ -20,6 +22,8 @@ use super::{
     trace::{Entry, Recorded, Trace},
     view::{Edge, State},
 };
+#[cfg(feature = "probe")]
+use crate::probe::{self, Count, Phase};
 use crate::{
     AtomicFlag, SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo},
@@ -117,6 +121,7 @@ impl<'a> HorizonSolver<'a> {
         Ok(HorizonResult::Handoff)
     }
 
+    #[cfg_attr(feature = "probe", inline(never))]
     fn fastest_finish(
         &mut self,
         steps: NonZeroU8,
@@ -125,20 +130,31 @@ impl<'a> HorizonSolver<'a> {
         let Some(mut search) = FixedLength::from_root(self, steps, stats)? else {
             return Ok(AtLength::Handoff);
         };
+        #[cfg(feature = "probe")]
+        let start = std::time::Instant::now();
         while let Some(prefixes) = search.next_prefixes()? {
             if search.expand(prefixes, stats)? == Verdict::Excluded {
                 return Ok(AtLength::Handoff);
             }
         }
+        #[cfg(feature = "probe")]
+        probe::length(format!(
+            "{steps} {} {}",
+            start.elapsed().as_micros(),
+            search.describe()
+        ));
         search.finish()
     }
 }
 
+#[cfg_attr(feature = "probe", inline(never))]
 pub(super) fn shortest_at_full_quality(
     query: &Query<'_>,
     stats: &mut Statistics,
 ) -> Result<HorizonResult, SolverException> {
     let _timer = ScopedTimer::new("Tropical / Horizon");
+    #[cfg(feature = "probe")]
+    let _phase = Phase::new(Count::t_horizon);
     let Some(mut solver) = HorizonSolver::with_exact_step_bounds(query, stats)? else {
         return Ok(HorizonResult::Handoff);
     };
@@ -215,6 +231,7 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
+#[cfg_attr(feature = "probe", inline(never))]
 fn prune(same_depth: &mut SameDepth<Label>) {
     let labels = same_depth.as_mut_slice();
     let Some(slowest) = labels.iter().map(|x| usize::from(x.slow_steps)).max() else {
@@ -308,6 +325,7 @@ impl Checks<'_> {
     }
 
     /// Contour's bound is not checked, because its result is the same for every number of steps.
+    #[cfg_attr(feature = "probe", inline(never))]
     fn count(&self, labels: &[Label]) -> LabelCounts {
         let runs = || labels.chunk_by(|a, b| a.state.effects == b.state.effects);
         let allowed = |steps_fewer| runs().map(|run| self.count_run(run, steps_fewer)).sum();
@@ -338,6 +356,7 @@ impl Checks<'_> {
         counts.sum()
     }
 
+    #[cfg_attr(feature = "probe", inline(never))]
     fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
         // An unfinished child cannot finish if its bound is negative.
         let min_upper = 0;
@@ -350,7 +369,8 @@ impl Checks<'_> {
         )
     }
 
-    #[inline]
+    #[cfg_attr(feature = "probe", inline(never))]
+    #[cfg_attr(not(feature = "probe"), inline)]
     fn child(
         &self,
         v: &Label,
@@ -462,6 +482,8 @@ impl<'a> HorizonSolver<'a> {
         steps: NonZeroU8,
         stats: &mut Statistics,
     ) -> Result<bool, SolverException> {
+        #[cfg(feature = "probe")]
+        let _phase = Phase::new(Count::t_prices);
         let verdict =
             self.bound
                 .choose_prices(steps, search_work(stats), self.query.stop(), stats)?;
@@ -474,6 +496,19 @@ impl<'a> HorizonSolver<'a> {
         previous: Option<LabelCounts>,
         stats: &mut Statistics,
     ) -> Result<bool, SolverException> {
+        #[cfg(feature = "probe")]
+        let _phase = Phase::new(Count::t_contour_bound);
+        #[cfg(feature = "probe")]
+        if let Some(counts) = previous {
+            let read = self.query.cached_quality_bound().is_some()
+                || self.settings.allow_non_max_quality_solutions;
+            let count = if read {
+                Count::counts_used
+            } else {
+                Count::counts_unused_strict
+            };
+            probe::add(count, counts.expanded);
+        }
         let stalled = previous.is_some_and(LabelCounts::stalled);
         if self.query.cached_quality_bound().is_some() {
             return Ok(stalled);
@@ -543,6 +578,8 @@ impl<'a> HorizonSolver<'a> {
         stats: &mut Statistics,
     ) -> Result<Option<Bound>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
+        #[cfg(feature = "probe")]
+        let _phase = Phase::new(Count::t_bound);
         let craft = query.settings();
         // The search retries a failed estimate when it needs Contour's bound.
         let contour_is_cheaper = |work| {

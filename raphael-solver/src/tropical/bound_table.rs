@@ -58,7 +58,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     for run in labels.labels().chunk_by(|a, b| a.effects() == b.effects()) {
         let effects = run[0].effects();
         actions.clear();
-        actions.extend(SharedAction::all(settings, effects, run.len(), table));
+        shared_actions(settings, effects, run.len(), table, &mut actions);
         StateBlock::fill(&mut blocks, run, L::state, &actions);
         uppers.resize(actions.len() * blocks.len(), i32x8::ZERO);
         for (index, (shared, uppers)) in (actions.iter())
@@ -101,9 +101,21 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     Ok(out)
 }
 
+#[cfg_attr(feature = "probe", inline(never))]
+fn shared_actions<T: BoundTable>(
+    settings: &CheckedSettings,
+    effects: Effects,
+    run: usize,
+    table: T,
+    actions: &mut Vec<SharedAction<T::Frozen>>,
+) {
+    actions.extend(SharedAction::all(settings, effects, run, table));
+}
+
 /// Clear the bit of the action in `kept` for each state that cannot pay for the action or that
 /// the table excludes.
-#[inline]
+#[cfg_attr(feature = "probe", inline(never))]
+#[cfg_attr(not(feature = "probe"), inline)]
 fn check<F: FrozenBound>(
     settings: &CheckedSettings,
     blocks: &mut [StateBlock],
