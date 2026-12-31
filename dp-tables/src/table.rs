@@ -285,9 +285,12 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         if let Some(buffers) = &mut buffers {
             buffers.reserve(&self.memory, &self.layout)?;
         }
+        let groups = self.new_groups(0..self.layout.group_count(self.layers.count))?;
+        let mut table = self.empty_table()?;
+        table.groups.try_reserve_exact(groups.len())?;
         Ok(Reserved {
-            table: self.empty_table()?,
-            groups: self.new_groups(0..self.layout.group_count(self.layers.count))?,
+            table,
+            groups,
             buffers,
             plan: self.clone(),
         })
@@ -352,10 +355,11 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     /// The memory for the cells of these groups of layers.
     fn new_groups(&self, groups: Range<usize>) -> Result<Vec<Buffer<C::Cell>>, OutOfMemory> {
         let cells = self.layout.group_cells();
+        // The operating system zeroes new memory when a thread first writes to it, so the threads
+        // that fill the rows share that work. In WebAssembly the allocator would write the zeros.
+        let zeroed = !self.needs_buffers() && cfg!(not(target_family = "wasm"));
         let group = |cells: usize| {
-            // The operating system zeroes new memory when a thread first writes to it, so the threads
-            // that fill the rows share that work. In WebAssembly the allocator would write the zeros.
-            if !self.needs_buffers() && cfg!(not(target_family = "wasm")) {
+            if zeroed {
                 self.memory.zeroed(cells)
             } else {
                 self.memory.buffer(cells)
@@ -442,7 +446,6 @@ impl<N: Node, C: Encoding> Reserved<N, C> {
             groups,
             mut buffers,
         } = self;
-        table.groups.reserve_exact(groups.len());
         table.fill(&plan, plan.layers.count, groups, buffers.as_mut(), stop)?;
         Ok(table)
     }

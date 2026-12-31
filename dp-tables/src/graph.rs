@@ -179,10 +179,13 @@ pub(crate) struct NodeMoves {
 }
 
 impl NodeMoves {
-    fn new(memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
+    /// The lists have memory for this many nodes and moves. They grow if there are more.
+    fn new(memory: &MemoryBudget, nodes: usize, moves: usize) -> Result<Self, OutOfMemory> {
+        let mut ends = memory.buffer(nodes + 1)?;
+        ends.push(0);
         Ok(Self {
-            all: memory.buffer(0)?,
-            ends: memory.collect([0].into_iter())?,
+            all: memory.buffer(moves)?,
+            ends,
         })
     }
 
@@ -259,7 +262,7 @@ impl<N: Node, E> GraphBuilder<N, E> {
             nodes: memory.collect([root].into_iter())?,
             node_map,
             edges: memory.buffer(0)?,
-            moves: NodeMoves::new(memory)?,
+            moves: NodeMoves::new(memory, 0, 0)?,
             last: first,
             limit,
         })
@@ -272,7 +275,8 @@ impl<N: Node, E> GraphBuilder<N, E> {
     #[inline]
     fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
         if self.last.0 != to {
-            if self.node_map.ids.len() == self.node_map.ids.capacity() {
+            let ids = &self.node_map.ids;
+            if ids.len() == ids.capacity() && !ids.contains_key(&to) {
                 self.grow_node_map()?;
             }
             let id = match self.node_map.ids.entry(to) {
@@ -435,11 +439,11 @@ impl<N: Node, E> Graph<N, E> {
             edges.push(edge);
             (NodeId(to), EdgeId(edges.len() as u32 - 1))
         };
-        let mut moves = NodeMoves::new(memory)?;
+        let count = all.iter().map(Vec::len).sum();
+        let mut moves = NodeMoves::new(memory, nodes.len(), count)?;
         for of_node in all {
             moves.push(of_node.into_iter().map(|outcomes| outcomes.map(&mut add)))?;
         }
-        moves.shrink_to_fit();
         let ids = (0..nodes.len() as u32).map(NodeId);
         let parts = Parts {
             node_map: NodeMap::collect(memory, nodes.iter().copied().zip(ids))?,
@@ -490,7 +494,9 @@ impl<N: Node, E> Graph<N, E> {
         let outcomes = firsts.iter().flat_map(|&node| moves_of(node));
         let mut edges = memory.buffer(outcomes.flat_map(Outcomes::as_slice).count())?;
         let mut found = Moves(Vec::new());
-        let mut merged = NodeMoves::new(memory)?;
+        // Equal moves become one, so this can be more than needed.
+        let count = firsts.iter().map(|&node| moves_of(node).len()).sum();
+        let mut merged = NodeMoves::new(memory, firsts.len(), count)?;
         for &node in &firsts {
             for &outcomes in moves_of(node) {
                 found.push(outcomes.map(|(NodeId(to), edge)| {
