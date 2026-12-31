@@ -1,5 +1,14 @@
 # Tropical table storage spot check
 
+The current paired run compares `packed` with `selected`, which adds only the
+Horizon trim trigger and Contour view reuse. Both controls come from the
+[original run](https://github.com/jfarmer/raphael-rs/actions/runs/52988561813).
+The 20 settings and T01 each have four rounds with alternating build order.
+T15 and S942 each run once per build. The 15-minute cutoff accommodates
+S942, which approached the previous eight-minute cutoff.
+
+## Original run
+
 The benchmark builds the dense solver and its packed successor from snapshots on this branch. The comparison uses the same simulator and Tropical solver harness on an Apple silicon macOS runner and in headless Chrome on Linux. The GUI selects the worker count with `ensure_initialized(None)`.
 
 | Build | Change |

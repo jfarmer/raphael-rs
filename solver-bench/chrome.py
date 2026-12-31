@@ -12,7 +12,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from scenarios import ROOT, SHARDS, cases, decode, schedule
+from scenarios import ROOT, SELECTED_SHARDS, SHARDS, cases, decode, schedule
 
 
 def cpu_name():
@@ -175,7 +175,7 @@ def run(tasks, site, output):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("shard", choices=SHARDS)
+    parser.add_argument("shard", choices=SHARDS + SELECTED_SHARDS)
     parser.add_argument("output", type=Path)
     parser.add_argument("--site", type=Path, required=True)
     args = parser.parse_args()

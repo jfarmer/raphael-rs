@@ -5,7 +5,7 @@ from pathlib import Path
 import statistics
 import sys
 
-from scenarios import SHARDS, schedule
+from scenarios import CONTROL, PAIR, SELECTED_SHARDS, SHARDS, schedule
 
 
 def outcome(answer):
@@ -18,8 +18,8 @@ def key(row):
     return row["shard"], row["id"], row["round"], row["version"]
 
 
-def read(directory, platform):
-    expected = {key(t): t for shard in SHARDS for t in schedule(shard)}
+def read(directory, platform, shards=SHARDS):
+    expected = {key(t): t for shard in shards for t in schedule(shard)}
     trials = []
     errors = []
     for file in sorted(directory.glob(platform + "-*.jsonl")):
@@ -44,8 +44,8 @@ def read(directory, platform):
     return trials, errors
 
 
-def verify(directory, platform):
-    trials, errors = read(directory, platform)
+def verify(directory, platform, selected=False):
+    trials, errors = read(directory, platform, SELECTED_SHARDS if selected else SHARDS)
     answers = defaultdict(set)
     macros = defaultdict(set)
     pools = defaultdict(set)
@@ -74,9 +74,9 @@ def verify(directory, platform):
     for group, vals in (("workers", pools), ("initial WASM memory", initial), ("scores", answers)):
         errors.extend((group, k, v) for k, v in vals.items() if len(v) > 1)
     for which, name in enumerate(("first", "repeat")):
-        for version in ("dense", "packed", "combined"):
+        for version in (PAIR if selected else CONTROL):
             times = [statistics.median(v) for (g, _, ver, w), v in samples.items()
-                     if g == "sample" and ver == version and w == which]
+                     if g in ("sample", "panel") and ver == version and w == which]
             print(platform, version, name, len(times), "cases", round(sum(times), 3), "ms")
     for item in errors:
         print(platform, "check", item)
@@ -85,5 +85,6 @@ def verify(directory, platform):
 
 if __name__ == "__main__":
     folder = Path(sys.argv[1])
-    problems = [issue for platform in ("mac", "web") for issue in verify(folder, platform)]
+    problems = [issue for platform in ("mac", "web")
+                for issue in verify(folder, platform, "--selected" in sys.argv)]
     sys.exit(bool(problems))

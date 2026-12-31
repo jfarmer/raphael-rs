@@ -28,8 +28,11 @@ def prepare(version, directory):
         with tarfile.open(fileobj=archive.stdout, mode="r|") as tree:
             tree.extractall(path=directory, filter="data")
         assert archive.wait() == 0
-    if version not in BASES:
-        change = REVISIONS[version]
+    patches = () if version in BASES else (version,)
+    if version == "selected":
+        patches = ("trim", "view")
+    for patch in patches:
+        change = REVISIONS[patch]
         diff = subprocess.check_output(
             ["git", "-C", str(ROOT.parent), "diff", change + "^", change, "--", "dp-tables", "raphael-solver"]
         )

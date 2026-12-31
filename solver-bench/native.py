@@ -40,7 +40,7 @@ def read(proc, timeout_s=180):
     return line
 
 
-def trial(directory, task, timeout_s=480):
+def trial(directory, task, timeout_s=900):
     binary = directory / (task["version"] + ".bin")
     with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         assert read(proc) == "ready"

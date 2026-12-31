@@ -16,7 +16,9 @@ HISTORY = {
     "S942": "942,95,13820,13775,296,192,100,1,0,1,0,0",
 }
 SHARDS = ("sample", "lookups", "layers", "T15", "S942")
+SELECTED_SHARDS = ("panel", "T01", "T15-pair", "S942-pair")
 CONTROL = ("dense", "packed", "combined")
+PAIR = ("packed", "selected")
 
 
 def cases():
@@ -52,6 +54,14 @@ def trials(shard):
         yield shard, ("packed", "trim", "combined", "dense"), 1, 1
     elif shard == "S942":
         yield shard, CONTROL, 1, 1
+    elif shard == "panel":
+        for band in MAIN:
+            for key in band:
+                yield str(key), PAIR, 4, 2
+    elif shard == "T01":
+        yield shard, PAIR, 4, 2
+    elif shard in ("T15-pair", "S942-pair"):
+        yield shard.removesuffix("-pair"), PAIR, 1, 1
     else:
         raise ValueError(shard)
 

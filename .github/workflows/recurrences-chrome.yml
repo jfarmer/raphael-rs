@@ -1,22 +1,18 @@
-name: Tropical table storage on Mac and Chrome
+name: Compare packed with Horizon trimming and Contour view reuse
 
 on:
   push:
     branches: ["bench/recurrences-chrome-20261230"]
     paths-ignore:
-      - ".github/workflows/recurrences-chrome.yml"
       - ".github/workflows/storage-recheck.yml"
       - "solver-bench/recheck.py"
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   build-web:
-    strategy:
-      fail-fast: false
-      matrix:
-        version: [dense, packed, trim, batch, view, size, combined]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -37,68 +33,46 @@ jobs:
           tar -xzf binaryen.tgz --strip-components=1
           echo "$PWD" >> "$GITHUB_PATH"
           echo "$PWD/bin" >> "$GITHUB_PATH"
-      - run: bash solver-bench/build-wasm.sh ${{ matrix.version }}
+      - run: bash solver-bench/build-wasm.sh selected
       - uses: actions/upload-artifact@v7
         with:
-          name: wasm-${{ matrix.version }}
+          name: wasm-selected
           path: dist
           if-no-files-found: error
           retention-days: 7
 
-  build-mac:
-    strategy:
-      fail-fast: false
-      matrix:
-        version: [dense, packed, trim, batch, view, size, combined]
+  mac:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 16
           persist-credentials: false
-      - name: Build the native benchmark
-        run: |
-          rustup toolchain install
-          python3 -B solver-bench/prepare.py "${{ matrix.version }}" "$RUNNER_TEMP/source"
-          cd "$RUNNER_TEMP/source"
-          cargo build --release --locked -p solver-bench --bin solver-bench
-          cp target/release/solver-bench "$GITHUB_WORKSPACE/${{ matrix.version }}.bin"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-${{ matrix.version }}
-          path: "*.bin"
-          if-no-files-found: error
-          retention-days: 3
-
-  mac:
-    needs: build-mac
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [sample, lookups, layers, T15, S942]
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: solver-bench
       - uses: actions/download-artifact@v8
         with:
-          pattern: native-*
+          github-token: ${{ github.token }}
+          run-id: 52988561813
+          name: native-packed
           path: dist
-          merge-multiple: true
+      - name: Build the selected changes
+        run: |
+          rustup toolchain install
+          python3 -B solver-bench/prepare.py selected "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          cargo build --release --locked -p solver-bench --bin solver-bench
+          cp target/release/solver-bench "$GITHUB_WORKSPACE/dist/selected.bin"
       - name: Run paired solves in fresh processes
-        env:
-          SHARD: ${{ matrix.shard }}
         run: |
           chmod +x dist/*.bin
-          python3 -B solver-bench/native.py dist "$SHARD" "mac-$SHARD.jsonl"
+          shasum -a 256 dist/*.bin
+          for shard in panel T01 T15-pair S942-pair; do
+            python3 -B solver-bench/native.py dist "$shard" "mac-$shard.jsonl"
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: trials-mac-${{ matrix.shard }}
+          name: trials-mac-pair
           path: mac-*.jsonl
           if-no-files-found: error
           retention-days: 14
@@ -108,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [sample, lookups, layers, T15, S942]
+        shard: [panel, T01, T15-pair, S942-pair]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -118,13 +92,19 @@ jobs:
           sparse-checkout: solver-bench
       - uses: actions/download-artifact@v8
         with:
-          pattern: wasm-*
+          name: wasm-selected
           path: dist
-          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52988561813
+          name: wasm-packed
+          path: dist
       - name: Run paired solves in a warm browser with fresh memory
         env:
           SHARD: ${{ matrix.shard }}
         run: |
+          sha256sum dist/*/solver_bench_bg.wasm
           google-chrome --version
           python3 -B solver-bench/chrome.py "$SHARD" "web-$SHARD.jsonl" --site dist
       - uses: actions/upload-artifact@v7
@@ -141,11 +121,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 16
           persist-credentials: false
-      - name: Check the combined DP tables and solver paths
+      - name: Check the selected DP tables and solver paths
         run: |
           rustup toolchain install
           rustup component add rustfmt
+          python3 -B solver-bench/prepare.py selected "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
           cargo fmt --check
           cargo test --release --locked -p dp-tables
           cargo test --release --locked -p raphael-solver --lib -- tropical::horizon::bound::tests tropical::view:: tropical::contour::bound::tests
@@ -166,12 +149,12 @@ jobs:
           merge-multiple: true
           path: results
       - name: Check pairings, answers, thread counts and WASM memory
-        run: python3 -B solver-bench/check.py results | tee report.txt
+        run: python3 -B solver-bench/check.py results --selected | tee report.txt
         shell: bash
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: storage-comparison
+          name: selected-comparison
           path: |
             results/*.jsonl
             report.txt

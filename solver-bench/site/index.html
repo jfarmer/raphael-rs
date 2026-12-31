@@ -26,9 +26,9 @@ async function solve(api, memory) {
             }
             return { value, bytes: memory.buffer.byteLength };
         }
-        if (performance.now() - start > 480000) {
+        if (performance.now() - start > 900000) {
             api.interrupt();
-            throw Error("solve took more than 480 s");
+            throw Error("solve took more than 900 s");
         }
         await sleep(2);
     }
