@@ -12,7 +12,7 @@ use crate::{
 };
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Estimate, Graph, Outcomes, Place, Plan, Position, Recurrence,
-    Refusal, Scratch, Table as Filled,
+    Refusal, Scratch, Table as Filled, probe,
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -803,10 +803,13 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
             explorer.explore(NODE_LIMIT, stop, |explorer, node, sources| {
                 explorer.moves(node, sources, budget_step)
             })?;
+        probe::stage("explore");
         let mut graph = Graph::from_moves(nodes, moves);
+        probe::stage("make_graph");
         // Only nodes that differ in their loss are often equal.
         if settings.adversarial {
             graph = graph.merge_equal();
+            probe::stage("merge_equal");
         }
         let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
         let [pooled_cp, progress, _] = numbers(view(&start));
@@ -815,11 +818,28 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
             .reach_group(|state| state.buffs.strip_quality_effects())
             .node_order(|state| (state.loss, state.buffs.into_bits()));
+        probe::stage("node_order");
+        if probe::sketches() {
+            let sketch = quality.sketch();
+            probe::note("sketch", &sketch);
+        }
         Ok(Self {
             explorer,
             budget_step,
             quality,
         })
+    }
+
+    /// For the experiment: nodes, moves, cells and updates at a width, before `earns`, and the layers.
+    pub fn numbers(&self, needs_step: i32, stop: &AtomicFlag) -> Result<[u64; 5], BuildError> {
+        let scratch = Scratch {
+            bytes: usize::MAX,
+            stop,
+        };
+        let shape = self.quality.layout_at(needs_step, &scratch)?;
+        let sketch = self.quality.sketch();
+        let cells = shape.cell_bytes::<Capped>(NonZeroUsize::MIN) / 2;
+        Ok([sketch[0], sketch[1], cells as u64, shape.update_count(u16::MAX), sketch[5]])
     }
 
     /// Offer `accept` each whole table that fits in `bytes`, until it takes one. At most `most_shared`
@@ -845,15 +865,30 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
             needs: needs_step,
         };
         let scratch = Scratch { bytes, stop };
+        probe::note("width", &[needs_step as u64]);
         let cells = self.quality.layout_at(needs_step, &scratch)?;
-        if cells.cell_bytes::<Capped>(most_shared) > bytes {
+        probe::stage("strips");
+        let cell_bytes = cells.cell_bytes::<Capped>(most_shared);
+        probe::note("cell_bytes", &[cell_bytes as u64, u64::from(cell_bytes > bytes)]);
+        if probe::sketches() {
+            let least = cells.cell_bytes::<Capped>(NonZeroUsize::MIN) as u64;
+            let updates = cells.update_count(u16::MAX);
+            probe::note("shape_numbers", &[least, updates, cells.most_demand()]);
+        }
+        if cell_bytes > bytes {
             return Err(Refusal::TooLarge.into());
         }
         let cap = setup.settings.max_quality;
         let plan = cells.earns(Capped { cap }, |edge| edge.quality)?;
+        probe::stage("earns");
         for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
             let cells = plan.clone().share_budgets(shared);
-            if cells.estimate().peak_bytes > bytes {
+            let estimate = cells.estimate();
+            probe::note(
+                "estimate",
+                &[shared.get() as u64, estimate.updates, estimate.peak_bytes as u64],
+            );
+            if estimate.peak_bytes > bytes {
                 refusals.push(Refusal::TooLarge);
                 continue;
             }

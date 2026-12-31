@@ -146,6 +146,13 @@ fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
     narrow.into_iter().chain(wide)
 }
 
+/// The columns of the root in a table with the first width.
+pub fn most_columns(settings: &Settings) -> u64 {
+    let width = WIDTHS[0].unsigned_abs() * u32::from(settings.base_progress);
+    let demand = (1000 * u32::from(settings.max_progress)).div_ceil(width);
+    u64::from(demand + 1).next_multiple_of(BLOCK as u64)
+}
+
 pub struct Selection<T> {
     pub accepted: Option<T>,
     /// The reason for each table that was refused before the accepted one.
@@ -168,6 +175,58 @@ fn setup(settings: &Settings) -> Setup {
             .to_vec(),
         losses,
     }
+}
+
+/// For the experiment: the numbers of a table whose graph has only the actions that help progress.
+pub fn small_numbers(settings: &Settings, charges: bool, quality: QualityRule, stop: &AtomicFlag) {
+    use raphael_sim::Action;
+    dp_tables::probe::note("small", &[]);
+    let mut settings = *settings;
+    if !charges {
+        settings.stellar_steady_hand_charges = 0;
+    }
+    let kept = |combo: &crate::actions::ActionCombo| {
+        !combo.actions().iter().any(|action| {
+            matches!(
+                action,
+                Action::BasicTouch
+                    | Action::StandardTouch
+                    | Action::AdvancedTouch
+                    | Action::PreciseTouch
+                    | Action::RefinedTouch
+                    | Action::PrudentTouch
+                    | Action::PreparatoryTouch
+                    | Action::HastyTouch
+                    | Action::DaringTouch
+                    | Action::ByregotsBlessing
+                    | Action::TrainedFinesse
+                    | Action::TrainedEye
+                    | Action::Reflect
+                    | Action::GreatStrides
+                    | Action::Innovation
+                    | Action::QuickInnovation
+                    | Action::DelicateSynthesis
+                    | Action::Observe
+            )
+        })
+    };
+    let actions = FULL_SEARCH_ACTIONS.into_iter().filter(kept);
+    let setup = Setup {
+        settings,
+        actions: actions.map(|combo| combo.actions().to_vec()).collect(),
+        losses: Losses::NONE_AND_ANY,
+    };
+    let repair = Durability::new(&settings);
+    let muscle_memory = i32::from(maximum_muscle_memory_utilization(&settings)) + 1;
+    let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
+    let merged = Merged::new(&setup, view, BUDGET_STEP * repair.per, stop, quality);
+    dp_tables::probe::note("small_graph", &[]);
+    let step = WIDTHS[0] * i32::from(settings.base_progress);
+    let numbers = merged.and_then(|merged| merged.numbers(step, stop));
+    let numbers = numbers.unwrap_or_default();
+    let mut values = vec![u64::from(charges)];
+    values.extend(numbers);
+    dp_tables::probe::note("small_numbers", &values);
 }
 
 /// Offer `accept` the tables that fit in `bytes`, the tightest one first, until it takes one.

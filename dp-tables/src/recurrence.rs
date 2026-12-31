@@ -431,11 +431,13 @@ impl<N: Node, E, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
                 return Err(Refusal::InvalidRule { node: index }.into());
             }
         }
+        crate::probe::stage("record_rule");
         let schedule = self
             .graph
             .schedule(self.scope, F::MODE, self.order, |EdgeId(i)| {
                 records[i as usize].0
             })?;
+        crate::probe::stage("node_layers");
         Ok(Recurrence {
             schedule,
             demand,
@@ -521,6 +523,14 @@ impl<N: Node, E: Send + Sync> Recurrence<N, E> {
                     .collect(),
             )
         };
+        crate::probe::stage("round_covers");
         self.schedule.layout(demand, scratch, limits)
+    }
+
+    /// For the experiment: nodes that a walk reaches, moves, the sum of the layers of the nodes, the
+    /// moves times the layers of their node, the same for the moves that the last layer can pay for,
+    /// and the number of layers.
+    pub fn sketch(&self) -> [u64; 6] {
+        self.schedule.sketch(&self.limits)
     }
 }

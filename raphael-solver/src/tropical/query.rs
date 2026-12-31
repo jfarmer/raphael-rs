@@ -12,7 +12,10 @@ use super::{
     view::QualityRule,
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
-use dp_tables::memory::SearchMemory;
+use dp_tables::{
+    memory::SearchMemory,
+    probe::{self, Answer},
+};
 
 /// Settings that `check_supported` accepted. The bounds rely on these limits.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -190,7 +193,7 @@ impl<'a> Query<'a> {
         debug_assert!(self.cached_quality_bound().is_none());
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        let needed = self.read_plan(|planned| planned.bytes())?;
+        let needed = self.read_plan(3, |planned| planned.bytes())?;
         self.make_room(other.saturating_add(needed), memory)?;
         self.quality_with_cp_and_durability(stats)
     }
@@ -199,35 +202,52 @@ impl<'a> Query<'a> {
         self.quality_bound.get()
     }
 
-    fn take_plan(&self) -> Result<PlannedBound, SolverException> {
-        match self.planned.take() {
+    /// `caller` is 1 for the first tables, 2 for the column width, 3 for the size before a fill, 4 for
+    /// the work of the search and 5 for a fill.
+    fn take_plan(&self, caller: u64) -> Result<PlannedBound, SolverException> {
+        let planned = self.planned.take();
+        probe::note("ask", &[caller, u64::from(planned.is_some())]);
+        match planned {
             Some(planned) => Ok(planned),
             None => PlannedBound::new(self.settings, self.quality, self.stop),
         }
     }
 
     /// Estimating the fill must leave the plan available to either search.
-    fn read_plan<T>(&self, read: impl FnOnce(&PlannedBound) -> T) -> Result<T, SolverException> {
-        let planned = self.take_plan()?;
+    fn read_plan<T>(&self, caller: u64, read: impl FnOnce(&PlannedBound) -> T) -> Result<T, SolverException> {
+        let planned = self.take_plan(caller)?;
         let value = read(&planned);
         self.planned.set(Some(planned));
         Ok(value)
     }
 
     /// See `PlannedBound::work`.
-    pub(super) fn quality_bound_work(&self) -> Result<Option<u64>, SolverException> {
+    pub(super) fn quality_bound_work(&self, caller: u64) -> Result<Option<u64>, SolverException> {
+        match probe::replayed() {
+            Some(Answer::Fits { updates, .. }) => return Ok(Some(updates)),
+            Some(Answer::NoTable) => return Ok(None),
+            Some(Answer::NoSolution) => return Err(SolverException::NoSolution),
+            None => {}
+        }
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        self.read_plan(|planned| planned.work())
+        self.read_plan(caller, |planned| planned.work())
     }
 
     /// See `PlannedBound::column_width`.
     pub(super) fn quality_bound_column_width(
         &self,
     ) -> Result<Option<ColumnWidth>, SolverException> {
+        match probe::replayed() {
+            Some(Answer::Fits { width: 1, .. }) => return Ok(Some(ColumnWidth::Narrow)),
+            Some(Answer::Fits { .. }) => return Ok(Some(ColumnWidth::Wide)),
+            Some(Answer::NoTable) => return Ok(None),
+            Some(Answer::NoSolution) => return Err(SolverException::NoSolution),
+            None => {}
+        }
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        self.read_plan(|planned| planned.column_width())
+        self.read_plan(2, |planned| planned.column_width())
     }
 
     // A cache hit must not charge construction work to the second search.
@@ -238,7 +258,7 @@ impl<'a> Query<'a> {
         let quality_bound = match self.quality_bound.get() {
             Some(quality_bound) => quality_bound,
             None => {
-                let planned = self.take_plan()?;
+                let planned = self.take_plan(5)?;
                 let built = PooledQualityBound::build(planned, self.stop, stats)?;
                 self.quality_bound.get_or_init(|| built)
             }
@@ -282,7 +302,7 @@ impl<'a> Query<'a> {
     /// A query whose plan ran out of memory.
     #[cfg(test)]
     pub(super) fn without_memory(self) -> Self {
-        let planned = self.take_plan().unwrap().without_memory();
+        let planned = self.take_plan(0).unwrap().without_memory();
         self.planned.set(Some(planned));
         self
     }
@@ -290,7 +310,7 @@ impl<'a> Query<'a> {
     /// A query whose table has wide columns.
     #[cfg(test)]
     pub(super) fn with_wide_columns(self) -> Self {
-        let planned = self.take_plan().unwrap().with_wide_columns(self.stop);
+        let planned = self.take_plan(0).unwrap().with_wide_columns(self.stop);
         self.planned.set(Some(planned));
         self
     }

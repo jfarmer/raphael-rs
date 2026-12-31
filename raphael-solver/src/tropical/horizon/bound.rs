@@ -28,7 +28,7 @@ use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
 use dp_tables::{
     Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
-    Scratch, Shape,
+    Scratch, Shape, probe,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive};
@@ -971,9 +971,14 @@ impl Bound {
             }
             let work = prices.filled_work();
             // `enough` can plan Contour's bound, which takes time too.
-            if work > small_work && enough(work) {
-                stopped_early = true;
-                break;
+            if work > small_work {
+                let stop_now = enough(work);
+                let tables = prices.tables.len() as u64;
+                probe::note("enough", &[work, small_work, stop_now.into(), tables]);
+                if stop_now {
+                    stopped_early = true;
+                    break;
+                }
             }
             let Some(proposal) = prices.propose(&mut RootCuts::new(current)) else {
                 break;
@@ -1001,6 +1006,17 @@ impl Bound {
         } else {
             horizon
         };
+        let values = [
+            prices.graph.graph.nodes().count() as u64,
+            prices.graph.way_count() as u64,
+            prices.graph.exact.cells_per_budget() as u64,
+            small_work,
+            prices.filled_work(),
+            prices.tables.len() as u64,
+            current.into(),
+            stopped_early.into(),
+        ];
+        probe::note("first_tables", &values);
         Ok(Self {
             prices,
             chosen_work: 0,
