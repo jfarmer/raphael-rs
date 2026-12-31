@@ -7,10 +7,7 @@ use super::{
     bound::{self, RemainingLayers},
     duration, into_parts, quality_bound_is_due, search_work,
 };
-use crate::tropical::{
-    bound_table::most_child_bytes,
-    layer::{PendingLabel, most_at_once},
-};
+use crate::tropical::{bound_table::most_child_bytes, layer::copy_bytes};
 use dp_tables::memory::Reservation;
 use rayon::prelude::*;
 use std::num::NonZeroU8;
@@ -74,7 +71,10 @@ impl<'a> FixedLength<'a> {
         while self.query.memory().left() + self.frontier.pending.advance_bytes()
             < self.frontier.next_bytes()
         {
-            self.free_memory()?;
+            // `Layer::prune` can need less, because it copies only the labels that are left.
+            if self.free_memory().is_err() {
+                break;
+            }
         }
         let (_, layer) = self.frontier.pending.advance().into_depth_and_layer();
         Ok(Some(layer.prune(self.settings.waste_not_rule(), PART)?))
@@ -117,7 +117,7 @@ impl<'a> FixedLength<'a> {
                 }
                 self.frontier
                     .pending
-                    .retain(|v| quality.may_reach_cap(v.state));
+                    .retain(|v, _| quality.may_reach_cap(v.state));
             }
             if self.frontier.pending.exceeds_limit() {
                 self.frontier.remove_slower();
@@ -159,7 +159,9 @@ impl<'a> FixedLength<'a> {
         if self.layers.free_least_useful().is_some() {
             return Ok(());
         }
-        self.frontier.remove_slower();
+        if self.frontier.remove_slower() > 0 {
+            return Ok(());
+        }
         (self.frontier.pending).prune_once(self.settings.waste_not_rule())
     }
 
@@ -224,10 +226,8 @@ impl Frontier {
     /// that they free.
     fn next_bytes(&self) -> usize {
         let counts = self.pending.next_counts();
-        // Pruning copies the labels that are left, and then frees the group.
-        let copies = most_at_once(counts) * (Label::INDEX_BYTES + size_of::<Label>());
         let part = counts.iter().sum::<usize>().min(PART) * size_of::<Label>();
-        copies.max(part)
+        copy_bytes::<Label>(counts).max(part)
     }
 
     fn record_size(&mut self, count: usize) {
@@ -237,11 +237,10 @@ impl Frontier {
             .saturating_add(count.saturating_mul(size_of::<Label>()));
     }
 
-    /// Remove the labels that cannot be better than the fastest finish.
-    fn remove_slower(&mut self) {
-        if let Some(best) = self.fastest {
-            self.pending.retain(|v| v.may_improve(&best));
-        }
+    /// Remove the labels that cannot be better than the fastest finish. Return their number.
+    fn remove_slower(&mut self) -> usize {
+        self.fastest
+            .map_or(0, |best| self.pending.retain(|v, _| v.may_improve(&best)))
     }
 
     fn children(

@@ -181,10 +181,15 @@ impl<'a> Beam<'a> {
 
     /// Free the part of the memory that the search needs the least.
     fn free_memory(&mut self) -> Result<(), OutOfMemory> {
-        match self.forget_expanded() {
-            Some(()) => Ok(()),
-            None => self.pending.prune_once(self.quality_bound.ceiling()),
+        if self.forget_expanded().is_some() {
+            return Ok(());
         }
+        // `best_finish` can be better than when these labels were added.
+        let cut = self.score_to_beat();
+        if (self.pending).retain(|label, depth| cut.eligible(label.upper, depth)) > 0 {
+            return Ok(());
+        }
+        self.pending.prune_once(self.quality_bound.ceiling())
     }
 
     fn make_room(&mut self, bytes: usize) -> Result<(), OutOfMemory> {
@@ -227,6 +232,7 @@ impl<'a> Beam<'a> {
 mod tests {
     use super::{super::tests::synthesis_only, *};
     use crate::{AtomicFlag, tropical::ProgressReporter};
+    use dp_tables::memory::MemoryBudget;
 
     #[test]
     fn labels_beyond_the_width_wait_for_the_next_pass() {
@@ -263,38 +269,89 @@ mod tests {
         }
     }
 
-    /// The finish is better than all waiting labels, so taking the layer needs almost no memory.
-    #[test]
-    fn labels_that_cannot_improve_the_finish_need_no_memory() {
-        let settings = synthesis_only();
+    /// Call `test` with a search that has not started, and with 1000 labels that do not dominate each
+    /// other.
+    fn with_labels(test: impl FnOnce(Beam<'_>, Vec<Label>)) {
         let stop = AtomicFlag::new();
-        let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
+        let query = Query::new(synthesis_only(), &stop, ProgressReporter::new(&|_| {}))
             .unwrap()
             .without_table();
         let quality = query
             .quality_with_cp_and_durability(&mut Statistics::default())
             .unwrap();
-        let labels: Vec<_> = (0..1000)
+        let labels = (0..1000)
             .map(|progress| Label {
                 progress,
                 ..Label::root(&query, quality.ceiling())
             })
             .collect();
-        let mut beam = Beam {
-            layers: Layers::with_waiting(labels, quality.ceiling()),
-            ..Beam::from_root(&query, quality).unwrap()
-        };
+        test(Beam::from_root(&query, quality).unwrap(), labels);
+    }
+
+    /// Give `beam` a finish that no label can improve.
+    fn finish(beam: &mut Beam<'_>) {
+        let max_quality = beam.query.settings().max_quality();
         let score = Score {
-            quality: query.settings().max_quality(),
+            quality: max_quality,
             steps: 0,
             duration: 0,
         };
-        let max_quality = query.settings().max_quality();
         (beam.trace).consider(&mut beam.best_finish, max_quality, score, None);
         assert!(beam.best_finish.is_some());
-        let memory = query.memory();
-        let _held = memory.reserve(memory.left() - (16 << 10)).unwrap();
-        let result = beam.search_pass(NonZeroUsize::MAX, &mut Statistics::default());
-        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn a_layer_that_cannot_improve_the_finish_needs_no_memory() {
+        with_labels(|mut beam, labels| {
+            beam.layers = Layers::with_waiting(labels, beam.quality_bound.ceiling());
+            finish(&mut beam);
+            let memory = beam.query.memory();
+            let _held = memory.reserve(memory.left() - (16 << 10)).unwrap();
+            let result = beam.search_pass(NonZeroUsize::MAX, &mut Statistics::default());
+            assert!(result.is_ok(), "{result:?}");
+        });
+    }
+
+    #[test]
+    fn labels_that_cannot_improve_the_finish_are_freed_first() {
+        with_labels(|mut beam, labels| {
+            for label in labels {
+                assert!(beam.pending.push(label).is_ok());
+            }
+            beam.free_memory().unwrap();
+            assert!(beam.pending.waiting(), "no label dominates another one");
+            assert!(beam.free_memory().is_err());
+            finish(&mut beam);
+            beam.free_memory().unwrap();
+            assert!(!beam.pending.waiting());
+        });
+    }
+
+    #[test]
+    fn a_refused_label_fits_after_a_prune() {
+        with_labels(|beam, labels| {
+            let ceiling = beam.quality_bound.ceiling();
+            let memory = MemoryBudget::new(64 << 10);
+            let mut pending = Pending::new(&memory).unwrap();
+            let label = labels[7];
+            for _ in 0..2 {
+                // The same label again and again, so a prune leaves one.
+                let mut pushed = 0;
+                let refused = loop {
+                    let left = memory.left();
+                    if let Err(refused) = pending.push(label) {
+                        assert_eq!(memory.left(), left);
+                        break refused;
+                    }
+                    pushed += 1;
+                };
+                assert!(pushed > 100);
+                assert_eq!(refused.progress, label.progress);
+                pending.prune_once(ceiling).unwrap();
+                assert!(pending.push(refused).is_ok());
+                assert_eq!(pending.prune_once(ceiling), Err(OutOfMemory));
+                pending.advance();
+            }
+        });
     }
 }

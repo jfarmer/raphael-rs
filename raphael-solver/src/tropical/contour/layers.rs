@@ -6,7 +6,7 @@ use super::{
     runs::{Older, join, skip_below},
 };
 use crate::tropical::layer::{
-    EffectsKey, GROUPS, PendingLabel, Threads, for_each_group, most_at_once,
+    EffectsKey, GROUPS, Threads, copy_bytes, for_each_group, most_at_once,
 };
 use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
 use std::{cmp::Reverse, num::NonZeroUsize, sync::Arc};
@@ -315,7 +315,7 @@ impl Layers {
         if let Some(waiting) = self.waiting.get(depth) {
             add(&mut counts, waiting);
         }
-        let join = most_at_once(counts).saturating_mul(LABEL + Label::INDEX_BYTES);
+        let join = copy_bytes::<Label>(counts);
         let count = counts.iter().sum::<usize>();
         let split = if count > width.get() {
             let largest = counts.iter().max().map_or(0, |count| count * LABEL);

@@ -107,6 +107,13 @@ pub(super) fn most_at_once(mut counts: [usize; GROUPS]) -> usize {
     counts[GROUPS - GROUPS_AT_ONCE..].iter().sum()
 }
 
+/// The most bytes that `for_each_group` needs to find the labels to keep in groups of these sizes and
+/// then to copy them. The copy needs only the indices that `PendingLabel::prune` returns.
+pub(super) fn copy_bytes<L: PendingLabel>(counts: [usize; GROUPS]) -> usize {
+    let copy = size_of::<u32>() + size_of::<L>();
+    most_at_once(counts).saturating_mul(copy.max(L::INDEX_BYTES))
+}
+
 const KEY_FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
 const _: () = assert!(KEY_FACTOR % 2 == 1);
 
@@ -418,11 +425,15 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.count() > self.limit
     }
 
-    pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
-        for layer in &mut self.layers {
-            layer.retain(&keep);
+    /// Keep the labels for which `keep` returns `true`. It also gets the depth. Return the number of
+    /// removed labels.
+    pub fn retain(&mut self, keep: impl Fn(&L, u16) -> bool + Sync) -> usize {
+        let before = self.count();
+        for (layer, depth) in self.layers.iter_mut().zip(self.next_depth..) {
+            layer.retain(|label| keep(label, depth));
         }
         self.shrink_index();
+        before - self.count()
     }
 
     /// Give back the memory that `prune` does not need any more.
