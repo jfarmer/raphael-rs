@@ -1,0 +1,7 @@
+full: 50 of 50 crafts, 28.2 G; fill 5.92 -> 5.06 G, -3.0% of all instructions
+specialist: 49 of 50 crafts, 85.7 G; fill 25.34 -> 24.22 G, -1.3% of all instructions
+below: 48 of 50 crafts, 237.9 G; fill 145.43 -> 142.92 G, -1.1% of all instructions
+charges: 50 of 50 crafts, 1063.9 G; fill 727.78 -> 692.02 G, -3.4% of all instructions
+adversarial: 50 of 50 crafts, 80.5 G; fill 56.10 -> 52.54 G, -4.4% of all instructions
+three tables: 37 of 40 crafts, 70.5 G; fill 35.19 -> 32.92 G, -3.2% of all instructions
+slowest tenth: 35 of 40 crafts, 398.6 G; fill 152.46 -> 149.51 G, -0.7% of all instructions
