@@ -815,3 +815,53 @@ fn max_durability_of_five() {
     "#]];
     test_with_settings(solver_settings, expected_score, expected_runtime_stats);
 }
+
+#[test]
+/// The first bound is max Quality, but no macro reaches it. The search has to start over with the
+/// table of the `QualityUbSolver`.
+fn first_bound_too_optimistic() {
+    let simulator_settings = Settings {
+        max_cp: 64,
+        max_durability: 10,
+        max_progress: 999,
+        max_quality: 850,
+        base_progress: 291,
+        base_quality: 248,
+        job_level: 100,
+        allowed_actions: ActionMask::regular().add(Action::HeartAndSoul),
+        adversarial: true,
+        backload_progress: false,
+        stellar_steady_hand_charges: 2,
+    };
+    let solver_settings = SolverSettings {
+        simulator_settings,
+        allow_non_max_quality_solutions: true,
+    };
+    let expected_score = expect![[r#"
+        Ok(
+            SolutionScore {
+                capped_quality: 818,
+                steps: 8,
+                duration: 22,
+                overflow_quality: 0,
+            },
+        )
+    "#]];
+    let expected_runtime_stats = expect![[r#"
+        MacroSolverStats {
+            search_queue_stats: SearchQueueStats {
+                inserted_nodes: 6700,
+                processed_nodes: 2339,
+            },
+            quality_ub_stats: QualityUbSolverStats {
+                states: 240677,
+                values: 315727,
+            },
+            step_lb_stats: StepLbSolverStats {
+                states: 347478,
+                values: 1064076,
+            },
+        }
+    "#]];
+    test_with_settings(solver_settings, expected_score, expected_runtime_stats);
+}
