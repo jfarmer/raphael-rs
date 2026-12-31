@@ -134,8 +134,16 @@ impl<'a> Beam<'a> {
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
         self.make_room(Trace::record_bytes(prefixes.len()))?;
+        // Each batch prepares its actions again, so the groups of a small layer share batches.
+        let joined;
+        let groups = if prefixes.len() <= BLOCK {
+            joined = [prefixes.join(self.query.memory())?];
+            joined.as_slice()
+        } else {
+            prefixes.groups()
+        };
         let mut batches = Vec::new();
-        for group in prefixes.groups() {
+        for group in groups {
             // The closure makes formal verification easier than a method path does.
             #[expect(clippy::redundant_closure_for_method_calls)]
             let recorded = self.trace.record(group, |label| label.entry())?;
