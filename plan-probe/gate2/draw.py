@@ -13,4 +13,6 @@ for r in map(json.loads,open(R+'2026-12-30-stock-419/data/mac.jsonl')):
         if g: fresh[g].append(r['craft'])
 charges=set(open(R+'2026-12-30-all-recipes-dp-tables/charges.txt').read().split())-set(D)-{'757,70,9700,17300,269,304,100,1,3,1,0,0'}
 picked=[dict(craft=c,group=g) for g,n in (('10 to 100 ms',500),('0.1 to 1 s',250)) for c in rng.sample(sorted(fresh[g]),n)]+[dict(craft=c,group='charges list') for c in rng.sample(sorted(charges),250)]
+strict=[x['craft'].split(',') for x in picked if x['group']!='charges list']   # no list has crafts that need full quality
+picked+=[dict(craft=','.join([*v[:10],'1',v[11]]),group='strict') for v in rng.sample(strict,200)]
 rng.shuffle(picked); json.dump(picked,open(H+'/check.json','w'),indent=0); print(len(picked),'fresh crafts for the check')
