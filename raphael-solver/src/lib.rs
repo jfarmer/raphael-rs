@@ -12,6 +12,8 @@ pub use macro_solver::MacroSolver;
 mod tropical;
 pub use tropical::{Statistics as TropicalSolverStats, TropicalSolver};
 
+pub mod probe;
+
 mod utils;
 pub use utils::AtomicFlag;
 
