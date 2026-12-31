@@ -170,7 +170,7 @@ impl PendingLabel for Label {
     }
 
     fn group_effects(&self) -> Effects {
-        without_timers(self.state.effects)
+        split_timers(self.state.effects).0
     }
 
     type Rule = WasteNotRule;
@@ -180,14 +180,31 @@ impl PendingLabel for Label {
     }
 }
 
-/// The effects without the turns that are left of the effects that `Label::covers` compares.
-fn without_timers(effects: Effects) -> Effects {
-    effects
+/// The turns that are left of the effects that need not be equal in `Label::covers`.
+struct Timers {
+    manipulation: u8,
+    waste_not: u8,
+    great_strides: u8,
+    innovation: u8,
+    stellar_steady_hand: u8,
+}
+
+/// Return the effects without the timers, and the timers.
+fn split_timers(effects: Effects) -> (Effects, Timers) {
+    let timers = Timers {
+        manipulation: effects.manipulation(),
+        waste_not: effects.waste_not(),
+        great_strides: effects.great_strides(),
+        innovation: effects.innovation(),
+        stellar_steady_hand: effects.stellar_steady_hand(),
+    };
+    let others = effects
         .with_manipulation(0)
         .with_waste_not(0)
         .with_great_strides(0)
         .with_innovation(0)
-        .with_stellar_steady_hand(0)
+        .with_stellar_steady_hand(0);
+    (others, timers)
 }
 
 impl Label {
@@ -219,19 +236,28 @@ impl Label {
     /// and Innovation can prevent one (see `WasteNotRule` and below). Veneration and Muscle Memory
     /// must be equal, because more progress can finish the craft too early.
     fn covers(&self, other: &Self, rule: WasteNotRule) -> bool {
-        let (a, b) = (self.state.effects, other.state.effects);
-        without_timers(a) == without_timers(b)
+        let (effects, timers) = split_timers(self.state.effects);
+        let (other_effects, other_timers) = split_timers(other.state.effects);
+        // This names every timer, so that none is left out below.
+        let Timers {
+            manipulation,
+            waste_not,
+            great_strides,
+            innovation,
+            stellar_steady_hand,
+        } = timers;
+        effects == other_effects
             && self.state.progress == other.state.progress
             && self.state.durability >= other.state.durability
             && self.term().covers(other.term())
-            && a.manipulation() >= b.manipulation()
-            && a.great_strides() >= b.great_strides()
-            && a.stellar_steady_hand() >= b.stellar_steady_hand()
-            && a.waste_not() >= b.waste_not()
-            && (rule == WasteNotRule::MoreIsBetter || a.waste_not() == b.waste_not())
-            && a.innovation() >= b.innovation()
+            && manipulation >= other_timers.manipulation
+            && great_strides >= other_timers.great_strides
+            && stellar_steady_hand >= other_timers.stellar_steady_hand
+            && waste_not >= other_timers.waste_not
+            && (rule == WasteNotRule::MoreIsBetter || waste_not == other_timers.waste_not)
+            && innovation >= other_timers.innovation
             // Quick Innovation can be used only without Innovation.
-            && (!b.quick_innovation_available() || a.innovation() == b.innovation())
+            && (!effects.quick_innovation_available() || innovation == other_timers.innovation)
     }
     /// Labels that differ only in their durability and timers have the same fingerprint.
     fn fingerprint(&self) -> u32 {
@@ -242,7 +268,7 @@ impl Label {
             state.quality,
             state.unreliable_quality,
         ]);
-        let effects = without_timers(state.effects).into_bits();
+        let effects = split_timers(state.effects).0.into_bits();
         FxBuildHasher.hash_one((effects, numbers, self.slow_steps)) as u32
     }
     /// Whether this unfinished macro can still be better than the finished macro `best`, which has
