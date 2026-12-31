@@ -7,6 +7,7 @@ use crate::tropical::{
     CraftSettings, horizon::Label, shared_action::SharedAction, state_block::StateBlock,
     tests::settings,
 };
+use dp_tables::Outcomes;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use rustc_hash::FxHashMap;
 
@@ -34,7 +35,7 @@ impl Bound {
             settings,
             axis,
             reward_in_exact_steps,
-            |_| false,
+            |_, _| false,
             stop,
             stats,
         )

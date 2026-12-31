@@ -15,7 +15,7 @@ use dp_tables::{
     Refusal, Scratch, Table as Filled,
 };
 use raphael_sim::{
-    Action, ActionImpl, BasicTouch, Combo, Effects, Settings, SimulationState, SpecialQualityState,
+    Action, BasicTouch, Combo, Effects, Settings, SimulationState, SpecialQualityState,
 };
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
