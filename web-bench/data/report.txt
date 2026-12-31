@@ -1,0 +1,39 @@
+870 pages, 290 crafts, not finished: []
+other quality, steps or duration: []
+other work in base again: []
+
+full: 50 crafts, other actions 5
+  first solve: 5.11 -> 4.97 s, -2.7% [-7.4, +3.3], mean ratio +2.3% [-2.8, +7.7]; base against itself +6.1% [-0.7, +12.9], mean ratio +2.9% [-2.4, +8.1]
+  second solve: 2.21 -> 2.05 s, -7.0% [-10.7, -1.7], mean ratio -7.1% [-13.0, -1.0]; base against itself +1.7% [-7.2, +9.1], mean ratio -2.6% [-8.9, +4.1]
+  first solve, most saved (base, new, base again): [('640,80,3696,13200,279,273,100,0,0,0,0,0', '0.90 0.85 1.12'), ('672,25,9504,1200,245,241,100,0,0,0,0,0', '0.41 0.39 0.43')] most added: [('692,40,890,3680,491,598,100,0,4,0,0,0', '0.05 0.07 0.05'), ('511,80,250,2500,770,1195,100,0,4,0,0,0', '0.03 0.05 0.04')]
+  WebAssembly memory: at most 203 -> 198 MiB, change -9 to +1
+
+specialist: 50 crafts, other actions 4
+  first solve: 12.63 -> 12.67 s, +0.3% [-1.2, +1.4], mean ratio -0.4% [-3.9, +3.1]; base against itself +1.0% [-1.4, +2.9], mean ratio +2.7% [-1.7, +7.3]
+  second solve: 8.22 -> 8.11 s, -1.4% [-4.7, +1.1], mean ratio +1.3% [-3.3, +6.2]; base against itself -3.6% [-9.8, -0.2], mean ratio -2.7% [-9.9, +4.6]
+  first solve, most saved (base, new, base again): [('655,55,3498,5640,280,274,100,0,3,0,0,0', '0.15 0.12 0.14'), ('634,35,6500,19200,202,225,100,0,3,0,0,0', '1.28 1.28 1.32')] most added: [('634,50,7100,11800,192,198,100,0,3,0,0,0', '2.25 2.30 2.28'), ('655,60,7480,13620,261,280,100,0,3,0,0,0', '2.01 2.05 2.03')]
+  WebAssembly memory: at most 704 -> 704 MiB, change -3 to +1
+
+below: 50 crafts, other actions 0
+  first solve: 31.58 -> 31.30 s, -0.9% [-2.2, +0.4], mean ratio -0.0% [-1.4, +1.3]; base against itself -0.4% [-2.9, +1.9], mean ratio -0.4% [-2.5, +1.7]
+  second solve: 16.13 -> 15.96 s, -1.1% [-2.1, -0.1], mean ratio -1.1% [-2.3, +0.1]; base against itself -0.0% [-1.9, +2.2], mean ratio -0.4% [-3.0, +2.1]
+  first solve, most saved (base, new, base again): [('773,70,12500,33500,324,334,100,0,0,0,0,0', '1.42 1.18 1.15'), ('560,80,9900,20300,246,265,100,0,0,0,0,0', '0.66 0.59 0.68')] most added: [('700,70,2300,24700,282,298,100,0,0,0,0,0', '0.55 0.57 0.50'), ('638,70,5580,19000,201,243,80,0,0,0,0,0', '0.67 0.71 0.68')]
+  WebAssembly memory: at most 525 -> 525 MiB, change -6 to +0
+
+charges: 50 crafts, other actions 16
+  first solve: 82.81 -> 82.75 s, -0.1% [-1.9, +2.8], mean ratio +0.3% [-1.2, +2.6]; base against itself +0.1% [-1.0, +1.4], mean ratio -0.3% [-1.5, +1.1]
+  second solve: 60.40 -> 60.53 s, +0.2% [-2.2, +4.1], mean ratio +0.1% [-1.8, +3.1]; base against itself +0.4% [-0.5, +1.7], mean ratio +0.5% [-0.7, +1.8]
+  first solve, most saved (base, new, base again): [('603,30,10109,15808,245,316,100,3,3,0,0,0', '8.28 8.01 8.34'), ('595,70,9700,17300,300,304,100,1,1,0,0,0', '2.88 2.60 2.90')] most added: [('634,50,9800,27900,202,225,100,1,1,0,0,0', '1.55 2.45 1.55'), ('446,50,6700,14200,222,224,100,2,2,0,0,0', '2.02 2.11 2.06')]
+  WebAssembly memory: at most 2148 -> 2137 MiB, change -272 to +34
+
+adversarial: 50 crafts, other actions 4
+  first solve: 10.01 -> 9.98 s, -0.3% [-2.1, +1.8], mean ratio -1.8% [-5.0, +1.4]; base against itself -0.0% [-3.2, +3.0], mean ratio +0.3% [-4.0, +4.8]
+  second solve: 5.72 -> 5.58 s, -2.4% [-6.2, -0.0], mean ratio -5.0% [-10.2, +0.8]; base against itself +1.8% [-0.8, +5.0], mean ratio +3.0% [-3.6, +9.8]
+  first solve, most saved (base, new, base again): [('458,80,138,1400,150,308,63,0,4,1,0,0', '0.08 0.06 0.09'), ('560,40,2400,9400,291,349,100,0,0,1,0,0', '0.54 0.50 0.51')] most added: [('540,45,1590,5226,167,224,85,0,0,1,0,0', '0.33 0.39 0.38'), ('655,80,726,12960,280,274,100,0,3,1,0,0', '0.23 0.23 0.17')]
+  WebAssembly memory: at most 755 -> 758 MiB, change -5 to +4
+
+heavy: 40 crafts, other actions 33
+  first solve: 159.52 -> 146.05 s, -8.4% [-11.2, -5.4], mean ratio -7.1% [-9.3, -4.9]; base against itself -1.2% [-2.8, +0.3], mean ratio -0.7% [-2.3, +0.6]
+  second solve: 138.44 -> 124.29 s, -10.2% [-13.0, -7.3], mean ratio -9.5% [-12.1, -6.8]; base against itself -0.2% [-1.0, +0.9], mean ratio +0.2% [-0.6, +1.2]
+  first solve, most saved (base, new, base again): [('773,80,9900,20300,324,334,100,0,3,0,0,0', '20.68 16.86 19.90'), ('773,25,19800,1100,309,296,100,0,0,0,0,0', '7.49 5.78 7.34')] most added: [('640,60,10890,5280,247,246,100,0,0,0,0,0', '3.23 3.47 3.23'), ('788,60,8800,18040,325,335,100,0,3,0,0,0', '5.55 5.70 5.38')]
+  WebAssembly memory: at most 1586 -> 1431 MiB, change -185 to +10
