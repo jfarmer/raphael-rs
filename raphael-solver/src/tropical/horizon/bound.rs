@@ -274,8 +274,8 @@ impl PriceGraph {
     ) -> Result<Self, BuildError> {
         let sim = &settings.simulator_settings;
         let model = Model::new(settings, axis);
-        let (demand, _) = model.terms.root(sim);
-        let demand = u16::try_from(demand).map_err(|_| Refusal::TooLarge)?;
+        let (target, _) = model.terms.root(sim);
+        let target = u16::try_from(target).map_err(|_| Refusal::TooLarge)?;
         // A wait pays for these. `Prices::perfection` counts what Trained Perfection saves.
         let paid = [
             Action::Observe,
@@ -310,7 +310,7 @@ impl PriceGraph {
             bytes: TABLE_BYTES.0,
             stop,
         };
-        let exact = reward_in_exact_steps(&graph, demand)?
+        let exact = reward_in_exact_steps(&graph, target)?
             .layout(&scratch)?
             .move_storage(MoveStorage::SharedShape);
         let free_durability = exact.stand_in(|node| State {

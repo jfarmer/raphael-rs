@@ -36,7 +36,7 @@ pub use atomic_flag::AtomicFlag;
 pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
 pub use graph::{Graph, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk};
 pub use reach::MayHaveWalk;
-pub use recurrence::{Recurrence, all, from_root, one, one_if};
+pub use recurrence::{Recurrence, Transition, all, from_root, one, one_if};
 pub use short::Move;
 pub use stages::{Complete, Cost, Costed, Cover, End, MoveStorage, Scope, Scratch, Shape, Time};
 pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};

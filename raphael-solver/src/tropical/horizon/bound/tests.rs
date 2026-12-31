@@ -448,7 +448,7 @@ fn scalar_check(table: &PriceTable, g: &PriceGraph) {
         let after = |(child, edge): (&State, &Edge)| {
             let steps = usize::from(edge.steps);
             let rest = k.checked_sub(steps)?;
-            let demand = demand.saturating_sub(edge.cover.into());
+            let demand = demand.saturating_sub(edge.toward_target.into());
             let value = if rest == 0 {
                 (demand == 0 && edge.can_end).then_some(0)?
             } else {

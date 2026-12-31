@@ -109,7 +109,12 @@ fn a_bound_that_ran_out_of_memory_is_built_again() {
     assert!(!too_large.cached_quality_bound().unwrap().has_table());
     let planned = query().without_memory();
     let built = query().without_memory();
-    assert!(built.quality_bound(&mut stats).unwrap().ran_out_of_memory());
+    assert!(
+        built
+            .quality_with_cp_and_durability(&mut stats)
+            .unwrap()
+            .ran_out_of_memory()
+    );
     for mut query in [planned, built] {
         let winner = contour::best_at_any_length(&mut query, &mut stats).unwrap();
         assert_eq!(winner.actions, reference.actions);

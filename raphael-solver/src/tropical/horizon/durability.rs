@@ -196,8 +196,11 @@ impl ProgressInSteps {
         };
         let table = dp_tables::all(graph)
             .budget(DEFAULT_HORIZON.into())
-            .max_plus(|moves, steps, progress| {
-                one() + moves.best(|a| a.weight * progress(a.to, steps - a.edge.steps))
+            .max_plus(|actions, steps, progress| {
+                one()
+                    + actions.best(|Transition { to, edge, gain }| {
+                        gain * progress(to, steps - edge.steps)
+                    })
             })?
             .layout(&Scratch {
                 bytes: TABLE_BYTES.0,

@@ -192,7 +192,7 @@ impl<'a> Query<'a> {
         #[expect(clippy::redundant_closure_for_method_calls)]
         let needed = self.read_plan(|planned| planned.bytes())?;
         self.make_room(other.saturating_add(needed), memory)?;
-        self.quality_bound(stats)
+        self.quality_with_cp_and_durability(stats)
     }
 
     pub(super) fn cached_quality_bound(&self) -> Option<&PooledQualityBound> {
@@ -206,7 +206,7 @@ impl<'a> Query<'a> {
         }
     }
 
-    /// Keep the plan, so that `quality_bound` does not plan again.
+    /// Estimating the fill must leave the plan available to either search.
     fn read_plan<T>(&self, read: impl FnOnce(&PlannedBound) -> T) -> Result<T, SolverException> {
         let planned = self.take_plan()?;
         let value = read(&planned);
@@ -231,7 +231,7 @@ impl<'a> Query<'a> {
     }
 
     // A cache hit must not charge construction work to the second search.
-    pub(super) fn quality_bound(
+    pub(super) fn quality_with_cp_and_durability(
         &self,
         stats: &mut Statistics,
     ) -> Result<&PooledQualityBound, SolverException> {
@@ -249,8 +249,7 @@ impl<'a> Query<'a> {
         Ok(quality_bound)
     }
 
-    /// Drop the plan and the bound if they ran out of memory, so that `quality_bound` makes them
-    /// again. Call this once Horizon has freed its tables.
+    /// Let Contour retry a failed allocation once Horizon has released its tables.
     pub(super) fn drop_bound_if_out_of_memory(&mut self) {
         let planned = self.planned.get_mut();
         if planned
@@ -276,7 +275,7 @@ impl<'a> Query<'a> {
             stop,
             progress,
             super::horizon::reward_in_exact_steps,
-            super::contour::quality_with_budget,
+            super::contour::quality_with_cp_and_durability,
         )
     }
 

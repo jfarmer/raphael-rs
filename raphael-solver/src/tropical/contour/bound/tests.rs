@@ -1,4 +1,4 @@
-use super::super::quality_with_budget;
+use super::super::quality_with_cp_and_durability;
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
@@ -40,7 +40,7 @@ pub(in crate::tropical::contour) fn for_each_table(
     let mut tables = 0;
     let selection = select(
         CraftSettings::new(*settings).unwrap(),
-        quality_with_budget,
+        quality_with_cp_and_durability,
         &stop,
         |planned| {
             check(&planned.table.fill(&stop)?);
@@ -240,7 +240,7 @@ fn cancellation_stops_planning() {
     let stop = AtomicFlag::new();
     stop.set();
     let settings = CraftSettings::new(settings(&[Action::BasicSynthesis])).unwrap();
-    let error = PlannedBound::new(settings, quality_with_budget, &stop).err();
+    let error = PlannedBound::new(settings, quality_with_cp_and_durability, &stop).err();
     assert_eq!(error, Some(SolverException::Interrupted));
 }
 
@@ -262,7 +262,8 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
                 ..SimulationState::new(sim)
             };
             let settings = CraftSettings::new(s).unwrap();
-            let planned = PlannedBound::new(settings, quality_with_budget, &stop).unwrap();
+            let planned =
+                PlannedBound::new(settings, quality_with_cp_and_durability, &stop).unwrap();
             let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
             let BuiltBound::Table(bound) = bound else {
                 panic!("every width has a table");
@@ -292,7 +293,7 @@ fn a_table_that_does_not_fit_in_memory_is_replaced() {
     let settings = CraftSettings::new(settings).unwrap();
     let stop = AtomicFlag::new();
     let mut full = 2;
-    let selection = select(settings, quality_with_budget, &stop, |planned| {
+    let selection = select(settings, quality_with_cp_and_durability, &stop, |planned| {
         if full > 0 {
             full -= 1;
             return Err(Refusal::OutOfMemory.into());
@@ -318,8 +319,12 @@ fn scalar_and_frozen_lookups_agree() {
         sim.adversarial = adversarial;
         let sim = s.simulator_settings;
         let stop = AtomicFlag::new();
-        let planned =
-            PlannedBound::new(CraftSettings::new(s).unwrap(), quality_with_budget, &stop).unwrap();
+        let planned = PlannedBound::new(
+            CraftSettings::new(s).unwrap(),
+            quality_with_cp_and_durability,
+            &stop,
+        )
+        .unwrap();
         let table = planned.first.accepted.unwrap().table.fill(&stop).unwrap();
         for _ in 0..2000 {
             let mut state = SimulationState::new(&sim);

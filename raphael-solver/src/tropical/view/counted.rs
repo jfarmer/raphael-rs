@@ -17,7 +17,8 @@ pub struct Edge {
     ways: u32,
     way_count: u32,
     pub steps: u8,
-    pub cover: u16,
+    /// Progress or quality in the units of the selected target.
+    pub toward_target: u16,
     pub can_end: bool,
     /// How much less value the step gives than with the first outcome.
     less_value: i32,
@@ -70,7 +71,7 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
         ways: 0,
         way_count: 0,
         steps: 1,
-        cover: 0,
+        toward_target: 0,
         can_end: false,
         less_value: 0,
     };
@@ -102,7 +103,7 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
             way_count: 0,
             steps: seen.cost as u8,
             // `PriceGraph::new` limits the needs of a craft, so `u16::MAX` covers all of them.
-            cover: round_up(seen.cover.max(0), needs_step)
+            toward_target: round_up(seen.cover.max(0), needs_step)
                 .try_into()
                 .unwrap_or(u16::MAX),
             can_end: step.can_end,

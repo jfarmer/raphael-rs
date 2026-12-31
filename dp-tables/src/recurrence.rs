@@ -18,7 +18,7 @@
 //!     .budget(5)
 //!     .fill_order(|i, room| room + (3 - i))
 //!     .max_plus(|moves, room, value| {
-//!         one() + moves.best(|a| a.weight * value(a.to, room - a.edge.0))
+//!         one() + moves.best(|a| a.gain * value(a.to, room - a.edge.0))
 //!     })?;
 //! let layout = value.layout(&Scratch { bytes: 1 << 20, stop: &stop })?;
 //! let table = layout.earns(Points, |&(_, value)| value)?.reserve()?.fill(&stop)?;
@@ -347,10 +347,10 @@ impl<N, const EXACT: bool> Mul<Continuation<N, Stop<EXACT>>> for Reward {
 }
 
 /// One outcome of a move in the supplied graph.
-pub struct Action<'a, N, E> {
+pub struct Transition<'a, N, E> {
     pub to: N,
     pub edge: &'a E,
-    pub weight: Reward,
+    pub gain: Reward,
 }
 
 type Records = Vec<(Cost, Cover)>;
@@ -387,17 +387,17 @@ impl<'a, N: Node, E> Alternatives<'a, N, E> {
 
     /// Maximize over moves, taking the worse result of a paired move.
     /// The closure describes each outcome exactly once in graph order.
-    pub fn best<F>(self, mut value: impl FnMut(Action<'_, N, E>) -> Term<N, F>) -> Best<'a, F> {
+    pub fn best<F>(self, mut value: impl FnMut(Transition<'_, N, E>) -> Term<N, F>) -> Best<'a, F> {
         let mut valid = true;
         for &(NodeId(to), edge) in self.moves.iter().flat_map(Outcomes::as_slice) {
             debug_assert_eq!(edge.0 as usize, self.records.len());
             let to = self.graph.parts.nodes[to as usize];
-            let action = Action {
+            let transition = Transition {
                 to,
                 edge: self.graph.edge(edge),
-                weight: Reward(edge),
+                gain: Reward(edge),
             };
-            let term = value(action);
+            let term = value(transition);
             valid &= term.valid && term.child == to && term.edge == edge;
             self.records.push((term.cost, term.cover));
         }

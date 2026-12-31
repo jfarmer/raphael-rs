@@ -211,7 +211,7 @@ pub fn select<T>(
 mod tests {
     use super::*;
     use crate::actions::use_action_combo;
-    use crate::tropical::contour::quality_with_budget;
+    use crate::tropical::contour::quality_with_cp_and_durability;
     use crate::tropical::{
         TropicalSolver, bound_table::FrozenBound, state_block::States, tests::settings,
     };
@@ -243,7 +243,7 @@ mod tests {
                 &settings,
                 usize::MAX,
                 &stop,
-                quality_with_budget,
+                quality_with_cp_and_durability,
                 |planned| planned.table.fill(&stop),
             );
             let table = table.unwrap().accepted.unwrap();
@@ -289,7 +289,7 @@ mod tests {
             &settings,
             usize::MAX,
             &AtomicFlag::new(),
-            quality_with_budget,
+            quality_with_cp_and_durability,
             |planned| {
                 tried.push((planned.width, planned.table.estimate().budget_rounding));
                 Err::<(), _>(Refusal::OutOfMemory.into())
@@ -310,7 +310,14 @@ mod tests {
     #[test]
     fn a_table_without_memory_is_too_large() {
         let settings = settings(&[Action::BasicSynthesis]).simulator_settings;
-        let selection = select(&settings, 1, &AtomicFlag::new(), quality_with_budget, Ok).unwrap();
+        let selection = select(
+            &settings,
+            1,
+            &AtomicFlag::new(),
+            quality_with_cp_and_durability,
+            Ok,
+        )
+        .unwrap();
         assert!(selection.accepted.is_none());
         assert!(selection.refusals.iter().all(|&r| r == Refusal::TooLarge));
     }

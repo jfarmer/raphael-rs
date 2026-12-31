@@ -5,7 +5,7 @@ mod craft;
 use craft::{Action, Crafts, Effects, OVERDRAW, SETTINGS};
 use dp_tables::{
     AtomicFlag, BuildError, Graph, Growing, MoveStorage, Place, Points, Position, Refusal, Scratch,
-    Shape, X8, one_if,
+    Shape, Transition, X8, one_if as done_if,
 };
 
 const MOST_STEPS: u16 = 60;
@@ -83,12 +83,12 @@ fn build(steps: u16, stop: &AtomicFlag) -> Result<Option<Horizon>, BuildError> {
     let exact = dp_tables::all(&graph)
         .budget(MOST_STEPS)
         .demand(most_demand)
-        .max_plus(|moves, steps, need, quality| {
-            moves.best(|a| {
-                let left = steps - 1;
-                let need = need.saturating_sub(demand(a.edge.progress));
-                let finish = left.is_zero() & need.is_zero() & a.edge.can_end();
-                a.weight * (quality(a.to, left, need) + one_if(finish))
+        .max_plus(|actions, steps, progress, quality| {
+            actions.best(|Transition { to, edge, gain }| {
+                let steps = steps - 1;
+                let progress = progress.saturating_sub(demand(edge.progress));
+                let can_stop = steps.is_zero() & progress.is_zero() & edge.can_end();
+                gain * (quality(to, steps, progress) + done_if(can_stop))
             })
         })?
         .layout(&scratch)?

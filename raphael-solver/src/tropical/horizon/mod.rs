@@ -26,9 +26,7 @@ use crate::{
     utils::ScopedTimer,
 };
 use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
-use dp_tables::{
-    BuildError, Graph, Recurrence, label_list::append, one_if, recurrence::Action as Transition,
-};
+use dp_tables::{BuildError, Graph, Recurrence, Transition, label_list::append, one_if as done_if};
 use durability::{DurabilityGraph, ProgressInSteps};
 use length::FixedLength;
 use raphael_sim::{Action, SimulationState};
@@ -81,7 +79,8 @@ struct HorizonSolver<'a> {
     durability: OnceCell<Option<ProgressInSteps>>,
 }
 
-/// Cover the deficit on one axis and maximize the priced reward on the other.
+/// Bound quality for the remaining progress, or progress for the remaining quality.
+/// Charge each action for the CP and durability it spends.
 pub(super) fn reward_in_exact_steps(
     graph: &Graph<State, Edge>,
     target: u16,
@@ -89,12 +88,12 @@ pub(super) fn reward_in_exact_steps(
     dp_tables::all(graph)
         .budget(MAX_HORIZON.into())
         .demand(target)
-        .max_plus(|actions, steps, need, reward| {
-            actions.best(|Transition { to, edge, weight }| {
-                let left = steps - edge.steps;
-                let need = need.saturating_sub(edge.cover);
-                let finish = left.is_zero() & need.is_zero() & edge.can_end;
-                weight * (reward(to, left, need) + one_if(finish))
+        .max_plus(|actions, steps, target_left, reward| {
+            actions.best(|Transition { to, edge, gain }| {
+                let steps = steps - edge.steps;
+                let target_left = target_left.saturating_sub(edge.toward_target);
+                let can_stop = steps.is_zero() & target_left.is_zero() & edge.can_end;
+                gain * (reward(to, steps, target_left) + done_if(can_stop))
             })
         })
 }

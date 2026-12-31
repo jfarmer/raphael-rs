@@ -194,7 +194,9 @@ mod tests {
         let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
             .unwrap()
             .without_table();
-        let quality = query.quality_bound(&mut Statistics::default()).unwrap();
+        let quality = query
+            .quality_with_cp_and_durability(&mut Statistics::default())
+            .unwrap();
         // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
         // is expanded.
         let labels: Vec<_> = (0..10)

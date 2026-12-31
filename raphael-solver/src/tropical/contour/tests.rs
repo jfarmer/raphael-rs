@@ -32,7 +32,11 @@ fn consecutive_targets_have_independent_tables() {
     for target in [1, 100, 1] {
         let mut query = Query::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
         assert_eq!(
-            query.quality_bound(&mut stats).unwrap().ceiling().upper(),
+            query
+                .quality_with_cp_and_durability(&mut stats)
+                .unwrap()
+                .ceiling()
+                .upper(),
             target
         );
         let allocated = stats.bound_values;
@@ -52,7 +56,7 @@ fn progress_and_quality_use_different_targets() {
     settings.simulator_settings.max_progress = 200;
     settings.simulator_settings.max_durability = 30;
     let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let quality_bound = query.quality_bound(&mut stats).unwrap();
+    let quality_bound = query.quality_with_cp_and_durability(&mut stats).unwrap();
     let root = SimulationState::new(&settings.simulator_settings);
     assert_eq!(quality_bound.upper(root), Some(100));
     assert!(quality_bound.may_reach_cap(root));
@@ -135,7 +139,7 @@ fn when_both_words_reach_the_cap_the_faster_one_survives() {
     let stop = AtomicFlag::new();
     let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let ceiling = query
-        .quality_bound(&mut Statistics::default())
+        .quality_with_cp_and_durability(&mut Statistics::default())
         .unwrap()
         .ceiling();
     assert_eq!((x.quality, x.duration), (468, 9));
@@ -185,7 +189,7 @@ fn check_expansion(adversarial: bool) {
     let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     let breakpoints = Breakpoints::new(*query.settings());
-    let quality_bound = query.quality_bound(&mut stats).unwrap();
+    let quality_bound = query.quality_with_cp_and_durability(&mut stats).unwrap();
     assert!(quality_bound.has_table());
     let (mut kept, mut finished, mut possible) = (0, 0, 0);
     for _ in 0..300 {

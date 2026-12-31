@@ -38,36 +38,38 @@ use crate::{
 };
 use beam::Beam;
 pub(super) use bound::{ColumnWidth, PlannedBound};
-use dp_tables::{BuildError, Graph, Recurrence, one_if, recurrence::Action as Transition};
+use dp_tables::{BuildError, Graph, Recurrence, Transition, one_if as done_if};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
-/// Maximize quality while completing progress with CP and durability in one budget.
-pub(super) fn quality_with_budget(
+/// The most quality a macro can still earn while finishing progress.
+/// The table spends CP, durability and the value of certain buffs from one pool.
+pub(super) fn quality_with_cp_and_durability(
     graph: &Graph<State, PooledEdge>,
-    budget: u16,
+    pooled_cp: u16,
     progress: i32,
 ) -> Result<Recurrence<State, PooledEdge>, BuildError> {
     dp_tables::from_root(graph)
-        .budget(budget)
+        .budget(pooled_cp)
+        // For a refund, turns_left must fall by more than the CP returned.
         .fill_order(|state, cp| cp + state.turns_left())
         .demand(progress)
-        .max_plus(|actions, cp, need, quality| {
-            actions.best(|Transition { to, edge, weight }| {
-                let left = cp.require(edge.needs) - edge.cost;
-                let need = need.saturating_sub(edge.cover);
-                let finish = need.is_zero() & edge.can_end;
-                weight * (quality(to, left, need) + one_if(finish))
+        .max_plus(|actions, cp, progress, quality| {
+            actions.best(|Transition { to, edge, gain }| {
+                let cp = cp.require(edge.min_cp) - edge.cost;
+                let progress = progress.saturating_sub(edge.progress);
+                let can_stop = progress.is_zero() & edge.can_end;
+                gain * (quality(to, cp, progress) + done_if(can_stop))
             })
         })
 }
 
 fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-    let quality_with_budget = query.quality_bound(stats)?;
-    let mut beam = Beam::from_root(query, quality_with_budget);
+    let quality = query.quality_with_cp_and_durability(stats)?;
+    let mut beam = Beam::from_root(query, quality);
     let mut width = beam.initial_width();
     while beam.has_waiting_prefixes() {
         beam.search_pass(width, stats)?;
@@ -402,7 +404,10 @@ mod stellar {
                 let mut stats = Statistics::default();
                 let mut query =
                     Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let bound = query.quality_bound(&mut stats).unwrap().table();
+                let bound = query
+                    .quality_with_cp_and_durability(&mut stats)
+                    .unwrap()
+                    .table();
                 let value = exact(&settings, SimulationState::new(sim), bound);
                 bound::tests::for_each_table(&settings, |table| {
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
@@ -459,7 +464,7 @@ mod stellar {
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
                 let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let quality = query.quality_bound(&mut stats).unwrap();
+                let quality = query.quality_with_cp_and_durability(&mut stats).unwrap();
                 let Some(best) = exact(&settings, SimulationState::new(sim), quality.table())
                 else {
                     continue;

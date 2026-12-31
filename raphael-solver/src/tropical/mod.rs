@@ -101,7 +101,7 @@ impl<'a> TropicalSolver<'a> {
             &self.interrupt_signal,
             ProgressReporter::new(&*self.progress_callback),
             horizon::reward_in_exact_steps,
-            contour::quality_with_budget,
+            contour::quality_with_cp_and_durability,
         )?;
         let stats = &mut self.last_solve_runtime_stats;
         let winner = match horizon::shortest_at_full_quality(&query, stats)? {

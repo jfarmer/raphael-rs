@@ -6,7 +6,8 @@ use craft::{
     Action, CANNOT_FINISH, Crafts, Effects, LEAST_DURABILITY, OVERDRAW, SETTINGS, Settings,
 };
 use dp_tables::{
-    AtomicFlag, BuildError, Capped, Place, Refusal, Reserved, Scratch, Table, X8, one_if,
+    AtomicFlag, BuildError, Capped, Place, Refusal, Reserved, Scratch, Table, Transition, X8,
+    one_if as done_if,
 };
 use std::num::NonZeroUsize;
 
@@ -70,20 +71,20 @@ struct Fitting {
 /// for memory.
 fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, BuildError> {
     let scratch = Scratch { bytes: LIMIT, stop };
-    let budget = Terms::budget(settings.max_cp, settings.max_durability);
-    let budget = u16::try_from(budget).map_err(|_| Refusal::TooLarge)?;
+    let pooled_cp = Terms::budget(settings.max_cp, settings.max_durability);
+    let pooled_cp = u16::try_from(pooled_cp).map_err(|_| Refusal::TooLarge)?;
     let graph = craft::graph(stop)?;
     let quality = dp_tables::from_root(&graph)
-        .budget(budget)
+        .budget(pooled_cp)
         .fill_order(|effects, cp| cp + effects.refund_left())
         .demand(settings.max_progress)
-        .max_plus(|moves, cp, need, quality| {
-            moves.best(|a| {
-                let (cost, required) = Terms::cost(a.edge);
-                let left = cp.require(required) - cost;
-                let need = need.saturating_sub(a.edge.progress);
-                let finish = need.is_zero() & a.edge.can_end();
-                a.weight * (quality(a.to, left, need) + one_if(finish))
+        .max_plus(|actions, cp, progress, quality| {
+            actions.best(|Transition { to, edge, gain }| {
+                let (cost, min_cp) = Terms::cost(edge);
+                let cp = cp.require(min_cp) - cost;
+                let progress = progress.saturating_sub(edge.progress);
+                let can_stop = progress.is_zero() & edge.can_end();
+                gain * (quality(to, cp, progress) + done_if(can_stop))
             })
         })?
         .reach_group(|effects| Effects {
