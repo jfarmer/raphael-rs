@@ -1,4 +1,4 @@
-//! `<craft> <limit in seconds> <off|count|time>`: solves one craft and prints a line of JSON.
+//! `<craft> <limit in seconds>`: solves one craft and prints a line of JSON.
 //! A craft is "cp,durability,progress,quality,base progress,base quality,level,charges,actions,adversarial,full quality required,backload progress".
 //! The bits of actions are 1 Heart and Soul, 2 Quick Innovation, 4 Trained Eye.
 //! Without the feature `probe` the program solves the craft with a solver that has no probe.
@@ -44,8 +44,6 @@ fn main() {
         std::thread::sleep(limit);
         signal.set();
     });
-    #[cfg(feature = "probe")]
-    raphael_solver::probe::start(&args[2]);
     let timer = Instant::now();
     let mut solver = TropicalSolver::new(
         solver_settings,
@@ -83,18 +81,14 @@ fn log() -> String {
     String::new()
 }
 
-/// Each take is [pass, depth, [nanoseconds of each phase], [counts]].
 #[cfg(feature = "probe")]
 fn log() -> String {
-    let log = raphael_solver::probe::finish();
-    let takes: Vec<String> = (log.takes.iter())
-        .map(|(pass, depth, nanos, counts)| format!("[{pass},{depth},{nanos:?},{counts:?}]"))
-        .collect();
+    use raphael_solver::probe::{RUNS_LEFT, RUNS_TAKEN, WAITING_TAKEN};
+    use std::sync::atomic::Ordering::Relaxed;
     format!(
-        r#","passes":{},"pass_ns":{},"contour_ns":{},"takes":[{}]"#,
-        log.passes,
-        log.pass_nanos,
-        log.contour_nanos,
-        takes.join(",")
+        r#","waiting_taken":{},"runs_taken":{},"runs_left":{}"#,
+        WAITING_TAKEN.load(Relaxed),
+        RUNS_TAKEN.load(Relaxed),
+        RUNS_LEFT.load(Relaxed)
     )
 }

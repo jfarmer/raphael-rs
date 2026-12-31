@@ -27,7 +27,6 @@ use crate::{
 use crate::{
     SolverException,
     actions::ActionCombo,
-    probe,
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
@@ -73,9 +72,7 @@ fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>,
     let mut beam = Beam::from_root(query, quality);
     let mut width = beam.initial_width();
     while beam.has_waiting_prefixes() {
-        let pass = probe::timed(probe::Phase::Pass, || beam.search_pass(width, stats));
-        probe::end_pass();
-        pass?;
+        beam.search_pass(width, stats)?;
         width = width.saturating_mul(TWICE);
     }
     Ok(beam.best_finish)
@@ -87,9 +84,7 @@ pub(super) fn best_at_any_length(
 ) -> Result<Candidate, SolverException> {
     let _timer = ScopedTimer::new("Tropical / Contour");
     query.drop_bound_if_out_of_memory();
-    let best = probe::timed(probe::Phase::Contour, || solve(query, stats));
-    probe::end_contour();
-    let best = best?;
+    let best = solve(query, stats)?;
     if query.stop().is_set() {
         return Err(SolverException::Interrupted);
     }
