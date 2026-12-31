@@ -373,15 +373,15 @@ index d89b5f68..1674793c 100644
              Ok(table)
          };
 diff --git a/raphael-solver/src/tropical/horizon/bound.rs b/raphael-solver/src/tropical/horizon/bound.rs
-index 65107e35..3dbfe002 100644
+index f56eb32c..51cfa55b 100644
 --- a/raphael-solver/src/tropical/horizon/bound.rs
 +++ b/raphael-solver/src/tropical/horizon/bound.rs
 @@ -30,7 +30,7 @@ use classes::{CapCheck, Classes};
  use dp_tables::memory::{SearchMemory, vec_bytes};
  use dp_tables::{
-     Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
--    Scratch, Shape,
-+    Scratch, Shape, probe,
+     Bounds, BuildError, Graph, Growing, MoveStorage, Place, Points, Position, Refusal, Scratch,
+-    Shape,
++    Shape, probe,
  };
  use raphael_sim::*;
  use std::{num::NonZeroU8, ops::RangeInclusive};
@@ -628,7 +628,7 @@ index 64b4cd76..dbef58b8 100644
      pub accepted: Option<T>,
      /// The reason for each table that was refused before the accepted one.
 diff --git a/raphael-solver/src/tropical/view/explore.rs b/raphael-solver/src/tropical/view/explore.rs
-index 79ac0345..734edfd5 100644
+index 0c88a294..ba368cb3 100644
 --- a/raphael-solver/src/tropical/view/explore.rs
 +++ b/raphael-solver/src/tropical/view/explore.rs
 @@ -12,7 +12,7 @@ use crate::{
@@ -639,7 +639,7 @@ index 79ac0345..734edfd5 100644
 +    Refusal, Scratch, Table as Filled, probe,
  };
  use raphael_sim::{
-     Action, ActionImpl, BasicTouch, Combo, Effects, Settings, SimulationState, SpecialQualityState,
+     Action, BasicTouch, Combo, Effects, Settings, SimulationState, SpecialQualityState,
 @@ -807,10 +807,13 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
              explorer.explore(NODE_LIMIT, stop, |explorer, node, sources| {
                  explorer.moves(node, sources, budget_step)
