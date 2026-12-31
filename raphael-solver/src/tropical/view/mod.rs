@@ -181,6 +181,28 @@ pub struct State {
 }
 
 impl State {
+    /// For `Shape::rank`. No action needs the absence of these buffs, so a craft with more of them can
+    /// take the same actions and gains at least as much from each one. Waste Not, Innovation and
+    /// Expedience prevent an action.
+    pub fn rank(&self) -> (Self, [u8; 4]) {
+        let buffs = self.buffs;
+        let amounts = [
+            buffs.inner_quiet(),
+            buffs.veneration(),
+            buffs.great_strides(),
+            buffs.stellar_steady_hand(),
+        ];
+        let others = Self {
+            buffs: buffs
+                .with_inner_quiet(0)
+                .with_veneration(0)
+                .with_great_strides(0)
+                .with_stellar_steady_hand(0),
+            ..*self
+        };
+        (others, amounts)
+    }
+
     /// A move that costs nothing or gives budget back uses up a turn, a
     /// combo, the loss or a charge of Stellar Steady Hand. A charge counts as more than the three
     /// turns that it gives.

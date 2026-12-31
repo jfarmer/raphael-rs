@@ -372,6 +372,32 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
 }
 
 #[test]
+fn moves_to_a_worse_node_change_no_value() {
+    let mut all = settings(&[]);
+    all.simulator_settings.allowed_actions = ActionMask::all();
+    let mut adversarial = all;
+    adversarial.simulator_settings.adversarial = true;
+    let price = Prices {
+        cp: 100,
+        dur: 1000,
+        tick: 6000,
+        heart: 2000,
+    };
+    for s in [all, adversarial] {
+        for axis in [Axis::Progress, Axis::Quality] {
+            let g = graph(s, axis);
+            let mut without = graph(s, axis);
+            without.exact = without.exact.rank(|node| (*node, [0; 4]));
+            let [fewer, every] = [&g, &without].map(|g| build(g, price, 8));
+            assert!(fewer.table.update_count() < every.table.update_count());
+            for k in 0..=8 {
+                assert_eq!(values(&g, &fewer, k), values(&without, &every, k), "{k}");
+            }
+        }
+    }
+}
+
+#[test]
 fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
     // Basic Touch, a credited tick and Groundwork.
     let path = Term::new(100, [-36, -6, 1, 0]);

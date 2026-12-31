@@ -376,6 +376,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             scope: self.scope,
             complete: self.complete,
             layers: self.layers,
+            ranks: Arc::new((0..owners.len() as u32).map(Rank::alone).collect()),
             owners,
             shared_moves: None,
         })
@@ -432,8 +433,32 @@ pub struct Shape<N, E> {
     layout: Layout,
     /// The node whose row each node reads.
     owners: Vec<NodeId>,
+    /// See `rank`. Without a claim, each node has its own group.
+    ranks: Arc<Vec<Rank>>,
     /// The moves with `MoveStorage::SharedShape`.
     shared_moves: Option<Arc<MoveList<()>>>,
+}
+
+/// Of two nodes in the same group, the one with at least as much of each amount is the better one.
+#[derive(Clone, Copy)]
+struct Rank {
+    group: u32,
+    amounts: [u8; 4],
+}
+
+impl Rank {
+    fn alone(group: u32) -> Self {
+        let amounts = [0; 4];
+        Self { group, amounts }
+    }
+}
+
+/// What `Packed::beats` needs to know about the row that a move reads.
+#[derive(Clone, Copy)]
+struct RankedRow {
+    rank: Rank,
+    /// See `NodeLayers`.
+    shift: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,7 +489,11 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     /// has the moves of all its tables. `Table::shared_bytes` is a part of it.
     pub fn bytes(&self) -> usize {
         let moves = self.shared_moves.as_ref().map_or(0, |moves| moves.bytes());
-        vec_bytes(&self.owners) + self.packing.rows.bytes() + self.layout.bytes() + moves
+        vec_bytes(&self.owners)
+            + vec_bytes(&self.ranks)
+            + self.packing.rows.bytes()
+            + self.layout.bytes()
+            + moves
     }
 
     /// The memory of the costs and the covers. All shapes that `stand_in` makes from the same
@@ -556,6 +585,25 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         self.with_owners(owners, &node_layers)
     }
 
+    /// CLAIM by the solver: of two nodes with equal keys, the one with at least as much of each amount
+    /// has every walk of the other one, and each is worth at least as much. `MoveStorage::Own` then
+    /// also drops the moves that a move to a better node beats. If the claim is wrong, the bound is too
+    /// low and the solver can lose the best walk.
+    #[must_use]
+    pub fn rank<K: Eq + Hash>(self, rank: impl Fn(&N) -> (K, [u8; 4])) -> Self {
+        let mut groups = Map::default();
+        let ranks = self.packing.graph.parts.nodes.iter().map(|node| {
+            let (key, amounts) = rank(node);
+            let next = groups.len() as u32;
+            let group = *groups.entry(key).or_insert(next);
+            Rank { group, amounts }
+        });
+        Self {
+            ranks: Arc::new(ranks.collect()),
+            ..self
+        }
+    }
+
     /// The same shape, but each node reads the row of its owner.
     fn with_owners(&self, owners: Vec<NodeId>, node_layers: &[Option<NodeLayers>]) -> Self {
         let packing = &self.packing;
@@ -573,6 +621,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             complete: self.complete,
             layers: self.layers,
             owners,
+            ranks: Arc::clone(&self.ranks),
             shared_moves: None,
         };
         match self.shared_moves {
@@ -596,6 +645,11 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         let weights: Vec<_> = edges.map(|edge| cells.weight(score(edge))).collect();
         let weight = |EdgeId(edge)| weights[edge as usize];
         let moves_of = |node| packing.moves_of(node, packing.rows.row_layers(node), weight);
+        let ranked = packing.rows.nodes.iter().map(|&node| RankedRow {
+            rank: self.ranks[node.0 as usize],
+            shift: packing.rows.row_layers(node).shift,
+        });
+        let ranked: Vec<_> = ranked.collect();
         if cfg!(debug_assertions) {
             let nodes = (0..).map(NodeId).zip(&self.owners);
             let in_scope = nodes.filter_map(|(node, &owner)| {
@@ -607,7 +661,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
                 for m in packing.moves_of(node, layers, weight) {
                     let is_beaten = better
                         .iter()
-                        .any(|other| other.beats(&m, self.complete, cells));
+                        .any(|other| other.beats(&m, &ranked, self.complete, cells));
                     assert!(is_beaten, "a stand-in is worse than its node");
                 }
             }
@@ -629,7 +683,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             None => {
                 let moves = packing.rows.nodes.par_iter().map(|&node| {
                     let moves = moves_of(node);
-                    without_beaten(&moves, self.complete, cells)
+                    without_beaten(&moves, &ranked, self.complete, cells)
                 });
                 let moves: Vec<_> = moves.collect();
                 Moves::Own(MoveList::new(moves.into_iter()))
@@ -839,27 +893,29 @@ pub(crate) fn highest_costs<I: Iterator<Item = (u32, u16)>>(
 /// The moves that no other one beats. The first one of equal moves stays.
 fn without_beaten<C: Encoding>(
     moves: &[Move<C::Weight>],
+    ranked: &[RankedRow],
     complete: Complete,
     cells: C,
 ) -> Vec<Move<C::Weight>> {
-    // The row that each move leads to first, and the index of the move.
-    let mut by_child: Vec<_> = (moves.iter().zip(0..))
-        .map(|(m, i): (_, usize)| (m.as_slice()[0].0.child.row(), i))
+    let group = |packed: &Packed<_>| ranked[packed.child.row() as usize].rank.group;
+    // The group of the row that each move leads to first, and the index of the move.
+    let mut by_group: Vec<_> = (moves.iter().zip(0..))
+        .map(|(m, i): (_, usize)| (group(&m.as_slice()[0].0), i))
         .collect();
-    by_child.sort_unstable();
-    // Only a move that leads to a child of `moves[i]` can beat it.
+    by_group.sort_unstable();
+    // Only a move that leads to the group of a child of `moves[i]` can beat it.
     let is_beaten = |i: usize| {
         let children = moves[i].as_slice().iter();
         let mut others = children.flat_map(|(packed, _)| {
-            let row = packed.child.row();
-            let start = by_child.partition_point(|&(child, _)| child < row);
-            let others = by_child[start..].iter();
-            (others.take_while(move |&&(child, _)| child == row)).map(|&(_, j)| j)
+            let group = group(packed);
+            let start = by_group.partition_point(|&(other, _)| other < group);
+            let others = by_group[start..].iter();
+            (others.take_while(move |&&(other, _)| other == group)).map(|&(_, j)| j)
         });
         others.any(|j| {
             j != i
-                && moves[j].beats(&moves[i], complete, cells)
-                && (j < i || !moves[i].beats(&moves[j], complete, cells))
+                && moves[j].beats(&moves[i], ranked, complete, cells)
+                && (j < i || !moves[i].beats(&moves[j], ranked, complete, cells))
         })
     };
     let mut kept = Vec::with_capacity(moves.len());
@@ -922,18 +978,25 @@ impl<W> Packed<W> {
 
 impl<W: Copy> Packed<W> {
     /// Whether this move is worth at least as much as `other` in every cell.
-    pub fn beats<C: Encoding<Weight = W>>(
+    fn beats<C: Encoding<Weight = W>>(
         &self,
         other: &Self,
+        ranked: &[RankedRow],
         complete: Complete,
         cells: C,
     ) -> bool {
+        let [child, other_child] = [self, other].map(|m| ranked[m.child.row() as usize]);
+        // `Packed::cost` includes the shifts of both nodes.
+        let spends = u32::from(self.cost) + u32::from(child.shift);
+        let other_spends = u32::from(other.cost) + u32::from(other_child.shift);
         let is_as_cheap = if complete.more_budget_helps() {
-            self.cost <= other.cost
+            spends <= other_spends
         } else {
-            self.cost == other.cost
+            spends == other_spends
         };
-        self.child.row() == other.child.row()
+        let mut amounts = child.rank.amounts.iter().zip(&other_child.rank.amounts);
+        child.rank.group == other_child.rank.group
+            && amounts.all(|(amount, other)| amount >= other)
             && is_as_cheap
             && self.needs <= other.needs
             && self.cover >= other.cover
@@ -946,15 +1009,16 @@ impl<W: Copy> Move<W> {
     /// `Packed::beats` for moves with one or two outcomes. The value of a pair is the worse one of
     /// its outcomes. So a pair must beat `other` with both outcomes, and it is enough to beat one
     /// outcome of `other`.
-    pub(crate) fn beats<C: Encoding<Weight = W>>(
+    fn beats<C: Encoding<Weight = W>>(
         &self,
         other: &Self,
+        ranked: &[RankedRow],
         complete: Complete,
         cells: C,
     ) -> bool {
         self.as_slice().iter().all(|(a, _)| {
             let mut others = other.as_slice().iter();
-            others.any(|(b, _)| a.beats(b, complete, cells))
+            others.any(|(b, _)| a.beats(b, ranked, complete, cells))
         })
     }
 }
