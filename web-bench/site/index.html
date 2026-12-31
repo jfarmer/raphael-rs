@@ -1,0 +1,33 @@
+<!doctype html>
+<script type="module">
+  // Gets a job from `failures.py`, solves its crafts one after another in one WebAssembly memory and posts each result.
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  const post = (path, data) => fetch(path, { method: "POST", body: JSON.stringify(data) });
+  const job = await (await post("/job")).json();
+  let end = "finished";
+  try {
+    const module = await import("./solver/web_bench.js");
+    const { memory } = await module.default({});
+    await module.initThreadPool(job.threads);
+    await sleep(300);
+    for (const craft of job.crafts) {
+      const start = performance.now();
+      let interrupted = false, result;
+      module.start(craft);
+      while (!(result = module.result())) {
+        await sleep(5);
+        const now = performance.now();
+        if (now - start > 1000 * job.limit && !interrupted) { module.interrupt(); interrupted = true; }
+        if (now - start > 1000 * job.limit + 10000) throw "does not stop";
+      }
+      const [answer, seconds] = result.split(" ");
+      await post("/solved", { craft, answer, seconds: Number(seconds), interrupted, bytes: memory.buffer.byteLength });
+      if (interrupted) break;
+    }
+  } catch (error) {
+    end = `error: ${error}`;
+  }
+  const { next } = await (await post("/done", { end })).json();
+  if (next === "reload") location.reload();
+  if (next === "navigate") location.search = `?${Date.now()}`;
+</script>

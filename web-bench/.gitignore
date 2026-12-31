@@ -1,0 +1,3 @@
+site/solver/
+*.jsonl
+__pycache__/
