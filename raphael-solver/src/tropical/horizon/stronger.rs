@@ -32,7 +32,7 @@ fn at_least(a: Word, b: Word, guard: u64) -> bool {
 
 #[derive(Clone, Copy)]
 struct Item {
-    key: (u64, u16, u16),
+    key: (u64, u16, u16, u64),
     first: Word,
     second: Word,
     innovation: u8,
@@ -83,7 +83,16 @@ fn item(v: &Label, variant: u16, cap: u16, group: usize, index: usize) -> Item {
         fields[6] = e.innovation().into();
         key = key.with_innovation(0);
     }
-    let mut key = (key.into_bits(), s.progress, 0);
+    let mut key = (key.into_bits(), s.progress, 0, 0);
+    if has(9) {
+        key.3 |= u64::from(s.cp);
+    }
+    if has(10) {
+        key.3 |= u64::from(s.quality) << 16 | u64::from(s.unreliable_quality) << 32;
+    }
+    if has(11) {
+        key.3 |= u64::from(v.slow_steps) << 48;
+    }
     if !has(0) {
         key.2 = s.durability;
     }
@@ -139,9 +148,11 @@ pub(super) fn remove(groups: &mut [Vec<Label>], variant: u16, cap: u16) {
         .flat_map_iter(|run| {
             let mut kept: Vec<(Item, u8)> = Vec::new();
             let mut removed = Vec::new();
+            let mut pairs = 0;
             for x in run {
                 let f = flag(x);
                 let covered = kept.iter().any(|(y, yf)| {
+                    pairs += 1;
                     at_least(y.first, x.first, g1)
                         && at_least(y.second, x.second, g2)
                         && (flags_in_key || f & !yf == 0)
@@ -153,6 +164,7 @@ pub(super) fn remove(groups: &mut [Vec<Label>], variant: u16, cap: u16) {
                     kept.push((*x, f));
                 }
             }
+            crate::probe::add(crate::probe::Count::pairs, pairs);
             removed
         })
         .collect();
@@ -164,4 +176,28 @@ pub(super) fn remove(groups: &mut [Vec<Label>], variant: u16, cap: u16) {
         let mut keep = keep.into_iter();
         group.retain(|_| keep.next().unwrap());
     }
+}
+
+/// Whether `a` is at least as good as `b` in everything and better in something.
+fn better(a: &Label, b: &Label) -> bool {
+    let (x, y) = (item(a, 511, u16::MAX, 0, 0), item(b, 511, u16::MAX, 0, 0));
+    let (fx, fy) = (flags(a.state.effects), flags(b.state.effects));
+    x.key == y.key
+        && (x.first, x.second, fx) != (y.first, y.second, fy)
+        && at_least(x.first, y.first, guard(&WIDE))
+        && at_least(x.second, y.second, guard(&EFFECTS))
+        && fy & !fx == 0
+        && (!y.exact_innovation || y.innovation == x.innovation)
+}
+
+/// Whether the last two actions of `child` give a better state in the other order.
+pub(super) fn swap_is_better(settings: &crate::SolverSettings, v: &Label, child: &Label) -> bool {
+    let (Some(first), Some(second)) = (v.action, child.action) else {
+        return false;
+    };
+    let swapped = crate::actions::use_action_combo(settings, v.before, second)
+        .ok()
+        .filter(|state| !state.is_final(&settings.simulator_settings))
+        .and_then(|state| crate::actions::use_action_combo(settings, state, first).ok());
+    swapped.is_some_and(|state| better(&Label { state, ..*child }, child))
 }

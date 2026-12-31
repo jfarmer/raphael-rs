@@ -224,6 +224,8 @@ impl Frontier {
             slow_steps: 0,
             parent: 0,
             action: None,
+            #[cfg(feature = "probe")]
+            before: SimulationState::new(&settings.simulator_settings),
         })?;
         Ok(Self {
             pending,

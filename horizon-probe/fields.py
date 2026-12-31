@@ -4,7 +4,8 @@ import concurrent.futures, json, os, subprocess, sys
 program, path, machine, machines, output = sys.argv[1:]
 jobs = json.load(open(path))["crafts"][int(machine)::int(machines)]
 ALL = 511
-variants = [0, ALL] + [1 << i for i in range(9)] + [ALL ^ 1 << i for i in range(9)]
+CP, QUALITY, SLOW, SWAP = 512, 1024, 2048, 4096
+variants = [0, ALL, ALL | CP, ALL | CP | QUALITY, ALL | CP | QUALITY | SLOW, ALL & ~64 & ~128, SWAP, SWAP | ALL, SWAP | 1, SWAP | ALL | CP | QUALITY | SLOW]
 
 
 def one(craft, variant):

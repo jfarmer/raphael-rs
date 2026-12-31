@@ -5,6 +5,7 @@ use std::time::Instant;
 
 /// One bit for each field in which more is at least as good: durability, Inner Quiet, Manipulation,
 /// Great Strides, unused actions, Steady Hand, Waste Not, Innovation, and the limit at the cap.
+/// Then: only labels with equal CP, equal quality, equal slow steps. Last: drop the worse of two orders.
 pub static VARIANT: AtomicU16 = AtomicU16::new(0);
 
 macro_rules! counters {
@@ -30,6 +31,9 @@ counters!(
     counts_used,
     removed,
     before_removal,
+    pairs,
+    swaps,
+    not_swapped,
     t_bound,
     t_prices,
     t_prepare,

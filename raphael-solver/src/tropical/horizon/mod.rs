@@ -175,6 +175,9 @@ struct Label {
     parent: u32,
     /// `None` for the initial state, which has no parent.
     action: Option<ActionCombo>,
+    /// The state of the parent.
+    #[cfg(feature = "probe")]
+    before: SimulationState,
 }
 
 impl PendingLabel for Label {
@@ -394,12 +397,32 @@ impl Checks<'_> {
         if !allowed {
             return None;
         }
-        Some(Label {
+        let child = Label {
             state,
             slow_steps: v.slow_steps + shared.slow_steps(),
             parent,
             action: Some(shared.action()),
-        })
+            #[cfg(feature = "probe")]
+            before: v.state,
+        };
+        #[cfg(feature = "probe")]
+        if probe::VARIANT.load(std::sync::atomic::Ordering::Relaxed) >> 12 == 1
+            && state.progress < sim.max_progress
+        {
+            let better = stronger::swap_is_better(&self.settings, v, &child);
+            probe::add(
+                if better {
+                    Count::swaps
+                } else {
+                    Count::not_swapped
+                },
+                1,
+            );
+            if better {
+                return None;
+            }
+        }
+        Some(child)
     }
 }
 
