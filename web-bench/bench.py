@@ -1,4 +1,4 @@
-"""bench.py <machine> <machines> <output>: solves the crafts of plan-probe/gate3/crafts.json in headless Chrome with each build.
+"""bench.py <machine> <machines> <crafts> <versions> <output>: solves the crafts in headless Chrome with each build.
 
 Each pair of solves is on a new page. Writes one JSON line for each version of each craft.
 """
@@ -9,7 +9,6 @@ from urllib.parse import parse_qs, urlencode, urlparse
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
 # `again` is the same as `base`, so the difference between the two is noise.
-ORDER = ["base", "calculated", "rule", "again"]
 BATCH = 8
 LIMIT = 60
 # The first solve of a page is also a measurement, because the website often solves once.
@@ -111,21 +110,21 @@ def cpu():
     return names[0] if names else platform.processor()
 
 
-def main(round, parts, output):
-    crafts = json.loads((HERE / "../plan-probe/gate3/crafts.json").read_text())
+def main(round, parts, crafts, versions, output):
+    crafts = json.loads(Path(crafts).read_text())
     # Each craft is solved on several machines, see `draw_timed.py`.
     crafts = [x for x in crafts if round % parts in x["rounds"]]
     random.Random(round).shuffle(crafts)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     # The first start of Chrome on a machine is slow, so its result is not kept.
-    solve_all(server.server_port, [(crafts[0]["craft"], "base")])
+    solve_all(server.server_port, [(crafts[0]["craft"], versions[0])])
     with open(output, "w") as out:
         for i in range(0, len(crafts), BATCH):
             jobs = []
             for j, x in enumerate(crafts[i:i + BATCH]):
-                first = (i + j + round) % len(ORDER)
-                jobs += [(x, name) for name in ORDER[first:] + ORDER[:first]]
+                first = (i + j + round) % len(versions)
+                jobs += [(x, name) for name in versions[first:] + versions[:first]]
             for (x, name), reply in zip(jobs, solve_all(server.server_port, [(x["craft"], name) for x, name in jobs])):
                 out.write(json.dumps(dict(x, version=name, round=round, cpu=cpu(), cpus=os.cpu_count(), **reply)) + "\n")
             out.flush()
@@ -133,4 +132,4 @@ def main(round, parts, output):
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3])
+    main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4].split(","), sys.argv[5])
