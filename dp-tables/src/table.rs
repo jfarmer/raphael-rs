@@ -797,17 +797,38 @@ impl<C: Encoding> Bounds<'_, C> {
     }
 }
 
+/// Eight demands shared by several lookups. Equal demands need one cell per row.
+#[derive(Clone, Copy)]
+pub struct Demands {
+    lanes: X8,
+    uniform: bool,
+}
+
+impl From<X8> for Demands {
+    #[inline]
+    fn from(lanes: X8) -> Self {
+        Self {
+            uniform: lanes == [lanes[0]; 8],
+            lanes,
+        }
+    }
+}
+
 impl Bounds<'_, Points> {
     /// [Self::upper8] for the inner loop of a search that reads many tables with the same demands. Each
     /// demand must be from 0 to the one of the root. If there is no complete walk, the value is
     /// some number below half of `Points::no_walk`, which is negative.
     #[inline]
-    pub fn cells_x8(&self, demand: X8) -> X8 {
+    pub fn cells_x8(&self, demand: impl Into<Demands>) -> X8 {
+        let Demands {
+            lanes: demand,
+            uniform,
+        } = demand.into();
         let column = |demand: i32| {
             debug_assert!(demand >= 0 && demand as usize <= self.most_demand);
             (demand as usize).checked_sub(self.first)
         };
-        if demand == [demand[0]; 8] {
+        if uniform {
             let value =
                 column(demand[0]).map_or(Points.most(), |i| self.row.get(i).unwrap_or(self.above));
             return [value; 8];

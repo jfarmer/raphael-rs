@@ -37,7 +37,7 @@ pub use reach::MayHaveWalk;
 pub use recurrence::{Recurrence, Transition, all, from_root, one, one_if};
 pub(crate) use stages::{Complete, Scope, Time};
 pub use stages::{Cost, Cover, End, MoveStorage, Scratch, Shape};
-pub use table::{Bound, Bounds, Compact, Estimate, Growing, Place, Plan, Reserved, Table};
+pub use table::{Bound, Bounds, Compact, Demands, Estimate, Growing, Place, Plan, Reserved, Table};
 
 /// One number for each of eight positions.
 pub type X8 = [i32; 8];

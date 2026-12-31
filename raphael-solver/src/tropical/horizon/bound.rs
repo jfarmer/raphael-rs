@@ -1255,7 +1255,7 @@ impl FrozenBound for Frozen<'_> {
         let resources = Resources::from(states);
         self.nodes.least(&states, |places, earned| {
             let (demand, reward) = (model.terms).project(progress, (quality - earned).at_least(0));
-            let demand = demand.to_array();
+            let demand = dp_tables::Demands::from(demand.to_array());
             let target = reward * UNIT;
             let mut excess = i32x8::MAX;
             for table in bound.prices.newest_first() {
