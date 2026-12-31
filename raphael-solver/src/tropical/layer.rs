@@ -1,9 +1,10 @@
 //! The labels of one depth that wait for expansion. Both searches sort a layer to remove
 //! the dominated labels. `Layer` splits it into groups, so that sorting copies only a part.
-use std::collections::TryReserveError;
+use std::{collections::TryReserveError, hash::Hash, ops::Range};
 
 use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 
 use crate::actions::ActionCombo;
 use dp_tables::label_list::{LabelList, append};
@@ -72,6 +73,55 @@ impl EffectsKey {
     pub fn group(self) -> usize {
         (self.0 >> (u64::BITS - GROUPS.ilog2())) as usize
     }
+}
+
+/// The entries of labels, and the part of them for each of the effects.
+pub(super) type ByEffects<E, K> = (Vec<E>, Vec<(K, Range<usize>)>);
+
+/// Create an entry from each label and its index. Group the entries by the effects of the labels,
+/// in the order of `key`, which must differ for different effects.
+///
+/// The number of different effects is much lower than the number of labels, so a hash table groups
+/// the labels faster than a sort does.
+pub(super) fn group_by_effects<L: PendingLabel, E: Copy + Default, K: Copy + Ord + Hash>(
+    labels: &[L],
+    key: impl Fn(Effects) -> K,
+    entry: impl Fn(&L, u32) -> E,
+) -> Result<ByEffects<E, K>, TryReserveError> {
+    let mut found: FxHashMap<K, u32> = FxHashMap::default();
+    let mut counts: Vec<(K, usize)> = Vec::new();
+    let mut class_of: Vec<u32> = Vec::new();
+    class_of.try_reserve_exact(labels.len())?;
+    for label in labels {
+        let key = key(label.effects());
+        let class = *found.entry(key).or_insert_with(|| {
+            counts.push((key, 0));
+            counts.len() as u32 - 1
+        });
+        counts[class as usize].1 += 1;
+        class_of.push(class);
+    }
+    let mut classes: Vec<usize> = (0..counts.len()).collect();
+    classes.sort_unstable_by_key(|&class| counts[class].0);
+    let mut next = vec![0; counts.len()];
+    let mut effects = Vec::with_capacity(counts.len());
+    let mut start = 0;
+    for class in classes {
+        let (key, count) = counts[class];
+        let end = start + count;
+        next[class] = start;
+        effects.push((key, start..end));
+        start = end;
+    }
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(labels.len())?;
+    entries.resize(labels.len(), E::default());
+    for ((i, label), class) in (0..).zip(labels).zip(class_of) {
+        let next = &mut next[class as usize];
+        entries[*next] = entry(label, i);
+        *next += 1;
+    }
+    Ok((entries, effects))
 }
 
 /// The labels of one depth. Other modules add labels only through `Pending::push`, so that a layer

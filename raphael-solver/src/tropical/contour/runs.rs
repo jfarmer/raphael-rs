@@ -1,11 +1,13 @@
 //! Compare the new labels of one group with each other and with older labels.
 use std::{collections::TryReserveError, ops::Range};
 
-use rustc_hash::FxHashMap;
 use tropical_algebra::skyline::{Kept, Skyline};
 
 use super::{Label, Steps, quality_bound::Ceiling};
-use crate::tropical::{layer::EffectsKey, reversed, sort_key};
+use crate::tropical::{
+    layer::{EffectsKey, group_by_effects},
+    reversed, sort_key,
+};
 
 pub(super) type Key = (EffectsKey, u16);
 
@@ -51,44 +53,12 @@ struct Runs {
 }
 
 impl Runs {
-    /// The number of different effects is much lower than the number of labels, so a hash table
-    /// groups the labels by effects faster than a sort does.
     fn new(labels: &[Label]) -> Result<Self, TryReserveError> {
-        let mut found: FxHashMap<EffectsKey, u32> = FxHashMap::default();
-        let mut counts: Vec<(EffectsKey, u32)> = Vec::new();
-        let mut class_of: Vec<u32> = Vec::new();
-        class_of.try_reserve_exact(labels.len())?;
-        for label in labels {
-            let key = EffectsKey::new(label.effects);
-            let class = *found.entry(key).or_insert_with(|| {
-                counts.push((key, 0));
-                counts.len() as u32 - 1
-            });
-            counts[class as usize].1 += 1;
-            class_of.push(class);
-        }
-        let mut sorted: Vec<usize> = (0..counts.len()).collect();
-        sorted.sort_unstable_by_key(|&class| counts[class].0);
-        let mut next = vec![0; counts.len()];
-        let mut effects = Vec::with_capacity(counts.len());
-        let mut start = 0;
-        for class in sorted {
-            let (key, count) = counts[class];
-            let end = start + count as usize;
-            next[class] = start;
-            effects.push((key, start..end));
-            start = end;
-        }
-        let mut order = Vec::new();
-        order.try_reserve_exact(labels.len())?;
-        order.resize(labels.len(), (0, 0));
-        for ((i, label), class) in (0..).zip(labels).zip(class_of) {
-            let next = &mut next[class as usize];
+        let (mut order, effects) = group_by_effects(labels, EffectsKey::new, |label, i| {
             let fields = [label.cp, label.durability, label.quality].map(reversed);
             let [cp, durability, quality] = fields;
-            order[*next] = (sort_key([label.progress, cp, durability, quality]), i);
-            *next += 1;
-        }
+            (sort_key([label.progress, cp, durability, quality]), i)
+        })?;
         let rest = |i: u32| {
             let label = &labels[i as usize];
             let best = reversed(label.quality.saturating_add(label.unreliable_quality));
