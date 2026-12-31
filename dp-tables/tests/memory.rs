@@ -177,6 +177,15 @@ impl Case {
         }
     }
 
+    /// The most bytes that a step may leave uncounted. Each thread can have the moves of one node, and
+    /// each layer has some fixed parts.
+    fn slack(self) -> usize {
+        let rows = std::thread::available_parallelism().map_or(1, usize::from) + 1;
+        let moves = self.moves.saturating_sub(12) as usize;
+        let layers = usize::from(self.budget.saturating_sub(60));
+        SLACK + 64 * rows * moves + 300 * layers
+    }
+
     /// Take every step, or stop at the first one that the budget refuses.
     fn steps<C: Encoding>(
         self,
@@ -292,7 +301,7 @@ struct Move {
 }
 
 /// What does not grow with the graph: the work of the threads, the parts of each object, and the
-/// layers of the plans.
+/// layers of the plans. This is enough for all random cases.
 const SLACK: usize = 32 << 10;
 
 #[test]
@@ -300,13 +309,24 @@ fn every_allocation_that_grows_is_counted() {
     // The first case also allocates what the threads keep.
     Case::random(0, 1000).run(usize::MAX);
     let mut worst: BTreeMap<&str, (usize, Case, usize)> = BTreeMap::new();
-    for seed in 0..600 {
-        let case = Case::random(seed, [10, 100, 1000][seed as usize / 200]);
+    let random = (0..600).map(|seed| Case::random(seed, [10, 100, 1000][seed as usize / 200]));
+    // Many moves for each node, and many layers.
+    let large = (0..6).map(|seed| Case {
+        nodes: 1000,
+        moves: if seed < 3 { 500 } else { 12 },
+        budget: if seed < 3 { 20 } else { 1000 },
+        demand: 200,
+        scratch: 1 << 26,
+        ..Case::random(seed, 1000)
+    });
+    for case in random.chain(large) {
         // The second budget is often too small.
         for limit in [usize::MAX, case.limit] {
             for (name, uncounted) in case.run(limit) {
                 let entry = worst.entry(name).or_insert((uncounted, case, limit));
-                if uncounted > entry.0 {
+                let over =
+                    |uncounted: usize, case: Case| uncounted as isize - case.slack() as isize;
+                if over(uncounted, case) > over(entry.0, entry.1) {
                     *entry = (uncounted, case, limit);
                 }
             }
@@ -318,7 +338,7 @@ fn every_allocation_that_grows_is_counted() {
             "{name:26} did not count {:8.1} KiB",
             uncounted as f64 / 1024.
         );
-        if uncounted <= SLACK {
+        if uncounted <= case.slack() {
             continue;
         }
         failed = true;
