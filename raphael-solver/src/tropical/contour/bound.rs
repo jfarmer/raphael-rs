@@ -7,7 +7,7 @@ use crate::tropical::view::{
 use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
-use dp_tables::{BLOCK, BuildError, Refusal};
+use dp_tables::{BLOCK, BuildError, Refusal, probe};
 use raphael_sim::Settings;
 
 pub(in crate::tropical) use view::ColumnWidth;
@@ -26,11 +26,38 @@ impl PlannedBound {
         stop: &AtomicFlag,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
-        let first = select(settings, quality, stop, Ok)?;
-        Ok(Self {
+        probe::note("plan", &[]);
+        probe::set_planning(true);
+        let first = select(settings, quality, stop, Ok);
+        probe::set_planning(false);
+        let first = match first {
+            Ok(first) => first,
+            Err(error) => {
+                let no_solution = matches!(error, SolverException::NoSolution);
+                probe::note("plan_failed", &[u64::from(no_solution)]);
+                return Err(error);
+            }
+        };
+        let planned = Self {
             settings,
             quality,
             first,
+        };
+        let values = [
+            planned.work().unwrap_or(0),
+            planned.width_number(),
+            planned.first.refusals.len() as u64,
+            planned.bytes() as u64,
+        ];
+        probe::note("planned", &values);
+        Ok(planned)
+    }
+
+    /// 0 if no table fits, 1 for narrow columns and 2 for wide ones.
+    fn width_number(&self) -> u64 {
+        self.column_width().map_or(0, |width| match width {
+            ColumnWidth::Narrow => 1,
+            ColumnWidth::Wide => 2,
         })
     }
 
@@ -78,7 +105,9 @@ impl PlannedBound {
     ) -> Result<(BuiltBound, Vec<Refusal>), SolverException> {
         let mut fill = |planned: PlannedContour| {
             let cells = planned.table.estimate().cells;
+            probe::note("fill", &[]);
             let table = planned.table.fill(stop)?;
+            probe::note("filled", &[cells as u64]);
             stats.bound_values = stats.bound_values.saturating_add(cells);
             Ok(table)
         };
