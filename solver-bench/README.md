@@ -1,92 +1,37 @@
-# Comparing the Stock solver in Chrome and on macOS
+# Tropical table storage spot check
 
-This benchmark runs MacroSolver. The Stock port is the second parent of
-the benchmark merge, with both preview revisions in its history. Only
-the benchmark branch is needed to export all three versions. They use
-the same simulation rules, release profile and GUI thread initializer.
-The runner calls `ensure_initialized(None)` and reports how
-many Rayon workers actually run the solve.
+The benchmark builds the dense solver and its packed successor from snapshots on this branch. The comparison uses the same simulator and Tropical solver harness on an Apple silicon macOS runner and in headless Chrome on Linux. The GUI selects the worker count with `ensure_initialized(None)`.
 
-| Version | Stock solver | Source |
+| Build | Change |
+| --- | --- |
+| dense | Tables before run packing |
+| packed | Run packing with 64-bit counts |
+| trim | Use the dense footprint for voluntary shortening in Horizon |
+| batch | Classify equal demands once per loss case before pricing |
+| view | Evaluate the Contour view once per freeze |
+| size | Store the completed Contour table's byte count |
+| combined | Apply all four changes to packed |
+
+`prepare.py` exports dense, packed and combined directly. Each individual experiment applies the diff of one commit to the packed snapshot. The runner is identical for all builds. The experiments leave the hard memory limit unchanged.
+
+## Schedule
+
+The twenty selected scenarios from `settings.json` include four cases in each of the first three historical runtime bands and eight in the slowest band. Selection favors earlier regressions, high memory usage, adversarial cases and crafts with charges. Treat the sample as a check for regressions. It does not estimate the workload distribution.
+
+| Job | Cases | Measurements |
 | --- | --- | --- |
-| Local preview | Fork's preview at #417 | `050191e2` |
-| Upstream preview | Independent CP values computed together in #418 | `ed99be03` |
-| Recurrences | Compact quality table and growing step table | `6b888fb5` |
+| sample | 20 selected cases | Dense, packed and combined, three rounds |
+| lookups | 64484, 64578, 85502 and 97113 | Packed and separate changes to Contour, plus batch on 64578 |
+| layers | T01 and four price-heavy cases | Compare trim, combined and both controls on T01. Compare batch with packed on the other four. |
+| T15 | Large search that previously fit only with packing in Chrome | One fresh solve each for dense, packed, trim and combined |
+| S942 | Earlier memory failure | One fresh solve each for dense, packed and combined |
 
-## Sample and schedule
+All versions for a case within a job run on the same machine. The schedule rotates the build order through every slot on repeated cases. The three additional scenarios in `scenarios.py` contain only the numerical solver inputs. They encode CP, durability, required progress, quality cap, base progress, base quality, level, charges, optional action mask, adversarial mode, full-quality requirement and backloaded progress.
 
-The 200 settings in `settings.json` were drawn from a screen of 5,000 distinct
-scenarios with the first dp-tables Tropical solver. The four runtime bands on
-the original four-worker Mac screen were
-under 6 ms, 6 to under 16 ms, 16 to under 200 ms and 200 ms or more. Within
-each band the sample picks a random setting from each of 50 equal rank slices.
-This intentionally gives expensive cases more weight than their frequency.
+## Measurements
 
-Each setting encodes CP, durability, required progress, quality cap, base
-progress, base quality, job level, charges, optional action mask, adversarial
-mode, full-quality requirement and backloaded progress. The mask bits are
-Heart and Soul (1), Quick Innovation (2) and Trained Eye (4).
+Each regular trial runs a first solve and an immediate repeat using one initialized thread pool. Solver creation and search are timed. The runner replays returned macros outside the timer. The checker compares capped quality, action count and duration and lists any tied macros separately.
 
-The schedule reuses the same 200 settings as the previous Tropical
-comparison. Each of the three rounds has six jobs of 33 or 34 settings,
-with eight or nine cases per runtime band. The weights come from a
-separate screening pass with upstream Stock on the Mac, using
-the app default thread count. Place heavy cases in the
-lightest job with room and swap pairs in the same band to narrow the
-spread. Each job has about 13.37 seconds of predicted native work for
-one preview solve per case. The screening pass is excluded from the
-comparison.
-Host hardware and WASM performance may vary.
+The browser starts once per job and primes each build. Every trial gets a fresh page, module, memory and workers. A failed page gets one retry with a new browser. A solver reporting OutOfMemory in a long trial is a completed measurement of failure. The browser records linear memory after each solve, so the second reading is a high-water mark for the pair. Native trials record peak process RSS across the pair. Hardware counters on virtual machines may be unavailable.
 
-A runner measures all three versions back to back for each setting. The
-initial order varies across settings. Rotating it each round gives every
-version a turn in every slot. Three rounds give 1,800 trials per platform.
-
-## What is timed
-
-Each trial times the first solve and an immediate repeat on the same pool.
-The timer runs on a worker from constructing MacroSolver through the return
-from solve. It excludes loading the module, starting threads and independently
-replaying the resulting macro. The checker compares capped quality, action
-count and duration. It also flags changes in the actual macro or raw outcome.
-
-The worker reports the queue's inserted and processed nodes. The combined
-value counter uses each solver's own storage units. Compare measured memory
-between versions instead of comparing these counters.
-
-Chrome starts once per job and primes all three builds on a small case.
-Every measured trial navigates to a new document with a fresh module instance,
-linear memory and workers. It terminates the workers before the next trial and
-disables the back/forward cache. A first solve is fresh at the instance level.
-Chrome and its code cache can survive across trials. A repeat is the second
-solve, which might still include compilation by V8.
-
-If the page stops responding or a trial reports an error, the runner
-restarts Chrome, primes all versions and retries that pair once.
-The JSON retains failed attempts and a second failure is reported
-separately. The checker requires every scheduled trial and flags any
-missing pairs or score differences. A crash cannot count as NoSolution.
-
-The browser reports linear memory at module load, after thread initialization
-and after each solve. It cannot shrink during the trial. The second reading
-includes the first solve's high-water mark. On macOS each pair runs in a new
-process. Peak RSS covers both solves. The process instruction counters also
-include the send and receive overhead around each solve.
-
-## Repeat the native run
-
-Run these commands at the repository root on macOS with a clean output path.
-
-```sh
-out=$(mktemp -d)
-for name in local preview port; do
-    python3 -B solver-bench/prepare.py "$name" "$out/$name"
-    (cd "$out/$name" && CARGO_TARGET_DIR="$PWD/target" cargo build -p solver-bench --release --locked --bin solver-bench)
-    cp "$out/$name/target/release/solver-bench" "$out/$name.bin"
-done
-python3 -B solver-bench/native.py "$out" "$out/mac.jsonl"
-python3 -B solver-bench/check.py "$out/mac.jsonl"
-```
-
-The Chrome workflow builds each version once, runs the eighteen jobs in
-parallel and combines the observations in the `chrome-comparison` artifact.
+The `storage-comparison` artifact holds the JSON lines and schedule checks. For the main sample, take the median for each setting, then sum those medians. Compare individual changes only with their own same-job packed control. Keep failed attempts out of timing totals.

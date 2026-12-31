@@ -7,19 +7,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 REVISIONS = {
-    "local": "050191e2524ebeda49ba85157c3030c55b66c6f6",
-    "preview": "ed99be03049cf5b511080495325335be7547269b",
-    "port": "6b888fb5300d08a69f493aa4bde0f4484eacfb8f",
+    "dense": "aaac4e06587d6516d5d9cd546623ecf7a28d8a10",
+    "packed": "a1ec5cc982e5ce514cf6190e5dfdd6344748b5ed",
+    "trim": "9b49b40ce752b0632b0a63ed56de8bc90f7a8dc9",
+    "batch": "d420ca92d81876327c9bfaa078afce5b97ee1886",
+    "view": "02464fed9acebd0065cec7b38127cb86217b4134",
+    "size": "66d833ac90ebc2f390214330d24e3aca2a105e37",
+    "combined": "66d833ac90ebc2f390214330d24e3aca2a105e37"
 }
+BASES = {"dense", "packed", "combined"}
+
 
 def prepare(version, directory):
     directory.mkdir(parents=True)
+    source = REVISIONS[version if version in BASES else "packed"]
     with subprocess.Popen(
-        ["git", "-C", str(ROOT.parent), "archive", REVISIONS[version]], stdout=subprocess.PIPE
+        ["git", "-C", str(ROOT.parent), "archive", source, "--", ".", ":(exclude)solver-bench"],
+        stdout=subprocess.PIPE,
     ) as archive:
         with tarfile.open(fileobj=archive.stdout, mode="r|") as tree:
             tree.extractall(path=directory, filter="data")
         assert archive.wait() == 0
+    if version not in BASES:
+        change = REVISIONS[version]
+        diff = subprocess.check_output(
+            ["git", "-C", str(ROOT.parent), "diff", change + "^", change, "--", "dp-tables", "raphael-solver"]
+        )
+        subprocess.run(["git", "apply", "--no-index", "-"], cwd=directory, input=diff, check=True)
     shutil.copytree(ROOT / "runner", directory / "solver-bench")
     manifest = directory / "Cargo.toml"
     text = manifest.read_text()

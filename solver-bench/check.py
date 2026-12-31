@@ -1,79 +1,89 @@
-"""Require every planned observation and compare the replayed macros."""
-import json
-import sys
+"""Check the matched schedule and separate resource failures from actual answers."""
 from collections import defaultdict
+import json
 from pathlib import Path
+import statistics
+import sys
 
-from scenarios import schedule
-
-
-def key(task):
-    return task["id"], task["version"], task["round"]
+from scenarios import SHARDS, schedule
 
 
-def check(path):
-    expected = {key(t): t for r in range(3) for t in schedule(r)}
-    rows = list(map(json.loads, path.read_text().splitlines()))
-    print(f"{len(rows)} of {len(expected)} trials")
-    assert len(rows) == len(expected) == 1800
-    answers, scores, initial, ready = (defaultdict(set) for _ in range(4))
-    workers = defaultdict(set)
-    seconds = defaultdict(list)
-    jobs = defaultdict(float)
-    missing = set()
-    for row in rows:
-        plan = expected.pop(key(row))
-        assert all(row[k] == v for k, v in plan.items()), plan
-        if row.get("failures"):
-            print("Retry", key(row), [(f["error"], f.get("bytes")) for f in row["failures"]])
-        if row.get("error"):
-            assert len(row["failures"]) == 2
-            missing.add(row["id"])
-            print("Incomplete", key(row), row["error"])
-            continue
-        assert len(row["results"]) == 2
-        job = row["shard"], row["round"]
-        version = row["version"]
-        for n, value in enumerate(row["results"]):
-            answer = value["answer"]
-            fields = answer.split(",")
-            assert answer == "NoSolution" or (len(fields) >= 6 and all(f.isdigit() for f in fields[:5])), (plan, answer)
-            assert value["workers"] > 0 and value["ns"] > 0
-            workers[job].add(value["workers"])
-            scores[row["id"]].add(tuple(fields[:3]))
-            answers[row["id"]].add(answer)
+def outcome(answer):
+    if answer[0].isdigit():
+        return tuple(map(int, answer.split(",")[:3]))
+    return answer
 
-        if "readyBytes" in row:
-            initial[version].add(row["initialBytes"])
-            ready[version, row["poolSize"]].add(row["readyBytes"])
-            jobs[job] = max(jobs[job], row["elapsed"])
-            assert row["initialBytes"] <= row["readyBytes"] <= row["results"][0]["bytes"] <= row["results"][1]["bytes"]
-    assert not expected
-    assert all(len(values) == 1 for values in workers.values()), workers
-    print("Workers per pool", sorted(set.union(*workers.values())))
-    for version, sizes in sorted(initial.items()):
-        print(version, "initial bytes", sorted(sizes))
-        assert len(sizes) == 1
-    for group, sizes in sorted(ready.items()):
-        print(*group, "bytes after pool setup", min(sizes), "to", max(sizes))
-    assert all(len(sizes) == 1 for sizes in ready.values())
-    print("Complete cases", 200 - len(missing), "of 200")
-    for row in rows:
-        if row["id"] not in missing:
-            for n, result in enumerate(row["results"]):
-                seconds[row["version"], n].append(result["ns"] / 1e9)
-    for phase in (0, 1):
-        for version in ("local", "preview", "port"):
-            print(version, ["first", "repeat"][phase], round(sum(seconds[version, phase]), 3), "s")
-    changed = [k for k, v in scores.items() if len(v) > 1]
-    print("Different scores", changed)
-    print("Different actions or replay outcomes", [k for k, v in answers.items() if len(v) > 1])
-    if jobs:
-        print("Job seconds", sorted(round(value, 1) for value in jobs.values()))
-    assert not changed
-    assert not missing, sorted(missing)
-    return rows
+
+def key(row):
+    return row["shard"], row["id"], row["round"], row["version"]
+
+
+def read(directory, platform):
+    expected = {key(t): t for shard in SHARDS for t in schedule(shard)}
+    trials = []
+    errors = []
+    for file in sorted(directory.glob(platform + "-*.jsonl")):
+        for line in file.read_text().splitlines():
+            row = json.loads(line)
+            task = expected.pop(key(row))
+            assert all(row[k] == v for k, v in task.items()), key(row)
+            if "error" in row:
+                errors.append((key(row), row["error"]))
+                continue
+            values = row["results"]
+            assert len(values) == task["solves"]
+            assert len({v["workers"] for v in values}) == 1 and values[0]["workers"] > 0
+            if platform == "web":
+                assert values[0]["workers"] == row["poolSize"]
+                assert 0 < row["initialBytes"] <= row["readyBytes"] <= values[0]["bytes"] <= values[-1]["bytes"]
+            else:
+                assert row["peak_rss"] > 0
+            trials.append(row)
+    if expected:
+        errors.append(("missing", list(expected)))
+    return trials, errors
+
+
+def verify(directory, platform):
+    trials, errors = read(directory, platform)
+    answers = defaultdict(set)
+    macros = defaultdict(set)
+    pools = defaultdict(set)
+    initial = defaultdict(set)
+    samples = defaultdict(list)
+    failures = []
+    for row in trials:
+        group, case, _, version = key(row)
+        pools[group].add(row["results"][0]["workers"])
+        if platform == "web":
+            initial[(group, version)].add(row["initialBytes"])
+        for which, result in enumerate(row["results"]):
+            value = outcome(result["answer"])
+            if value != "NoSolution" and not isinstance(value, tuple):
+                failures.append((case, version, value))
+                if case not in {"T15", "S942"} or value != "OutOfMemory":
+                    errors.append((key(row), value))
+                continue
+            answers[case].add(value)
+            macros[case].add(result["answer"])
+            samples[(group, case, version, which)].append(result["ns"] / 1e6)
+    print(platform, "complete trials", len(trials), "workers", dict(pools))
+    print(platform, "retries", sum(len(r.get("failures", [])) for r in trials))
+    print(platform, "resource limits", failures)
+    print(platform, "different macros", sorted(case for case, v in macros.items() if len(v) > 1))
+    for group, vals in (("workers", pools), ("initial WASM memory", initial), ("scores", answers)):
+        errors.extend((group, k, v) for k, v in vals.items() if len(v) > 1)
+    for which, name in enumerate(("first", "repeat")):
+        for version in ("dense", "packed", "combined"):
+            times = [statistics.median(v) for (g, _, ver, w), v in samples.items()
+                     if g == "sample" and ver == version and w == which]
+            print(platform, version, name, len(times), "cases", round(sum(times), 3), "ms")
+    for item in errors:
+        print(platform, "check", item)
+    return errors
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]))
+    folder = Path(sys.argv[1])
+    problems = [issue for platform in ("mac", "web") for issue in verify(folder, platform)]
+    sys.exit(bool(problems))

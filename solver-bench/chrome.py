@@ -12,7 +12,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from scenarios import ROOT, cases, decode, schedule
+from scenarios import ROOT, SHARDS, cases, decode, schedule
 
 
 def cpu_name():
@@ -47,11 +47,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.collect_rejections and self.path in self.worker_scripts:
+            # wasm-bindgen-rayon starts the worker inside an async callback.
+            # A failed promise there can leave the poll loop waiting for the timeout.
+            prefix = b"self.addEventListener('unhandledrejection', e => self.postMessage({type:'bench-rejection',problem:String(e.reason)}));\n"
+            return self.reply('text/javascript', prefix + self.worker_scripts[self.path])
         if not self.path.startswith("/?trial="):
             return super().do_GET()
         index = int(self.path.split("=")[1])
         task = self.tasks[index]
-        params = dict(index=index, version=task["version"], settings=task["settings"])
+        params = dict(index=index, version=task["version"], settings=task["settings"], solves=task.get("solves", 2))
         html = self.template.replace("BENCHMARK_TASK", json.dumps(params))
         self.reply("text/html", html.encode())
 
@@ -89,7 +94,15 @@ def browser(tasks, site):
 
     Session.tasks = tasks
     Session.site = site
+    Session.collect_rejections = any(t.get("solves") == 1 for t in tasks)
+    Session.worker_scripts = {"/"+str(p.relative_to(site)):p.read_bytes()
+        for p in site.glob("*/snippets/*/src/workerHelpers.no-bundler.js")} if Session.collect_rejections else {}
     Session.template = (ROOT / "site/index.html").read_text()
+    if Session.collect_rejections:
+        Session.template = Session.template.replace("workers.add(this);", """workers.add(this);
+        this.addEventListener("message", e => {
+            if (e.data?.type === "bench-rejection") workerError = e.data.problem;
+        });""")
     Session.reports = queue.Queue()
     chrome = os.environ.get("CHROME", "google-chrome")
     with (http.server.ThreadingHTTPServer(("127.0.0.1", 0), Session) as server,
@@ -118,8 +131,8 @@ def browser(tasks, site):
 
 def run(tasks, site, output):
     machine = cpu_name()
-    quick = min(cases(), key=lambda case: case["weight_ms"])
-    primers = [dict(version=t["version"], settings=quick["settings"]) for t in tasks[:3]]
+    quick = cases()["49"][1]
+    primers = [dict(version=v, settings=quick) for v in dict.fromkeys(t["version"] for t in tasks)]
     start = time.monotonic()
     index, restarts = 0, 0
     failures = []
@@ -147,14 +160,14 @@ def run(tasks, site, output):
                             value = decode(result["value"])
                             assert value["workers"] == response["poolSize"] > 0
                             pair.append(dict(value, bytes=result["bytes"]))
-                        assert len(pair) == 2
-                        assert 0 < response["initialBytes"] <= response["readyBytes"] <= pair[0]["bytes"] <= pair[1]["bytes"]
+                        assert len(pair) == task.get("solves", 2)
+                        assert 0 < response["initialBytes"] <= response["readyBytes"] <= pair[0]["bytes"] <= pair[-1]["bytes"]
                         row = dict(task, **response, cpu=machine, results=pair)
                     row.update(index=index, elapsed=elapsed, failures=failures, restarts=restarts)
                     records.write(json.dumps(row) + "\n")
                     failures = []
                     index += 1
-                    if index % 15 == 0 or index == len(tasks):
+                    if task.get("solves") == 1 or index % 15 == 0 or index == len(tasks):
                         print(index, "of", len(tasks), "in", round(elapsed, 1), "s", flush=True)
                     if "error" in row:
                         break
@@ -162,18 +175,11 @@ def run(tasks, site, output):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("shard", type=int, choices=range(6))
-    parser.add_argument("round", type=int, choices=range(3))
+    parser.add_argument("shard", choices=SHARDS)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--site", default=ROOT / "site", type=Path)
-    parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--site", type=Path, required=True)
     args = parser.parse_args()
-    tasks = list(schedule(args.round, args.shard))
-    assert len(tasks) in (99, 102)
-    if args.smoke:
-        light = min(cases(), key=lambda case: case["weight_ms"])["id"]
-        tasks = [t for t in schedule(args.round) if t["id"] == light]
-    run(tasks, args.site, args.output)
+    run(list(schedule(args.shard)), args.site, args.output)
 
 
 if __name__ == "__main__":

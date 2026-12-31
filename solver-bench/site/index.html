@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>Stock solver comparison</title>
+<title>Tropical solver comparison</title>
 <script type="module">
 const task = BENCHMARK_TASK;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -21,14 +21,14 @@ async function solve(api, memory) {
         if (workerError) throw Error(workerError);
         const value = api.result();
         if (value) {
-            if (/ (OutOfMemory|SearchQueueCapacityExceeded)$/.test(value)) {
+            if (task.solves !== 1 && / (OutOfMemory|SearchQueueCapacityExceeded)$/.test(value)) {
                 throw Error(value.split(" ").at(-1));
             }
             return { value, bytes: memory.buffer.byteLength };
         }
-        if (performance.now() - start > 360000) {
+        if (performance.now() - start > 480000) {
             api.interrupt();
-            throw Error("solve took more than 360 s");
+            throw Error("solve took more than 480 s");
         }
         await sleep(2);
     }
@@ -52,7 +52,7 @@ try {
     report.readyBytes = memory.buffer.byteLength;
     report.results = [];
     report.results.push(await solve(api, memory));
-    report.results.push(await solve(api, memory));
+    if (task.solves === 2) report.results.push(await solve(api, memory));
 } catch (error) {
     report.error = String(error);
     report.bytes = memory?.buffer.byteLength;

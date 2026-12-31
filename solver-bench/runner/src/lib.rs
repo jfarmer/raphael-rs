@@ -1,5 +1,5 @@
 use raphael_sim::{Action, ActionMask, Settings, SimulationState};
-use raphael_solver::{AtomicFlag, MacroSolver, SolverSettings};
+use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver};
 use web_time::Instant;
 
 #[allow(dead_code)]
@@ -43,7 +43,7 @@ pub fn solve(craft: &str, stop: AtomicFlag) -> String {
     };
     let workers = rayon::current_num_threads();
     let start = Instant::now();
-    let mut solver = MacroSolver::new(spec, Box::new(|_| {}), Box::new(|_| {}), stop);
+    let mut solver = TropicalSolver::new(spec, Box::new(|_| {}), Box::new(|_| {}), stop);
     let result = std::hint::black_box(solver.solve());
     let ns = start.elapsed().as_nanos();
     let stats = solver.runtime_stats();
@@ -64,9 +64,9 @@ pub fn solve(craft: &str, stop: AtomicFlag) -> String {
     };
     format!(
         "{ns} {workers} {} {} {} {}",
-        stats.search_queue_stats.inserted_nodes,
-        stats.search_queue_stats.processed_nodes,
-        stats.quality_ub_stats.values + stats.step_lb_stats.values,
+        stats.generated_labels,
+        stats.expanded_labels,
+        stats.bound_values,
         answer.replace(' ', "")
     )
 }

@@ -1,4 +1,4 @@
-name: Stock solver comparison in Chrome
+name: Tropical table storage on Mac and Chrome
 
 on:
   push:
@@ -8,11 +8,11 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  build-web:
     strategy:
       fail-fast: false
       matrix:
-        version: [local, preview, port]
+        version: [dense, packed, trim, batch, view, size, combined]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -41,15 +41,72 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  solve:
-    needs: build
+  build-mac:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
-        round: [0, 1, 2]
+        version: [dense, packed, trim, batch, view, size, combined]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Build the native benchmark
+        run: |
+          rustup toolchain install
+          python3 -B solver-bench/prepare.py "${{ matrix.version }}" "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          cargo build --release --locked -p solver-bench --bin solver-bench
+          cp target/release/solver-bench "$GITHUB_WORKSPACE/${{ matrix.version }}.bin"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.version }}
+          path: "*.bin"
+          if-no-files-found: error
+          retention-days: 3
+
+  mac:
+    needs: build-mac
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [sample, lookups, layers, T15, S942]
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: solver-bench
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: dist
+          merge-multiple: true
+      - name: Run paired solves in fresh processes
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          chmod +x dist/*.bin
+          python3 -B solver-bench/native.py dist "$SHARD" "mac-$SHARD.jsonl"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: trials-mac-${{ matrix.shard }}
+          path: mac-*.jsonl
+          if-no-files-found: error
+          retention-days: 14
+
+  web:
+    needs: build-web
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [sample, lookups, layers, T15, S942]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,21 +117,38 @@ jobs:
           pattern: wasm-*
           path: dist
           merge-multiple: true
-      - name: Run matched Stock trials in Chrome
+      - name: Run paired solves in a warm browser with fresh memory
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           google-chrome --version
-          python3 -B solver-bench/chrome.py ${{ matrix.shard }} ${{ matrix.round }} web-${{ matrix.shard }}-${{ matrix.round }}.jsonl --site dist
+          python3 -B solver-bench/chrome.py "$SHARD" "web-$SHARD.jsonl" --site dist
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: trials-${{ matrix.shard }}-${{ matrix.round }}
+          name: trials-web-${{ matrix.shard }}
           path: web-*.jsonl
           if-no-files-found: error
           retention-days: 14
 
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the combined DP tables and solver paths
+        run: |
+          rustup toolchain install
+          rustup component add rustfmt
+          cargo fmt --check
+          cargo test --release --locked -p dp-tables
+          cargo test --release --locked -p raphael-solver --lib -- tropical::horizon::bound::tests tropical::view:: tropical::contour::bound::tests
+
   collect:
-    needs: solve
-    if: always() && needs.solve.result != 'skipped'
+    needs: [mac, web]
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -87,16 +161,14 @@ jobs:
           pattern: trials-*
           merge-multiple: true
           path: results
-      - name: Verify the schedule, scores and memory resets
-        run: |
-          cat results/web-*.jsonl > web.jsonl
-          python3 -B solver-bench/check.py web.jsonl | tee report.txt
+      - name: Check pairings, answers, thread counts and WASM memory
+        run: python3 -B solver-bench/check.py results | tee report.txt
         shell: bash
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: chrome-comparison
+          name: storage-comparison
           path: |
-            web.jsonl
+            results/*.jsonl
             report.txt
           retention-days: 14
