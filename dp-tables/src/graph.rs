@@ -239,7 +239,6 @@ impl<N: Node, E> GraphBuilder<N, E> {
         &self.nodes[self.moves.len()..]
     }
 
-    // Keep the cached destination in the row loop, even for moves with two outcomes.
     #[inline]
     fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
         if self.last.0 != to {
@@ -310,8 +309,9 @@ impl<N, E> Clone for Graph<N, E> {
 }
 
 impl<N: Node, E> Graph<N, E> {
-    /// The moves of a node keep the order in which `expand` adds them. `Growing::best_walk` takes the first
-    /// best move, so this order decides ties.
+    /// The graph keeps moves in the order `expand` adds them. For tied scores,
+    /// [`best_walk`](crate::Growing::best_walk) prefers a single outcome to a pair,
+    /// then takes the first move in graph order.
     ///
     /// If two moves of a node are equal, the graph has only the first one. `E` must have everything that
     /// the closures of the later stages read, because moves with equal edges get equal costs, covers
@@ -346,7 +346,7 @@ impl<N: Node, E> Graph<N, E> {
 
     /// Expand one level at a time, calling `expand` in parallel. Then call `append` serially in
     /// discovery order. It may store extra data and must return distinct moves for each node.
-    /// As in [`Self::explore`], move order decides ties.
+    /// [`best_walk`](crate::Growing::best_walk) breaks ties as in [`Self::explore`].
     ///
     /// # Errors
     ///
