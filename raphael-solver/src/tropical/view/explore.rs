@@ -880,7 +880,8 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         let plan = cells.earns(Capped { cap }, |edge| edge.quality)?;
         for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
             let cells = plan.clone().share_budgets(shared);
-            if cells.estimate().peak_bytes > bytes {
+            let estimate = cells.estimate();
+            if estimate.peak_bytes > bytes {
                 refusals.push(Refusal::TooLarge);
                 continue;
             }
@@ -906,6 +907,7 @@ impl<V: Fn(&Craft) -> View + Sync> Explorer<'_, V> {
         let least = budgets.map(|buffs| self.constant(buffs).budget).min();
         least.expect("not empty") + 2 * self.weights.durability[0]
     }
+                estimate,
 }
 
 /// `None` if the table is refused. Another one may still work, so `refusals` gets the reason.
@@ -948,9 +950,11 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
             cells: self.cells,
         }
     }
+    /// The estimate of `cells`.
+    estimate: Estimate,
 
     pub fn estimate(&self) -> Estimate {
-        self.cells.estimate()
+        self.estimate
     }
 
     pub fn fill(self, stop: &AtomicFlag) -> Result<Table<V>, BuildError> {
@@ -962,6 +966,7 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
             cells: self.cells.reserve()?.fill(stop)?,
         })
     }
+            estimate: self.estimate,
 }
 
 /// A filled table and what a lookup needs.
