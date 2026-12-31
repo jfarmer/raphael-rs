@@ -2,12 +2,18 @@
 //! A craft is "cp,durability,progress,quality,base progress,base quality,level,charges,actions,adversarial,full quality required,backload progress".
 //! The bits of actions are 1 Heart and Soul, 2 Quick Innovation, 4 Trained Eye.
 use raphael_sim::{Action, ActionMask, Settings, SimulationState};
-use libproc::pid_rusage::{RUsageInfoV4, pidrusage};
 use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver as Solver, probe};
 use std::time::{Duration, Instant};
 
+/// 0 on other systems.
+#[cfg(target_os = "macos")]
 fn instructions() -> u64 {
+    use libproc::pid_rusage::{RUsageInfoV4, pidrusage};
     pidrusage::<RUsageInfoV4>(std::process::id() as i32).map_or(0, |usage| usage.ri_instructions)
+}
+#[cfg(not(target_os = "macos"))]
+fn instructions() -> u64 {
+    0
 }
 
 fn main() {

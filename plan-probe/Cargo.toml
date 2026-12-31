@@ -6,10 +6,12 @@ edition = "2024"
 [workspace]
 
 [dependencies]
-libproc = "0.15.0"
 rayon = "1.11"
 raphael-sim = { path = "../raphael-sim" }
 raphael-solver = { path = "../raphael-solver" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc = "0.15.0"
 
 [profile.release]
 opt-level = 3
