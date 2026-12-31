@@ -125,3 +125,11 @@ mod tests {
         assert_eq!(maximum_muscle_memory_utilization(&settings(274)), 987);
     }
 }
+
+/// Ends the process if `STOP_AFTER` is `phase`.
+#[cfg(feature = "phases")]
+pub fn end_of_phase(phase: &str) {
+    if std::env::var("STOP_AFTER").is_ok_and(|name| name == phase) {
+        std::process::exit(0);
+    }
+}

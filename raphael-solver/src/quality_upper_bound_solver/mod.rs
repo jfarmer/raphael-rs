@@ -1,3 +1,5 @@
+#[cfg(feature = "reads")]
+mod reads;
 mod solver;
 mod state;
 mod template_graph;
