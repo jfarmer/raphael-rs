@@ -413,7 +413,6 @@ impl<N: Node, C: Encoding> Plan<N, C> {
                         a.raise_to_worse(&b, self.cells, cells);
                     }
                 }
-                self.cells.finish(cells);
             });
     }
 }
