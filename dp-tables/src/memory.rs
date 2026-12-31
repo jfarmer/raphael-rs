@@ -228,15 +228,6 @@ impl<T> Buffer<T> {
         self.items.extend(items.take(more));
     }
 
-    #[inline]
-    pub fn extend_from_slice(&mut self, items: &[T])
-    where
-        T: Copy,
-    {
-        self.assert_room(items.len());
-        self.items.extend_from_slice(items);
-    }
-
     /// Add an item. If there is no room, first move the items to a buffer that is twice as large.
     #[inline]
     pub fn push_or_grow(&mut self, item: T) -> Result<(), OutOfMemory> {
