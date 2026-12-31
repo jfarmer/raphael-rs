@@ -50,7 +50,7 @@ pub struct MacroSolver<'a> {
     interrupt_signal: AtomicFlag,
     last_solve_runtime_stats: MacroSolverStats,
     /// Assume that every state can reach max Quality, and stop after this many processed nodes.
-    #[cfg(feature = "reads")]
+    #[cfg(any(feature = "reads", feature = "skip"))]
     ignore_quality_table: Option<usize>,
     #[cfg(feature = "reads")]
     num_batches: usize,
@@ -69,7 +69,7 @@ impl<'a> MacroSolver<'a> {
             progress_callback,
             interrupt_signal,
             last_solve_runtime_stats: MacroSolverStats::default(),
-            #[cfg(feature = "reads")]
+            #[cfg(any(feature = "reads", feature = "skip"))]
             ignore_quality_table: None,
             #[cfg(feature = "reads")]
             num_batches: 0,
@@ -160,6 +160,24 @@ impl<'a> MacroSolver<'a> {
         let _total_time = ScopedTimer::new("Total Time");
         #[cfg(feature = "phases")]
         crate::utils::end_of_phase("start");
+        #[cfg(feature = "times")]
+        crate::utils::note_time(true);
+        #[cfg(feature = "skip")]
+        if crate::quality_upper_bound_solver::needed::plan()
+            .is_some_and(|plan| plan.all_max_quality)
+        {
+            let initial_state = SimulationState::new(&self.settings.simulator_settings);
+            // No graph and no table.
+            crate::utils::note_time(false);
+            crate::utils::note_time(false);
+            step_lb_solver.precompute()?;
+            crate::utils::note_time(false);
+            self.ignore_quality_table = Some(usize::MAX);
+            let solution = self.do_solve(&quality_ub_solver, &mut step_lb_solver, initial_state);
+            self.ignore_quality_table = None;
+            crate::utils::note_time(false);
+            return Ok(solution?.actions());
+        }
 
         let initial_state = SimulationState::new(&self.settings.simulator_settings);
 
@@ -168,6 +186,8 @@ impl<'a> MacroSolver<'a> {
         drop(timer);
         #[cfg(feature = "phases")]
         crate::utils::end_of_phase("quality");
+        #[cfg(feature = "times")]
+        crate::utils::note_time(false);
 
         // The StepLbSolver is only queried when a state has the potential to reach max_quality.
         // If the quality upper-bound of the initial state is less than max_quality, then no
@@ -183,6 +203,8 @@ impl<'a> MacroSolver<'a> {
         }
         #[cfg(feature = "phases")]
         crate::utils::end_of_phase("steps");
+        #[cfg(feature = "times")]
+        crate::utils::note_time(false);
 
         let timer = ScopedTimer::new("Search");
         let solution = self.do_solve(&quality_ub_solver, &mut step_lb_solver, initial_state);
@@ -193,6 +215,10 @@ impl<'a> MacroSolver<'a> {
             initial_state_quality_ub,
             &solution,
         );
+        #[cfg(feature = "times")]
+        crate::utils::note_time(false);
+        #[cfg(feature = "needed")]
+        quality_ub_solver.record_plan();
         let actions = solution?.actions();
         drop(timer);
 
@@ -252,7 +278,7 @@ impl<'a> MacroSolver<'a> {
                 min_accepted_score,
                 candidate_states: Vec::new(),
                 best_intermediate_solution: None,
-                #[cfg(feature = "reads")]
+                #[cfg(any(feature = "reads", feature = "skip"))]
                 ignore_quality_table: self.ignore_quality_table.is_some(),
             };
 
@@ -336,7 +362,7 @@ struct WorkerData<'main, 'alloc> {
     min_accepted_score: SearchScore,
     candidate_states: Vec<Candidate>,
     best_intermediate_solution: Option<Solution>,
-    #[cfg(feature = "reads")]
+    #[cfg(any(feature = "reads", feature = "skip"))]
     ignore_quality_table: bool,
 }
 
@@ -391,13 +417,13 @@ impl<'main, 'alloc> WorkerData<'main, 'alloc> {
         for action in FULL_SEARCH_ACTIONS {
             if let Ok(state) = use_action_combo(self.settings, state, action) {
                 if !state.is_final(&self.settings.simulator_settings) {
-                    #[cfg(feature = "reads")]
+                    #[cfg(any(feature = "reads", feature = "skip"))]
                     let answer = if self.ignore_quality_table {
                         Some(self.settings.max_quality())
                     } else {
                         self.quality_ub_solver.quality_upper_bound(state)?
                     };
-                    #[cfg(not(feature = "reads"))]
+                    #[cfg(not(any(feature = "reads", feature = "skip")))]
                     let answer = self.quality_ub_solver.quality_upper_bound(state)?;
                     let Some(quality_upper_bound) = answer else {
                         continue;

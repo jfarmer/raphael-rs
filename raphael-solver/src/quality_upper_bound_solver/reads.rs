@@ -16,7 +16,7 @@ struct Lookups {
 /// maximal at a lower CP value and the state was not solved.
 #[derive(Default, Debug)]
 pub struct Reads {
-    offsets: Vec<usize>,
+    pub(super) offsets: Vec<usize>,
     bits: Vec<AtomicU64>,
     lookups: Lookups,
 }
@@ -36,6 +36,21 @@ impl Reads {
         }
     }
 
+    /// Whether every answer was max quality.
+    #[cfg(feature = "needed")]
+    pub fn all_max_quality(&self) -> bool {
+        let Lookups {
+            cannot_finish,
+            below_max_quality,
+            ..
+        } = &self.lookups;
+        cannot_finish.load(Relaxed) == 0 && below_max_quality.load(Relaxed) == 0
+    }
+
+    pub fn looked_up(&self) -> Vec<u64> {
+        self.bits.iter().map(|word| word.load(Relaxed)).collect()
+    }
+
     pub fn record(&self, id: usize, index: usize, answer: Option<u16>, max_quality: u16) {
         let bit = self.offsets[id] + index;
         self.bits[bit / 64].fetch_or(1 << (bit % 64), Relaxed);
@@ -50,7 +65,7 @@ impl Reads {
 
 /// How the states that a state needs are found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Closure {
+pub(super) enum Closure {
     /// Uses the finished table: a state above the CP value where its template becomes maximal is
     /// replaced by the state at that CP value, and only the edges that `solve_state` reads count.
     /// If the replacement reads more edges, this can be more work than `Recursive`.
@@ -62,7 +77,7 @@ enum Closure {
 }
 
 #[derive(Default, Debug, Clone, Copy)]
-struct Work {
+pub(super) struct Work {
     states: u64,
     values: u64,
     edges: u64,
@@ -157,7 +172,10 @@ impl QualityUbSolver<'_> {
 
     /// Calls `visit` for each group and each run of CP values that `precompute` solves together,
     /// last one first.
-    fn for_each_step_reversed(&self, mut visit: impl FnMut(&[usize], std::ops::Range<usize>)) {
+    pub(super) fn for_each_step_reversed(
+        &self,
+        mut visit: impl FnMut(&[usize], std::ops::Range<usize>),
+    ) {
         let lens: Vec<_> = self.curve_counts().collect();
         for group in self.graph.groups().iter().rev() {
             let num_layers = self.num_independent_layers(group);
@@ -206,7 +224,8 @@ impl QualityUbSolver<'_> {
         total
     }
 
-    fn closure(&self, seeds: &[u64], closure: Closure) -> Work {
+    /// Returns the needed states as bits, and their work.
+    pub(super) fn closure(&self, seeds: &[u64], closure: Closure) -> (Vec<u64>, Work) {
         let offsets = &self.reads.offsets;
         let test = |bits: &[u64], bit: usize| bits[bit / 64] >> (bit % 64) & 1 != 0;
         let needed_index = |id: usize, index: usize| match closure {
@@ -224,7 +243,7 @@ impl QualityUbSolver<'_> {
         }
         if closure != Closure::AllEdges {
             // Each state is visited after all states that lead to it.
-            return self.count(|id, index| {
+            let work = self.count(|id, index| {
                 let bit = offsets[id] + index;
                 let is_needed = bit < offsets[id + 1] && test(&bits, bit);
                 is_needed.then(|| {
@@ -234,6 +253,7 @@ impl QualityUbSolver<'_> {
                     })
                 })
             });
+            return (bits, work);
         }
         self.for_each_step_reversed(|group, indices| {
             for &id in group {
@@ -263,18 +283,17 @@ impl QualityUbSolver<'_> {
                 found |= test(&bits, bit);
             }
         }
-        self.count(|id, index| {
+        let work = self.count(|id, index| {
             let bit = offsets[id] + index;
             (bit < offsets[id + 1] && test(&bits, bit))
                 .then(|| self.read_children(id, index, |_, _| {}))
-        })
+        });
+        (bits, work)
     }
 
     /// Call this after the search.
     pub fn count_reads(&self) -> String {
-        let looked_up: Vec<u64> = (self.reads.bits.iter())
-            .map(|word| word.load(Relaxed))
-            .collect();
+        let looked_up = self.reads.looked_up();
         let mut initial = vec![0; looked_up.len()];
         let initial_id = self.graph.get_id(self.initial_state.template).unwrap();
         let initial_index = self.context.curve_index(self.initial_state.cp).unwrap();
@@ -309,13 +328,13 @@ impl QualityUbSolver<'_> {
         for (name, closure) in [("floor", Closure::Floor), ("recursive", Closure::Recursive)] {
             json += &format!(
                 ",\"{name}\":[{},{}]",
-                self.closure(&initial, closure).json(),
-                self.closure(&all, closure).json()
+                self.closure(&initial, closure).1.json(),
+                self.closure(&all, closure).1.json()
             );
         }
         json += &format!(
             ",\"all_edges\":{}",
-            self.closure(&initial, Closure::AllEdges).json()
+            self.closure(&initial, Closure::AllEdges).1.json()
         );
         json
     }

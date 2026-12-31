@@ -11,6 +11,8 @@ pub use macro_solver::MacroSolver;
 
 mod utils;
 pub use utils::AtomicFlag;
+#[cfg(feature = "times")]
+pub use utils::phase_times;
 
 #[cfg(test)]
 pub mod test_utils;
