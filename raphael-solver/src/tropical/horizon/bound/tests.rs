@@ -1,6 +1,7 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::use_action_combo;
+use crate::tropical::contour::quality_with_cp_and_durability;
 use crate::tropical::horizon::reward_in_exact_steps;
 use crate::tropical::{
     CraftSettings, horizon::Label, shared_action::SharedAction, state_block::StateBlock,
@@ -1005,4 +1006,25 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         }
     }
     assert!(lowered > 5 && excluded > 2, "{lowered} {excluded}");
+}
+
+#[test]
+fn contours_table_takes_more_work_than_the_estimate() {
+    let mut s = settings(&[]);
+    let sim = &mut s.simulator_settings;
+    sim.allowed_actions = ActionMask::all().remove(Action::TrainedEye);
+    (sim.max_cp, sim.max_durability) = (600, 60);
+    (sim.max_progress, sim.max_quality) = (7_920, 12_000);
+    (sim.base_progress, sim.base_quality) = (258, 246);
+    let stop = AtomicFlag::new();
+    let quality = quality_with_cp_and_durability;
+    for charges in [0, 2] {
+        s.simulator_settings.stellar_steady_hand_charges = charges;
+        let craft = CraftSettings::new(s).unwrap();
+        let moves = graph(s, Axis::Progress).move_counts();
+        let small_work = PlannedBound::small_work(&s.simulator_settings, &moves);
+        let estimate = PlannedBound::estimate_work(craft, quality, &moves, &stop);
+        let work = PlannedBound::new(craft, quality, &stop).unwrap().work();
+        assert!(small_work < estimate && estimate < work.unwrap());
+    }
 }

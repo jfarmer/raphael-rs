@@ -1,6 +1,6 @@
 //! The function of Contour's table.
 use super::{
-    Craft, Losses, View,
+    ByInnerQuiet, Craft, Losses, View,
     explore::{BoxedView, Merged, Planned, QualityRule, Setup, Table, accepted},
 };
 use crate::{
@@ -8,7 +8,7 @@ use crate::{
     utils::maximum_muscle_memory_utilization,
 };
 use dp_tables::{BLOCK, BuildError, Refusal};
-use raphael_sim::{Settings, TricksOfTheTrade};
+use raphael_sim::{Action, Settings, TricksOfTheTrade};
 use std::num::NonZeroUsize;
 
 // The widths of a column in thousandths of the base progress, the best one first. Most actions are a
@@ -146,13 +146,6 @@ fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
     narrow.into_iter().chain(wide)
 }
 
-/// The columns of the root in a table with the first width.
-pub fn most_columns(settings: &Settings) -> u64 {
-    let width = WIDTHS[0].unsigned_abs() * u32::from(settings.base_progress);
-    let demand = (1000 * u32::from(settings.max_progress)).div_ceil(width);
-    u64::from(demand + 1).next_multiple_of(BLOCK as u64)
-}
-
 pub struct Selection<T> {
     pub accepted: Option<T>,
     /// The reason for each table that was refused before the accepted one.
@@ -177,62 +170,45 @@ fn setup(settings: &Settings) -> Setup {
     }
 }
 
-/// For the experiment: the numbers of a table whose graph has only the actions that help progress.
-pub fn small_numbers(settings: &Settings, kind: u8, quality: QualityRule, stop: &AtomicFlag) {
-    use raphael_sim::Action;
-    dp_tables::probe::note("small", &[]);
-    let mut settings = *settings;
-    settings.stellar_steady_hand_charges = 0;
-    // 1 has one touch, 2 also Innovation and 3 also Great Strides.
-    let added = [
-        Action::BasicTouch,
-        Action::Innovation,
-        Action::GreatStrides,
+fn merged<'g>(
+    setup: &'g Setup,
+    stop: &AtomicFlag,
+    quality: QualityRule,
+) -> Result<Merged<'g, impl Fn(&Craft) -> View + Copy + Send + Sync + use<>>, BuildError> {
+    let settings = &setup.settings;
+    let repair = Durability::new(settings);
+    let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
+    let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
+    Merged::new(setup, view, BUDGET_STEP * repair.per, stop, quality)
+}
+
+/// See `Merged::updates_per_move`. This is for a table with the first width and with only the actions
+/// that make progress cheap. They lead to few nodes. Their walks are also walks of the whole table, so
+/// that table has at least as many columns in each layer.
+pub fn updates_per_move(
+    settings: &Settings,
+    stop: &AtomicFlag,
+    quality: QualityRule,
+) -> Result<ByInnerQuiet, BuildError> {
+    let actions = [
+        Action::BasicSynthesis,
+        Action::CarefulSynthesis,
+        Action::PrudentSynthesis,
+        Action::Groundwork,
+        Action::Veneration,
+        Action::WasteNot,
+        Action::WasteNot2,
     ];
-    let added = &added[..usize::from(kind)];
-    let kept = |combo: &crate::actions::ActionCombo| {
-        !combo.actions().iter().any(|action| {
-            !(added.contains(action) && combo.actions().len() == 1) &&
-            matches!(
-                action,
-                Action::BasicTouch
-                    | Action::StandardTouch
-                    | Action::AdvancedTouch
-                    | Action::PreciseTouch
-                    | Action::RefinedTouch
-                    | Action::PrudentTouch
-                    | Action::PreparatoryTouch
-                    | Action::HastyTouch
-                    | Action::DaringTouch
-                    | Action::ByregotsBlessing
-                    | Action::TrainedFinesse
-                    | Action::TrainedEye
-                    | Action::Reflect
-                    | Action::GreatStrides
-                    | Action::Innovation
-                    | Action::QuickInnovation
-                    | Action::DelicateSynthesis
-                    | Action::Observe
-            )
-        })
-    };
-    let actions = FULL_SEARCH_ACTIONS.into_iter().filter(kept);
     let setup = Setup {
-        settings,
-        actions: actions.map(|combo| combo.actions().to_vec()).collect(),
+        settings: Settings {
+            stellar_steady_hand_charges: 0,
+            ..*settings
+        },
+        actions: actions.map(|action| vec![action]).to_vec(),
         losses: Losses::NONE_AND_ANY,
     };
-    let repair = Durability::new(&settings);
-    let muscle_memory = i32::from(maximum_muscle_memory_utilization(&settings)) + 1;
-    let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
-    let merged = Merged::new(&setup, view, BUDGET_STEP * repair.per, stop, quality);
-    dp_tables::probe::note("small_graph", &[]);
-    let step = WIDTHS[0] * i32::from(settings.base_progress);
-    let numbers = merged.and_then(|merged| merged.numbers(step, stop));
-    let numbers = numbers.unwrap_or_default();
-    let mut values = vec![u64::from(kind)];
-    values.extend(numbers);
-    dp_tables::probe::note("small_numbers", &values);
+    let needs_step = WIDTHS[0] * i32::from(settings.base_progress);
+    merged(&setup, stop, quality)?.updates_per_move(needs_step, stop)
 }
 
 /// Offer `accept` the tables that fit in `bytes`, the tightest one first, until it takes one.
@@ -244,12 +220,8 @@ pub fn select<T>(
     mut accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, BuildError> {
     let setup = setup(settings);
-    let repair = Durability::new(settings);
-    let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
-    let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
     let mut refusals = Vec::new();
-    let merged = Merged::new(&setup, view, BUDGET_STEP * repair.per, stop, quality);
-    if let Some(merged) = accepted(merged, &mut refusals)? {
+    if let Some(merged) = accepted(merged(&setup, stop, quality), &mut refusals)? {
         for (step, width) in widths(settings) {
             let needs_step = step * i32::from(settings.base_progress);
             let accept = |planned: Planned<_>| {

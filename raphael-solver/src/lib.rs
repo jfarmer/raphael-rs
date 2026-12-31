@@ -9,7 +9,6 @@ use step_lower_bound_solver::StepLbSolver;
 mod macro_solver;
 pub use macro_solver::MacroSolver;
 
-pub use dp_tables::probe;
 mod tropical;
 pub use tropical::{Statistics as TropicalSolverStats, TropicalSolver};
 

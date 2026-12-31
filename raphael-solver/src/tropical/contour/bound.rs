@@ -2,12 +2,12 @@
 //! durability in one budget and rounds progress to a grid.
 //! If no table fits, the quality cap is the upper bound of every state.
 use crate::tropical::view::{
-    self, ContourTable, PlannedContour, QualityRule, Selection, contour::CP_STEP,
+    self, ByInnerQuiet, ContourTable, PlannedContour, QualityRule, Selection, contour::CP_STEP,
 };
 use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
-use dp_tables::{BLOCK, BuildError, Refusal, probe};
+use dp_tables::{BLOCK, BuildError, Refusal};
 use raphael_sim::Settings;
 
 pub(in crate::tropical) use view::ColumnWidth;
@@ -26,49 +26,11 @@ impl PlannedBound {
         stop: &AtomicFlag,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
-        for charges in 0..4 {
-            view::contour::small_numbers(&settings.simulator_settings, charges, quality, stop);
-        }
-        probe::note("plan", &[]);
-        probe::set_planning(true);
-        let first = select(settings, quality, stop, Ok);
-        probe::set_planning(false);
-        let first = match first {
-            Ok(first) => first,
-            Err(error) => {
-                let no_solution = matches!(error, SolverException::NoSolution);
-                probe::note("plan_failed", &[u64::from(no_solution)]);
-                probe::record(no_solution.then_some(probe::Answer::NoSolution));
-                return Err(error);
-            }
-        };
-        let planned = Self {
+        let first = select(settings, quality, stop, Ok)?;
+        Ok(Self {
             settings,
             quality,
             first,
-        };
-        let values = [
-            planned.work().unwrap_or(0),
-            planned.width_number(),
-            planned.first.refusals.len() as u64,
-            planned.bytes() as u64,
-        ];
-        probe::note("planned", &values);
-        probe::record(Some(match planned.work() {
-            Some(updates) => probe::Answer::Fits {
-                updates,
-                width: planned.width_number(),
-            },
-            None => probe::Answer::NoTable,
-        }));
-        Ok(planned)
-    }
-
-    /// 0 if no table fits, 1 for narrow columns and 2 for wide ones.
-    fn width_number(&self) -> u64 {
-        self.column_width().map_or(0, |width| match width {
-            ColumnWidth::Narrow => 1,
-            ColumnWidth::Wide => 2,
         })
     }
 
@@ -83,19 +45,34 @@ impl PlannedBound {
     }
 
     /// Filling a table of this bound seldom takes fewer cell updates than this. The table has at
-    /// least `BLOCK` columns in every layer. `moves` is the number of moves in the graph of
-    /// Horizon, which is similar, but merges the nodes for each number of unused charges. There are
-    /// only some of these nodes before a charge is used, so those do not count.
-    pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> u64 {
+    /// least `BLOCK` columns in every layer. The graph of Horizon is similar, but merges the nodes
+    /// for each number of unused charges. There are only some of these nodes before a charge is
+    /// used, so those do not count.
+    pub(in crate::tropical) fn small_work(sim: &Settings, moves: &ByInnerQuiet) -> u64 {
         let layers = i32::from(sim.max_cp) / CP_STEP;
         let charges = sim.stellar_steady_hand_charges.max(1);
-        let small = moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64;
-        if probe::mode() == probe::Mode::Early {
-            // Many layers need far fewer columns than the root.
-            small.max(small / BLOCK as u64 * view::contour::most_columns(sim) * 3 / 10)
-        } else {
-            small
-        }
+        moves.iter().sum::<u64>() * u64::from(charges) * BLOCK as u64 * layers as u64
+    }
+
+    /// An estimate of `work` that takes much less time than a plan. It is usually too low, because
+    /// Contour has more moves than Horizon and `view::updates_per_move` leaves out progress. It can
+    /// be too high for a craft with so few CP that it cannot reach many of the nodes, or if the
+    /// table with the first width is too large. Return 0 if there is no estimate.
+    pub(in crate::tropical) fn estimate_work(
+        settings: CraftSettings,
+        quality: QualityRule,
+        moves: &ByInnerQuiet,
+        stop: &AtomicFlag,
+    ) -> u64 {
+        let sim = &settings.simulator_settings;
+        let Ok(updates) = view::updates_per_move(sim, stop, quality) else {
+            return 0;
+        };
+        let updates = updates
+            .iter()
+            .zip(moves)
+            .map(|(updates, moves)| updates * moves);
+        u64::from(sim.stellar_steady_hand_charges.max(1)) * updates.sum::<u64>()
     }
 
     /// The memory that `build` needs for the table and for filling it.
@@ -122,9 +99,7 @@ impl PlannedBound {
     ) -> Result<(BuiltBound, Vec<Refusal>), SolverException> {
         let mut fill = |planned: PlannedContour| {
             let cells = planned.table.estimate().cells;
-            probe::note("fill", &[]);
             let table = planned.table.fill(stop)?;
-            probe::note("filled", &[cells as u64]);
             stats.bound_values = stats.bound_values.saturating_add(cells);
             Ok(table)
         };

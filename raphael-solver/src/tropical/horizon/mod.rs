@@ -31,7 +31,6 @@ use durability::{DurabilityGraph, ProgressInSteps};
 use length::FixedLength;
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
-use dp_tables::probe;
 use settings::{CapExcluded, HorizonSettings};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -413,11 +412,8 @@ fn quality_bound_is_due(
         return Ok(false);
     }
     // If no table fits then the bound costs nothing, and `search` stops once its work slows.
-    let table_work = query.quality_bound_work(4)?;
-    let due = table_work.is_none_or(|table_work| work >= table_work);
-    let small = (small as u64).saturating_mul(UPDATES_PER_LABEL);
-    probe::note("due", &[work, small, table_work.unwrap_or(0), due.into()]);
-    Ok(due)
+    let table_work = query.quality_bound_work()?;
+    Ok(table_work.is_none_or(|table_work| work >= table_work))
 }
 
 /// The labels of a length that has no solution. The durability table can be built in the middle of
@@ -496,7 +492,6 @@ impl<'a> HorizonSolver<'a> {
             && self.timing == BoundTiming::BeforeLength
             && self.query.quality_bound_column_width()? == Some(ColumnWidth::Wide)
         {
-            probe::note("wide", &[steps.get().into(), stats.expanded_labels as u64]);
             self.timing = BoundTiming::AfterEqualWork;
         }
         let due = expensive && self.timing == BoundTiming::BeforeLength;
@@ -510,11 +505,6 @@ impl<'a> HorizonSolver<'a> {
         let quality = self
             .query
             .build_quality_bound(other, &mut self.bound, stats)?;
-        let reason = u64::from(stalled)
-            | u64::from(self.bound.stopped_early) << 1
-            | u64::from(due) << 2;
-        let excluded = !quality.root_may_reach_cap();
-        probe::note("built", &[reason, excluded.into(), quality.has_table().into()]);
         Ok(!quality.root_may_reach_cap() || stalled && !quality.has_table())
     }
 
@@ -554,11 +544,13 @@ impl<'a> HorizonSolver<'a> {
     ) -> Result<Option<Bound>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
         let craft = query.settings();
+        let estimate = OnceCell::new();
         // The search retries a failed estimate when it needs Contour's bound.
-        let contour_is_cheaper = |work| {
+        let contour_is_cheaper = |work, moves: &_| {
             craft.allow_non_max_quality_solutions
+                && work > *estimate.get_or_init(|| query.estimate_quality_bound_work(moves))
                 && query
-                    .quality_bound_work(1)
+                    .quality_bound_work()
                     .map_or(true, |cost| cost.is_some_and(|cost| cost <= work))
         };
         match Bound::build(

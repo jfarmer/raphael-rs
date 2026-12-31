@@ -20,7 +20,6 @@ pub mod label_list;
 mod layout;
 pub mod memory;
 mod most_cover;
-pub mod probe;
 #[cfg(test)]
 mod plain;
 mod reach;

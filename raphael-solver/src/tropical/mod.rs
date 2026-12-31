@@ -104,14 +104,7 @@ impl<'a> TropicalSolver<'a> {
             contour::quality_with_cp_and_durability,
         )?;
         let stats = &mut self.last_solve_runtime_stats;
-        let solved = horizon::shortest_at_full_quality(&query, stats);
-        let outcome = match &solved {
-            Ok(HorizonResult::Solved(_)) => 1,
-            Ok(HorizonResult::Handoff) => 2,
-            Err(_) => 3,
-        };
-        dp_tables::probe::note("horizon_end", &[outcome]);
-        let winner = match solved? {
+        let winner = match horizon::shortest_at_full_quality(&query, stats)? {
             HorizonResult::Solved(candidate) => candidate,
             HorizonResult::Handoff => contour::best_at_any_length(&mut query, stats)?,
         };
