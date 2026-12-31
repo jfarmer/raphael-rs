@@ -89,6 +89,9 @@ jobs:
     if: contains(github.event.head_commit.message, '[web]')
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      matrix:
+        version: [base, new]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -104,20 +107,20 @@ jobs:
           for x in *.tar.gz; do tar -xzf "$x" --strip-components=1; done
           echo "$PWD" >> "$GITHUB_PATH"
           echo "$PWD/bin" >> "$GITHUB_PATH"
-      - name: Build the versions
+      - name: Build the version
+        env:
+          VERSION: ${{ matrix.version }}
         run: |
           rustup toolchain install
-          git worktree add ../base "$BASE"
-          git worktree add ../new "$(cat horizon-probe/new-commit)"
-          web-bench/build.sh base ../base
-          web-bench/build.sh new ../new
-          cp -r web-bench/site/base web-bench/site/base-again
+          [ "$VERSION" = base ] && commit=$BASE || commit=$(cat horizon-probe/new-commit)
+          git worktree add ../solver "$commit"
+          web-bench/build.sh "$VERSION" ../solver
           sha256sum web-bench/site/*/*.wasm
-      - run: python3 web-bench/bench.py 0 1 trial
+          python3 web-bench/bench.py trial "$VERSION"
       - uses: actions/upload-artifact@v7
         with:
-          name: site
-          path: web-bench/site
+          name: site-${{ matrix.version }}
+          path: web-bench/site/${{ matrix.version }}
           retention-days: 7
 
   solve:
@@ -127,16 +130,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: site
-          path: web-bench/site
-      - run: python3 web-bench/bench.py ${{ matrix.part }} 8 results-${{ matrix.part }}.jsonl
+          name: site-base
+          path: web-bench/site/base
+      - uses: actions/download-artifact@v8
+        with:
+          name: site-new
+          path: web-bench/site/new
+      - run: cp -r web-bench/site/base web-bench/site/base-again
+      - run: python3 web-bench/bench.py ${{ matrix.part }} 16 results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:

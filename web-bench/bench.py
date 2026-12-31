@@ -1,8 +1,7 @@
 """bench.py <job> <jobs> <output>: solves its share of `crafts.txt` with each version in headless Chrome.
-bench.py 0 1 trial: solves four crafts, and fails unless the answers are equal.
+bench.py trial <version>: solves four crafts with one version, and fails unless every solve finishes.
 
-Every version of every craft opens a new Chrome with an empty profile, and solves the craft at least twice on one
-page. The versions run one after the other, and the first one rotates from craft to craft.
+Every version of every craft opens a new Chrome with an empty profile, and solves the craft twice on one page. The versions run one after the other, and the first one rotates from craft to craft.
 """
 import http.server, json, os, platform, random, shutil, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -12,8 +11,10 @@ HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
 VERSIONS = ("base", "new", "base-again")
 TRIAL = ["638,80,1246,2852,252,348,80,0,0,0,0,0", "649,70,696,999,832,1127,100,0,4,0,0,0", "431,80,12672,600,221,223,100,0,0,0,0,0", "655,50,9800,27900,261,280,100,0,3,0,0,0"]
-# At most this many solves for each page. All after the second only run while the page is under 2 s.
-RUNS = 6
+# Solves for each page. `report.py` reads the first and the second.
+RUNS = 2
+# Seconds for starting Chrome and loading a page, on average. `share` adds them to the time of each page.
+START = 0.85
 # Seconds for one solve.
 LIMIT = 120
 # Milliseconds. Chrome is still busy when a page has just loaded.
@@ -117,34 +118,53 @@ def cpu():
     return names[0] if names else platform.processor()
 
 
-def main(job, jobs, output):
-    """Each job takes every `jobs`-th craft of `crafts.txt`, which is sorted by type. The versions come first equally often in the
-    list, and in each type as far as 50 crafts allow."""
+def share(job, jobs):
+    """The place in `crafts.txt`, type and craft of the crafts for this job. The third column of `crafts.txt` is the time of both
+    solves in an earlier run. The slowest craft goes first, always to the job with the least work so far."""
     crafts = [x.split() for x in (HERE / "crafts.txt").read_text().splitlines()]
-    mine = list(enumerate(crafts))[job::jobs]
-    random.Random(job).shuffle(mine)
+    work, mine = [0] * jobs, []
+    for place, (group, craft, seconds) in sorted(enumerate(crafts), key=lambda x: -float(x[1][2])):
+        least = work.index(min(work))
+        work[least] += float(seconds) + START
+        if least == job:
+            mine.append((place, (group, craft)))
+    return mine
+
+
+def start_server():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_port
+
+
+def trial(version):
+    port = start_server()
+    for craft in TRIAL:
+        reply = solve(port, version, craft, RUNS, WAIT)
+        print(craft, version, reply, flush=True)
+        assert reply["end"] == "finished" and len(set(reply["answers"])) == 1
+
+
+def main(job, jobs, output):
+    """`crafts.txt` is sorted by type. The versions come first equally often in the list, and in each type as far as 50 crafts allow."""
+    mine = share(job, jobs)
+    random.Random(job).shuffle(mine)
+    port = start_server()
     machine = dict(cpu=cpu(), cpus=os.cpu_count(), job=job)
     # The first start of Chrome on a machine is slow, so its result is not kept.
-    solve(server.server_port, "base", TRIAL[0], RUNS, WAIT)
-    if output == "trial":
-        for craft in TRIAL:
-            done = {version: solve(server.server_port, version, craft, RUNS, WAIT) for version in VERSIONS}
-            for version, reply in done.items():
-                print(craft, version, reply, flush=True)
-            assert all(x["end"] == "finished" for x in done.values())
-            assert len({a for x in done.values() for a in x["answers"]}) == 1
-        return
+    solve(port, "base", TRIAL[0], RUNS, WAIT)
     with open(output, "w") as out:
         for i, (place, (group, craft)) in enumerate(mine):
             first = place % len(VERSIONS)
             for position, version in enumerate(VERSIONS[first:] + VERSIONS[:first]):
-                reply = solve(server.server_port, version, craft, RUNS, WAIT)
+                reply = solve(port, version, craft, RUNS, WAIT)
                 out.write(json.dumps(dict(craft=craft, group=int(group), version=version, position=position, **reply, **machine)) + "\n")
                 out.flush()
                 print(f"{i + 1}/{len(mine)} {version:10} {craft}: {reply['end'][:200]} {[round(s, 4) for s in reply['seconds']]}", flush=True)
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3])
+    if sys.argv[1] == "trial":
+        trial(sys.argv[2])
+    else:
+        main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3])
