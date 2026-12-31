@@ -100,7 +100,7 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
         };
         let plan = quality
             .layout_at(terms.progress_step, &scratch)
-            .and_then(|shape| shape.merge_equal().earns(cells, |action| action.quality));
+            .and_then(|shape| shape.earns(cells, |action| action.quality));
         let plan = match plan {
             Ok(plan) => plan,
             Err(BuildError::Refused(refusal)) => {

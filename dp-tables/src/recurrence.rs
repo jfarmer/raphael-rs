@@ -357,7 +357,6 @@ type Records = Vec<(Cost, Cover)>;
 
 /// The moves available at one node.
 pub struct Alternatives<'a, N, E> {
-    node: N,
     graph: &'a Graph<N, E>,
     moves: &'a [Outcomes<(NodeId, EdgeId)>],
     records: &'a mut Records,
@@ -381,10 +380,6 @@ impl<'a> Add<Best<'a, ()>> for One {
 }
 
 impl<'a, N: Node, E> Alternatives<'a, N, E> {
-    pub fn node(&self) -> N {
-        self.node
-    }
-
     /// Maximize over moves, taking the worse result of a paired move.
     /// The closure describes each outcome exactly once in graph order.
     pub fn best<F>(self, mut value: impl FnMut(Transition<'_, N, E>) -> Term<N, F>) -> Best<'a, F> {
@@ -426,9 +421,8 @@ impl<N: Node, E, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
         records
             .try_reserve_exact(parts.edges.len())
             .map_err(|_| Refusal::OutOfMemory)?;
-        for (index, (&node, moves)) in parts.nodes.iter().zip(parts.moves.iter()).enumerate() {
+        for (index, moves) in parts.moves.iter().enumerate() {
             let best = rule(Alternatives {
-                node,
                 graph: self.graph,
                 moves,
                 records: &mut records,
@@ -459,8 +453,7 @@ impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K, i32> {
             Budget,
             Demand,
             fn(N, Remaining, Demand) -> Continuation<N>,
-        ) -> Best<'_, Stop<EXACT>>
-        + Sync,
+        ) -> Best<'_, Stop<EXACT>>,
     ) -> Result<Recurrence<N, E>, BuildError> {
         let demand = self.demand;
         self.record(demand, |moves| rule(moves, Budget(0), Demand(0), next))
@@ -475,8 +468,7 @@ impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
             Alternatives<'_, N, E>,
             Budget,
             fn(N, Remaining) -> Continuation<N>,
-        ) -> Best<'_, F>
-        + Sync,
+        ) -> Best<'_, F>,
     ) -> Result<Recurrence<N, E>, BuildError> {
         self.record(0, |moves| {
             rule(moves, Budget(0), |n, left| next(n, left, Demand(0)))

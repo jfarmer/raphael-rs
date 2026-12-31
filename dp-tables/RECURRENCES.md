@@ -680,7 +680,7 @@ impl<'g, N: Node, E, K> Budgeted<'g, N, E, K> {
     pub fn max_plus<F: Completion>(
         self,
         rule: impl Fn(Alternatives<'_, N, E>, Budget,
-                      fn(N, Remaining) -> Continuation<N>) -> Best<'_, F> + Sync,
+                      fn(N, Remaining) -> Continuation<N>) -> Best<'_, F>,
     ) -> Result<Recurrence<N, E>, BuildError>;
 }
 
@@ -689,7 +689,7 @@ impl<N: Node, E, K> Budgeted<'_, N, E, K, i32> {
         self,
         rule: impl Fn(Alternatives<'_, N, E>, Budget, Demand,
                       fn(N, Remaining, Demand) -> Continuation<N>)
-                      -> Best<'_, Stop<EXACT>> + Sync,
+                      -> Best<'_, Stop<EXACT>>,
     ) -> Result<Recurrence<N, E>, BuildError>;
 }
 
@@ -716,7 +716,7 @@ impl<N, E> Shape<N, E> {
   rule returns `Refusal::InvalidRule { node }`.
 - `moves.best` visits every outcome of the current node once. Its
   closure cannot filter or introduce transitions. Express those choices
-  when building the graph. `moves.node()` gives the source.
+  when building the graph.
 
 ## What runs when
 

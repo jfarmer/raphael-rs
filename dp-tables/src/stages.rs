@@ -516,8 +516,8 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         vec_bytes(&self.owners) + self.rows.bytes() + self.layout.bytes() + moves
     }
 
-    /// The memory of the costs and the covers. All shapes that `stand_in` and `merge_equal` make from
-    /// the same shape share it, so a solver that adds up several shapes counts it once.
+    /// The memory of the costs and the covers. All shapes that `stand_in` makes from the same
+    /// shape share it, so a solver that adds up several shapes counts it once.
     pub fn cost_and_cover_bytes(&self) -> usize {
         vec_bytes(&self.limits)
     }
@@ -536,14 +536,8 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         cells.saturating_mul(size_of::<C::Cell>())
     }
 
-    /// The number of moves that a fill reads for each amount of budget. A move with two outcomes counts
-    /// twice.
-    pub fn move_count(&self) -> usize {
-        let nodes = self.rows.nodes.iter();
-        nodes.map(|&node| self.move_count_of(node)).sum()
-    }
-
-    /// `move_count` for one row.
+    /// The number of moves that a fill reads in one row for each amount of budget. A move with two
+    /// outcomes counts twice.
     fn move_count_of(&self, node: NodeId) -> usize {
         let moves = self.possible_moves(node, self.rows.row_layers(node));
         moves.map(|outcomes| outcomes.as_slice().len()).sum()
@@ -563,67 +557,6 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     pub fn cells_per_budget(&self) -> usize {
         let cells = self.layout.group_cells().max();
         cells.expect("a table has a layer")
-    }
-
-    /// Nodes share a row if their moves have equal edges, costs and covers and lead to nodes that
-    /// share a row. No bound changes if every amount of budget has its own cells. With
-    /// `Plan::share_budgets`, the row can need a higher amount of budget than one of its nodes does
-    /// alone. The bound of that node can then be higher, but it is still an upper bound.
-    ///
-    /// The scores are not known yet, but equal edges get equal scores, so all plans of the new shape
-    /// have the same rows. `E` should have only what the closures read, because any other difference
-    /// keeps rows apart.
-    ///
-    /// The nodes of a row have the same shift, see `equal_nodes`. Their last layers can differ, and
-    /// each `Place` keeps the one of its node.
-    #[must_use]
-    pub fn merge_equal(&self) -> Self
-    where
-        E: Eq,
-    {
-        let classes = self.equal_nodes();
-        // A move that a node never has the budget for can lead out of the scope. The node with the
-        // highest last layer has the budget for every move that the others do.
-        let mut best: Vec<Option<NodeId>> = vec![None; classes.len()];
-        let last = |&node: &NodeId| self.rows.row_layers(node).last;
-        for &node in &self.rows.nodes {
-            let best = &mut best[classes[node.0 as usize] as usize];
-            if best.is_none_or(|best| last(&node) > last(&best)) {
-                *best = Some(node);
-            }
-        }
-        let owners = classes.iter().zip(&self.owners);
-        let owners = owners.map(|(&class, &owner)| best[class as usize].unwrap_or(owner));
-        self.with_owners(owners.collect(), &self.rows.node_layers())
-    }
-
-    /// The class of each node. The nodes of a class have the same shift, and equal moves to nodes of the
-    /// same classes.
-    fn equal_nodes(&self) -> Vec<u32>
-    where
-        E: Eq,
-    {
-        let moves = |node: usize| self.graph.parts.moves.of(self.owners[node]);
-        let edges = |node| moves(node).iter().flat_map(Outcomes::as_slice);
-        let nodes = self.owners.len();
-        // Split the nodes by everything except the nodes that their moves lead to.
-        let limits = |node| {
-            moves(node).iter().map(|outcomes| {
-                outcomes.map(|(_, EdgeId(edge))| {
-                    let (cost, cover) = self.limits[edge as usize];
-                    let can_end = cover.end == End::Allowed;
-                    (cost.spends, cost.needs, cover.demand, can_end)
-                })
-            })
-        };
-        let shift = |node: usize| self.rows.places[node].map(|place| place.layers.shift);
-        let classes = split(nodes, limits, |a, b| {
-            let mut pairs = edges(a).zip(edges(b));
-            shift(a) == shift(b)
-                && pairs.all(|(&(_, a), &(_, b))| self.graph.edge(a) == self.graph.edge(b))
-        });
-        let (classes, _) = split_by_children(classes, |node| edges(node).map(|&(to, _)| to));
-        classes
     }
 
     /// CLAIM by the solver: `stand_in(s)` is worth at least as much as `s`. The row of `s` is

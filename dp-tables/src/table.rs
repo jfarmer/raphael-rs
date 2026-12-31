@@ -557,12 +557,6 @@ impl<N: Node, C: Encoding> Table<N, C> {
         })
     }
 
-    /// See [Self::row].
-    #[inline]
-    pub fn bounds(&self, place: Place, budget: i32) -> Bounds<'_, C> {
-        self.row(place, budget)
-    }
-
     /// The positions with one node and one budget, for a search that reads several of them together.
     ///
     /// # Panics
@@ -738,16 +732,10 @@ impl<C: Encoding> Bounds<'_, C> {
     pub fn upper8(&self, demand: X8, no_walk: C::Score) -> [C::Score; 8] {
         demand.map(|demand| self.bound(demand, no_walk))
     }
-
-    /// See [Self::upper8].
-    #[inline]
-    pub fn bounds_x8(&self, demand: X8, no_walk: C::Score) -> [C::Score; 8] {
-        self.upper8(demand, no_walk)
-    }
 }
 
 impl Bounds<'_, Points> {
-    /// `bounds_x8` for the inner loop of a search that reads many tables with the same demands. Each
+    /// [Self::upper8] for the inner loop of a search that reads many tables with the same demands. Each
     /// demand must be from 0 to the one of the root. If there is no complete walk, the value is
     /// some number below half of `Points::no_walk`, which is negative.
     #[inline]
