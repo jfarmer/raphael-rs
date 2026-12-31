@@ -289,26 +289,31 @@ impl Label {
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
 fn prune(labels: &[Label]) -> Result<Vec<Label>, TryReserveError> {
-    let sorted = Sorted::new(labels)?;
+    let Sorted { mut order, effects } = Sorted::new(labels)?;
     let slowest = labels.iter().map(|x| usize::from(x.slow_steps)).max();
     let slowest = slowest.unwrap_or(0);
-    let mut kept: Vec<Label> = Vec::new();
-    kept.try_reserve_exact(labels.len())?;
     // best[t] is one more than the greatest quality of the earlier labels of this group with at
     // most t slow steps, or zero if there are none.
     let mut best = [0u32; u8::MAX as usize + 1];
-    for group in sorted.groups() {
-        best[..=slowest].fill(0);
-        let first = kept.len();
-        for x in group {
+    let mut used = 0;
+    for range in effects {
+        let mut group = used;
+        for i in range {
+            let x = order[i];
+            if used == group
+                || order[used - 1].progress_and_durability() != x.progress_and_durability()
+            {
+                group = used;
+                best[..=slowest].fill(0);
+            }
             let t = usize::from(x.slow_steps());
             let q = 1 + u32::from(x.quality());
-            let label = &labels[x.index()];
+            let term = |x: Packed| labels[x.index()].term();
             // `best` holds only `quality`, which is enough to cover a label without
             // `unreliable_quality`. For the others, look for one label that covers both.
             if best[t] >= q
                 && (x.unreliable_quality() == 0
-                    || (kept[first..].iter().rev()).any(|y| y.term().covers(label.term())))
+                    || (order[group..used].iter().rev()).any(|&y| term(y).covers(term(x))))
             {
                 continue;
             }
@@ -318,9 +323,13 @@ fn prune(labels: &[Label]) -> Result<Vec<Label>, TryReserveError> {
                 }
                 *y = q;
             }
-            kept.push(*label);
+            order[used] = x;
+            used += 1;
         }
     }
+    let mut kept = Vec::new();
+    kept.try_reserve_exact(used)?;
+    kept.extend(order[..used].iter().map(|x| labels[x.index()]));
     Ok(kept)
 }
 
@@ -410,13 +419,6 @@ impl Sorted {
             order[range.clone()].sort_unstable();
         }
         Ok(Self { order, effects })
-    }
-
-    /// The labels of each `Label::key`.
-    fn groups(&self) -> impl Iterator<Item = &[Packed]> {
-        let key = |x: &Packed| x.progress_and_durability();
-        (self.effects.iter())
-            .flat_map(move |range| self.order[range.clone()].chunk_by(move |a, b| key(a) == key(b)))
     }
 }
 
