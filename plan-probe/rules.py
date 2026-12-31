@@ -1,12 +1,10 @@
-"""rules.py <count runs...>: who asked for the unused plans, the stages of a plan, and whether early numbers give the same answers."""
+"""rules.py <folder> <count|time> [charges]: who asked for the unused plans, the stages of a plan, and whether early numbers give the same answers."""
 import collections,statistics as st,sys
 from read import *
-from sum import UNUSED
 STAGES=['explore','make_graph','merge_equal','record_rule','node_layers','node_order','width','round_covers','rows','row_order','pack_moves','merge_rows','reach','strips','cell_bytes','earns','estimate','rest']
 G=1e9; pct=lambda v,q:sorted(v)[min(len(v)-1,int(q*len(v)))]
-D={}
-for f in sys.argv[1:]: D|=load(f,2)
-D={c:s for c,(r,x,s) in D.items() if s}; P=[(c,s,p) for c,s in D.items() for p in s.plans]; U=[x for x in P if x[2].fate in UNUSED]; W=[x for x in P if x[2].fate=='filled']
+folder,prefix=sys.argv[1:3]; charges=len(sys.argv)>3
+D={c:s for c,(g,s) in load(folder,prefix,1,2 if prefix=='count' else 1).items() if (g=='charges list')==charges}; P=[(c,s,p) for c,s in D.items() for p in s.plans]; U=[x for x in P if x[2].fate in UNUSED]; W=[x for x in P if x[2].fate=='filled']
 total=sum(s.total for s in D.values()); print(sys.argv[1:],len(D),'crafts,',len(P),'plans,',len(U),'unused,',len(W),'filled; all solves',round(total/G,1),'G')
 print('\nUnused plans by the caller that asked first, what became of them, and who ended the solve')
 C=collections.defaultdict(list)
@@ -19,7 +17,7 @@ for c,s,p in P:
 print('  ',dict(A)); print('   questions per craft that asks',collections.Counter(len(s.enough) for _,s,p in P if p.caller==1).most_common(8))
 print('   column width: wide',sum(s.wide is not None for s in D.values()),'; asked',sum(any(a[0]==2 for a in s.asks) for s in D.values()))
 print('   the later question about the search (work of the search):',sum(bool(s.due) for s in D.values()),'crafts ask,',sum(any(v[3] for v in s.due) for s in D.values()),'get yes')
-print('\nStages, G instructions and share'); 
+print('\nStages, G (instructions or ns) and share'); 
 for name,X in (('unused',U),('filled',W)):
     t=sum(p.total for *_,p in X) or 1; a=0; print('  ',name,round(t/G,2))
     for n in STAGES:
@@ -79,3 +77,18 @@ for f in (1,1.5,2,3,4,5,6,8,10,15,20,1e9):
     avoided=[(c,s,p) for c,s,p in qs if p.fate in UNUSED and all(v[0]<=f*v[1] for v in s.enough) and not s.due and not any(a[0]==2 for a in s.asks)]
     wrong=[(c,s,p) for c,s,p in qs if any(v[2] and v[0]<=f*v[1] for v in s.enough)]
     print(f'   x {f:<6g} avoids {len(avoided):5} unused plans, {sum(p.total for *_,p in avoided)/G:8.2f} G; wrong "no" on {len(wrong)} crafts, which take {sum(s.total for _,s,_ in wrong)/G:.1f} G')
+print('\nThe same with small_work x columns / 8 (all columns at the finest width that is tried first)')
+def big(c,s,p): return way(s,c)*cols(demand(p,p.widths[0]['step']))/8
+for f in (.1,.15,.2,.25,.3,.35,.4,.45,.5,.6,.7,.85):
+    avoided=[(c,s,p) for c,s,p in qs if p.fate in UNUSED and all(v[0]<=max(v[1],f*big(c,s,p)) for v in s.enough) and not s.due and not any(a[0]==2 for a in s.asks)]
+    wrong=[(c,s,p) for c,s,p in qs if any(v[2] and v[0]<=f*big(c,s,p) for v in s.enough)]
+    print(f'   x {f:<5g} avoids {len(avoided):5} unused plans, {sum(p.total for *_,p in avoided)/G:8.2f} G of {sum(p.total for *_,p in qs if p.fate in UNUSED)/G:.2f}; wrong "no" on {len(wrong)} crafts, which take {sum(s.total for _,s,_ in wrong)/G:.1f} G')
+print('\nAfter the graph (sketch): "no" if the work is under f x sketch, "yes" from the sketch on, else plan on. Saves the rest of the plan')
+for f in (.1,.2,.3,.4,.5,.6,.7,.8,.9,1):
+    late=lambda p:sum(p.stages.get(n,0) for n in STAGES[6:]); sk=lambda p:sketch(p)[0]
+    saved=[(c,s,p) for c,s,p in qs if p.fate in UNUSED and p.width and all(v[0]<=f*sk(p) for v in s.enough)]
+    wrong=[(c,s,p) for c,s,p in qs if p.width and any(v[2] and v[0]<=f*sk(p) for v in s.enough)]
+    print(f'   x {f:<4g} saves {sum(late(p) for *_,p in saved)/G:8.2f} G on {len(saved)} unused plans; wrong "no" on {len(wrong)}')
+print('\nNearest questions: work / real updates at the last "no" and the first "yes"')
+no=sorted((max(v[0]/p.work for v in s.enough if not v[2]),c) for c,s,p in qs if p.width and any(not v[2] for v in s.enough)); yes=sorted((min(v[0]/p.work for v in s.enough if v[2]),c) for c,s,p in qs if p.width and any(v[2] for v in s.enough))
+print('   last no: ',[round(pct([x for x,_ in no],q),2) for q in(0,.1,.25,.5,.75,.9,1)]); print('   first yes:',[round(pct([x for x,_ in yes],q),2) for q in(0,.1,.25,.5,.75,.9,1)] if yes else None)

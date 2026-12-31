@@ -146,6 +146,13 @@ fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
     narrow.into_iter().chain(wide)
 }
 
+/// The columns of the root in a table with the first width.
+pub fn most_columns(settings: &Settings) -> u64 {
+    let width = WIDTHS[0].unsigned_abs() * u32::from(settings.base_progress);
+    let demand = (1000 * u32::from(settings.max_progress)).div_ceil(width);
+    u64::from(demand + 1).next_multiple_of(BLOCK as u64)
+}
+
 pub struct Selection<T> {
     pub accepted: Option<T>,
     /// The reason for each table that was refused before the accepted one.

@@ -4,8 +4,52 @@ use std::{
         Mutex, OnceLock,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
-    time::Instant,
 };
+use web_time::Instant;
+
+/// How a solve treats Contour's plan. All of them are in one program, so that their code is the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Base,
+    /// Answers questions about the plan with what the last plan of the process gave. Makes a plan only
+    /// for a table that is filled.
+    Replay,
+    /// Horizon asks for a plan only once its work reaches a larger number that is known without a plan.
+    Early,
+}
+
+/// What a plan answers: the cell updates and the width of the columns (1 narrow, 2 wide), `None` if no
+/// table fits, or a proof that there is no solution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Fits { updates: u64, width: u64 },
+    NoTable,
+    NoSolution,
+}
+
+static MODE: Mutex<Mode> = Mutex::new(Mode::Base);
+static ANSWER: Mutex<Option<Answer>> = Mutex::new(None);
+
+pub fn set_mode(mode: Mode) {
+    *MODE.lock().unwrap() = mode;
+}
+
+pub fn mode() -> Mode {
+    *MODE.lock().unwrap()
+}
+
+pub fn record(answer: Option<Answer>) {
+    *ANSWER.lock().unwrap() = answer;
+}
+
+/// The recorded answer with `Mode::Replay`. `None` if there is none, for example in the first solve.
+pub fn replayed() -> Option<Answer> {
+    if mode() == Mode::Replay {
+        *ANSWER.lock().unwrap()
+    } else {
+        None
+    }
+}
 
 pub struct Entry {
     pub name: &'static str,
@@ -49,6 +93,38 @@ pub fn stage(name: &'static str) {
     if PLANNING.load(Relaxed) {
         note(name, &[]);
     }
+}
+
+/// What the solve decided. Leaves out `small_work`, which `Mode::Early` changes.
+pub fn decisions(log: &[Entry]) -> String {
+    let mut text = String::new();
+    for Entry { name, values, .. } in log {
+        let mut values = values.clone();
+        match *name {
+            "first_tables" => _ = values.remove(3),
+            "wide" | "built" | "filled" | "horizon_end" => {}
+            _ => continue,
+        }
+        text += &format!("{name}{values:?};").replace(' ', "");
+    }
+    text
+}
+
+/// The number of plans and their time in seconds.
+pub fn plans(log: &[Entry]) -> (usize, f64) {
+    let (mut count, mut seconds, mut start) = (0, 0., None);
+    for entry in log {
+        match entry.name {
+            "plan" => start = Some(entry.time),
+            "planned" | "plan_failed" => {
+                let start = start.take().expect("a plan has a start");
+                seconds += entry.time.duration_since(start).as_secs_f64();
+                count += 1;
+            }
+            _ => {}
+        }
+    }
+    (count, seconds)
 }
 
 pub fn take() -> Vec<Entry> {

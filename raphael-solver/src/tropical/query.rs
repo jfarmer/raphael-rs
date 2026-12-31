@@ -12,7 +12,10 @@ use super::{
     view::QualityRule,
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
-use dp_tables::memory::SearchMemory;
+use dp_tables::{
+    memory::SearchMemory,
+    probe::{self, Answer},
+};
 
 /// Settings that `check_supported` accepted. The bounds rely on these limits.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -203,7 +206,7 @@ impl<'a> Query<'a> {
     /// the work of the search and 5 for a fill.
     fn take_plan(&self, caller: u64) -> Result<PlannedBound, SolverException> {
         let planned = self.planned.take();
-        dp_tables::probe::note("ask", &[caller, u64::from(planned.is_some())]);
+        probe::note("ask", &[caller, u64::from(planned.is_some())]);
         match planned {
             Some(planned) => Ok(planned),
             None => PlannedBound::new(self.settings, self.quality, self.stop),
@@ -220,6 +223,12 @@ impl<'a> Query<'a> {
 
     /// See `PlannedBound::work`.
     pub(super) fn quality_bound_work(&self, caller: u64) -> Result<Option<u64>, SolverException> {
+        match probe::replayed() {
+            Some(Answer::Fits { updates, .. }) => return Ok(Some(updates)),
+            Some(Answer::NoTable) => return Ok(None),
+            Some(Answer::NoSolution) => return Err(SolverException::NoSolution),
+            None => {}
+        }
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         self.read_plan(caller, |planned| planned.work())
@@ -229,6 +238,13 @@ impl<'a> Query<'a> {
     pub(super) fn quality_bound_column_width(
         &self,
     ) -> Result<Option<ColumnWidth>, SolverException> {
+        match probe::replayed() {
+            Some(Answer::Fits { width: 1, .. }) => return Ok(Some(ColumnWidth::Narrow)),
+            Some(Answer::Fits { .. }) => return Ok(Some(ColumnWidth::Wide)),
+            Some(Answer::NoTable) => return Ok(None),
+            Some(Answer::NoSolution) => return Err(SolverException::NoSolution),
+            None => {}
+        }
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         self.read_plan(2, |planned| planned.column_width())
