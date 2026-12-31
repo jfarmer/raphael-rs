@@ -13,6 +13,7 @@ use super::{
     best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
+    label_list::LabelList,
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
     reversed,
     shared_action::SharedAction,
@@ -29,7 +30,7 @@ use crate::{
 use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
 use dp_tables::{
     BuildError, Graph, Recurrence, Transition,
-    label_list::{LabelList, append},
+    memory::{Buffer, MemoryBudget, OutOfMemory, map_bytes},
     one_if as done_if,
 };
 use durability::{DurabilityGraph, ProgressInSteps};
@@ -39,7 +40,6 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 use settings::{CapExcluded, HorizonSettings, WasteNotRule};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
-use std::collections::TryReserveError;
 use std::hash::BuildHasher;
 use std::num::NonZeroU8;
 use std::ops::AddAssign;
@@ -180,11 +180,16 @@ impl PendingLabel for Label {
     type Rule = WasteNotRule;
 
     /// `remove_shorter_timers` needs the most. It has four lists: three of `u32` and one of `bool`.
-    /// Its hash table has fewer than 16/7 places for each label, of 9 bytes each.
+    /// Its hash table has fewer than 16/7 places for each label, of 9 bytes each. `Pending` has memory
+    /// for at least 16 labels, so the rounding of `map_bytes` does not matter.
     const INDEX_BYTES: usize = 3 * size_of::<u32>() + 1 + (16 * 9_usize).div_ceil(7);
 
-    fn prune(labels: SameDepth<'_, Self>, rule: WasteNotRule) -> Result<Vec<u32>, TryReserveError> {
-        prune(labels.labels(), rule)
+    fn prune(
+        labels: SameDepth<'_, Self>,
+        rule: WasteNotRule,
+        memory: &MemoryBudget,
+    ) -> Result<Buffer<u32>, OutOfMemory> {
+        prune(labels.labels(), rule, memory)
     }
 }
 
@@ -282,8 +287,14 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
-fn prune(labels: &LabelList<Label>, rule: WasteNotRule) -> Result<Vec<u32>, TryReserveError> {
-    let (mut order, effects) = group_by_effects(labels, |effects| effects, Packed::new)?;
+fn prune(
+    labels: &LabelList<Label>,
+    rule: WasteNotRule,
+    memory: &MemoryBudget,
+) -> Result<Buffer<u32>, OutOfMemory> {
+    let (mut entries, effects) = group_by_effects(labels, |effects| effects, Packed::new, memory)?;
+    // The loops are faster with a slice, because the address of a slice stays in a register.
+    let order = &mut *entries;
     let slowest = (labels.chunks().flatten())
         .map(|x| usize::from(x.slow_steps))
         .max();
@@ -292,8 +303,7 @@ fn prune(labels: &LabelList<Label>, rule: WasteNotRule) -> Result<Vec<u32>, TryR
     // most t slow steps, or zero if there are none.
     let mut best = [0u32; u8::MAX as usize + 1];
     let mut used = 0;
-    let mut fingerprints = Vec::new();
-    fingerprints.try_reserve_exact(order.len())?;
+    let mut fingerprints = memory.buffer(order.len())?;
     for (effects, range) in effects {
         order[range.clone()].sort_unstable();
         let first = used;
@@ -328,12 +338,11 @@ fn prune(labels: &LabelList<Label>, rule: WasteNotRule) -> Result<Vec<u32>, TryR
         }
         fingerprints.extend(order[first..used].iter().map(|x| x.fingerprint(effects)));
     }
-    let mut kept = Vec::new();
-    kept.try_reserve_exact(used)?;
-    kept.extend(order[..used].iter().map(|x| x.index()));
+    let mut kept = memory.collect(order[..used].iter().map(|x| x.index()))?;
     // Free this memory before the next step allocates.
-    drop(order);
-    remove_shorter_timers(labels, &mut kept, &fingerprints, rule);
+    drop(entries);
+    // Without memory for this step, all labels stay.
+    let _ = remove_shorter_timers(labels, &mut kept, &fingerprints, rule, memory);
     Ok(kept)
 }
 
@@ -390,37 +399,35 @@ impl Packed {
 /// timers and is covered by it. The same actions in another order often lead to such labels.
 ///
 /// Labels with different CP or quality are not compared, because that takes many more comparisons
-/// and removes few more labels. If there is no memory, keep all labels.
+/// and removes few more labels. If there is no memory, `kept` does not change.
 ///
 /// The labels of `kept` must be different, and sorted by effects and then by durability. Labels with more
 /// turns have greater effects, so only a later label can cover an earlier one.
 fn remove_shorter_timers(
     labels: &LabelList<Label>,
-    kept: &mut Vec<u32>,
+    kept: &mut Buffer<u32>,
     fingerprints: &[u32],
     rule: WasteNotRule,
-) {
+    memory: &MemoryBudget,
+) -> Result<(), OutOfMemory> {
     const NONE: u32 = u32::MAX;
     let len = kept.len();
     debug_assert_eq!(len, fingerprints.len());
     // The last label with each fingerprint, and for each label the one before it. Covered labels
     // are left out.
+    let _counted = memory.reserve(map_bytes::<u32, u32>(len))?;
     let mut last = FxHashMap::default();
-    let mut previous = Vec::new();
-    let mut covered = Vec::new();
-    if len > NONE as usize
-        || last.try_reserve(len).is_err()
-        || previous.try_reserve_exact(len).is_err()
-        || covered.try_reserve_exact(len).is_err()
-    {
-        return;
-    }
-    let label = |i: u32| labels.get(kept[i as usize] as usize);
+    last.try_reserve(len)?;
+    let mut previous = memory.buffer(len)?;
+    let mut covered = memory.buffer(len)?;
+    previous.resize(len, NONE);
+    covered.resize(len, false);
+    let (previous, covered, indices) = (&mut *previous, &mut *covered, &**kept);
+    let label = |i: u32| labels.get(indices[i as usize] as usize);
     for (&fingerprint, i) in fingerprints.iter().zip(0..) {
         let last = last.entry(fingerprint).or_insert(NONE);
-        previous.push(std::mem::replace(last, i));
-        covered.push(false);
-        let (mut newer, mut other) = (i, previous[i as usize]);
+        let (mut newer, mut other) = (i, std::mem::replace(last, i));
+        previous[i as usize] = other;
         while other != NONE {
             let (x, y) = (label(i), label(other));
             let older = previous[other as usize];
@@ -442,24 +449,44 @@ fn remove_shorter_timers(
         }
     }
     kept.truncate(used);
+    Ok(())
 }
 
 /// The parts of all groups, of at most `PART` labels each. A part can hold several small groups, so
 /// that a small layer is still expanded in one step.
-fn into_parts(layer: PrunedLayer<Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
-    let mut parts: Vec<Vec<Label>> = Vec::new();
-    for group in layer.into_groups() {
-        for labels in group {
-            match parts.last_mut() {
-                Some(part) if part.len() + labels.len() <= PART => append(part, &labels)?,
-                _ => {
-                    parts.try_reserve(1)?;
-                    parts.push(labels);
-                }
-            }
+fn into_parts(
+    layer: PrunedLayer<Label>,
+    memory: &MemoryBudget,
+) -> Result<Vec<Buffer<Label>>, OutOfMemory> {
+    let mut parts = Vec::new();
+    let mut small: Vec<Buffer<Label>> = Vec::new();
+    let mut count = 0;
+    for labels in layer.into_groups().into_iter().flatten() {
+        if count + labels.len() > PART {
+            parts.push(join(std::mem::take(&mut small), memory)?);
+            count = 0;
         }
+        count += labels.len();
+        small.push(labels);
+    }
+    if !small.is_empty() {
+        parts.push(join(small, memory)?);
     }
     Ok(parts)
+}
+
+fn join(
+    mut lists: Vec<Buffer<Label>>,
+    memory: &MemoryBudget,
+) -> Result<Buffer<Label>, OutOfMemory> {
+    if lists.len() == 1 {
+        return Ok(lists.remove(0));
+    }
+    let mut joined = memory.buffer(lists.iter().map(|list| list.len()).sum())?;
+    for list in lists {
+        joined.extend(list.iter().copied());
+    }
+    Ok(joined)
 }
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
@@ -507,7 +534,7 @@ impl Checks<'_> {
         counts.sum()
     }
 
-    fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
+    fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, OutOfMemory> {
         // An unfinished child cannot finish if its bound is negative.
         let min_upper = 0;
         bound_table::expand(
@@ -676,13 +703,10 @@ impl<'a> HorizonSolver<'a> {
         if !stalled && !self.bound.stopped_early && !due {
             return Ok(false);
         }
-        let durability = self.durability.get().and_then(Option::as_ref);
-        let graph = self.durability_graph.as_ref();
-        let other =
-            durability.map_or(0, ProgressInSteps::bytes) + graph.map_or(0, DurabilityGraph::bytes);
-        let quality = self
-            .query
-            .build_quality_bound(other, &mut self.bound, stats)?;
+        let bytes = self.query.quality_bound_bytes()?;
+        let bound = &mut self.bound;
+        (self.query.memory()).make_room(bytes, || bound.free_least_useful())?;
+        let quality = self.query.quality_with_cp_and_durability(stats)?;
         Ok(!quality.root_may_reach_cap() || stalled && !quality.has_table())
     }
 
@@ -736,6 +760,7 @@ impl<'a> HorizonSolver<'a> {
             axis,
             query.reward_rule(),
             contour_is_cheaper,
+            query.memory(),
             query.stop(),
             stats,
         ) {
@@ -754,7 +779,11 @@ impl<'a> HorizonSolver<'a> {
     ) -> Result<Option<DurabilityGraph>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
         let stop = query.stop();
-        let graph = bound::optional(DurabilityGraph::explore(query.settings(), stop))?;
+        let graph = bound::optional(DurabilityGraph::explore(
+            query.settings(),
+            query.memory(),
+            stop,
+        ))?;
         if let Some(graph) = &graph
             && bound::optional(graph.check_progress(stop, stats))? == Some(Verdict::Excluded)
         {
@@ -767,8 +796,7 @@ impl<'a> HorizonSolver<'a> {
     // projection. The two admissible bounds intersect in any order.
     // Charging a layer per price is a performance choice.
     fn durability_bound<'b>(
-        settings: CraftSettings,
-        stop: &AtomicFlag,
+        query: &Query<'_>,
         bound: LayerBound<'_>,
         graph: &mut Option<DurabilityGraph>,
         durability: &'b OnceCell<Option<ProgressInSteps>>,
@@ -784,9 +812,10 @@ impl<'a> HorizonSolver<'a> {
             Some(table) => table,
             None => {
                 let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
+                let stop = query.stop();
                 let graph = match graph.take() {
                     Some(graph) => Ok(graph),
-                    None => DurabilityGraph::explore(settings, stop),
+                    None => DurabilityGraph::explore(query.settings(), query.memory(), stop),
                 };
                 let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
                 let built = bound::optional(built)?;

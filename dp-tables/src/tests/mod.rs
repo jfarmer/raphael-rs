@@ -8,7 +8,7 @@ use crate::{
     Refusal, Scope, Scratch, Shape, Table, Time,
     buffers::Buffers,
     graph::{EdgeId, NodeId},
-    memory::Memory,
+    memory::MemoryBudget,
     stages::{self, read_edges},
 };
 use brute_force::{Edge, Problem, Question};
@@ -99,7 +99,7 @@ impl<N: Node, E> Graph<N, E> {
         complete: Complete,
         cost: impl Fn(&N, &E, &N) -> Cost,
     ) -> Result<Costed<N, E>, BuildError> {
-        let shifts = least_shifts(self, &read_edges(self, &cost));
+        let shifts = least_shifts(self, &read_edges(self, &cost).unwrap());
         let time = Time::budget_plus(|node: &N| {
             let NodeId(id) = self.parts.node_map.id(self.find(node).unwrap());
             (shifts.as_ref()).map_or(0, |shifts| u16::try_from(shifts[id as usize]).unwrap())
@@ -222,7 +222,7 @@ fn bounds_do_not_depend_on_the_order() {
     for _ in 0..2_000 {
         let problem = Problem::random(&mut rng, -1);
         let graph = problem.graph();
-        let costs = read_edges(&graph, |_, edge: &Edge, _| edge.cost());
+        let costs = read_edges(&graph, |_, edge: &Edge, _| edge.cost()).unwrap();
         let Some(least) = least_shifts(&graph, &costs) else {
             continue;
         };
@@ -263,12 +263,7 @@ fn bounds_do_not_depend_on_the_order() {
                     .covers(TARGET, &scratch(&stop), Edge::cover)
                     .ok()?;
                 let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-                Some(
-                    plan.reserve(&Memory::limited_to(usize::MAX))
-                        .unwrap()
-                        .fill(&stop)
-                        .unwrap(),
-                )
+                Some(plan.reserve().unwrap().fill(&stop).unwrap())
             });
             for (&node, _) in graph.nodes() {
                 for budget in 0..=i32::from(BUDGET) {
@@ -317,14 +312,10 @@ fn matches_brute_force() {
                 let shape = costed.covers(target, &scratch(&stop), Edge::cover);
                 let shape = shape.unwrap();
                 let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-                let own = plan
-                    .reserve(&Memory::limited_to(usize::MAX))
-                    .unwrap()
-                    .fill(&stop)
-                    .unwrap();
-                let shape = shape.move_storage(MoveStorage::SharedShape);
+                let own = plan.reserve().unwrap().fill(&stop).unwrap();
+                let shape = shape.move_storage(MoveStorage::SharedShape).unwrap();
                 let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-                let mut growing = plan.into_growing(&Memory::limited_to(usize::MAX));
+                let mut growing = plan.into_growing().unwrap();
                 let target = i32::from(target);
                 let mut is_covered = false;
                 for budget in 0..=BUDGET {
@@ -426,11 +417,7 @@ fn matches_brute_force_with_refunds() {
                         }
                     };
                     let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-                    let table = plan
-                        .reserve(&Memory::limited_to(usize::MAX))
-                        .unwrap()
-                        .fill(&stop)
-                        .unwrap();
+                    let table = plan.reserve().unwrap().fill(&stop).unwrap();
                     let mut in_scope = HashSet::new();
                     for &node in &graph.parts.nodes {
                         for (budget, demand) in (0..=i32::from(budget))
@@ -523,11 +510,7 @@ fn fill_matches_plain_fill() {
         in_scope: Option<&HashSet<(usize, i32, i32)>>,
         is_at_least: impl Fn(C::Score, C::Score) -> bool,
     ) -> [usize; 2] {
-        let table = plan
-            .reserve(&Memory::limited_to(usize::MAX))
-            .unwrap()
-            .fill(&AtomicFlag::new())
-            .unwrap();
+        let table = plan.reserve().unwrap().fill(&AtomicFlag::new()).unwrap();
         let [plain, clipped] = [plan.fill_plain(), plan.fill_clipped()];
         let [mut left_out, mut higher] = [0; 2];
         for &node in nodes {
@@ -648,11 +631,7 @@ fn without_demand_matches_brute_force() {
                 .without_demand(&scratch(&AtomicFlag::new()))
                 .unwrap();
             let plan = shape.earns(FourPoints, |edge| edge.scores).unwrap();
-            let table = plan
-                .reserve(&Memory::limited_to(usize::MAX))
-                .unwrap()
-                .fill(&stop)
-                .unwrap();
+            let table = plan.reserve().unwrap().fill(&stop).unwrap();
             for &node in &graph.parts.nodes {
                 for budget in 0..=i32::from(BUDGET) {
                     let values = [0, 1, 2, 3].map(|score| {
@@ -770,18 +749,16 @@ fn stand_ins_are_never_too_low() {
                     });
                 let shape = costed.unwrap().covers(2, &scratch(&stop), Edge::cover);
                 let shape = shape.unwrap();
-                let merged = shape.stand_in(|&node| if node == 0 { better } else { node });
+                let merged = shape
+                    .stand_in(|&node| if node == 0 { better } else { node })
+                    .unwrap();
                 let [row, better_row] =
                     [0, better].map(|node| merged.place(graph.find(&node).unwrap()).unwrap().index);
                 assert_eq!(row == better_row, spends == 1);
                 merged_nodes += usize::from(row == better_row);
                 kept_nodes += usize::from(row != better_row);
                 let plan = merged.earns(Points, |edge| edge.scores[0]).unwrap();
-                let table = plan
-                    .reserve(&Memory::limited_to(usize::MAX))
-                    .unwrap()
-                    .fill(&stop)
-                    .unwrap();
+                let table = plan.reserve().unwrap().fill(&stop).unwrap();
                 let plain = plan.fill_plain();
                 for &node in &graph.parts.nodes {
                     for budget in 0..=i32::from(BUDGET) {
@@ -839,7 +816,7 @@ fn stand_in_keeps_the_budget_of_a_refund() {
         |_, edge, _| edge.cost(),
     );
     let shape = costed.unwrap().covers(TARGET, &scratch(&stop), Edge::cover);
-    let shape = shape.unwrap().stand_in(|&node| node.max(1));
+    let shape = shape.unwrap().stand_in(|&node| node.max(1)).unwrap();
     let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
     let table = fill(&plan);
     let last = |node| {
@@ -880,7 +857,7 @@ fn stand_in_from_root_panics() {
         .without_demand(&scratch(&AtomicFlag::new()))
         .unwrap();
     assert_panics("a stand-in needs a recurrence over `all` nodes", || {
-        shape.stand_in(|&node| node)
+        shape.stand_in(|&node| node).unwrap()
     });
 }
 
@@ -894,7 +871,7 @@ fn merge_equal_changes_no_value() {
             for _ in 0..500 {
                 let problem = Problem::random(&mut rng, least_cost).with_copies(&mut rng);
                 let graph = problem.graph_of_copies();
-                let merged = graph.merge_equal();
+                let merged = graph.merge_equal().unwrap();
                 with_half_the_nodes += usize::from(2 * merged.node_count() <= graph.node_count());
                 for complete in COMPLETES {
                     let [table, merged_table] = [&graph, &merged].map(|graph| {
@@ -902,11 +879,7 @@ fn merge_equal_changes_no_value() {
                             graph.costs_by_least(scope, complete, |_, edge, _| edge.cost())?;
                         let shape = costed.covers(2 * TARGET, &scratch(&stop), Edge::cover)?;
                         let plan = shape.earns(Points, |edge| edge.scores[0])?;
-                        Ok::<_, BuildError>(
-                            plan.reserve(&Memory::limited_to(usize::MAX))?
-                                .fill(&stop)
-                                .unwrap(),
-                        )
+                        Ok::<_, BuildError>(plan.reserve()?.fill(&stop).unwrap())
                     });
                     let (table, merged_table) = match (table, merged_table) {
                         (Ok(table), Ok(merged_table)) => (table, merged_table),
@@ -970,9 +943,12 @@ fn for_random_shapes(
                         Edge { covers, ..*edge }.cover()
                     });
                     match shape {
-                        Ok(shape) if share && matches!(scope, Scope::Everything(_)) => {
-                            f(&graph, shape.stand_in(|&node| node % (problem.0.len() / 2)))
-                        }
+                        Ok(shape) if share && matches!(scope, Scope::Everything(_)) => f(
+                            &graph,
+                            shape
+                                .stand_in(|&node| node % (problem.0.len() / 2))
+                                .unwrap(),
+                        ),
                         Ok(shape) => f(&graph, shape),
                         Err(error) => assert_eq!(error, BuildError::NoWalk(NoWalk(()))),
                     }
@@ -993,10 +969,7 @@ fn all_positions(graph: &Graph<usize, Edge>) -> impl Iterator<Item = Position<us
 }
 
 fn fill<C: Encoding>(plan: &Plan<usize, C>) -> Table<usize, C> {
-    plan.reserve(&Memory::limited_to(usize::MAX))
-        .unwrap()
-        .fill(&AtomicFlag::new())
-        .unwrap()
+    plan.reserve().unwrap().fill(&AtomicFlag::new()).unwrap()
 }
 
 /// The buffers must give the values of a table that reads its own layers.
@@ -1006,7 +979,7 @@ fn buffers_change_no_value() {
     let [mut with_single, mut with_pair] = [0; 2];
     for_random_shapes(9, 500, |graph, mut shape| {
         for storage in STORAGES {
-            shape = shape.move_storage(storage);
+            shape = shape.move_storage(storage).unwrap();
             let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
             let window = plan.window();
             if window.old_rows < plan.rows.nodes.len() {
@@ -1021,11 +994,11 @@ fn buffers_change_no_value() {
                 with_pair += usize::from(old.iter().any(|m| is_pair(&m)));
                 with_single += usize::from(old.iter().any(|m| !is_pair(&m)));
             }
-            let mut reserved = plan.reserve(&Memory::limited_to(usize::MAX)).unwrap();
+            let mut reserved = plan.reserve().unwrap();
             let needs_buffers = reserved.buffers.is_some();
             let mut buffers = Buffers::new(window);
             buffers
-                .reserve(&Memory::limited_to(usize::MAX), &plan.layout)
+                .reserve(&MemoryBudget::new(usize::MAX), &plan.layout)
                 .unwrap();
             reserved.buffers = Some(buffers);
             let buffered = reserved.fill(&AtomicFlag::new()).unwrap();
@@ -1152,7 +1125,7 @@ fn growing_with_buffers() {
     for_random_shapes(11, 200, |graph, shape| {
         let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
         let expected = fill(&plan);
-        let mut growing = plan.into_growing(&Memory::limited_to(usize::MAX));
+        let mut growing = plan.into_growing().unwrap();
         with_buffers += usize::from(growing.buffers.is_some());
         growing.extend_to(2, &stop).unwrap();
         assert_eq!(
@@ -1235,7 +1208,7 @@ fn node_order_and_reach_group_change_no_value() {
                         assert_eq!(table.bound(root), Bound::NoWalk);
                         continue;
                     };
-                    other_order += usize::from(plan.rows.nodes != plain.rows.nodes);
+                    other_order += usize::from(plan.rows.nodes[..] != plain.rows.nodes[..]);
                     let width = |plan: &Plan<_, _>| -> usize {
                         let layers = plan.layout.layers.iter();
                         layers.map(|layer| layer.needed.width()).sum()
@@ -1269,12 +1242,7 @@ fn capped_rounds_up() {
             );
             let shape = costed.unwrap().covers(2, &scratch(&stop), Edge::cover);
             let plan = shape.unwrap().earns(Capped { cap }, |edge| edge.scores[0]);
-            let table = plan
-                .unwrap()
-                .reserve(&Memory::limited_to(usize::MAX))
-                .unwrap()
-                .fill(&stop)
-                .unwrap();
+            let table = plan.unwrap().reserve().unwrap().fill(&stop).unwrap();
             assert_eq!(table.bound(at(0, 1, 2)), Bound::NoWalk);
             for moves in 1..=2 {
                 let exact = moves * score.max(0);
@@ -1293,9 +1261,9 @@ fn capped_rounds_up() {
 fn estimate_matches_the_table() {
     for_random_shapes(12, 50, |_, mut shape| {
         for storage in STORAGES {
-            shape = shape.move_storage(storage);
+            shape = shape.move_storage(storage).unwrap();
             let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-            let mut growing = plan.clone().into_growing(&Memory::limited_to(usize::MAX));
+            let mut growing = plan.clone().into_growing().unwrap();
             growing.extend_to(BUDGET, &AtomicFlag::new()).unwrap();
             let estimate = plan.estimate();
             assert_eq!(estimate.updates, growing.update_count());
@@ -1307,7 +1275,7 @@ fn estimate_matches_the_table() {
                 assert_eq!(estimate.own_bytes, table.own_bytes());
                 assert_eq!(estimate.shared_bytes, table.shared_bytes());
                 assert_eq!(estimate.budget_rounding, amounts - 1);
-                let reserved = plan.reserve(&Memory::limited_to(usize::MAX)).unwrap();
+                let reserved = plan.reserve().unwrap();
                 let buffers = reserved.buffers.as_ref().map_or(0, Buffers::bytes);
                 let moves = plan.moves.bytes();
                 let parts = estimate.own_bytes + estimate.shared_bytes + buffers + moves;
@@ -1337,7 +1305,7 @@ fn outside_the_table() {
     let place = shape.place(root).unwrap();
     let unknown = Points.score(Points.most()).unwrap();
 
-    let mut growing = plan.clone().into_growing(&Memory::limited_to(usize::MAX));
+    let mut growing = plan.clone().into_growing().unwrap();
     growing.extend_to(2, &stop).unwrap();
     assert_eq!(growing.table().bound(at(0, 2, 1)), Bound::AtMost(20));
     assert_panics("not filled up to budget 3", || {
@@ -1347,11 +1315,7 @@ fn outside_the_table() {
         growing.table().row(place, 3)
     });
 
-    let table = plan
-        .reserve(&Memory::limited_to(usize::MAX))
-        .unwrap()
-        .fill(&stop)
-        .unwrap();
+    let table = plan.reserve().unwrap().fill(&stop).unwrap();
     // A budget below 0.
     assert_eq!(table.bound(at(0, -1, 0)), Bound::NoWalk);
     assert_eq!(table.bound(at(7, -1, 0)), Bound::NoWalk);
@@ -1406,9 +1370,9 @@ fn first_move_wins_ties() {
         let shape = costed.unwrap().covers(3, &scratch(&stop), Edge::cover);
         let mut shape = shape.unwrap();
         for storage in STORAGES {
-            shape = shape.move_storage(storage);
+            shape = shape.move_storage(storage).unwrap();
             let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-            let mut growing = plan.into_growing(&Memory::limited_to(usize::MAX));
+            let mut growing = plan.into_growing().unwrap();
             growing.extend_to(3, &stop).unwrap();
             let walk = growing.best_walk(at(0, 3, 3)).unwrap();
             let ids: Vec<_> = walk.edges(&graph).map(|edge| edge.scores[1]).collect();
@@ -1477,7 +1441,7 @@ fn exact_budget_keeps_expensive_moves() {
         let shape = shape.unwrap();
         assert_eq!(shape.update_count(2), 8);
         let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-        let mut growing = plan.into_growing(&Memory::limited_to(usize::MAX));
+        let mut growing = plan.into_growing().unwrap();
         growing.extend_to(2, &stop).unwrap();
         assert_eq!(growing.table().bound(at(0, 1, 1)), Bound::AtMost(10));
         assert_eq!(growing.table().bound(at(0, 2, 1)), Bound::AtMost(10));
@@ -1503,7 +1467,9 @@ fn false_stand_in_panics() {
         );
         let shape = costed.unwrap().covers(1, &scratch(&stop), Edge::cover);
         let shape = shape.unwrap();
-        let shape = shape.stand_in(|&node| if node == 1 { 2 } else { node });
+        let shape = shape
+            .stand_in(|&node| if node == 1 { 2 } else { node })
+            .unwrap();
         shape.earns(Points, |edge| edge.scores[0]).map(|_| ())
     };
     let [low, high] = [3, 4].map(|score| step(0, score));
@@ -1536,7 +1502,7 @@ fn false_stand_in_panics() {
         .without_demand(&scratch(&AtomicFlag::new()))
         .unwrap();
     assert_panics("a stand-in has another node as its own stand-in", || {
-        shape.stand_in(|&node| (node + 1).min(2))
+        shape.stand_in(|&node| (node + 1).min(2)).unwrap()
     });
 }
 
@@ -1556,13 +1522,9 @@ fn place_of_another_shape_panics() {
         .unwrap()
         .without_demand(&scratch(&AtomicFlag::new()))
         .unwrap();
-    let other = shape.stand_in(|&node| node);
+    let other = shape.stand_in(|&node| node).unwrap();
     let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-    let table = plan
-        .reserve(&Memory::limited_to(usize::MAX))
-        .unwrap()
-        .fill(&stop)
-        .unwrap();
+    let table = plan.reserve().unwrap().fill(&stop).unwrap();
     assert_eq!(table.bound_at(at(shape.place(node).unwrap(), 3, 0), -7), 0);
     let place = other.place(node).unwrap();
     assert_panics("the place is from another shape", || table.row(place, 3));
@@ -1586,11 +1548,7 @@ fn node_of_another_graph_panics() {
         .without_demand(&scratch(&AtomicFlag::new()))
         .unwrap();
     let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-    let table = plan
-        .reserve(&Memory::limited_to(usize::MAX))
-        .unwrap()
-        .fill(&stop)
-        .unwrap();
+    let table = plan.reserve().unwrap().fill(&stop).unwrap();
     // The graph and its tables have the same nodes.
     assert!(shape.place(table.find(&0).unwrap()).is_some());
     let node = problem.graph().find(&0).unwrap();
@@ -1601,7 +1559,10 @@ fn node_of_another_graph_panics() {
 #[test]
 fn no_headroom_is_refused() {
     let stop = AtomicFlag::new();
-    let graph = Graph::explore((), 1, &stop, |(), out| out.to((), ())).unwrap();
+    let graph = Graph::explore((), 1, &MemoryBudget::unlimited(), &stop, |(), out| {
+        out.to((), ())
+    })
+    .unwrap();
     let shape = graph
         .costs_by_least(
             Scope::Everything(10),
@@ -1615,11 +1576,7 @@ fn no_headroom_is_refused() {
     let largest = 33_333_333;
     for score in [-largest, largest] {
         let plan = shape.earns(Points, |()| score).unwrap();
-        let table = plan
-            .reserve(&Memory::limited_to(usize::MAX))
-            .unwrap()
-            .fill(&stop)
-            .unwrap();
+        let table = plan.reserve().unwrap().fill(&stop).unwrap();
         for budget in 0..=10 {
             for demand in 0..=10 {
                 let is_possible = budget > 0 && demand <= budget;
@@ -1651,7 +1608,7 @@ fn growing_keeps_finished_layers() {
         .without_demand(&scratch(&AtomicFlag::new()))
         .unwrap();
     let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
-    let mut growing = plan.into_growing(&Memory::limited_to(usize::MAX));
+    let mut growing = plan.into_growing().unwrap();
     growing.extend_to(3, &AtomicFlag::new()).unwrap();
     assert_eq!((growing.filled_cells(), growing.update_count()), (4, 3));
     let stopped = AtomicFlag::new();

@@ -6,8 +6,9 @@ use super::{
     state_block::{StateBlock, States},
     trace::Recorded,
 };
+use dp_tables::memory::OutOfMemory;
 use raphael_sim::Effects;
-use std::{collections::TryReserveError, num::NonZeroU8};
+use std::num::NonZeroU8;
 use wide::{CmpLt, i32x8};
 
 pub(super) trait BoundTable: Copy {
@@ -48,7 +49,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     table: T,
     min_upper: i32,
     child: impl Fn(&L, u32, &SharedAction<T::Frozen>, Option<i32>) -> Option<L>,
-) -> Result<Vec<L>, TryReserveError> {
+) -> Result<Vec<L>, OutOfMemory> {
     let mut out = Vec::new();
     let mut parent = labels.first();
     let mut actions = Vec::new();

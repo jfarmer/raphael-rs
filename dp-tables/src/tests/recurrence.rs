@@ -12,7 +12,7 @@ fn check_plan<C: Encoding>(
     C::Score: PartialEq + Debug,
 {
     assert_eq!(expected.complete, actual.complete);
-    assert_eq!(expected.rows.nodes, actual.rows.nodes);
+    assert_eq!(expected.rows.nodes[..], actual.rows.nodes[..]);
     assert_eq!(expected.estimate().cells, actual.estimate().cells);
     assert_eq!(expected.estimate().updates, actual.estimate().updates);
     assert_eq!(expected.estimate().peak_bytes, actual.estimate().peak_bytes);
@@ -20,12 +20,7 @@ fn check_plan<C: Encoding>(
         let moves = |plan: &Plan<usize, C>| plan.moves.with_edges(row).collect::<Vec<_>>();
         assert_eq!(moves(expected), moves(actual));
     }
-    let fill = |plan: &Plan<usize, C>| {
-        plan.reserve(&Memory::limited_to(usize::MAX))
-            .unwrap()
-            .fill(stop)
-            .unwrap()
-    };
+    let fill = |plan: &Plan<usize, C>| plan.reserve().unwrap().fill(stop).unwrap();
     let (old, new) = (fill(expected), fill(actual));
     for (&node, _) in graph.nodes() {
         for budget in 0..=i32::from(BUDGET) {
@@ -72,14 +67,14 @@ fn exact_spending_preserves_packed_moves_and_every_bound_when_rescored() {
             })
             .unwrap();
         let new = rule.layout(&scratch(&stop)).unwrap();
-        let old = old.move_storage(MoveStorage::SharedShape);
-        let new = new.move_storage(MoveStorage::SharedShape);
+        let old = old.move_storage(MoveStorage::SharedShape).unwrap();
+        let new = new.move_storage(MoveStorage::SharedShape).unwrap();
         for index in [0, 1] {
             let plan =
                 |shape: &Shape<usize, Edge>| shape.earns(Points, |e| e.scores[index]).unwrap();
             let (before, after) = (plan(&old), plan(&new));
             check_plan(&graph, &before, &after, &stop);
-            let mut growing = after.into_growing(&Memory::limited_to(usize::MAX));
+            let mut growing = after.into_growing().unwrap();
             for end in [BUDGET, 3, BUDGET] {
                 growing.shorten_to(end);
                 growing.extend_to(end, &stop).unwrap();
@@ -162,11 +157,7 @@ fn a_refund_requires_a_falling_key_and_reuses_the_rule_at_each_resolution() {
                     .share_budgets(NonZeroUsize::new(width).unwrap())
             };
             check_plan(&graph, &plan(&before), &plan(&after), &stop);
-            let table = plan(&after)
-                .reserve(&Memory::limited_to(usize::MAX))
-                .unwrap()
-                .fill(&stop)
-                .unwrap();
+            let table = plan(&after).reserve().unwrap().fill(&stop).unwrap();
             assert_eq!(
                 table.bound(at(0, BUDGET.into(), demand.into())),
                 Bound::AtMost(15)
@@ -208,11 +199,7 @@ fn stopping_anywhere_takes_the_best_for_each_score_independently() {
         .unwrap();
     let plan = |shape: &Shape<usize, Edge>| shape.earns(FourPoints, |e| e.scores).unwrap();
     check_plan(&graph, &plan(&old), &plan(&new), &stop);
-    let table = plan(&new)
-        .reserve(&Memory::limited_to(usize::MAX))
-        .unwrap()
-        .fill(&stop)
-        .unwrap();
+    let table = plan(&new).reserve().unwrap().fill(&stop).unwrap();
     assert_eq!(table.bound(at(0, 2, 0)), Bound::AtMost([0, 16, 18, 8]));
 }
 
@@ -276,12 +263,7 @@ fn an_empty_row_keeps_its_completion_rule() {
     };
     let exact = plan(exact);
     assert_eq!(exact.complete, Complete::Exactly);
-    let fill = |plan: Plan<usize, Points>| {
-        plan.reserve(&Memory::limited_to(usize::MAX))
-            .unwrap()
-            .fill(&stop)
-            .unwrap()
-    };
+    let fill = |plan: Plan<usize, Points>| plan.reserve().unwrap().fill(&stop).unwrap();
     let root = at(0, 1, 0);
     assert_eq!(fill(exact).bound(root), Bound::NoWalk);
     assert_eq!(fill(plan(whenever)).bound(root), Bound::AtMost(0));
@@ -309,7 +291,7 @@ fn mixed_lanes_distinguish_missing_positions_from_impossible_walks() {
         .unwrap()
         .earns(Capped { cap: 30 }, |e| e.scores[0])
         .unwrap();
-    let mut growing = plan.into_growing(&Memory::limited_to(usize::MAX));
+    let mut growing = plan.into_growing().unwrap();
     growing.extend_to(1, &stop).unwrap();
     stop.set();
     assert_eq!(growing.extend_to(3, &stop), Err(BuildError::Interrupted));
@@ -365,7 +347,7 @@ fn independent_lookups_match_rows_across_shared_budgets() {
 #[test]
 fn exact_spending_does_not_need_a_demand() {
     let stop = AtomicFlag::new();
-    let graph = Graph::explore((), 1, &stop, |(), out| {
+    let graph = Graph::explore((), 1, &MemoryBudget::unlimited(), &stop, |(), out| {
         for coin in [3, 4] {
             out.to((), coin);
         }
@@ -384,7 +366,7 @@ fn exact_spending_does_not_need_a_demand() {
         .unwrap()
         .earns(Points, |_| -1)
         .unwrap()
-        .reserve(&Memory::limited_to(usize::MAX))
+        .reserve()
         .unwrap()
         .fill(&stop)
         .unwrap();
@@ -395,7 +377,7 @@ fn exact_spending_does_not_need_a_demand() {
 #[test]
 fn a_free_move_can_finish_at_a_goal_node() {
     let stop = AtomicFlag::new();
-    let graph = Graph::explore(2_u16, 3, &stop, |n, out| {
+    let graph = Graph::explore(2_u16, 3, &MemoryBudget::unlimited(), &stop, |n, out| {
         if n > 0 {
             out.to(n - 1, ());
         }
@@ -412,7 +394,7 @@ fn a_free_move_can_finish_at_a_goal_node() {
         .unwrap()
         .earns(Points, |_| -1)
         .unwrap()
-        .reserve(&Memory::limited_to(usize::MAX))
+        .reserve()
         .unwrap()
         .fill(&stop)
         .unwrap();

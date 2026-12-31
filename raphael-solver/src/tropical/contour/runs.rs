@@ -1,11 +1,12 @@
 //! Compare the new labels of one group with each other and with older labels.
-use std::{collections::TryReserveError, ops::Range};
+use std::ops::Range;
 
-use dp_tables::label_list::LabelList;
+use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
 use tropical_algebra::skyline::{Kept, Skyline};
 
 use super::{Label, Steps, layers::Sorted, quality_bound::Ceiling};
 use crate::tropical::{
+    label_list::LabelList,
     layer::{EffectsKey, group_by_effects},
     reversed, sort_key,
 };
@@ -63,18 +64,19 @@ impl<'a> Rest<'a> {
 /// which is valid for all of them.
 struct Runs {
     /// The progress, CP, durability and quality of a label as one number, and its index.
-    order: Vec<(u64, u32)>,
+    order: Buffer<(u64, u32)>,
     /// The part of `order` for each `EffectsKey`.
     effects: Vec<(EffectsKey, Range<usize>)>,
 }
 
 impl Runs {
-    fn new(labels: &LabelList<Label>) -> Result<Self, TryReserveError> {
-        let (mut order, effects) = group_by_effects(labels, EffectsKey::new, |label, i| {
+    fn new(labels: &LabelList<Label>, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
+        let entry = |label: &Label, i| {
             let fields = [label.cp, label.durability, label.quality].map(reversed);
             let [cp, durability, quality] = fields;
             (sort_key([label.progress, cp, durability, quality]), i)
-        })?;
+        };
+        let (mut order, effects) = group_by_effects(labels, EffectsKey::new, entry, memory)?;
         let rest = |i: u32| {
             let label = labels.get(i as usize);
             let best = reversed(label.quality.saturating_add(label.unreliable_quality));
@@ -118,15 +120,15 @@ pub(super) fn join(
     new: &LabelList<Label>,
     older: Older<'_>,
     ceiling: Ceiling,
-) -> Result<Vec<u32>, TryReserveError> {
+    memory: &MemoryBudget,
+) -> Result<Buffer<u32>, OutOfMemory> {
     let steps = Steps::Same(ceiling);
     let mut waiting = Rest::new(older.waiting);
     let mut same = Rest::new(older.same);
     let mut shorter = Rest::new(older.shorter);
     let new_start = waiting.labels.len() as u32;
-    let runs = Runs::new(new)?;
-    let mut left: Vec<u32> = Vec::new();
-    left.try_reserve_exact(new.count() + waiting.labels.len())?;
+    let runs = Runs::new(new, memory)?;
+    let mut left = memory.buffer::<u32>(new.count() + waiting.labels.len())?;
     let mut kept = Kept::new();
     for (key, run) in runs.iter() {
         left.extend(waiting.below(key));
@@ -180,6 +182,7 @@ fn join_removes_exactly_the_covered_labels() {
     use rand::{Rng, SeedableRng};
     use raphael_sim::{Action, SimulationState};
 
+    let memory = MemoryBudget::unlimited();
     let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     let mut parent = 0;
@@ -252,10 +255,10 @@ fn join_removes_exactly_the_covered_labels() {
             same: Sorted::new(&same),
             shorter: Sorted::new(&shorter),
         };
-        let mut list = LabelList::default();
-        new.iter().for_each(|&label| list.push(label).unwrap());
+        let mut list = LabelList::new(&memory);
+        new.iter().for_each(|&label| list.push_or_grow(label));
         let both = [waiting.as_slice(), &new].concat();
-        let actual = join(&list, older, ceiling).unwrap();
+        let actual = join(&list, older, ceiling, &memory).unwrap();
         let actual: Vec<Label> = actual.iter().map(|&i| both[i as usize]).collect();
         assert!(actual.is_sorted_by_key(Label::key));
         assert_eq!(parents(&actual), parents(&expected));

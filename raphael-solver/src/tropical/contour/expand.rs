@@ -1,8 +1,6 @@
 //! Expand one live label. The upper bound is queried before progress
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
-use std::collections::TryReserveError;
-
 use super::{
     Candidate, CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded,
     progress::Breakpoints,
@@ -13,6 +11,8 @@ use crate::tropical::{
     shared_action::SharedAction,
     view::{BoxedView, Frozen},
 };
+
+use dp_tables::memory::OutOfMemory;
 
 /// Labels that one task expands.
 pub(super) const BATCH: usize = 128;
@@ -120,7 +120,7 @@ impl<'a> Expansion<'a> {
 
     // Position in the trace is determined by the source, independently
     // of Rayon scheduling and of how many children preceding labels emit.
-    fn batch(self, sources: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
+    fn batch(self, sources: &Recorded<'_, Label>) -> Result<Vec<Label>, OutOfMemory> {
         bound_table::expand(
             &self.settings,
             sources,
@@ -130,10 +130,7 @@ impl<'a> Expansion<'a> {
         )
     }
 
-    pub fn block(
-        self,
-        batches: &[Recorded<'_, Label>],
-    ) -> Result<Vec<Vec<Label>>, TryReserveError> {
+    pub fn block(self, batches: &[Recorded<'_, Label>]) -> Result<Vec<Vec<Label>>, OutOfMemory> {
         use rayon::prelude::*;
 
         batches.par_iter().map(|batch| self.batch(batch)).collect()

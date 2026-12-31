@@ -1,7 +1,7 @@
 //! The last layers that were filled, for a table that does not store them as the fill reads them.
 use crate::{
     layout::Layout,
-    memory::{Buffer, Memory, OutOfMemory},
+    memory::{Buffer, MemoryBudget, OutOfMemory},
 };
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::VecDeque};
@@ -9,10 +9,10 @@ use std::{cmp::Reverse, collections::VecDeque};
 /// The number of earlier layers that should keep all rows, so that the buffers take the least memory.
 /// The layers before them keep only the rows that a more expensive move reads. `reads` has the
 /// highest cost with which a move reads each row, in descending order.
-fn full_layers(reads: &[usize]) -> usize {
-    let longest = reads.first().copied().unwrap_or(0);
+fn full_layers(reads: &[u16]) -> usize {
+    let longest = reads.first().copied().unwrap_or(0).into();
     let rows = |full: usize| {
-        let read_later = reads.partition_point(|&cost| cost > full);
+        let read_later = reads.partition_point(|&cost| usize::from(cost) > full);
         // One more buffer has the layer that is being filled.
         reads.len() as u64 * (full as u64 + 1) + read_later as u64 * (longest - full) as u64
     };
@@ -21,11 +21,11 @@ fn full_layers(reads: &[usize]) -> usize {
 
 /// Whether each row should be one of the first, so that the buffers take the least memory. `reads` has
 /// the highest cost with which a move reads each row.
-pub fn long_reads(reads: &[usize]) -> impl Fn(usize) -> bool {
+pub fn long_reads(reads: &[u16]) -> impl Fn(usize) -> bool {
     let mut sorted = reads.to_vec();
     sorted.sort_unstable_by_key(|&cost| Reverse(cost));
     let full = full_layers(&sorted);
-    move |row| reads[row] > full
+    move |row| usize::from(reads[row]) > full
 }
 
 /// Which rows of the earlier layers the fill keeps.
@@ -43,7 +43,7 @@ pub struct Window {
 
 impl Window {
     /// `reads` has the highest cost with which a move reads each row.
-    pub fn new(mut reads: Vec<usize>) -> Self {
+    pub fn new(mut reads: Vec<u16>) -> Self {
         // An old layer keeps all rows before the last one that is read.
         let mut longest = 0;
         for cost in reads.iter_mut().rev() {
@@ -54,8 +54,8 @@ impl Window {
         Self {
             rows: reads.len(),
             full,
-            old: longest - full,
-            old_rows: reads.partition_point(|&cost| cost > full),
+            old: usize::from(longest) - full,
+            old_rows: reads.partition_point(|&cost| usize::from(cost) > full),
         }
     }
 
@@ -100,7 +100,7 @@ impl<V> Ring<V> {
     /// Allocate the buffers that are missing. `cells` has the number of cells of each buffer.
     fn reserve(
         &mut self,
-        memory: &Memory,
+        memory: &MemoryBudget,
         cells: impl Iterator<Item = usize>,
     ) -> Result<(), OutOfMemory> {
         for cells in cells.skip(self.layers.len() + self.free.len()) {
@@ -128,7 +128,7 @@ impl<V: Copy + Send + Sync> Buffers<V> {
         }
     }
 
-    pub fn reserve(&mut self, memory: &Memory, layout: &Layout) -> Result<(), OutOfMemory> {
+    pub fn reserve(&mut self, memory: &MemoryBudget, layout: &Layout) -> Result<(), OutOfMemory> {
         let [full, old] = self.window.cells(layout);
         self.full.reserve(memory, full)?;
         self.old.reserve(memory, old)

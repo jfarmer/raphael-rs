@@ -1,13 +1,14 @@
 //! The labels of one depth that wait for expansion. Both searches sort a layer to remove
 //! the dominated labels. `Layer` splits it into groups, so that only a part is sorted at a time.
-use std::{collections::TryReserveError, hash::Hash, ops::Range, sync::Mutex};
+use std::{hash::Hash, ops::Range, sync::Mutex};
 
 use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
+use super::label_list::LabelList;
 use crate::actions::ActionCombo;
-use dp_tables::label_list::LabelList;
+use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
 
 pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
@@ -58,12 +59,16 @@ pub(super) trait PendingLabel: Copy {
     /// What `prune` needs besides the labels.
     type Rule: Copy + Sync;
 
-    /// The most bytes that `prune` allocates for each label.
+    /// The most bytes that `prune` takes from `memory` for each label.
     const INDEX_BYTES: usize;
 
     /// Return the indices of the labels that are not dominated, in sorted order. A label may be
     /// compared only with labels that have the same `group_effects`.
-    fn prune(labels: SameDepth<'_, Self>, rule: Self::Rule) -> Result<Vec<u32>, TryReserveError>;
+    fn prune(
+        labels: SameDepth<'_, Self>,
+        rule: Self::Rule,
+        memory: &MemoryBudget,
+    ) -> Result<Buffer<u32>, OutOfMemory>;
 }
 
 /// Labels of one depth. Only this module creates one, so `PendingLabel::prune` can compare the
@@ -80,8 +85,8 @@ impl<'a, L> SameDepth<'a, L> {
 pub(super) fn for_each_group<T>(
     mut groups: impl Iterator<Item = T> + Send,
     threads: Threads,
-    f: impl Fn(T) -> Result<(), TryReserveError> + Sync,
-) -> Result<(), TryReserveError> {
+    f: impl Fn(T) -> Result<(), OutOfMemory> + Sync,
+) -> Result<(), OutOfMemory> {
     match threads {
         Threads::One => groups.try_for_each(f),
         Threads::All => {
@@ -122,22 +127,22 @@ impl EffectsKey {
 }
 
 /// The entries of labels, and the part of them for each of the effects.
-pub(super) type ByEffects<E, K> = (Vec<E>, Vec<(K, Range<usize>)>);
+pub(super) type ByEffects<E, K> = (Buffer<E>, Vec<(K, Range<usize>)>);
 
 /// Create an entry from each label and its index. Group the entries by the effects of the labels,
 /// in the order of `key`, which must differ for different effects.
 ///
 /// The number of different effects is much lower than the number of labels, so a hash table groups
-/// the labels faster than a sort does.
+/// the labels faster than a sort does. `memory` does not count what grows only with the effects.
 pub(super) fn group_by_effects<L: PendingLabel, E: Copy + Default, K: Copy + Ord + Hash>(
     labels: &LabelList<L>,
     key: impl Fn(Effects) -> K,
     entry: impl Fn(&L, u32) -> E,
-) -> Result<ByEffects<E, K>, TryReserveError> {
+    memory: &MemoryBudget,
+) -> Result<ByEffects<E, K>, OutOfMemory> {
     let mut found: FxHashMap<K, u32> = FxHashMap::default();
     let mut counts: Vec<(K, usize)> = Vec::new();
-    let mut class_of: Vec<u32> = Vec::new();
-    class_of.try_reserve_exact(labels.count())?;
+    let mut class_of = memory.buffer::<u32>(labels.count())?;
     for label in labels.chunks().flatten() {
         let key = key(label.effects());
         let class = *found.entry(key).or_insert_with(|| {
@@ -159,12 +164,13 @@ pub(super) fn group_by_effects<L: PendingLabel, E: Copy + Default, K: Copy + Ord
         effects.push((key, start..end));
         start = end;
     }
-    let mut entries = Vec::new();
-    entries.try_reserve_exact(labels.count())?;
+    let mut entries = memory.buffer(labels.count())?;
     entries.resize(labels.count(), E::default());
-    for ((i, label), class) in (0..).zip(labels.chunks().flatten()).zip(class_of) {
-        let next = &mut next[class as usize];
-        entries[*next] = entry(label, i);
+    // This loop is faster with a slice, because the address of a slice stays in a register.
+    let places = &mut *entries;
+    for ((i, label), class) in (0..).zip(labels.chunks().flatten()).zip(&class_of) {
+        let next = &mut next[*class as usize];
+        places[*next] = entry(label, i);
         *next += 1;
     }
     Ok((entries, effects))
@@ -179,10 +185,10 @@ pub(super) struct Layer<L> {
     groups: [LabelList<L>; GROUPS],
 }
 
-impl<L> Default for Layer<L> {
-    fn default() -> Self {
+impl<L> Layer<L> {
+    fn new(memory: &MemoryBudget) -> Self {
         Self {
-            groups: Default::default(),
+            groups: std::array::from_fn(|_| LabelList::new(memory)),
         }
     }
 }
@@ -208,14 +214,10 @@ impl<L> QueuedLayer<L> {
 /// both, so labels cannot be added.
 pub(super) struct PrunedLayer<L> {
     /// The parts of each group.
-    groups: [Vec<Vec<L>>; GROUPS],
+    groups: [Vec<Buffer<L>>; GROUPS],
 }
 
 impl<L: PendingLabel + Send> Layer<L> {
-    fn push(&mut self, label: L) -> Result<(), TryReserveError> {
-        self.groups[EffectsKey::new(label.group_effects()).group()].push(label)
-    }
-
     // The closure makes formal verification easier than a method path does.
     #[expect(clippy::redundant_closure_for_method_calls)]
     pub fn count(&self) -> usize {
@@ -224,10 +226,6 @@ impl<L: PendingLabel + Send> Layer<L> {
 
     fn group_counts(&self) -> [usize; GROUPS] {
         self.groups.each_ref().map(LabelList::count)
-    }
-
-    fn bytes(&self) -> usize {
-        self.groups.iter().map(LabelList::bytes).sum()
     }
 
     pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
@@ -239,41 +237,34 @@ impl<L: PendingLabel + Send> Layer<L> {
         }
     }
 
-    /// The most bytes that the indices of the groups that are pruned at the same time can take.
-    fn index_bytes(&self) -> usize {
-        most_at_once(self.group_counts()).saturating_mul(L::INDEX_BYTES)
-    }
-
     /// Split each group into parts of at most `part` labels.
-    pub fn prune(mut self, rule: L::Rule, part: usize) -> Result<PrunedLayer<L>, TryReserveError> {
+    pub fn prune(mut self, rule: L::Rule, part: usize) -> Result<PrunedLayer<L>, OutOfMemory> {
         let threads = Threads::for_labels(self.count());
         let groups = self.map_groups([(); GROUPS], threads, |group, ()| {
-            let group = std::mem::take(group);
-            let kept = L::prune(SameDepth(&group), rule)?;
-            let copy = |indices: &[u32]| {
-                let mut labels = Vec::new();
-                labels.try_reserve_exact(indices.len())?;
-                labels.extend(indices.iter().map(|&i| *group.get(i as usize)));
-                Ok(labels)
-            };
-            kept.chunks(part).map(copy).collect()
+            let group = group.take();
+            let memory = group.memory();
+            let kept = L::prune(SameDepth(&group), rule, memory)?;
+            let label = |&i: &u32| *group.get(i as usize);
+            let parts = kept.chunks(part);
+            parts
+                .map(|part| memory.collect(part.iter().map(label)))
+                .collect()
         })?;
         Ok(PrunedLayer { groups })
     }
 
-    /// Remove the dominated labels without copying the others.
-    fn prune_in_place(&mut self, rule: L::Rule) -> Result<(), TryReserveError> {
+    /// Remove the dominated labels without copying the others. Only the indices need `memory`.
+    fn prune_in_place(&mut self, rule: L::Rule, memory: &MemoryBudget) -> Result<(), OutOfMemory> {
         let threads = Threads::for_labels(self.count());
         self.map_groups([(); GROUPS], threads, |group, ()| {
-            let indices = L::prune(SameDepth(group), rule)?;
-            let mut kept = Vec::new();
-            kept.try_reserve_exact(group.count())?;
+            let indices = L::prune(SameDepth(group), rule, memory)?;
+            let mut kept = memory.buffer(group.count())?;
             kept.resize(group.count(), false);
-            for i in indices {
+            for &i in &indices {
                 kept[i as usize] = true;
             }
-            let mut kept = kept.into_iter();
-            group.retain(|_| kept.next() == Some(true));
+            let mut kept = kept.iter();
+            group.retain(|_| kept.next() == Some(&true));
             Ok(())
         })?;
         Ok(())
@@ -284,8 +275,8 @@ impl<L: PendingLabel + Send> Layer<L> {
         &mut self,
         with: [T; GROUPS],
         threads: Threads,
-        map: impl Fn(&mut LabelList<L>, T) -> Result<R, TryReserveError> + Sync,
-    ) -> Result<[R; GROUPS], TryReserveError> {
+        map: impl Fn(&mut LabelList<L>, T) -> Result<R, OutOfMemory> + Sync,
+    ) -> Result<[R; GROUPS], OutOfMemory> {
         let mut results: [R; GROUPS] = Default::default();
         let groups = self.groups.iter_mut().zip(with).zip(&mut results);
         for_each_group(groups, threads, |((group, with), result)| {
@@ -297,7 +288,7 @@ impl<L: PendingLabel + Send> Layer<L> {
 }
 
 impl<L> PrunedLayer<L> {
-    pub fn into_groups(self) -> [Vec<Vec<L>>; GROUPS] {
+    pub fn into_groups(self) -> [Vec<Buffer<L>>; GROUPS] {
         self.groups
     }
 }
@@ -312,41 +303,48 @@ pub(super) struct Pending<L> {
     layers: [Layer<L>; 3],
     /// The labels are pruned when there are more than this.
     limit: usize,
+    memory: MemoryBudget,
+    /// Whether `prune_once` was called since the last `advance`.
+    pruned_once: bool,
 }
 
 impl<L: PendingLabel + Send> Pending<L> {
-    pub fn new() -> Self {
+    pub fn new(memory: &MemoryBudget) -> Self {
         Self {
             next_depth: 0,
-            layers: Default::default(),
+            layers: std::array::from_fn(|_| Layer::new(memory)),
             limit: LARGE_PENDING_LABELS,
+            memory: memory.clone(),
+            pruned_once: false,
         }
+    }
+
+    /// The layer and the group of a label.
+    fn place(label: &L) -> [usize; 2] {
+        let steps = label.action().map_or(1, ActionCombo::steps);
+        let group = EffectsKey::new(label.group_effects()).group();
+        [usize::from(steps) - 1, group]
     }
 
     /// `label` must be the initial label, or a child of a label that has the depth of the layer that
     /// `advance` returned last. The next `advance` returns a label without an action.
-    pub fn push(&mut self, label: L) -> Result<(), TryReserveError> {
-        let steps = label.action().map_or(1, ActionCombo::steps);
-        self.layers[usize::from(steps) - 1].push(label)
+    ///
+    /// If there is no memory for the label, return it.
+    #[inline]
+    pub fn push(&mut self, label: L) -> Result<(), L> {
+        let [layer, group] = Self::place(&label);
+        let group = &mut self.layers[layer].groups[group];
+        if group.is_full() && group.add_chunk().is_err() {
+            return Err(label);
+        }
+        group.push(label);
+        Ok(())
     }
 
     // The closure makes formal verification easier than a method path does.
     #[expect(clippy::redundant_closure_for_method_calls)]
     fn count(&self) -> usize {
         self.layers.iter().map(|layer| layer.count()).sum()
-    }
-
-    pub fn bytes(&self) -> usize {
-        self.layers.iter().map(Layer::bytes).sum()
-    }
-
-    /// The most bytes that `prune` allocates.
-    pub fn index_bytes(&self) -> usize {
-        self.layers
-            .iter()
-            .map(Layer::index_bytes)
-            .max()
-            .unwrap_or(0)
     }
 
     /// The sizes of the groups of the layer that `advance` returns next.
@@ -365,9 +363,11 @@ impl<L: PendingLabel + Send> Pending<L> {
 
     pub fn advance(&mut self) -> QueuedLayer<L> {
         let depth = self.next_depth;
-        let layer = std::mem::take(&mut self.layers[0]);
+        let empty = Layer::new(&self.memory);
+        let layer = std::mem::replace(&mut self.layers[0], empty);
         self.layers.rotate_left(1);
         self.next_depth = depth + 1;
+        self.pruned_once = false;
         QueuedLayer { depth, layer }
     }
 
@@ -381,11 +381,20 @@ impl<L: PendingLabel + Send> Pending<L> {
         }
     }
 
+    /// Prune the labels to free memory. This is refused if it was already done for this depth. A label
+    /// waits for at most three depths, so this prunes it at most three times.
+    pub fn prune_once(&mut self, rule: L::Rule) -> Result<(), OutOfMemory> {
+        if std::mem::replace(&mut self.pruned_once, true) {
+            return Err(OutOfMemory);
+        }
+        self.prune(rule)
+    }
+
     /// The new limit is twice the number of labels that are left, so the total cost of pruning
     /// is in proportion to the number of labels that are added.
-    pub fn prune(&mut self, rule: L::Rule) -> Result<(), TryReserveError> {
+    pub fn prune(&mut self, rule: L::Rule) -> Result<(), OutOfMemory> {
         for layer in &mut self.layers {
-            layer.prune_in_place(rule)?;
+            layer.prune_in_place(rule, &self.memory)?;
         }
         self.limit = LARGE_PENDING_LABELS.max(2 * self.count());
         Ok(())
@@ -395,9 +404,10 @@ impl<L: PendingLabel + Send> Pending<L> {
 #[cfg(test)]
 impl<L: PendingLabel + Send> QueuedLayer<L> {
     pub fn new(depth: u16, labels: impl IntoIterator<Item = L>) -> Self {
-        let mut layer = Layer::default();
+        let mut layer = Layer::new(&MemoryBudget::unlimited());
         for label in labels {
-            layer.push(label).unwrap();
+            let [_, group] = Pending::place(&label);
+            layer.groups[group].push_or_grow(label);
         }
         Self { depth, layer }
     }
@@ -406,8 +416,9 @@ impl<L: PendingLabel + Send> QueuedLayer<L> {
 /// The labels that `PendingLabel::prune` keeps if all `labels` have the same depth.
 #[cfg(test)]
 pub(super) fn pruned<L: PendingLabel>(labels: Vec<L>, rule: L::Rule) -> Vec<L> {
-    let mut list = LabelList::default();
-    labels.iter().for_each(|&label| list.push(label).unwrap());
-    let kept = L::prune(SameDepth(&list), rule).unwrap();
+    let memory = MemoryBudget::unlimited();
+    let mut list = LabelList::new(&memory);
+    labels.iter().for_each(|&label| list.push_or_grow(label));
+    let kept = L::prune(SameDepth(&list), rule, &memory).unwrap();
     kept.iter().map(|&i| labels[i as usize]).collect()
 }
