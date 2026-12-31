@@ -353,12 +353,15 @@ impl Packed {
 /// it. The same actions in another order often lead to such labels.
 ///
 /// Labels with different CP or quality are not compared, because that takes many more comparisons
-/// and removes few more labels. The labels must be those that `prune` keeps, so that no two of
-/// them cover each other. If there is no memory, keep all labels.
+/// and removes few more labels. If there is no memory, keep all labels.
+///
+/// The labels must be different, and sorted by effects and then by durability. Labels with more
+/// turns have greater effects, so only a later label can cover an earlier one.
 fn remove_shorter_timers(labels: &mut Vec<Label>, rule: WasteNotRule) {
     const NONE: u32 = u32::MAX;
     let len = labels.len();
-    // The last label with each fingerprint, and for each label the one before it.
+    // The last label with each fingerprint, and for each label the one before it. Covered labels
+    // are left out.
     let mut last = FxHashMap::default();
     let mut previous = Vec::new();
     let mut covered = Vec::new();
@@ -371,18 +374,21 @@ fn remove_shorter_timers(labels: &mut Vec<Label>, rule: WasteNotRule) {
     }
     for (x, i) in labels.iter().zip(0..) {
         let last = last.entry(x.fingerprint()).or_insert(NONE);
-        let mut other = *last;
-        let mut x_is_covered = false;
-        while other != NONE && !x_is_covered {
+        previous.push(std::mem::replace(last, i));
+        covered.push(false);
+        let (mut newer, mut other) = (i, previous[i as usize]);
+        while other != NONE {
             let y = &labels[other as usize];
-            x_is_covered = y.covers(x, rule);
+            let older = previous[other as usize];
+            debug_assert!(y.term() != x.term() || !y.covers(x, rule));
             if x.covers(y, rule) {
                 covered[other as usize] = true;
+                previous[newer as usize] = older;
+            } else {
+                newer = other;
             }
-            other = previous[other as usize];
+            other = older;
         }
-        covered.push(x_is_covered);
-        previous.push(std::mem::replace(last, i));
     }
     let mut used = 0;
     for i in 0..len {

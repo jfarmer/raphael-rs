@@ -410,6 +410,63 @@ fn prune_removes_a_label_with_shorter_timers() {
 }
 
 #[test]
+fn prune_removes_exactly_the_covered_labels() {
+    let mut rng = StdRng::seed_from_u64(0);
+    let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
+    let (mut other_cp, mut shorter, mut chains) = (0, 0, 0);
+    for round in 0..2_000 {
+        let rule = [WasteNotRule::MoreIsBetter, WasteNotRule::Equal][round % 2];
+        let mut labels: Vec<Label> = Vec::new();
+        for parent in 0..100 {
+            let mut state = SimulationState::new(&sim);
+            state.cp = rng.random_range(1..3);
+            state.durability = rng.random_range(1..4);
+            state.effects = (state.effects)
+                .with_inner_quiet(rng.random_range(0..2))
+                .with_manipulation(rng.random_range(0..3))
+                .with_waste_not(rng.random_range(0..3))
+                .with_innovation(rng.random_range(0..2))
+                .with_great_strides(rng.random_range(0..2))
+                .with_quick_innovation_available(rng.random());
+            let slow_steps = rng.random_range(0..2);
+            if (labels.iter()).all(|x| (x.state, x.slow_steps) != (state, slow_steps)) {
+                labels.push(Label {
+                    state,
+                    slow_steps,
+                    action: None,
+                    parent,
+                });
+            }
+        }
+        let uncovered = |labels: &[Label], compared: &dyn Fn(&Label, &Label) -> bool| {
+            let covered = |x: &Label| {
+                let others = labels.iter().filter(|y| y.parent != x.parent);
+                others
+                    .filter(|y| compared(y, x) && y.covers(x, rule))
+                    .count()
+            };
+            let (kept, removed): (Vec<_>, Vec<_>) = labels.iter().partition(|x| covered(x) == 0);
+            let twice = removed.iter().filter(|x| covered(x) > 1).count();
+            (kept, removed.len(), twice)
+        };
+        let (expected, removed, _) = uncovered(&labels, &|y, x| {
+            y.state.effects == x.state.effects && y.state.durability == x.state.durability
+        });
+        other_cp += removed;
+        let (expected, removed, twice) = uncovered(&expected, &|y, x| y.term() == x.term());
+        shorter += removed;
+        chains += twice;
+        let parents = |labels: &[Label]| {
+            let mut parents: Vec<_> = labels.iter().map(|label| label.parent).collect();
+            parents.sort_unstable();
+            parents
+        };
+        assert_eq!(parents(&pruned(labels, rule)), parents(&expected));
+    }
+    assert!(other_cp > 0 && shorter > 0 && chains > 0);
+}
+
+#[test]
 fn prune_keeps_a_label_with_more_unreliable_quality() {
     let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
     let labels = [(20, 0), (10, 5)].map(|(cp, unreliable_quality)| {
