@@ -1,0 +1,63 @@
+name: Expansion of labels in Contour
+
+on:
+  push:
+    branches: ["bench/contour-expansion"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build the programs
+        run: |
+          export RUSTFLAGS=-Ctarget-cpu=x86-64-v2
+          mkdir program
+          git worktree add ../base e5649504
+          cp -r expansion-probe ../base/
+          (cd ../base/expansion-probe && rustup toolchain install && cargo build --release)
+          (cd expansion-probe && cargo build --release --features probe)
+          cp ../base/expansion-probe/target/release/expansion-probe program/base
+          cp expansion-probe/target/release/expansion-probe program/probe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: program
+
+  profile:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        kind: [measure, cachegrind]
+        machine: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+          path: program
+      - run: |
+          chmod +x program/base program/probe
+          if [ ${{ matrix.kind }} = cachegrind ]; then sudo apt-get update -q && sudo apt-get install -qy valgrind; fi
+          python3 expansion-probe/profile.py ${{ matrix.kind }} program expansion-probe/crafts2.json ${{ matrix.machine }} 5 ${{ matrix.kind }}-${{ matrix.machine }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.kind }}-${{ matrix.machine }}
+          path: ${{ matrix.kind }}-${{ matrix.machine }}.jsonl

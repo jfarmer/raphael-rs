@@ -8,6 +8,8 @@ use super::{
 };
 use raphael_sim::Effects;
 use std::{collections::TryReserveError, num::NonZeroU8};
+use crate::probe::{self, Count, Local, Phase};
+use std::time::Instant;
 use wide::{CmpLt, i32x8};
 
 pub(super) trait BoundTable: Copy {
@@ -55,12 +57,28 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     let mut blocks = Vec::new();
     // The upper bounds of all blocks for the first action, then for the second, ...
     let mut uppers = Vec::new();
+    let counting = probe::counting();
+    let timing = probe::timing();
+    let mut local = Local::new();
+    let mut nanos = [0; 3];
+    let now = || timing.then(Instant::now);
+    let since = |a: Option<Instant>, b: Option<Instant>| {
+        a.zip(b).map_or(0, |(a, b)| (b - a).as_nanos() as u64)
+    };
+    if counting {
+        local.add(Count::batches, 1);
+    }
     for run in labels.labels().chunk_by(|a, b| a.effects() == b.effects()) {
         let effects = run[0].effects();
+        let begin = now();
         actions.clear();
         actions.extend(SharedAction::all(settings, effects, run.len(), table));
         StateBlock::fill(&mut blocks, run, L::state, &actions);
         uppers.resize(actions.len() * blocks.len(), i32x8::ZERO);
+        let ready = now();
+        if counting {
+            count_run(settings, run, &actions, min_upper, &mut local);
+        }
         for (index, (shared, uppers)) in (actions.iter())
             .zip(uppers.chunks_mut(blocks.len()))
             .enumerate()
@@ -79,6 +97,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
                 );
             }
         }
+        let checked = now();
         for (n, (label, kept)) in (run.iter())
             .zip(StateBlock::kept_actions(&blocks))
             .enumerate()
@@ -91,14 +110,208 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
                 let upper = shared.frozen().map(|_| {
                     uppers[i * blocks.len() + n / StateBlock::LEN].as_array()[n % StateBlock::LEN]
                 });
-                if let Some(child) = child(label, parent, shared, upper) {
+                let made = child(label, parent, shared, upper);
+                if counting {
+                    let live = count_child(settings, label.state(), shared, min_upper, &mut local);
+                    local.add(Count::cut, usize::from(live && made.is_none()));
+                }
+                if let Some(child) = made {
                     out.push(child);
                 }
             }
             parent += 1;
         }
+        let end = now();
+        nanos[0] += since(begin, ready);
+        nanos[1] += since(ready, checked);
+        nanos[2] += since(checked, end);
+    }
+    if timing {
+        for (phase, nanos) in [Phase::setup, Phase::check, Phase::children].into_iter().zip(nanos) {
+            probe::add_nanos(phase, nanos);
+        }
     }
     Ok(out)
+}
+
+/// Return whether the child is live or finishes with enough quality.
+fn count_child<P>(
+    settings: &CheckedSettings,
+    state: raphael_sim::SimulationState,
+    shared: &SharedAction<P>,
+    min_upper: i32,
+    local: &mut Local,
+) -> bool {
+    use crate::actions::use_action_combo;
+    let sim = &settings.simulator_settings;
+    let is_short = shared.change().is_none();
+    local.add(if is_short { Count::short } else { Count::kept }, 1);
+    if shared.is_fast(settings, state) {
+        local.add(Count::fast, 1);
+        return true;
+    }
+    let [error, dead, low, finish, live] = if is_short {
+        [
+            Count::short_error,
+            Count::short_dead,
+            Count::short_finish_low,
+            Count::short_finish,
+            Count::short_live,
+        ]
+    } else {
+        [
+            Count::slow_error,
+            Count::slow_dead,
+            Count::slow_finish_low,
+            Count::slow_finish,
+            Count::slow_live,
+        ]
+    };
+    let (kind, live) = match use_action_combo(settings, state, shared.action()) {
+        Err(_) => (error, false),
+        Ok(x) if !x.is_final(sim) => (live, true),
+        Ok(x) if x.progress < sim.max_progress => (dead, false),
+        Ok(x) if i32::from(x.quality.min(sim.max_quality)) < min_upper => (low, false),
+        Ok(_) => (finish, true),
+    };
+    local.add(kind, 1);
+    live
+}
+
+/// Count the blocks where the check drops all states, and those where one lookup for the best value
+/// of each field shows it. The orders are the one of the search, by progress and then CP, and by CP
+/// and then progress.
+fn count_run<L: PendingLabel, P: FrozenBound>(
+    settings: &CheckedSettings,
+    run: &[L],
+    actions: &[SharedAction<P>],
+    min_upper: i32,
+    local: &mut Local,
+) {
+    local.add(Count::runs, 1);
+    if !actions.iter().any(|a| a.change().is_some()) {
+        local.add(Count::short_runs, 1);
+        local.add(Count::short_labels, run.len());
+        return;
+    }
+    local.add(Count::actions, actions.len());
+    let max_cp = i32::from(settings.max_cp());
+    let max_progress = i32::from(settings.max_progress());
+    let max_quality = i32::from(settings.max_quality());
+    let mut states: Vec<_> = run.iter().map(L::state).collect();
+    let orders = [
+        [Count::blocks0, Count::dropped0, Count::dropped_low0, Count::corner0],
+        [Count::blocks1, Count::dropped1, Count::dropped_low1, Count::corner1],
+        [Count::blocks2, Count::dropped2, Count::dropped_low2, Count::corner2],
+    ];
+    let mut blocks = Vec::new();
+    for (order, [all, dropped, dropped_low, corner]) in orders.into_iter().enumerate() {
+        match order {
+            1 => states.sort_by_key(|s| (s.progress, s.cp)),
+            2 => states.sort_by_key(|s| (s.cp, s.progress)),
+            _ => {}
+        }
+        StateBlock::fill(&mut blocks, &states, |state| *state, actions);
+        for change in actions.iter().filter_map(SharedAction::change) {
+            let Some(frozen) = &change.frozen else {
+                continue;
+            };
+            let mut whole = Best::new();
+            for (block, lanes) in blocks.iter().zip(states.chunks(StateBlock::LEN)) {
+                let after = block.after(change, max_cp);
+                let uppers = frozen.upper(after).to_array();
+                let mut best = Best::new();
+                let (mut none, mut none_low) = (true, true);
+                for (i, &upper) in uppers.iter().enumerate().take(lanes.len()) {
+                    let lane = [
+                        after.cp,
+                        after.durability,
+                        after.progress,
+                        after.quality,
+                        after.unreliable_quality,
+                    ]
+                    .map(|x| x.to_array()[i]);
+                    let [cp, _, progress, quality, _] = lane;
+                    let unpaid = cp < 0;
+                    let finished = !unpaid && progress >= max_progress;
+                    if order == 0 {
+                        local.add(Count::lanes, 1);
+                        local.add(Count::unpaid, usize::from(unpaid));
+                        local.add(Count::finished, usize::from(finished));
+                    }
+                    if unpaid {
+                        continue;
+                    }
+                    if finished {
+                        none = false;
+                        let low = quality.min(max_quality) < min_upper;
+                        none_low &= low;
+                        best.blocked |= !low;
+                    } else {
+                        none &= upper < min_upper;
+                        none_low &= upper < min_upper;
+                        best.add(lane);
+                    }
+                }
+                let shown = best.is_low(frozen, min_upper);
+                local.add(all, 1);
+                local.add(dropped, usize::from(none));
+                local.add(dropped_low, usize::from(none_low));
+                local.add(corner, usize::from(shown));
+                local.add(Count::corner_wrong, usize::from(shown && !none_low));
+                whole.join(&best);
+            }
+            if order == 0 {
+                local.add(Count::run_blocks, blocks.len());
+                let shown = whole.is_low(frozen, min_upper);
+                local.add(Count::run_corner, if shown { blocks.len() } else { 0 });
+            }
+        }
+    }
+}
+
+/// The best value of each field of some states.
+struct Best {
+    fields: Option<[i32; 5]>,
+    /// One of the states finishes with enough quality.
+    blocked: bool,
+}
+
+impl Best {
+    fn new() -> Self {
+        Self {
+            fields: None,
+            blocked: false,
+        }
+    }
+
+    fn add(&mut self, state: [i32; 5]) {
+        self.fields = Some(self.fields.map_or(state, |best| {
+            std::array::from_fn(|i| best[i].max(state[i]))
+        }));
+    }
+
+    fn join(&mut self, other: &Self) {
+        if let Some(fields) = other.fields {
+            self.add(fields);
+        }
+        self.blocked |= other.blocked;
+    }
+
+    fn is_low<P: FrozenBound>(&self, frozen: &P, min_upper: i32) -> bool {
+        let Some(fields) = self.fields else {
+            return !self.blocked;
+        };
+        let [cp, durability, progress, quality, unreliable_quality] = fields.map(i32x8::splat);
+        let states = States {
+            cp,
+            durability,
+            progress,
+            quality,
+            unreliable_quality,
+        };
+        !self.blocked && frozen.upper(states).to_array()[0] < min_upper
+    }
 }
 
 /// Clear the bit of the action in `kept` for each state that cannot pay for the action or that

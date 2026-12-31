@@ -39,6 +39,21 @@ impl Cut {
         )
     }
 
+    /// Also exclude what the known answer excludes.
+    pub fn with_known(self, answer: Option<(u16, u16)>, cap: u16) -> Self {
+        let Some((quality, steps)) = answer else {
+            return self;
+        };
+        let threshold = quality.min(cap);
+        if self.threshold > threshold {
+            return self;
+        }
+        Self {
+            threshold,
+            best_steps: steps,
+        }
+    }
+
     pub fn eligible(self, upper: u16, depth: u16) -> bool {
         upper >= self.threshold && (upper > self.threshold || depth < self.best_steps)
     }

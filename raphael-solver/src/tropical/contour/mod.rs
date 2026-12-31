@@ -68,11 +68,20 @@ pub(super) fn quality_with_cp_and_durability(
 }
 
 fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
+    use crate::probe;
     let quality = query.quality_with_cp_and_durability(stats)?;
+    probe::enter_contour();
     let mut beam = Beam::from_root(query, quality);
     let mut width = beam.initial_width();
+    if probe::mode() == probe::Mode::KnownWide {
+        width = NonZeroUsize::MAX;
+    }
     while beam.has_waiting_prefixes() {
+        let start = std::time::Instant::now();
         beam.search_pass(width, stats)?;
+        let best = beam.best_finish.as_ref();
+        let best = best.map(|x| (x.score.quality, x.score.steps));
+        probe::end_pass(width.get(), best, start.elapsed().as_nanos() as u64);
         width = width.saturating_mul(TWICE);
     }
     Ok(beam.best_finish)
@@ -84,7 +93,12 @@ pub(super) fn best_at_any_length(
 ) -> Result<Candidate, SolverException> {
     let _timer = ScopedTimer::new("Tropical / Contour");
     query.drop_bound_if_out_of_memory();
+    let start = std::time::Instant::now();
     let best = solve(query, stats)?;
+    crate::probe::CONTOUR_NANOS.store(
+        start.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     if query.stop().is_set() {
         return Err(SolverException::Interrupted);
     }

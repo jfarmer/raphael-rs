@@ -11,6 +11,7 @@ use super::{
     expand::{Cut, Expansion},
     layers::Layers,
 };
+use crate::probe::{self, Count, Local, Mode, Phase, timed};
 use dp_tables::memory::SearchMemory;
 
 /// The duration of a macro with more steps might not fit in a `u16`. No action takes more
@@ -77,7 +78,9 @@ impl<'a> Beam<'a> {
         while let Some(layer) = self.next_length()? {
             let depth = layer.depth();
             let cut = self.score_to_beat();
-            let best = self.layers.take_best(layer, width, cut, ceiling)?;
+            let best = timed(Phase::take_best, || {
+                self.layers.take_best(layer, width, cut, ceiling)
+            })?;
             self.expand(best.as_slice(), depth, cut, stats)?;
         }
         Ok(())
@@ -85,11 +88,15 @@ impl<'a> Beam<'a> {
 
     fn score_to_beat(&self) -> Cut {
         let settings = self.query.settings();
-        Cut::new(
+        let cut = Cut::new(
             self.best_finish.as_ref(),
             settings.required_quality(),
             settings.max_quality(),
-        )
+        );
+        if matches!(probe::mode(), Mode::Known | Mode::KnownWide) {
+            return cut.with_known(probe::answer(), settings.max_quality());
+        }
+        cut
     }
 
     fn accept(&mut self, depth: u16, children: Vec<Label>) -> Result<(), TryReserveError> {
@@ -118,6 +125,22 @@ impl<'a> Beam<'a> {
         batches: Vec<Vec<Label>>,
         stats: &mut Statistics,
     ) -> Result<(), TryReserveError> {
+        if probe::counting() {
+            let max_progress = self.query.settings().simulator_settings.max_progress;
+            let (quality, best_steps) = probe::answer().unwrap();
+            let mut local = Local::new();
+            for child in batches.iter().flatten() {
+                if child.progress >= max_progress {
+                    local.add(Count::finishes, 1);
+                    continue;
+                }
+                let depth = depth + child.action.map_or(0, |a| u16::from(a.steps()));
+                local.add(Count::children, 1);
+                local.add(Count::children_below, usize::from(child.upper < quality));
+                let late = child.upper == quality && depth >= best_steps;
+                local.add(Count::children_late, usize::from(late));
+            }
+        }
         for batch in batches {
             stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
             self.accept(depth, batch)?;
@@ -134,12 +157,27 @@ impl<'a> Beam<'a> {
     ) -> Result<(), SolverException> {
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        let recorded = self.trace.record(prefixes, |label| label.entry())?;
+        let recorded = timed(Phase::record, || {
+            self.trace.record(prefixes, |label| label.entry())
+        })?;
         for block in recorded.chunks(BLOCK) {
             if self.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
-            self.query.make_room(0, self)?;
+            timed(Phase::room, || self.query.make_room(0, self))?;
+            if probe::counting() {
+                let (quality, best_steps) = probe::answer().unwrap();
+                let live = self.score_to_beat();
+                let mut local = Local::new();
+                for label in block.labels() {
+                    local.add(Count::expanded, 1);
+                    local.add(Count::expanded_below, usize::from(label.upper < quality));
+                    let equal = label.upper == quality;
+                    local.add(Count::expanded_late, usize::from(equal && depth >= best_steps));
+                    local.add(Count::expanded_equal, usize::from(equal && depth < best_steps));
+                    local.add(Count::stale, usize::from(!live.eligible(label.upper, depth)));
+                }
+            }
             let expansion = Expansion::new(
                 *self.query.settings(),
                 &self.breakpoints,
@@ -147,13 +185,14 @@ impl<'a> Beam<'a> {
                 depth,
                 cut,
             );
-            let batches = expansion.block(&block)?;
+            let batches = timed(Phase::expand, || expansion.block(&block))?;
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
-            self.accept_all(depth, batches, stats)?;
+            timed(Phase::accept, || self.accept_all(depth, batches, stats))?;
             if self.pending.exceeds_limit() {
                 // A label that is dominated now cannot lead to a better result than the label
                 // that dominates it, so it does not have to wait until its layer is taken.
-                self.pending.prune(self.quality_bound.ceiling())?;
+                let ceiling = self.quality_bound.ceiling();
+                timed(Phase::room, || self.pending.prune(ceiling))?;
             }
         }
         self.query.report(stats.expanded_labels);

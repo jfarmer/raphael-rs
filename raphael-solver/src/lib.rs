@@ -10,6 +10,7 @@ mod macro_solver;
 pub use macro_solver::MacroSolver;
 
 mod tropical;
+pub mod probe;
 pub use tropical::{Statistics as TropicalSolverStats, TropicalSolver};
 
 mod utils;

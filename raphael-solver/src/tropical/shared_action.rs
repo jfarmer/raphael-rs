@@ -150,6 +150,15 @@ impl<P> SharedAction<P> {
         })
     }
 
+    /// Whether `apply` does not need the simulator.
+    pub fn is_fast(&self, settings: &CheckedSettings, state: SimulationState) -> bool {
+        self.change.as_ref().is_some_and(|change| {
+            state.durability >= change.min_durability_before
+                && state.progress.saturating_add(change.progress)
+                    < settings.simulator_settings.max_progress
+        })
+    }
+
     #[inline]
     pub fn apply(
         &self,
