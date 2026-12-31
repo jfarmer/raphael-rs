@@ -16,8 +16,6 @@ TRIAL = ["638,80,1246,2852,252,348,80,0,0,0,0,0", "649,70,696,999,832,1127,100,0
 RUNS = 6
 # Seconds for one solve.
 LIMIT = 120
-# Shifts which version comes first, so that three runs have each version of a craft in each position.
-RUN = int(os.environ.get("RUN", "0"))
 # Milliseconds. Chrome is still busy when a page has just loaded.
 WAIT = 300
 
@@ -120,7 +118,8 @@ def cpu():
 
 
 def main(job, jobs, output):
-    """Each job takes every `jobs`-th craft of `crafts.txt`, which is sorted by group."""
+    """Each job takes every `jobs`-th craft of `crafts.txt`, which is sorted by type. The versions come first equally often in the
+    list, and in each type as far as 50 crafts allow."""
     crafts = [x.split() for x in (HERE / "crafts.txt").read_text().splitlines()]
     mine = list(enumerate(crafts))[job::jobs]
     random.Random(job).shuffle(mine)
@@ -139,10 +138,10 @@ def main(job, jobs, output):
         return
     with open(output, "w") as out:
         for i, (place, (group, craft)) in enumerate(mine):
-            first = (place // jobs + RUN) % len(VERSIONS)
+            first = place % len(VERSIONS)
             for position, version in enumerate(VERSIONS[first:] + VERSIONS[:first]):
                 reply = solve(server.server_port, version, craft, RUNS, WAIT)
-                out.write(json.dumps(dict(craft=craft, group=int(group), version=version, position=position, run=RUN, **reply, **machine)) + "\n")
+                out.write(json.dumps(dict(craft=craft, group=int(group), version=version, position=position, **reply, **machine)) + "\n")
                 out.flush()
                 print(f"{i + 1}/{len(mine)} {version:10} {craft}: {reply['end'][:200]} {[round(s, 4) for s in reply['seconds']]}", flush=True)
 

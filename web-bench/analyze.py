@@ -1,12 +1,13 @@
-"""analyze.py <folder with results-*.jsonl> [runs, such as 1,2]: the times of a craft are the means of the runs. the first and the second solve of each craft, as paired log ratios with bootstrap intervals that resample machines and then crafts."""
+"""analyze.py <folder with results-*.jsonl> [runs, such as 1,2]: the times of a craft are the means of the runs. With `types` instead of runs: the sample of scenarios.py, which is not weighted. the first and the second solve of each craft, as paired log ratios with bootstrap intervals that resample machines and then crafts."""
 import collections,glob,json,math,random,re,statistics as st,sys
 sys.path.insert(0,sys.path[0]+'/../bench-reads'); import run
-NAMES=['under 10 ms','10 to 100 ms','0.1 to 1 s','1 s and more','adversarial','node limit']; N=len(NAMES); PAIRS=[('new','base'),('base-again','base'),('new','base-again')]
+TYPES=sys.argv[2:]==['types']
+NAMES=['full quality','specialist','below full','charges','adversarial','node limit'] if TYPES else ['under 10 ms','10 to 100 ms','0.1 to 1 s','1 s and more','adversarial','node limit']; N=len(NAMES); PAIRS=[('new','base'),('base-again','base'),('new','base-again')]
 S=run.saved(); C=[sum(run.group(r['seconds'])==g for r in S.values()) for g in range(4)]
 jobs=collections.defaultdict(lambda:collections.defaultdict(dict)); ends=collections.Counter()
 for f in sorted(glob.glob(sys.argv[1]+'/**/results-*.jsonl',recursive=True)):
     for r in map(json.loads,open(f)):
-        if len(sys.argv)>2 and str(r.get('run',0)) not in sys.argv[2].split(','): continue
+        if len(sys.argv)>2 and not TYPES and str(r.get('run',0)) not in sys.argv[2].split(','): continue
         jobs[r['job']][r['craft']].setdefault(r['version'],[]).append(r); ends[NAMES[r['group']],r['version'],r['end'][:60]]+=1
 def merge(v): return dict(v[0],end='finished' if all(r['end']=='finished' for r in v) else 'failed',answers=[a for r in v for a in r['answers']],seconds=[st.fmean(r['seconds'][i] for r in v) for i in(0,1)] if all(len(r['seconds'])>1 for r in v) else [],bytes=max(r['bytes'] for r in v))
 jobs={j:{c:{k:merge(v) for k,v in x.items()} for c,x in y.items()} for j,y in jobs.items()}
@@ -33,6 +34,7 @@ def compare(title,f,pick):
             if not G[g]: continue
             x=lambda c:f(pick(c,a)); y=lambda c:f(c[b]); m=lambda v:st.fmean(math.log(x(c)/y(c)) for c in v); d=lambda v:sum(x(c)-y(c) for c in v)/sum(y(c) for c in v); lo,hi=span([m(v) for v in B[g]]); l2,h2=span([d(v) for v in B[g]])
             print(f'  {n:13}{len(G[g]):4} crafts, mean ratio {change(m(G[g]))} [{change(lo)}, {change(hi)}], median {1000*st.median(map(y,G[g])):8.1f} -> {1000*st.median(map(x,G[g])):8.1f} ms | sum {sum(map(y,G[g])):7.2f} -> {sum(map(x,G[g])):7.2f} s {100*d(G[g]):+.1f}% [{100*l2:+.1f}, {100*h2:+.1f}]')
+        if TYPES: continue
         # Chrome seconds of all crafts of a group: mean of the sample x number of crafts.
         w=lambda v,h:sum(C[g]*st.fmean(h(c) for c in v[g]) for g in range(4)); r=[[B[g][i] for g in range(4)] for i in range(K)]; dd=[w(v,x)-w(v,y) for v in r]; pp=[100*(w(v,x)/w(v,y)-1) for v in r]; p,q=w(G,x),w(G,y)
         print(f'  weighted to {sum(C)} crafts: {q:.0f} -> {p:.0f} s, {p-q:+.0f} s [{span(dd)[0]:+.0f}, {span(dd)[1]:+.0f}], {100*(p/q-1):+.1f}% [{span(pp)[0]:+.1f}, {span(pp)[1]:+.1f}]')
