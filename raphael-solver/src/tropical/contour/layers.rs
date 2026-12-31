@@ -1,9 +1,8 @@
 //! The labels of one depth and the history of expanded ones.
 use super::{Label, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling};
-use crate::probe::{self, Count, Phase, timed};
+use crate::probe;
 use crate::tropical::layer::{EffectsKey, GROUPS, SMALL_LAYER};
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
 use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::Arc};
 use tropical_algebra::skyline::{Kept, Skyline};
 
@@ -65,45 +64,112 @@ impl SortedLabels {
         &self.0
     }
 
-    /// Return the `width` best labels and the others. Neither keeps the memory of `self`, which is
-    /// often much larger than the best labels. The choice does not depend on the order of labels
-    /// with the same key.
-    fn split(self, width: NonZeroUsize) -> Result<(Self, Self), TryReserveError> {
+    /// Return the `width` best labels, and the others in runs. The first run has the best of the
+    /// others and is twice as large as `width`, and each run is twice as large as the one before
+    /// it. `ranks` holds the ranks of the labels in any order. The choice does not depend on the
+    /// order of labels with the same key.
+    fn split(
+        self,
+        width: NonZeroUsize,
+        mut ranks: Vec<u64>,
+    ) -> Result<(Self, Vec<Run>), TryReserveError> {
         let Self(labels) = self;
+        debug_assert_eq!(labels.len(), ranks.len());
         let width = width.get();
         if labels.len() <= width {
-            return Ok((Self(labels), Self::default()));
+            return Ok((Self(labels), Vec::new()));
         }
-        let mut ranks = Vec::new();
-        ranks.try_reserve_exact(labels.len())?;
-        timed(Phase::Rank, || ranks.extend(labels.iter().map(Label::rank)));
-        let (rank, better) = timed(Phase::Select, || {
-            let (better, &mut rank, _) =
-                ranks.select_nth_unstable_by_key(width - 1, |&x| Reverse(x));
-            (rank, better.iter().filter(|&&x| x > rank).count())
-        });
+        let (better, &mut rank, mut rest) =
+            ranks.select_nth_unstable_by_key(width - 1, |&x| Reverse(x));
+        let better = better.iter().filter(|&&x| x > rank).count();
+        // The lowest rank of each run except the last one, and the size of each run.
+        let (mut lowest, mut sizes) = (Vec::new(), Vec::new());
+        let mut size = width.saturating_mul(2);
+        while rest.len() > size {
+            let (_, &mut last, after) = rest.select_nth_unstable_by_key(size - 1, |&x| Reverse(x));
+            lowest.push(last);
+            sizes.push(size);
+            rest = after;
+            size = size.saturating_mul(2);
+        }
+        sizes.push(rest.len());
         // No two labels have the same rank, key and durability, because one of them would cover
         // the other.
         let tie = |label: &Label| (label.key(), label.durability);
-        let last = timed(Phase::Select, || {
-            let mut ties = Vec::new();
-            ties.try_reserve_exact(ranks.iter().filter(|&&x| x == rank).count())?;
-            ties.extend(labels.iter().filter(|x| x.rank() == rank).map(tie));
-            let (_, &mut last, _) = ties.select_nth_unstable(width - better - 1);
-            Ok::<_, TryReserveError>(last)
-        })?;
-        let (best, others) = timed(Phase::Copy, || {
-            let (mut best, mut others) = (Vec::new(), Vec::new());
-            best.try_reserve_exact(width)?;
-            others.try_reserve_exact(labels.len() - width)?;
-            for label in labels {
-                let waits = label.rank() < rank || (label.rank() == rank && tie(&label) > last);
-                if waits { &mut others } else { &mut best }.push(label);
+        let mut ties = Vec::new();
+        ties.extend(labels.iter().filter(|x| x.rank() == rank).map(tie));
+        let (_, &mut last, _) = ties.select_nth_unstable(width - better - 1);
+        let mut best = Vec::new();
+        best.try_reserve_exact(width)?;
+        let mut runs = Vec::new();
+        for size in sizes {
+            let mut run = Vec::new();
+            run.try_reserve_exact(size)?;
+            runs.push((0, run));
+        }
+        for label in labels {
+            let own = label.rank();
+            if own < rank || (own == rank && tie(&label) > last) {
+                let (top, run) = &mut runs[lowest.partition_point(|&x| x > own)];
+                *top = own.max(*top);
+                run.push(label);
+            } else {
+                best.push(label);
             }
-            Ok::<_, TryReserveError>((best, others))
-        })?;
+        }
         debug_assert_eq!(best.len(), width);
-        Ok((Self(best), Self(others)))
+        let runs = runs.into_iter().filter(|(_, run)| !run.is_empty());
+        let runs = runs.map(|(top, run)| Run::new(top, Self(run)));
+        Ok((Self(best), runs.collect::<Result<_, _>>()?))
+    }
+}
+
+/// Labels that wait. A pass that does not need them leaves them where they are.
+struct Run {
+    /// No label of the run has a higher rank.
+    top: u64,
+    labels: SortedLabels,
+    /// Which labels another label covers.
+    covered: Vec<bool>,
+}
+
+impl Run {
+    fn new(top: u64, labels: SortedLabels) -> Result<Self, TryReserveError> {
+        let mut covered = Vec::new();
+        covered.try_reserve_exact(labels.len())?;
+        covered.resize(labels.len(), false);
+        Ok(Self {
+            top,
+            labels,
+            covered,
+        })
+    }
+
+    fn bytes(&self) -> usize {
+        self.labels.bytes() + self.covered.capacity()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.covered.iter().all(|&covered| covered)
+    }
+
+    /// The labels of each group of a `Layer`, and which of them are covered.
+    fn groups_mut(&mut self) -> [(&[Label], &mut [bool]); GROUPS] {
+        let mut rest = self.covered.as_mut_slice();
+        self.labels.groups().map(|labels| {
+            let (covered, after) = std::mem::take(&mut rest).split_at_mut(labels.len());
+            rest = after;
+            (labels, covered)
+        })
+    }
+
+    /// The labels that are not covered and that `eligible` allows.
+    fn take(self, eligible: impl Fn(&Label) -> bool) -> Result<SortedLabels, TryReserveError> {
+        let mut labels = Vec::new();
+        labels.try_reserve_exact(self.labels.len())?;
+        let all = self.labels.0.iter().zip(&self.covered);
+        labels.extend((all.filter(|&(label, &covered)| !covered && eligible(label))).map(|x| x.0));
+        Ok(SortedLabels(labels))
     }
 }
 
@@ -120,6 +186,16 @@ fn skip_below(labels: &[Label], key: (EffectsKey, u16)) -> &[Label] {
 
 /// Remove the labels that a label of `covering` covers. Both are sorted by `Label::key`.
 fn remove_covered(covering: &[Label], labels: &mut Vec<Label>, steps: Steps) {
+    remove_covered_by(covering, |_| true, labels, steps);
+}
+
+/// Like `remove_covered`, but only the labels of `covering` whose index `counts` allows can cover.
+fn remove_covered_by(
+    covering: &[Label],
+    counts: impl Fn(usize) -> bool,
+    labels: &mut Vec<Label>,
+    steps: Steps,
+) {
     debug_assert!(labels.is_sorted_by_key(Label::key));
     let mut rest = covering;
     let mut kept = Kept::new();
@@ -130,12 +206,43 @@ fn remove_covered(covering: &[Label], labels: &mut Vec<Label>, steps: Steps) {
             last = Some(key);
             rest = skip_below(rest, key);
             kept.clear();
-            rest.iter()
-                .take_while(|a| a.key() == key)
-                .for_each(|a| kept.push(a.term(steps)));
+            let start = covering.len() - rest.len();
+            (rest.iter().enumerate())
+                .take_while(|(_, a)| a.key() == key)
+                .filter(|&(i, _)| counts(start + i))
+                .for_each(|(_, a)| kept.push(a.term(steps)));
         }
         !kept.covers(label.term(steps))
     });
+}
+
+/// Set `covered` for the labels that a label of `covering` covers. Both are sorted by `Label::key`.
+/// This skips the labels whose key is not in `covering`.
+fn mark_covered(covering: &[Label], labels: &[Label], covered: &mut [bool], steps: Steps) {
+    let (mut covering, mut rest) = (covering, labels);
+    let mut kept = Kept::new();
+    while let (Some(first), Some(label)) = (covering.first(), rest.first()) {
+        let key = first.key().max(label.key());
+        covering = skip_below(covering, key);
+        rest = skip_below(rest, key);
+        if covering.first().map(Label::key) != Some(key)
+            || rest.first().map(Label::key) != Some(key)
+        {
+            continue;
+        }
+        kept.clear();
+        let same = covering.iter().take_while(|a| a.key() == key).count();
+        covering[..same]
+            .iter()
+            .for_each(|a| kept.push(a.term(steps)));
+        covering = &covering[same..];
+        let same = rest.iter().take_while(|a| a.key() == key).count();
+        let start = labels.len() - rest.len();
+        for (label, covered) in rest[..same].iter().zip(&mut covered[start..]) {
+            *covered = *covered || kept.covers(label.term(steps));
+        }
+        rest = &rest[same..];
+    }
 }
 
 /// `old` and `new` are sorted by `Label::key`, and `merged` has the length of both together.
@@ -152,24 +259,24 @@ fn merge_group((old, new, merged): (&[Label], &[Label], &mut [Label])) {
     }
 }
 
-/// Return the labels that `cut` allows and no other label dominates. `waiting` holds the labels of
-/// this depth that earlier passes did not expand.
+/// Return labels that `cut` allows and no other label dominates, with their ranks. They include the
+/// `width` best ones. `waiting` holds the labels of this depth that earlier passes did not expand,
+/// and keeps the runs that are not needed.
 fn into_sources(
     queued: QueuedLayer<Label>,
-    waiting: SortedLabels,
+    waiting: &mut Vec<Run>,
+    width: NonZeroUsize,
     cut: Cut,
     ceiling: Ceiling,
     expanded: &Expanded,
-    was_waiting: &mut FxHashSet<(u32, Option<u8>)>,
-) -> Result<SortedLabels, TryReserveError> {
+) -> Result<(SortedLabels, Vec<u64>), TryReserveError> {
     let (depth, mut layer) = queued.into_depth_and_layer();
-    let small = layer.count() + waiting.len() <= SMALL_LAYER;
-    probe::count(Count::Waiting, waiting.len());
-    probe::count(Count::New, layer.count());
-    timed(Phase::CutNew, || {
-        layer.retain(|label| cut.eligible(label.upper, depth))
-    });
-    probe::count(Count::NewEligible, layer.count());
+    let eligible = |label: &Label| cut.eligible(label.upper, depth);
+    // The highest bits of a rank are the upper bound.
+    waiting.retain(|run| cut.eligible((run.top >> 48) as u16, depth));
+    let small =
+        layer.count() + waiting.iter().map(|run| run.labels.len()).sum::<usize>() <= SMALL_LAYER;
+    layer.retain(eligible);
     let (last_depth, last) = &expanded.last;
     let last = if last_depth + 1 == depth {
         last.as_slice()
@@ -185,77 +292,60 @@ fn into_sources(
     let steps = Steps::Same(ceiling);
     // An earlier pass compared the waiting labels with each other and with the labels that were
     // expanded before this pass, so only `last` and the new labels can cover them.
-    let take_back = |waiting: &[Label]| {
-        let mut old = Vec::new();
-        old.try_reserve_exact(waiting.len())?;
-        old.extend((waiting.iter()).filter(|label| cut.eligible(label.upper, depth)));
-        probe::count(Count::WaitingEligible, old.len());
-        Ok::<_, TryReserveError>(old)
-    };
-    let last_covers_waiting = |old: &mut Vec<Label>| {
-        remove_covered(last, old, Steps::Fewer);
-        probe::count(Count::WaitingAfterLast, old.len());
-    };
-    let covers_new = |old: &[Label], new: &mut Vec<Label>| {
-        probe::count(Count::NewPruned, new.len());
-        remove_covered(shorter, new, Steps::Fewer);
-        remove_covered(same, new, steps);
-        remove_covered(old, new, steps);
-        probe::count(Count::NewKept, new.len());
-    };
-    let new_covers_waiting = |old: &mut Vec<Label>, new: &[Label]| {
-        remove_covered(new, old, steps);
-        probe::count(Count::WaitingKept, old.len());
-    };
-    let new = timed(Phase::PruneNew, || layer.prune(ceiling))?.into_groups();
-    let waiting_groups = waiting.groups();
-    let groups: Vec<_> = timed(Phase::Compare, || {
-        if small {
-            // One phase for all groups after another, so that few times are read.
-            let mut old = timed(Phase::CpuTakeBack, || {
-                let groups = waiting_groups.into_iter().map(take_back);
-                groups.collect::<Result<Vec<_>, _>>()
-            })?;
-            let mut new = new;
-            timed(Phase::CpuLastWaiting, || {
-                old.iter_mut().for_each(last_covers_waiting)
-            });
-            timed(Phase::CpuNew, || {
-                for (old, new) in old.iter().zip(&mut new) {
-                    covers_new(old, new);
-                }
-            });
-            timed(Phase::CpuNewWaiting, || {
-                for (old, new) in old.iter_mut().zip(&new) {
-                    new_covers_waiting(old, new);
-                }
-            });
-            Ok::<_, TryReserveError>(old.into_iter().zip(new).collect())
-        } else {
-            let groups = new.into_par_iter().zip(waiting_groups);
-            let add_waiting = |(mut new, waiting): (Vec<Label>, &[Label])| {
-                let mut old = timed(Phase::CpuTakeBack, || take_back(waiting))?;
-                timed(Phase::CpuLastWaiting, || last_covers_waiting(&mut old));
-                timed(Phase::CpuNew, || covers_new(&old, &mut new));
-                timed(Phase::CpuNewWaiting, || new_covers_waiting(&mut old, &new));
-                Ok((old, new))
-            };
-            groups.map(add_waiting).collect()
+    let mut runs: [Vec<_>; GROUPS] = Default::default();
+    for run in &mut *waiting {
+        for (group, part) in runs.iter_mut().zip(run.groups_mut()) {
+            group.push(part);
         }
-    })?;
-    if probe::counting() {
-        let identity = |x: &Label| (x.parent, x.action.map(|action| action.into_bits()));
-        *was_waiting = (groups.iter())
-            .flat_map(|(old, _)| old.iter().map(identity))
-            .collect();
     }
-    timed(Phase::Free, || drop(waiting));
-    let slices: Vec<_> = (groups.iter())
-        .map(|(old, new)| (old.as_slice(), new.as_slice()))
+    let compare = |(mut new, mut runs): (Vec<Label>, Vec<(&[Label], &mut [bool])>)| {
+        for (labels, covered) in &mut runs {
+            mark_covered(last, labels, covered, Steps::Fewer);
+        }
+        remove_covered(shorter, &mut new, Steps::Fewer);
+        remove_covered(same, &mut new, steps);
+        for (labels, covered) in &runs {
+            let counts = |i: usize| !covered[i] && eligible(&labels[i]);
+            remove_covered_by(labels, counts, &mut new, steps);
+        }
+        for (labels, covered) in &mut runs {
+            mark_covered(&new, labels, covered, steps);
+        }
+        new
+    };
+    let new = layer.prune(ceiling)?.into_groups();
+    let new: Vec<_> = if small {
+        new.into_iter().zip(runs).map(compare).collect()
+    } else {
+        new.into_par_iter().zip(runs).map(compare).collect()
+    };
+    let mut ranks = Vec::new();
+    ranks.try_reserve(new.iter().map(Vec::len).sum())?;
+    ranks.extend(new.iter().flatten().map(Label::rank));
+    let mut taken = SortedLabels::default();
+    waiting.sort_unstable_by_key(|run| run.top);
+    // All labels with a higher rank than the next run are already in `ranks`.
+    while let Some(run) = waiting.pop_if(|run| {
+        ranks.len() < width.get() || ranks.iter().filter(|&&x| x > run.top).count() < width.get()
+    }) {
+        let labels = run.take(eligible)?;
+        probe::add(&probe::WAITING_TAKEN, labels.len());
+        probe::add(&probe::RUNS_TAKEN, 1);
+        ranks.try_reserve(labels.len())?;
+        ranks.extend(labels.0.iter().map(Label::rank));
+        taken = if taken.is_empty() {
+            labels
+        } else {
+            let groups: Vec<_> = taken.groups().into_iter().zip(labels.groups()).collect();
+            SortedLabels::merge(&groups)?
+        };
+    }
+    waiting.retain(|run| !run.is_empty());
+    probe::add(&probe::RUNS_LEFT, waiting.len());
+    let groups: Vec<_> = (taken.groups().into_iter())
+        .zip(new.iter().map(Vec::as_slice))
         .collect();
-    let merged = timed(Phase::Merge, || SortedLabels::merge(&slices));
-    timed(Phase::Free, || drop(groups));
-    merged
+    Ok((SortedLabels::merge(&groups)?, ranks))
 }
 
 /// Add empty rows until `rows` has the index `row`.
@@ -322,25 +412,29 @@ impl Expanded {
 
 pub(super) struct Layers {
     /// The labels of each depth that no pass has expanded yet.
-    waiting: Vec<SortedLabels>,
+    waiting: Vec<Vec<Run>>,
     expanded: Expanded,
 }
 
 impl Layers {
     pub fn new(root: Label) -> Self {
         Self {
-            waiting: vec![SortedLabels(vec![root])],
+            waiting: vec![vec![Run {
+                top: root.rank(),
+                labels: SortedLabels(vec![root]),
+                covered: vec![false],
+            }]],
             expanded: Expanded::default(),
         }
     }
 
     pub fn bytes(&self) -> usize {
-        self.waiting.iter().map(SortedLabels::bytes).sum::<usize>() + self.expanded.bytes()
+        self.waiting.iter().flatten().map(Run::bytes).sum::<usize>() + self.expanded.bytes()
     }
 
     /// The size of the labels that wait at `depth`.
     pub fn waiting_bytes(&self, depth: u16) -> usize {
-        (self.waiting.get(usize::from(depth))).map_or(0, SortedLabels::bytes)
+        (self.waiting.get(usize::from(depth))).map_or(0, |runs| runs.iter().map(Run::bytes).sum())
     }
 
     /// Forget the expanded labels of the least depth. A later pass can then expand labels that they
@@ -351,7 +445,7 @@ impl Layers {
     }
 
     pub fn has_waiting_prefixes(&self) -> bool {
-        self.waiting.iter().any(|labels| !labels.is_empty())
+        self.waiting.iter().any(|runs| !runs.is_empty())
     }
 
     /// Labels can wait only at depths below this number.
@@ -370,40 +464,16 @@ impl Layers {
         let depth = queued.depth();
         let row = usize::from(depth);
         grow(&mut self.waiting, row)?;
-        let waiting = std::mem::take(&mut self.waiting[row]);
-        let mut was_waiting = FxHashSet::default();
-        let taken = timed(Phase::TakeBest, || {
-            let sources = into_sources(
-                queued,
-                waiting,
-                cut,
-                ceiling,
-                &self.expanded,
-                &mut was_waiting,
-            )?;
-            sources.split(width)
-        });
-        let (sources, waiting) = taken?;
-        self.waiting[row] = waiting;
-        if probe::counting() {
-            probe::count(Count::Expanded, sources.len());
-            let old = (sources.as_slice().iter())
-                .filter(|x| {
-                    was_waiting.contains(&(x.parent, x.action.map(|action| action.into_bits())))
-                })
-                .count();
-            probe::count(Count::ExpandedWaiting, old);
-        }
+        let waiting = &mut self.waiting[row];
+        let (sources, ranks) = into_sources(queued, waiting, width, cut, ceiling, &self.expanded)?;
+        let (sources, others) = sources.split(width, ranks)?;
+        waiting.extend(others);
         // A later pass finds new labels of this depth only if labels of a shorter length wait. Only
         // new labels are compared with the rows before this depth.
-        let added = timed(Phase::History, || {
-            if self.waiting[..row].iter().all(SortedLabels::is_empty) {
-                self.expanded.free_before(depth);
-            }
-            self.expanded.add(depth, sources)
-        });
-        probe::end_take(depth);
-        added
+        if self.waiting[..row].iter().all(Vec::is_empty) {
+            self.expanded.free_before(depth);
+        }
+        self.expanded.add(depth, sources)
     }
 }
 
