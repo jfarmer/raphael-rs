@@ -35,6 +35,7 @@ impl PlannedBound {
             Err(error) => {
                 let no_solution = matches!(error, SolverException::NoSolution);
                 probe::note("plan_failed", &[u64::from(no_solution)]);
+                probe::record(no_solution.then_some(probe::Answer::NoSolution));
                 return Err(error);
             }
         };
@@ -50,6 +51,13 @@ impl PlannedBound {
             planned.bytes() as u64,
         ];
         probe::note("planned", &values);
+        probe::record(Some(match planned.work() {
+            Some(updates) => probe::Answer::Fits {
+                updates,
+                width: planned.width_number(),
+            },
+            None => probe::Answer::NoTable,
+        }));
         Ok(planned)
     }
 
@@ -78,7 +86,13 @@ impl PlannedBound {
     pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> u64 {
         let layers = i32::from(sim.max_cp) / CP_STEP;
         let charges = sim.stellar_steady_hand_charges.max(1);
-        moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64
+        let small = moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64;
+        if probe::mode() == probe::Mode::Early {
+            // Many layers need far fewer columns than the root.
+            small.max(small / BLOCK as u64 * view::contour::most_columns(sim) * 3 / 10)
+        } else {
+            small
+        }
     }
 
     /// The memory that `build` needs for the table and for filling it.

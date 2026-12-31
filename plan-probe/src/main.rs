@@ -1,4 +1,4 @@
-//! `<craft> <limit in seconds> [sketch]`: solves one craft with the solver of this build and prints the answer, the time and the statistics.
+//! `<craft> <limit in seconds> [sketch|base|replay|early]`: solves one craft with the solver of this build and prints the answer, the time and the statistics.
 //! A craft is "cp,durability,progress,quality,base progress,base quality,level,charges,actions,adversarial,full quality required,backload progress".
 //! The bits of actions are 1 Heart and Soul, 2 Quick Innovation, 4 Trained Eye.
 use raphael_sim::{Action, ActionMask, Settings, SimulationState};
@@ -49,7 +49,15 @@ fn main() {
         simulator_settings: settings,
         allow_non_max_quality_solutions: v[10] == 0,
     };
-    // A craft under 100 ms is solved again in the same process, when the thread pool is already running.
+    // A mode always solves twice. Without one, only a craft under 100 ms is solved again in the same
+    // process, when the thread pool is already running.
+    let mode = args.get(2).and_then(|x| match x.as_str() {
+        "base" => Some(probe::Mode::Base),
+        "replay" => Some(probe::Mode::Replay),
+        "early" => Some(probe::Mode::Early),
+        _ => None,
+    });
+    probe::set_mode(mode.unwrap_or(probe::Mode::Base));
     for _ in 0..2 {
         let interrupt = AtomicFlag::new();
         let signal = interrupt.clone();
@@ -80,12 +88,14 @@ fn main() {
             solver.runtime_stats()
         );
         let entries = probe::take();
+        let (plans, seconds) = probe::plans(&entries);
+        println!("DECISIONS {plans} {seconds:.6} {}", probe::decisions(&entries));
         for entry in &entries {
             let time = entry.time.duration_since(entries[0].time).as_nanos();
             let instructions = entry.instructions - entries[0].instructions;
             println!("P {} {time} {instructions} {:?}", entry.name, entry.values);
         }
-        if elapsed > Duration::from_millis(100) {
+        if mode.is_none() && elapsed > Duration::from_millis(100) {
             break;
         }
     }

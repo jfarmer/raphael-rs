@@ -1,6 +1,6 @@
 """read.py: turns the log of a solve into plans. Used by the other scripts."""
-import json,os
-H=os.path.dirname(os.path.abspath(__file__))
+import glob,json,os
+UNUSED={'unused','proof','no table'}
 EXTRA={'sketch','shape_numbers'}   # computed only for the experiment
 CALLER={1:'first tables',2:'column width',3:'size before a fill',4:'work of the search',5:'fill',0:'?'}
 class Plan: pass
@@ -40,10 +40,10 @@ def parse(log,k):
         elif name=='horizon_end': s.horizon=v[0]; s.horizon_at=at-extra
     s.total=log[-1][k]-extra; s.extra=extra
     return s
-def load(name,k):
+def load(folder,prefix,threads,k):
+    """craft -> its first solve in the files of a run."""
     out={}
-    for l in open(f'{H}/data/{name}.jsonl'):
-        r=json.loads(l)
-        if r['solves']: x=r['solves'][0]; s=parse(x['log'],k) if x['log'] else None; out[r['craft']]=(r,x,s)
-        else: out[r['craft']]=(r,None,None)
+    for f in glob.glob(f'{folder}/**/{prefix}-*.jsonl',recursive=True):
+        for r in map(json.loads,open(f)):
+            if r['threads']==threads and r['repeat']==0 and r['solves']: out[r['craft']]=(r['group'],parse(r['solves'][0]['log'],k))
     return out
