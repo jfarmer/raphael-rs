@@ -140,6 +140,10 @@ pub struct SearchQueue {
     batches: FxHashMap<SearchScore, Mutex<Vec<SearchNode>>>,
     visited_nodes: Vec<SearchNode>,
     num_inserted_nodes: usize,
+    dropped_nodes: usize,
+    popped_nodes: usize,
+    /// Processed nodes by quality, steps and duration of the score.
+    processed_by_score: FxHashMap<(u16, u8, u8), usize>,
     initial_state: SimulationState,
 }
 
@@ -152,6 +156,9 @@ impl SearchQueue {
             batches: FxHashMap::default(),
             visited_nodes: Vec::new(),
             num_inserted_nodes: 0,
+            dropped_nodes: 0,
+            popped_nodes: 0,
+            processed_by_score: FxHashMap::default(),
             initial_state,
         };
         if let Ok(root) = Candidate::try_new(SearchScore::MAX, ActionCombo::None, 0) {
@@ -221,6 +228,7 @@ impl SearchQueue {
                 .remove(&score)
                 .map_or(0, |batch| batch.into_inner().unwrap().len());
         }
+        self.dropped_nodes += dropped;
         if dropped != 0 {
             log::trace!("{dropped} nodes dropped ({min_score:?})");
         }
@@ -238,6 +246,7 @@ impl SearchQueue {
             let nodes = nodes.into_inner().unwrap();
             batch.extend(nodes.into_iter().map(|node| (node, score)));
         }
+        self.popped_nodes += batch.len();
         let Some(&(_node, max_score)) = batch.first() else {
             return Ok(None);
         };
@@ -259,6 +268,14 @@ impl SearchQueue {
             .pareto_front
             .insert_batch(expanded_nodes, |node| &node.1, |node| node.2)
             .collect::<Vec<_>>();
+        for (_, _, score) in &non_dominated_nodes {
+            let key = (
+                score.quality_upper_bound,
+                score.steps_lower_bound,
+                score.duration_lower_bound,
+            );
+            *self.processed_by_score.entry(key).or_default() += 1;
+        }
         // Push and return the remaining nodes.
         let first_idx = self.visited_nodes.len();
         let nodes = non_dominated_nodes
@@ -283,6 +300,36 @@ impl SearchQueue {
         }
         actions.reverse();
         actions
+    }
+
+    /// Counts as JSON. The classes compare the score of a processed node with the answer:
+    /// higher quality, fewer steps, less time, the same, or worse.
+    pub fn report(&self, answer: SearchScore) -> String {
+        let mut classes = [0; 5];
+        for (&(quality, steps, duration), count) in &self.processed_by_score {
+            let class = match quality.cmp(&answer.quality_upper_bound) {
+                std::cmp::Ordering::Greater => 0,
+                std::cmp::Ordering::Less => 4,
+                std::cmp::Ordering::Equal => {
+                    match (steps, duration)
+                        .cmp(&(answer.steps_lower_bound, answer.duration_lower_bound))
+                    {
+                        std::cmp::Ordering::Less if steps < answer.steps_lower_bound => 1,
+                        std::cmp::Ordering::Less => 2,
+                        std::cmp::Ordering::Equal => 3,
+                        std::cmp::Ordering::Greater => 4,
+                    }
+                }
+            };
+            classes[class] += count;
+        }
+        format!(
+            r#"{{"inserted":{},"dropped":{},"popped":{},"processed":{},"classes":{classes:?}}}"#,
+            self.num_inserted_nodes,
+            self.dropped_nodes,
+            self.popped_nodes,
+            self.visited_nodes.len(),
+        )
     }
 
     pub fn runtime_stats(&self) -> SearchQueueStats {

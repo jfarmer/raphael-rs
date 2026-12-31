@@ -1,0 +1,30 @@
+name: Bound on the duration in the search
+
+on:
+  push:
+    branches: ["bench/stock-duration-bound"]
+
+permissions:
+  contents: read
+
+jobs:
+  count:
+    if: contains(github.event.head_commit.message, '[count]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo build --release --manifest-path bench-bound/Cargo.toml
+      - run: python3 bench-bound/count.py ${{ matrix.part }} 8 counts-${{ matrix.part }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: counts-${{ matrix.part }}
+          path: counts-${{ matrix.part }}.jsonl

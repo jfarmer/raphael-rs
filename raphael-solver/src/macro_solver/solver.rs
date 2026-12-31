@@ -13,6 +13,22 @@ use crate::{QualityUbSolver, SolverException, SolverSettings, StepLbSolver};
 
 use std::vec::Vec;
 
+/// The parts of the experiment that are switched on, from the environment variable `BOUND`.
+struct Bound {
+    duration: bool,
+    steps: bool,
+    drop_ties: bool,
+}
+
+static BOUND: std::sync::LazyLock<Bound> = std::sync::LazyLock::new(|| {
+    let parts = std::env::var("BOUND").unwrap_or_default();
+    Bound {
+        duration: parts.contains("duration"),
+        steps: parts.contains("steps"),
+        drop_ties: parts.contains("ties"),
+    }
+});
+
 #[derive(Clone)]
 struct Solution {
     score: (SearchScore, u16),
@@ -83,6 +99,7 @@ impl<'a> MacroSolver<'a> {
 
         let initial_state = SimulationState::new(&self.settings.simulator_settings);
 
+        let clock = std::time::Instant::now();
         let timer = ScopedTimer::new("Quality UB Solver");
         quality_ub_solver.precompute()?;
         drop(timer);
@@ -100,11 +117,13 @@ impl<'a> MacroSolver<'a> {
             step_lb_solver.precompute()?;
         }
 
+        let tables = clock.elapsed().as_secs_f64();
         let timer = ScopedTimer::new("Search");
         let actions = self
             .do_solve(&quality_ub_solver, &mut step_lb_solver, initial_state)?
             .actions();
         drop(timer);
+        println!("PHASES {tables:.6} {:.6}", clock.elapsed().as_secs_f64());
 
         log::debug!("{:?}", self.runtime_stats());
 
@@ -120,6 +139,7 @@ impl<'a> MacroSolver<'a> {
         let mut search_queue = SearchQueue::new(self.settings, state);
         let mut solution: Option<Solution> = None;
         let mut min_accepted_score = SearchScore::MIN;
+        let mut extend_seconds = 0.0;
 
         while let Some(Batch {
             max_score: score,
@@ -135,7 +155,9 @@ impl<'a> MacroSolver<'a> {
                 && score.steps_lower_bound != u8::MAX
             {
                 let budget = score.steps_lower_bound.saturating_add(1);
+                let clock = std::time::Instant::now();
                 step_lb_solver.extend_precompute(budget)?;
+                extend_seconds += clock.elapsed().as_secs_f64();
             }
 
             let create_worker_data = || WorkerData {
@@ -193,6 +215,11 @@ impl<'a> MacroSolver<'a> {
             (self.progress_callback)(search_queue.runtime_stats().processed_nodes);
         }
 
+        if let Some(solution) = &solution {
+            println!("COUNTS {}", search_queue.report(solution.score.0));
+            println!("EXTEND {extend_seconds:.6}");
+        }
+
         self.last_solve_runtime_stats = MacroSolverStats {
             search_queue_stats: search_queue.runtime_stats(),
             quality_ub_stats: quality_ub_solver.runtime_stats(),
@@ -242,6 +269,15 @@ impl<'main, 'alloc> WorkerData<'main, 'alloc> {
     }
 
     fn update_min_score(&mut self, score: SearchScore) {
+        let score = if BOUND.drop_ties {
+            SearchScore {
+                current_steps: 0,
+                current_duration: 0,
+                ..score
+            }
+        } else {
+            score
+        };
         self.min_accepted_score = std::cmp::max(self.min_accepted_score, score);
     }
 
@@ -304,15 +340,24 @@ impl<'main, 'alloc> WorkerData<'main, 'alloc> {
                             .step_lb_solver
                             .step_lower_bound(state, step_lb_hint)?
                             .saturating_add(score.current_steps + action.steps()),
-                        false => score.current_steps + action.steps(),
+                        false => score.current_steps + action.steps() + u8::from(BOUND.steps),
+                    };
+                    let current_duration = score.current_duration + action.duration();
+                    let duration_lower_bound = if BOUND.duration {
+                        // Each step takes at least 2 seconds, and the last one takes 3.
+                        let steps = steps_lower_bound - (score.current_steps + action.steps());
+                        current_duration
+                            .saturating_add(steps.max(1).saturating_mul(2).saturating_add(1))
+                    } else {
+                        current_duration + 3
                     };
 
                     let child_score = SearchScore {
                         quality_upper_bound,
                         steps_lower_bound,
-                        duration_lower_bound: score.current_duration + action.duration() + 3,
+                        duration_lower_bound,
                         current_steps: score.current_steps + action.steps(),
-                        current_duration: score.current_duration + action.duration(),
+                        current_duration,
                     };
                     self.add_candidate_state(state, child_score, action, backtrack_id)?;
                 } else if state.progress >= self.settings.max_progress() {
