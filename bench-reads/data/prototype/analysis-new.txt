@@ -1,0 +1,115 @@
+ends: all finished 1884 pages; machines Counter({('AMD EPYC 9V45 96-Core Processor', 4, 4): 94, ('AMD EPYC 9V74 80-Core Processor', 4, 4): 80, ('Intel(R) Xeon(R) 6975P-C', 4, 4): 48, ('INTEL(R) XEON(R) PLATINUM 8573C', 4, 4): 46, ('AMD EPYC 7763 64-Core Processor', 4, 4): 30, ('Intel(R) Xeon(R) 6973P-C', 4, 4): 16})
+314 crafts with all three versions
+other score: []
+other actions: []
+
+== first solve
+new against base
+  under 10 ms    60 crafts, mean ratio -82.2% [-83.2%, -81.3%], median     42.1 ->      7.8 ms | sum    2.73 ->    0.48 s -82.4% [-83.5, -81.4]
+  10 to 100 ms   60 crafts, mean ratio -75.6% [-84.1%, -63.1%], median    205.1 ->     26.5 ms | sum   15.88 ->   10.65 s -33.0% [-49.6, -20.5]
+  0.1 to 1 s     60 crafts, mean ratio -5.0% [-17.1%, +0.2%], median   1192.8 ->   1169.8 ms | sum  100.29 ->   98.58 s -1.7% [-4.1, -0.1]
+  1 s and more   60 crafts, mean ratio +0.7% [-0.6%, +2.3%], median   8329.9 ->   8248.9 ms | sum  770.62 ->  770.92 s +0.0% [-1.0, +1.4]
+  adversarial    60 crafts, mean ratio -85.2% [-90.2%, -77.1%], median    137.2 ->     12.1 ms | sum   29.66 ->   22.25 s -25.0% [-53.4, -11.6]
+  node limit     14 crafts, mean ratio -0.3% [-1.2%, +0.7%], median   2954.8 ->   2955.0 ms | sum  134.34 ->  134.01 s -0.2% [-2.2, +2.1]
+  weighted to 21187 crafts: 12882 -> 11798 s, -1085 s [-1313, -863], -8.4% [-11.0, -6.5]
+base-again against base
+  under 10 ms    60 crafts, mean ratio +1.5% [-1.6%, +4.8%], median     42.1 ->     42.6 ms | sum    2.73 ->    2.77 s +1.4% [-2.0, +4.9]
+  10 to 100 ms   60 crafts, mean ratio +0.2% [-1.6%, +2.0%], median    205.1 ->    208.7 ms | sum   15.88 ->   15.89 s +0.0% [-1.7, +1.7]
+  0.1 to 1 s     60 crafts, mean ratio -0.2% [-1.1%, +0.6%], median   1192.8 ->   1201.5 ms | sum  100.29 ->   99.90 s -0.4% [-1.3, +0.4]
+  1 s and more   60 crafts, mean ratio -0.2% [-1.4%, +0.9%], median   8329.9 ->   8153.8 ms | sum  770.62 ->  771.40 s +0.1% [-0.8, +0.9]
+  adversarial    60 crafts, mean ratio +0.3% [-1.7%, +2.1%], median    137.2 ->    140.3 ms | sum   29.66 ->   29.61 s -0.2% [-1.2, +1.1]
+  node limit     14 crafts, mean ratio -0.4% [-1.4%, +0.4%], median   2954.8 ->   2952.9 ms | sum  134.34 ->  134.70 s +0.3% [-0.6, +1.0]
+  weighted to 21187 crafts: 12882 -> 12873 s, -9 s [-86, +60], -0.1% [-0.7, +0.5]
+new against base-again
+  under 10 ms    60 crafts, mean ratio -82.5% [-83.3%, -81.7%], median     42.6 ->      7.8 ms | sum    2.77 ->    0.48 s -82.6% [-83.6, -81.7]
+  10 to 100 ms   60 crafts, mean ratio -75.7% [-84.2%, -63.1%], median    208.7 ->     26.5 ms | sum   15.89 ->   10.65 s -33.0% [-49.8, -20.4]
+  0.1 to 1 s     60 crafts, mean ratio -4.8% [-16.6%, +0.3%], median   1201.5 ->   1169.8 ms | sum   99.90 ->   98.58 s -1.3% [-3.5, +0.0]
+  1 s and more   60 crafts, mean ratio +0.9% [-0.5%, +2.6%], median   8153.8 ->   8248.9 ms | sum  771.40 ->  770.92 s -0.1% [-1.5, +1.6]
+  adversarial    60 crafts, mean ratio -85.3% [-90.3%, -77.1%], median    140.3 ->     12.1 ms | sum   29.61 ->   22.25 s -24.8% [-53.5, -11.2]
+  node limit     14 crafts, mean ratio +0.1% [-0.8%, +1.1%], median   2952.9 ->   2955.0 ms | sum  134.70 ->  134.01 s -0.5% [-2.5, +1.4]
+  weighted to 21187 crafts: 12873 -> 11798 s, -1075 s [-1309, -856], -8.4% [-10.9, -6.4]
+
+== second solve
+new against base
+  under 10 ms    60 crafts, mean ratio -96.8% [-97.0%, -96.6%], median     21.3 ->      0.7 ms | sum    1.38 ->    0.04 s -96.8% [-97.0, -96.5]
+  10 to 100 ms   60 crafts, mean ratio -87.4% [-93.7%, -75.7%], median     97.7 ->     10.3 ms | sum    9.18 ->    7.01 s -23.6% [-41.0, -11.6]
+  0.1 to 1 s     60 crafts, mean ratio -5.5% [-20.2%, +0.8%], median   1007.7 ->    987.2 ms | sum   87.53 ->   86.80 s -0.8% [-3.0, +0.5]
+  1 s and more   60 crafts, mean ratio -0.6% [-1.7%, +0.7%], median   8176.2 ->   8152.9 ms | sum  752.64 ->  748.63 s -0.5% [-1.4, +0.7]
+  adversarial    60 crafts, mean ratio -94.1% [-96.8%, -88.6%], median     64.8 ->      1.8 ms | sum   22.97 ->   19.24 s -16.2% [-42.8, -6.6]
+  node limit     14 crafts, mean ratio +0.4% [-0.3%, +1.3%], median   2754.9 ->   2743.2 ms | sum  128.57 ->  129.68 s +0.9% [-0.4, +2.5]
+  weighted to 21187 crafts: 11065 -> 10515 s, -550 s [-701, -409], -5.0% [-6.9, -3.6]
+base-again against base
+  under 10 ms    60 crafts, mean ratio -4.2% [-8.8%, +0.7%], median     21.3 ->     20.3 ms | sum    1.38 ->    1.31 s -4.9% [-9.1, -0.4]
+  10 to 100 ms   60 crafts, mean ratio +0.1% [-1.6%, +1.9%], median     97.7 ->     96.6 ms | sum    9.18 ->    9.18 s -0.0% [-1.0, +1.0]
+  0.1 to 1 s     60 crafts, mean ratio +0.2% [-0.4%, +1.0%], median   1007.7 ->   1010.3 ms | sum   87.53 ->   88.16 s +0.7% [-0.2, +2.1]
+  1 s and more   60 crafts, mean ratio -0.1% [-1.2%, +1.0%], median   8176.2 ->   8138.1 ms | sum  752.64 ->  749.66 s -0.4% [-1.1, +0.5]
+  adversarial    60 crafts, mean ratio +1.2% [-1.3%, +4.1%], median     64.8 ->     64.3 ms | sum   22.97 ->   22.96 s -0.0% [-1.3, +1.7]
+  node limit     14 crafts, mean ratio +0.4% [-0.2%, +1.0%], median   2754.9 ->   2736.5 ms | sum  128.57 ->  130.00 s +1.1% [-0.1, +2.2]
+  weighted to 21187 crafts: 11065 -> 11067 s, +3 s [-66, +85], +0.0% [-0.6, +0.8]
+new against base-again
+  under 10 ms    60 crafts, mean ratio -96.7% [-96.9%, -96.4%], median     20.3 ->      0.7 ms | sum    1.31 ->    0.04 s -96.6% [-96.9, -96.3]
+  10 to 100 ms   60 crafts, mean ratio -87.5% [-93.7%, -75.8%], median     96.6 ->     10.3 ms | sum    9.18 ->    7.01 s -23.6% [-40.7, -11.8]
+  0.1 to 1 s     60 crafts, mean ratio -5.7% [-20.4%, +0.6%], median   1010.3 ->    987.2 ms | sum   88.16 ->   86.80 s -1.5% [-4.0, +0.1]
+  1 s and more   60 crafts, mean ratio -0.5% [-2.0%, +1.1%], median   8138.1 ->   8152.9 ms | sum  749.66 ->  748.63 s -0.1% [-1.2, +1.0]
+  adversarial    60 crafts, mean ratio -94.2% [-96.9%, -88.6%], median     64.3 ->      1.8 ms | sum   22.96 ->   19.24 s -16.2% [-43.1, -6.4]
+  node limit     14 crafts, mean ratio +0.1% [-0.8%, +1.0%], median   2736.5 ->   2743.2 ms | sum  130.00 ->  129.68 s -0.2% [-1.9, +2.3]
+  weighted to 21187 crafts: 11067 -> 10515 s, -552 s [-707, -404], -5.0% [-7.0, -3.5]
+
+== second solve, derived for a limit of 3,000 states: `new` if the check passes within it, otherwise base-again and that part of the check
+new against base
+  under 10 ms    60 crafts, mean ratio -96.8% [-97.0%, -96.6%], median     21.3 ->      0.7 ms | sum    1.38 ->    0.04 s -96.8% [-97.0, -96.5]
+  10 to 100 ms   60 crafts, mean ratio -86.9% [-93.5%, -74.6%], median     97.7 ->     11.3 ms | sum    9.18 ->    7.15 s -22.1% [-39.5, -10.5]
+  0.1 to 1 s     60 crafts, mean ratio +0.0% [-4.7%, +2.1%], median   1007.7 ->   1022.3 ms | sum   87.53 ->   88.47 s +1.1% [-0.7, +2.6]
+  1 s and more   60 crafts, mean ratio +0.0% [-1.0%, +1.2%], median   8176.2 ->   8150.0 ms | sum  752.64 ->  750.38 s -0.3% [-1.0, +0.6]
+  adversarial    60 crafts, mean ratio -93.9% [-96.7%, -88.1%], median     64.8 ->      1.8 ms | sum   22.97 ->   19.43 s -15.4% [-39.8, -6.3]
+  node limit     14 crafts, mean ratio +0.8% [+0.2%, +1.4%], median   2754.9 ->   2747.0 ms | sum  128.57 ->  130.14 s +1.2% [+0.1, +2.3]
+  weighted to 21187 crafts: 11065 -> 10635 s, -430 s [-574, -294], -3.9% [-5.6, -2.6]
+base-again against base
+  under 10 ms    60 crafts, mean ratio -4.2% [-8.8%, +0.7%], median     21.3 ->     20.3 ms | sum    1.38 ->    1.31 s -4.9% [-9.1, -0.4]
+  10 to 100 ms   60 crafts, mean ratio +0.1% [-1.6%, +1.9%], median     97.7 ->     96.6 ms | sum    9.18 ->    9.18 s -0.0% [-1.0, +1.0]
+  0.1 to 1 s     60 crafts, mean ratio +0.2% [-0.4%, +1.0%], median   1007.7 ->   1010.3 ms | sum   87.53 ->   88.16 s +0.7% [-0.2, +2.1]
+  1 s and more   60 crafts, mean ratio -0.1% [-1.2%, +1.0%], median   8176.2 ->   8138.1 ms | sum  752.64 ->  749.66 s -0.4% [-1.1, +0.5]
+  adversarial    60 crafts, mean ratio +1.2% [-1.3%, +4.1%], median     64.8 ->     64.3 ms | sum   22.97 ->   22.96 s -0.0% [-1.3, +1.7]
+  node limit     14 crafts, mean ratio +0.4% [-0.2%, +1.0%], median   2754.9 ->   2736.5 ms | sum  128.57 ->  130.00 s +1.1% [-0.1, +2.2]
+  weighted to 21187 crafts: 11065 -> 11067 s, +3 s [-66, +85], +0.0% [-0.6, +0.8]
+new against base-again
+  under 10 ms    60 crafts, mean ratio -96.7% [-96.9%, -96.4%], median     20.3 ->      0.7 ms | sum    1.31 ->    0.04 s -96.6% [-96.9, -96.3]
+  10 to 100 ms   60 crafts, mean ratio -86.9% [-93.5%, -74.7%], median     96.6 ->     11.3 ms | sum    9.18 ->    7.15 s -22.1% [-39.0, -10.7]
+  0.1 to 1 s     60 crafts, mean ratio -0.2% [-4.5%, +1.4%], median   1010.3 ->   1022.3 ms | sum   88.16 ->   88.47 s +0.4% [-1.0, +0.9]
+  1 s and more   60 crafts, mean ratio +0.1% [+0.1%, +0.2%], median   8138.1 ->   8150.0 ms | sum  749.66 ->  750.38 s +0.1% [+0.1, +0.1]
+  adversarial    60 crafts, mean ratio -94.0% [-96.8%, -88.3%], median     64.3 ->      1.8 ms | sum   22.96 ->   19.43 s -15.4% [-39.8, -6.2]
+  node limit     14 crafts, mean ratio +0.4% [+0.2%, +0.6%], median   2736.5 ->   2747.0 ms | sum  130.00 ->  130.14 s +0.1% [+0.1, +0.2]
+  weighted to 21187 crafts: 11067 -> 10635 s, -433 s [-552, -325], -3.9% [-5.5, -2.7]
+
+== the check in the second solve
+  under 10 ms  passes   60 crafts, started over 0; states of the check median 8, most 40; check median 0.05 ms, most 0.2 ms, 0.20% of the time of base; quality phase 1.39 -> 0.00 s; mean ratio -96.8%, base-again -4.2%
+  10 to 100 ms passes   35 crafts, started over 0; states of the check median 12, most 3466; check median 0.06 ms, most 15.0 ms, 1.53% of the time of base; quality phase 2.59 -> 0.04 s; mean ratio -97.3%, base-again -0.2%
+  10 to 100 ms fails    25 crafts, started over 0; states of the check median 3455, most 3459; check median 13.24 ms, most 22.0 ms, 5.48% of the time of base; quality phase 5.26 -> 5.64 s; mean ratio +7.9%, base-again +0.6%
+  0.1 to 1 s   passes    2 crafts, started over 0; states of the check median 5091, most 8143; check median 12.02 ms, most 21.5 ms, 2.68% of the time of base; quality phase 0.68 -> 0.02 s; mean ratio -83.4%, base-again -2.4%
+  0.1 to 1 s   fails    58 crafts, started over 0; states of the check median 3456, most 14348; check median 11.81 ms, most 77.4 ms, 1.44% of the time of base; quality phase 46.39 -> 46.03 s; mean ratio +0.3%, base-again +0.3%
+  1 s and more fails    60 crafts, started over 0; states of the check median 14346, most 21522; check median 54.63 ms, most 88.6 ms, 0.39% of the time of base; quality phase 208.59 -> 206.64 s; mean ratio -0.6%, base-again -0.1%
+  adversarial  passes   47 crafts, started over 0; states of the check median 9, most 5263; check median 0.06 ms, most 17.1 ms, 0.67% of the time of base; quality phase 3.96 -> 0.03 s; mean ratio -97.3%, base-again +1.5%
+  adversarial  fails    13 crafts, started over 0; states of the check median 9714, most 41022; check median 35.83 ms, most 212.9 ms, 3.51% of the time of base; quality phase 13.84 -> 14.10 s; mean ratio +2.4%, base-again +0.1%
+  node limit   fails    14 crafts, started over 0; states of the check median 3456, most 14348; check median 11.72 ms, most 82.1 ms, 0.30% of the time of base; quality phase 18.41 -> 18.50 s; mean ratio +0.4%, base-again +0.4%
+
+== most lost in the second solve, ms (base, new, base again)
+   1 s and more 649,70,10080,19000,309,299,100,0,3,0,0,0 [9797.3, 11074.6, 10007.9] fails  check 47.3 ms
+   1 s and more 700,80,7200,24100,269,263,100,0,0,0,0,0 [11416.6, 12487.5, 11500.3] fails  check 10.3 ms
+   1 s and more 655,65,7800,12200,249,247,100,0,3,0,0,0 [8305.3, 8757.1, 7749.0] fails  check 57.0 ms
+   node limit 649,80,13926,8400,309,299,100,0,3,0,0,0 [21535.6, 22518.4, 21556.7] fails  check 82.1 ms
+   1 s and more 720,80,9600,17400,292,286,100,0,0,0,0,0 [5506.5, 5894.3, 5180.0] fails  check 11.1 ms
+   1 s and more 655,80,8500,14000,249,247,100,0,3,0,0,0 [33014.3, 33185.6, 32683.9] fails  check 46.9 ms
+   1 s and more 634,80,7200,24100,192,198,100,0,3,0,0,0 [23408.3, 23887.0, 23746.8] fails  check 75.9 ms
+   1 s and more 634,80,4620,16680,192,198,100,0,3,0,0,0 [8700.6, 9175.2, 9343.8] fails  check 80.9 ms
+   1 s and more 788,70,9000,18700,310,297,100,0,3,0,0,0 [12540.9, 12993.2, 12951.3] fails  check 49.8 ms
+   1 s and more 655,70,7500,15000,280,274,100,0,3,0,0,0 [8746.0, 8782.0, 8381.1] fails  check 51.9 ms
+   1 s and more 773,80,9900,20300,324,334,100,0,3,0,0,0 [89134.1, 88131.1, 87754.4] fails  check 76.6 ms
+   1 s and more 655,60,7040,16308,294,311,100,0,3,0,0,0 [8071.7, 8355.3, 8207.4] fails  check 76.2 ms
+
+== memory of the page after the first solve, MiB (median, largest)
+  under 10 ms  base 17.6, 21; new 9.4, 9; base-again 17.5, 21; new larger than both others on 0 crafts, by at most -3.6
+  10 to 100 ms base 43.2, 84; new 10.8, 83; base-again 45.2, 84; new larger than both others on 12 crafts, by at most 1.1
+  0.1 to 1 s   base 120.9, 608; new 119.2, 609; base-again 121.0, 609; new larger than both others on 44 crafts, by at most 8.1
+  1 s and more base 649.0, 3913; new 649.6, 3913; base-again 649.0, 3913; new larger than both others on 52 crafts, by at most 15.5
+  adversarial  base 39.4, 367; new 9.4, 367; base-again 39.5, 367; new larger than both others on 10 crafts, by at most 3.9
+  node limit   base 227.2, 1308; new 227.5, 1308; base-again 227.2, 1308; new larger than both others on 6 crafts, by at most 0.6
