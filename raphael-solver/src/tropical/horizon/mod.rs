@@ -27,7 +27,11 @@ use crate::{
     utils::ScopedTimer,
 };
 use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
-use dp_tables::{BuildError, Graph, Recurrence, Transition, label_list::append, one_if as done_if};
+use dp_tables::{
+    BuildError, Graph, Recurrence, Transition,
+    label_list::{LabelList, append},
+    one_if as done_if,
+};
 use durability::{DurabilityGraph, ProgressInSteps};
 use length::FixedLength;
 use raphael_sim::{Action, Effects, SimulationState};
@@ -175,8 +179,12 @@ impl PendingLabel for Label {
 
     type Rule = WasteNotRule;
 
-    fn prune(labels: SameDepth<Self>, rule: WasteNotRule) -> Result<Vec<Self>, TryReserveError> {
-        prune(labels.into_vec(), rule)
+    /// `remove_shorter_timers` needs the most. It has four lists: three of `u32` and one of `bool`.
+    /// Its hash table has fewer than 16/7 places for each label, of 9 bytes each.
+    const INDEX_BYTES: usize = 3 * size_of::<u32>() + 1 + (16 * 9_usize).div_ceil(7);
+
+    fn prune(labels: SameDepth<'_, Self>, rule: WasteNotRule) -> Result<Vec<u32>, TryReserveError> {
+        prune(labels.labels(), rule)
     }
 }
 
@@ -259,18 +267,6 @@ impl Label {
             // Quick Innovation can be used only without Innovation.
             && (!effects.quick_innovation_available() || innovation == other_timers.innovation)
     }
-    /// Labels that differ only in their durability and timers have the same fingerprint.
-    fn fingerprint(&self) -> u32 {
-        let state = &self.state;
-        let numbers = sort_key([
-            state.progress,
-            state.cp,
-            state.quality,
-            state.unreliable_quality,
-        ]);
-        let effects = split_timers(state.effects).0.into_bits();
-        FxBuildHasher.hash_one((effects, numbers, self.slow_steps)) as u32
-    }
     /// Whether this unfinished macro can still be better than the finished macro `best`, which has
     /// the same length. It still needs a final synthesis, which is a slow step.
     fn may_improve(&self, best: &Self) -> bool {
@@ -286,16 +282,21 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
-fn prune(labels: Vec<Label>, rule: WasteNotRule) -> Result<Vec<Label>, TryReserveError> {
-    let (mut order, effects) = group_by_effects(&labels, |effects| effects, Packed::new)?;
-    let slowest = labels.iter().map(|x| usize::from(x.slow_steps)).max();
+fn prune(labels: &LabelList<Label>, rule: WasteNotRule) -> Result<Vec<u32>, TryReserveError> {
+    let (mut order, effects) = group_by_effects(labels, |effects| effects, Packed::new)?;
+    let slowest = (labels.chunks().flatten())
+        .map(|x| usize::from(x.slow_steps))
+        .max();
     let slowest = slowest.unwrap_or(0);
     // best[t] is one more than the greatest quality of the earlier labels of this group with at
     // most t slow steps, or zero if there are none.
     let mut best = [0u32; u8::MAX as usize + 1];
     let mut used = 0;
-    for (_, range) in effects {
+    let mut fingerprints = Vec::new();
+    fingerprints.try_reserve_exact(order.len())?;
+    for (effects, range) in effects {
         order[range.clone()].sort_unstable();
+        let first = used;
         let mut group = used;
         for i in range {
             let x = order[i];
@@ -307,7 +308,7 @@ fn prune(labels: Vec<Label>, rule: WasteNotRule) -> Result<Vec<Label>, TryReserv
             }
             let t = usize::from(x.slow_steps());
             let q = 1 + u32::from(x.quality());
-            let term = |x: Packed| labels[x.index()].term();
+            let term = |x: Packed| labels.get(x.index() as usize).term();
             // `best` holds only `quality`, which is enough to cover a label without
             // `unreliable_quality`. For the others, look for one label that covers both.
             if best[t] >= q
@@ -325,13 +326,14 @@ fn prune(labels: Vec<Label>, rule: WasteNotRule) -> Result<Vec<Label>, TryReserv
             order[used] = x;
             used += 1;
         }
+        fingerprints.extend(order[first..used].iter().map(|x| x.fingerprint(effects)));
     }
     let mut kept = Vec::new();
     kept.try_reserve_exact(used)?;
-    kept.extend(order[..used].iter().map(|x| labels[x.index()]));
+    kept.extend(order[..used].iter().map(|x| x.index()));
     // Free this memory before the next step allocates.
-    drop((labels, order));
-    remove_shorter_timers(&mut kept, rule);
+    drop(order);
+    remove_shorter_timers(labels, &mut kept, &fingerprints, rule);
     Ok(kept)
 }
 
@@ -370,22 +372,37 @@ impl Packed {
         reversed((self.0 >> 32) as u16)
     }
 
-    fn index(self) -> usize {
-        self.0 as u32 as usize
+    fn index(self) -> u32 {
+        self.0 as u32
+    }
+
+    /// Labels that differ only in their durability and timers have the same fingerprint. `effects`
+    /// are those of the label.
+    fn fingerprint(self, effects: Effects) -> u32 {
+        const DURABILITY: u128 = 0xffff << 96;
+        let effects = split_timers(effects).0.into_bits();
+        let numbers = (self.0 & !DURABILITY) >> 32;
+        FxBuildHasher.hash_one((effects, (numbers >> 32) as u64, numbers as u32)) as u32
     }
 }
 
-/// Remove each label that differs from another one only in durability and timers and is covered by
-/// it. The same actions in another order often lead to such labels.
+/// Remove the index of each label that differs from another one of `kept` only in durability and
+/// timers and is covered by it. The same actions in another order often lead to such labels.
 ///
 /// Labels with different CP or quality are not compared, because that takes many more comparisons
 /// and removes few more labels. If there is no memory, keep all labels.
 ///
-/// The labels must be different, and sorted by effects and then by durability. Labels with more
+/// The labels of `kept` must be different, and sorted by effects and then by durability. Labels with more
 /// turns have greater effects, so only a later label can cover an earlier one.
-fn remove_shorter_timers(labels: &mut Vec<Label>, rule: WasteNotRule) {
+fn remove_shorter_timers(
+    labels: &LabelList<Label>,
+    kept: &mut Vec<u32>,
+    fingerprints: &[u32],
+    rule: WasteNotRule,
+) {
     const NONE: u32 = u32::MAX;
-    let len = labels.len();
+    let len = kept.len();
+    debug_assert_eq!(len, fingerprints.len());
     // The last label with each fingerprint, and for each label the one before it. Covered labels
     // are left out.
     let mut last = FxHashMap::default();
@@ -398,13 +415,14 @@ fn remove_shorter_timers(labels: &mut Vec<Label>, rule: WasteNotRule) {
     {
         return;
     }
-    for (x, i) in labels.iter().zip(0..) {
-        let last = last.entry(x.fingerprint()).or_insert(NONE);
+    let label = |i: u32| labels.get(kept[i as usize] as usize);
+    for (&fingerprint, i) in fingerprints.iter().zip(0..) {
+        let last = last.entry(fingerprint).or_insert(NONE);
         previous.push(std::mem::replace(last, i));
         covered.push(false);
         let (mut newer, mut other) = (i, previous[i as usize]);
         while other != NONE {
-            let y = &labels[other as usize];
+            let (x, y) = (label(i), label(other));
             let older = previous[other as usize];
             debug_assert!(y.term() != x.term() || !y.covers(x, rule));
             if x.covers(y, rule) {
@@ -419,26 +437,24 @@ fn remove_shorter_timers(labels: &mut Vec<Label>, rule: WasteNotRule) {
     let mut used = 0;
     for i in 0..len {
         if !covered[i] {
-            labels[used] = labels[i];
+            kept[used] = kept[i];
             used += 1;
         }
     }
-    labels.truncate(used);
+    kept.truncate(used);
 }
 
-/// Split the labels into parts of at most `PART`. A part can hold several
-/// small groups, so that a small layer is still expanded in one step.
+/// The parts of all groups, of at most `PART` labels each. A part can hold several small groups, so
+/// that a small layer is still expanded in one step.
 fn into_parts(layer: PrunedLayer<Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
     let mut parts: Vec<Vec<Label>> = Vec::new();
-    for labels in layer.into_groups() {
-        match parts.last_mut() {
-            Some(part) if part.len() + labels.len() <= PART => append(part, &labels)?,
-            _ => {
-                for chunk in labels.chunks(PART) {
-                    let mut part = Vec::new();
-                    append(&mut part, chunk)?;
+    for group in layer.into_groups() {
+        for labels in group {
+            match parts.last_mut() {
+                Some(part) if part.len() + labels.len() <= PART => append(part, &labels)?,
+                _ => {
                     parts.try_reserve(1)?;
-                    parts.push(part);
+                    parts.push(labels);
                 }
             }
         }

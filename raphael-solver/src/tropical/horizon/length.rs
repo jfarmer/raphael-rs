@@ -1,9 +1,8 @@
 //! At one fixed length, every finish reaches the cap. Minimize its duration.
 use super::{
     AtLength, BoundTiming, CHUNK, Candidate, Checks, DurabilityGraph, HorizonSettings,
-    HorizonSolver, Label, LabelCounts, OnceCell, Pending, ProgressInSteps, PrunedLayer, Query,
-    Score, SimulationState, SolverException, Statistics, Trace, TryReserveError, Verdict,
-    WasteNotRule,
+    HorizonSolver, Label, LabelCounts, OnceCell, PART, Pending, ProgressInSteps, PrunedLayer,
+    Query, Score, SimulationState, SolverException, Statistics, Trace, TryReserveError, Verdict,
     bound::{self, RemainingLayers},
     duration, into_parts, quality_bound_is_due, search_work,
 };
@@ -64,8 +63,11 @@ impl<'a> FixedLength<'a> {
         if self.query.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
+        let copy = self.frontier.pending.next_copy_bytes();
+        self.query
+            .make_room(self.frontier.bytes().saturating_add(copy), &mut self.layers)?;
         let (_, layer) = self.frontier.pending.advance().into_depth_and_layer();
-        Ok(Some(layer.prune(self.settings.waste_not_rule())?))
+        Ok(Some(layer.prune(self.settings.waste_not_rule(), PART)?))
     }
 
     pub(super) fn expand(
@@ -117,8 +119,14 @@ impl<'a> FixedLength<'a> {
                     .pending
                     .retain(|v| quality.may_reach_cap(v.state));
             }
-            self.frontier
-                .prune_if_full(self.settings.waste_not_rule())?;
+            if self.frontier.pending.exceeds_limit() {
+                self.frontier.remove_slower();
+                let other = other + self.frontier.bytes();
+                let index = self.frontier.pending.index_bytes();
+                self.query
+                    .make_room(other.saturating_add(index), &mut self.layers)?;
+                (self.frontier.pending).prune(self.settings.waste_not_rule())?;
+            }
             left -= part.len();
         }
         self.query.report(stats.expanded_labels);
@@ -187,14 +195,11 @@ impl Frontier {
             .saturating_add(count.saturating_mul(size_of::<Label>()));
     }
 
-    fn prune_if_full(&mut self, rule: WasteNotRule) -> Result<(), TryReserveError> {
-        if self.pending.exceeds_limit() {
-            if let Some(best) = self.fastest {
-                self.pending.retain(|v| v.may_improve(&best));
-            }
-            self.pending.prune(rule)?;
+    /// Remove the labels that cannot be better than the fastest finish.
+    fn remove_slower(&mut self) {
+        if let Some(best) = self.fastest {
+            self.pending.retain(|v| v.may_improve(&best));
         }
-        Ok(())
     }
 
     fn expand_part(

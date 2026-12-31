@@ -76,9 +76,10 @@ fn early_pruning_preserves_each_pending_frontier() {
         let (depth, layer) = pending.advance().into_depth_and_layer();
         assert_eq!((depth, layer.count()), (d, 2));
         let early = layer
-            .prune(WasteNotRule::MoreIsBetter)
+            .prune(WasteNotRule::MoreIsBetter, PART)
             .unwrap()
             .into_groups()
+            .concat()
             .concat();
         // A new prefix dominates both an earlier survivor and its discards.
         let mut x = late[0];
@@ -507,7 +508,7 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
         let (_, layer) = QueuedLayer::new(10, labels.iter().copied()).into_depth_and_layer();
         assert_eq!(layer.count(), labels.len());
         let whole = pruned(labels, WasteNotRule::MoreIsBetter);
-        let parts = into_parts(layer.prune(WasteNotRule::MoreIsBetter).unwrap()).unwrap();
+        let parts = into_parts(layer.prune(WasteNotRule::MoreIsBetter, PART).unwrap()).unwrap();
         assert_eq!(parts.len() == 1, count == 1000);
         assert!(parts.iter().all(|part| part.len() <= PART));
         let sorted = |labels: &[Label]| {

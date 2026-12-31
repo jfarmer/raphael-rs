@@ -153,6 +153,7 @@ impl<'a> Beam<'a> {
             if self.pending.exceeds_limit() {
                 // A label that is dominated now cannot lead to a better result than the label
                 // that dominates it, so it does not have to wait until its layer is taken.
+                self.query.make_room(self.pending.index_bytes(), self)?;
                 self.pending.prune(self.quality_bound.ceiling())?;
             }
         }
@@ -174,7 +175,8 @@ impl<'a> Beam<'a> {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
         // This is an estimate. The selected labels can still fit if the estimate is too high.
-        let copies = self.pending.next_bytes() + self.layers.waiting_bytes(depth);
+        let copies =
+            (self.pending.next_copy_bytes()).saturating_add(self.layers.waiting_bytes(depth));
         let _ = self.query.make_room(copies, self);
         Ok(Some(self.pending.advance()))
     }

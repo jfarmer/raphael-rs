@@ -198,7 +198,8 @@ fn into_sources(
     let same = row(depth);
     // An earlier pass compared the waiting labels with each other and with the labels that were
     // expanded before this pass, so only `last` and the new labels can cover them.
-    let groups = layer.prune_with(waiting.groups(), threads, |new, waiting| {
+    let groups = layer.map_groups(waiting.groups(), threads, |new, waiting| {
+        let new = std::mem::take(new);
         let waiting = waiting.as_slice();
         let mut old = Vec::new();
         old.try_reserve_exact(waiting.len())?;
@@ -209,7 +210,14 @@ fn into_sources(
             same,
             shorter,
         };
-        join(&new.into_vec(), older, ceiling)
+        let left = join(&new, older, ceiling)?;
+        let mut labels = Vec::new();
+        labels.try_reserve_exact(left.len())?;
+        labels.extend(left.iter().map(|&i| {
+            let i = i as usize;
+            (old.get(i)).unwrap_or_else(|| new.get(i - old.len()))
+        }));
+        Ok(labels)
     })?;
     drop(waiting);
     SortedLabels::concat(groups)

@@ -134,8 +134,12 @@ impl PendingLabel for Label {
 
     type Rule = Ceiling;
 
-    fn prune(labels: SameDepth<Self>, ceiling: Ceiling) -> Result<Vec<Self>, TryReserveError> {
-        runs::join(&labels.into_vec(), runs::Older::default(), ceiling)
+    /// `group_by_effects` allocates an entry and a `u32`. Later `join` has the entries and the
+    /// indices that it returns.
+    const INDEX_BYTES: usize = size_of::<(u64, u32)>() + size_of::<u32>();
+
+    fn prune(labels: SameDepth<'_, Self>, ceiling: Ceiling) -> Result<Vec<u32>, TryReserveError> {
+        runs::join(labels.labels(), runs::Older::default(), ceiling)
     }
 }
 
