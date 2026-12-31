@@ -29,8 +29,8 @@ pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::{SearchMemory, vec_bytes};
 use dp_tables::{
-    Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
-    Scratch, Shape,
+    Bounds, BuildError, Graph, Growing, MoveStorage, Place, Points, Position, Refusal, Scratch,
+    Shape,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive};
