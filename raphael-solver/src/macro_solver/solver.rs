@@ -89,6 +89,10 @@ impl<'a> MacroSolver<'a> {
         let check = ScopedTimer::new("First Bound");
         let is_maximal = quality_ub_solver.initial_state_is_maximal()?;
         drop(check);
+        log::info!(
+            "First Bound: {is_maximal} {}",
+            quality_ub_solver.runtime_stats().states
+        );
         if !is_maximal {
             quality_ub_solver.precompute()?;
         }
