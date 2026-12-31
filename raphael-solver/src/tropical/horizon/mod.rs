@@ -12,7 +12,7 @@ use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
-    layer::{Pending, PendingLabel, PrunedLayer, SameDepth},
+    layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, SameDepth},
     reversed,
     shared_action::SharedAction,
     sort_key,
@@ -29,12 +29,14 @@ use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verd
 use dp_tables::{BuildError, Graph, Recurrence, Transition, label_list::append, one_if as done_if};
 use durability::{DurabilityGraph, ProgressInSteps};
 use length::FixedLength;
-use raphael_sim::{Action, SimulationState};
+use raphael_sim::{Action, Effects, Settings, SimulationState};
 use rayon::prelude::*;
+use rustc_hash::FxBuildHasher;
 use settings::{CapExcluded, HorizonSettings};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
+use std::hash::BuildHasher;
 use std::num::NonZeroU8;
 use std::ops::AddAssign;
 use tropical_algebra::Monomial;
@@ -170,10 +172,50 @@ impl PendingLabel for Label {
         self.action
     }
 
-    type Rule = ();
+    fn group(&self) -> usize {
+        EffectsKey::new(without_timers(self.state.effects)).group()
+    }
 
-    fn prune(labels: &mut SameDepth<Self>, (): ()) {
+    type Rule = WasteNotRule;
+
+    fn prune(labels: &mut SameDepth<Self>, rule: WasteNotRule) {
         prune(labels);
+        remove_shorter_timers(labels, rule);
+    }
+}
+
+/// The effects without the turns that are left of the effects that `Label::covers` compares.
+fn without_timers(effects: Effects) -> Effects {
+    effects
+        .with_manipulation(0)
+        .with_waste_not(0)
+        .with_great_strides(0)
+        .with_innovation(0)
+        .with_stellar_steady_hand(0)
+}
+
+/// Whether a label with more turns of Waste Not can cover one with fewer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WasteNotRule {
+    /// Waste Not prevents Prudent Touch and Prudent Synthesis. Basic Touch and Careful Synthesis
+    /// can replace them. They have the same effect, take less CP and, during Waste Not, the same
+    /// durability.
+    MoreIsBetter,
+    /// An action that would replace a prudent one is not allowed.
+    Equal,
+}
+
+impl WasteNotRule {
+    fn new(sim: &Settings) -> Self {
+        let replaced =
+            |prudent, other| !sim.allowed_actions.has(prudent) || sim.allowed_actions.has(other);
+        if replaced(Action::PrudentTouch, Action::BasicTouch)
+            && replaced(Action::PrudentSynthesis, Action::CarefulSynthesis)
+        {
+            Self::MoreIsBetter
+        } else {
+            Self::Equal
+        }
     }
 }
 
@@ -199,6 +241,36 @@ impl Label {
                 -i32::from(self.slow_steps),
             ],
         )
+    }
+    /// Whether every finish of `other` also works from this label and is not slower. More
+    /// durability and more turns of these effects never make a later action worse. Veneration and
+    /// Muscle Memory must be equal, because more progress can finish the craft too early.
+    fn covers(&self, other: &Self, rule: WasteNotRule) -> bool {
+        let (a, b) = (self.state.effects, other.state.effects);
+        without_timers(a) == without_timers(b)
+            && self.state.progress == other.state.progress
+            && self.state.durability >= other.state.durability
+            && self.term().covers(other.term())
+            && a.manipulation() >= b.manipulation()
+            && a.great_strides() >= b.great_strides()
+            && a.stellar_steady_hand() >= b.stellar_steady_hand()
+            && a.waste_not() >= b.waste_not()
+            && (rule == WasteNotRule::MoreIsBetter || a.waste_not() == b.waste_not())
+            && a.innovation() >= b.innovation()
+            // Quick Innovation can be used only without Innovation.
+            && (!b.quick_innovation_available() || a.innovation() == b.innovation())
+    }
+    /// Labels that differ only in their durability and timers have the same fingerprint.
+    fn fingerprint(&self) -> u32 {
+        let state = &self.state;
+        let numbers = sort_key([
+            state.progress,
+            state.cp,
+            state.quality,
+            state.unreliable_quality,
+        ]);
+        let effects = without_timers(state.effects).into_bits();
+        (FxBuildHasher.hash_one((effects, numbers, self.slow_steps)) >> 32) as u32
     }
     /// Whether this unfinished macro can still be better than the finished macro `best`, which has
     /// the same length. It still needs a final synthesis, which is a slow step.
@@ -269,6 +341,47 @@ fn prune(same_depth: &mut SameDepth<Label>) {
         }
         labels[used] = x;
         used += 1;
+    }
+    same_depth.truncate(used);
+}
+
+/// Remove each label that differs from another one only in durability and timers and is covered by
+/// it. The same actions in another order often lead to such labels.
+///
+/// Labels with different CP or quality are not compared, because that takes many more comparisons
+/// and removes few more labels. The labels must be those that `prune` keeps, so that no two of
+/// them cover each other. If there is no memory, keep all labels.
+fn remove_shorter_timers(same_depth: &mut SameDepth<Label>, rule: WasteNotRule) {
+    let labels = same_depth.as_mut_slice();
+    // The fingerprint and the index of each label.
+    let mut order: Vec<u64> = Vec::new();
+    if u32::try_from(labels.len()).is_err() || order.try_reserve_exact(labels.len()).is_err() {
+        return;
+    }
+    let indexed = labels.iter().zip(0u64..);
+    order.extend(indexed.map(|(v, i)| u64::from(v.fingerprint()) << 32 | i));
+    order.par_sort_unstable();
+    let index = |entry: u64| entry as u32 as usize;
+    let mut removed = Vec::new();
+    for run in order.chunk_by(|a, b| a >> 32 == b >> 32) {
+        for &x in run {
+            let covers_x = |&y: &u64| x != y && labels[index(y)].covers(&labels[index(x)], rule);
+            if run.iter().any(covers_x) {
+                if removed.try_reserve(1).is_err() {
+                    return;
+                }
+                removed.push(index(x));
+            }
+        }
+    }
+    removed.sort_unstable();
+    let mut removed = removed.into_iter().peekable();
+    let mut used = 0;
+    for i in 0..labels.len() {
+        if removed.next_if_eq(&i).is_none() {
+            labels[used] = labels[i];
+            used += 1;
+        }
     }
     same_depth.truncate(used);
 }

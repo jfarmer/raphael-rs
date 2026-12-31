@@ -28,6 +28,11 @@ pub(super) trait PendingLabel: Copy {
         self.state().effects
     }
 
+    /// The group of the label in its `Layer`. Labels that `prune` compares must be in the same group.
+    fn group(&self) -> usize {
+        EffectsKey::new(self.effects()).group()
+    }
+
     /// The action that led to this label, or `None` for the initial state.
     fn action(&self) -> Option<ActionCombo>;
 
@@ -35,7 +40,7 @@ pub(super) trait PendingLabel: Copy {
     type Rule: Copy + Sync;
 
     /// Sort the labels and remove the dominated ones. A label may be compared only with labels
-    /// that have the same effects.
+    /// that have the same `group`.
     fn prune(labels: &mut SameDepth<Self>, rule: Self::Rule);
 }
 
@@ -114,7 +119,7 @@ pub(super) struct PrunedLayer<L> {
 
 impl<L: PendingLabel + Send> Layer<L> {
     fn push(&mut self, label: L) -> Result<(), TryReserveError> {
-        self.groups[EffectsKey::new(label.effects()).group()].push(label)
+        self.groups[label.group()].push(label)
     }
 
     // The closure makes formal verification easier than a method path does.
