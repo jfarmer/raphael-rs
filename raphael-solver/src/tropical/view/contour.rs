@@ -178,15 +178,21 @@ fn setup(settings: &Settings) -> Setup {
 }
 
 /// For the experiment: the numbers of a table whose graph has only the actions that help progress.
-pub fn small_numbers(settings: &Settings, charges: bool, quality: QualityRule, stop: &AtomicFlag) {
+pub fn small_numbers(settings: &Settings, kind: u8, quality: QualityRule, stop: &AtomicFlag) {
     use raphael_sim::Action;
     dp_tables::probe::note("small", &[]);
     let mut settings = *settings;
-    if !charges {
-        settings.stellar_steady_hand_charges = 0;
-    }
+    settings.stellar_steady_hand_charges = 0;
+    // 1 has one touch, 2 also Innovation and 3 also Great Strides.
+    let added = [
+        Action::BasicTouch,
+        Action::Innovation,
+        Action::GreatStrides,
+    ];
+    let added = &added[..usize::from(kind)];
     let kept = |combo: &crate::actions::ActionCombo| {
         !combo.actions().iter().any(|action| {
+            !(added.contains(action) && combo.actions().len() == 1) &&
             matches!(
                 action,
                 Action::BasicTouch
@@ -224,7 +230,7 @@ pub fn small_numbers(settings: &Settings, charges: bool, quality: QualityRule, s
     let step = WIDTHS[0] * i32::from(settings.base_progress);
     let numbers = merged.and_then(|merged| merged.numbers(step, stop));
     let numbers = numbers.unwrap_or_default();
-    let mut values = vec![u64::from(charges)];
+    let mut values = vec![u64::from(kind)];
     values.extend(numbers);
     dp_tables::probe::note("small_numbers", &values);
 }

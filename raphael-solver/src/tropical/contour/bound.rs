@@ -26,7 +26,7 @@ impl PlannedBound {
         stop: &AtomicFlag,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
-        for charges in [true, false] {
+        for charges in 0..4 {
             view::contour::small_numbers(&settings.simulator_settings, charges, quality, stop);
         }
         probe::note("plan", &[]);
