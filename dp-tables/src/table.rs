@@ -743,7 +743,7 @@ fn store_first<V: Copy>(cells: &mut Buffer<V>, to: Layer, layer: &[V], stored: &
     let after = to.stored.width() - before - width;
     for &row in &stored[..to.rows] {
         cells.extend(iter::repeat_n(nothing, before));
-        cells.extend(layer[row as usize * width..][..width].iter().copied());
+        cells.extend_from_slice(&layer[row as usize * width..][..width]);
         cells.extend(iter::repeat_n(nothing, after));
     }
 }
