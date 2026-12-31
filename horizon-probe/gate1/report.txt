@@ -1,0 +1,103 @@
+290 crafts
+
+== full: 50 crafts, failed [], 28.5 G instructions, four threads 1.18 s
+share of all instructions, %: {'horizon': 99.9, 'length': 60.3, 'part': 48.6, 'expand': 44.7, 'count': 2.3, 'child': 19.7, 'allows': 7.2, 'poor': 0.4, 'prune': 36.0, 'extend': 20.8, 'contour_bound': 0.0, 'setup': 6.9, 'check': 14.9, 'probe': 0.1, 'probe_layer': 0.2}
+G instructions: {'horizon': 28.4, 'length': 17.2, 'part': 13.8, 'expand': 12.7, 'count': 0.6, 'child': 5.6, 'allows': 2.0, 'poor': 0.1, 'prune': 10.2, 'extend': 5.9, 'contour_bound': 0.0, 'setup': 2.0, 'check': 4.2, 'probe': 0.0, 'probe_layer': 0.1}
+labels 2.41 M in Horizon of 2.41 M; at a length with a solution 2.38, strict 0.00, counts read 0.03
+runs 0.23 M, short 0.15 M with 0.29 M labels; effects by layer 0.203 M, by solve 0.075 M; chunks 0.025 M
+H6: unread counts 0.6 G = 2.24% [0.9, 2.7]
+H7: Poor lookup in normal mode 0.13 G = 0.44%
+H7: setup repeated, cache by layer_effects: 0.2 G = 0.77% [0.2, 1.2]
+H7: setup repeated, cache by solve_effects: 1.3 G = 4.67% [1.8, 5.5]
+seconds, four threads: {'t_bound': 0.6, 't_prices': 0.0, 't_prepare': 0.01, 't_prune': 0.11, 't_remove': 0.0, 't_parts': 0.01, 't_record': 0.0, 't_expand': 0.34, 't_merge': 0.04, 't_contour_bound': 0.0, 't_prune_full': 0.0, 't_durability': 0.0, 't_horizon': 1.18, 't_total': 0.0}
+variant 1: labels 2.41 -> 1.83 M (-23.9%) [-30.7, -12.1], median of 5 crafts with 1000 labels -19.1%, at most -12.0%; best possible saving 20.7% [4.0, 35.6]; wrong answers []; other actions 5
+    all labels 2.41 -> 1.83 M; first pass removed 0.20 of 2.04 M; seconds of the removal 0.3
+variant 2: labels 2.41 -> 1.59 M (-34.1%) [-38.8, -20.1], median of 5 crafts with 1000 labels -27.1%, at most -18.7%; best possible saving 29.3% [5.7, 45.8]; wrong answers []; other actions 3
+    all labels 2.41 -> 1.59 M; first pass removed 0.28 of 1.87 M; seconds of the removal 0.4
+variant 3: labels 2.41 -> 1.37 M (-43.2%) [-47.6, -27.9], median of 5 crafts with 1000 labels -34.8%, at most -26.2%; best possible saving 36.9% [7.8, 54.3]; wrong answers []; other actions 6
+    all labels 2.41 -> 1.37 M; first pass removed 0.35 of 1.72 M; seconds of the removal 1.5
+
+== specialist: 50 crafts, failed [], 112.4 G instructions, four threads 5.12 s
+share of all instructions, %: {'horizon': 28.7, 'length': 5.7, 'part': 4.6, 'expand': 4.3, 'count': 0.2, 'child': 2.5, 'allows': 1.0, 'poor': 0.0, 'prune': 0.7, 'extend': 13.8, 'contour_bound': 3.5, 'setup': 0.7, 'check': 1.0, 'probe': 0.0, 'probe_layer': 0.0}
+G instructions: {'horizon': 32.3, 'length': 6.4, 'part': 5.2, 'expand': 4.9, 'count': 0.2, 'child': 2.8, 'allows': 1.2, 'poor': 0.0, 'prune': 0.8, 'extend': 15.5, 'contour_bound': 4.0, 'setup': 0.7, 'check': 1.1, 'probe': 0.0, 'probe_layer': 0.0}
+labels 0.57 M in Horizon of 4.66 M; at a length with a solution 0.55, strict 0.00, counts read 0.02
+runs 0.10 M, short 0.08 M with 0.14 M labels; effects by layer 0.096 M, by solve 0.041 M; chunks 0.006 M
+H6: unread counts 0.2 G = 0.17% [0.0, 0.6]
+H7: Poor lookup in normal mode 0.04 G = 0.04%
+H7: setup repeated, cache by layer_effects: 0.0 G = 0.03% [0.0, 0.1]
+H7: setup repeated, cache by solve_effects: 0.4 G = 0.40% [0.0, 1.4]
+seconds, four threads: {'t_bound': 1.14, 't_prices': 0.01, 't_prepare': 0.03, 't_prune': 0.03, 't_remove': 0.0, 't_parts': 0.0, 't_record': 0.0, 't_expand': 0.16, 't_merge': 0.01, 't_contour_bound': 0.16, 't_prune_full': 0.0, 't_durability': 0.0, 't_horizon': 1.61, 't_total': 0.0}
+variant 1: labels 0.57 -> 0.47 M (-18.6%) [-21.1, -5.4], median of 8 crafts with 1000 labels -10.6%, at most +0.0%; best possible saving 0.9% [0.0, 3.4]; wrong answers []; other actions 1
+    all labels 4.66 -> 4.56 M; first pass removed 0.04 of 0.51 M; seconds of the removal 0.1
+variant 2: labels 0.57 -> 0.43 M (-25.5%) [-30.0, -7.8], median of 8 crafts with 1000 labels -14.6%, at most -0.9%; best possible saving 1.3% [0.1, 4.7]; wrong answers []; other actions 3
+    all labels 4.66 -> 4.52 M; first pass removed 0.05 of 0.48 M; seconds of the removal 0.1
+variant 3: labels 0.57 -> 0.38 M (-33.4%) [-37.3, -12.7], median of 8 crafts with 1000 labels -18.2%, at most -6.8%; best possible saving 1.7% [0.1, 6.1]; wrong answers []; other actions 3
+    all labels 4.66 -> 4.47 M; first pass removed 0.06 of 0.45 M; seconds of the removal 0.3
+
+== below: 50 crafts, failed [], 250.4 G instructions, four threads 12.35 s
+share of all instructions, %: {'horizon': 26.0, 'length': 0.5, 'part': 0.4, 'expand': 0.3, 'count': 0.0, 'child': 0.1, 'allows': 0.0, 'poor': 0.0, 'prune': 0.2, 'extend': 12.9, 'contour_bound': 8.8, 'setup': 0.1, 'check': 0.1, 'probe': 0.0, 'probe_layer': 0.0}
+G instructions: {'horizon': 65.0, 'length': 1.2, 'part': 0.9, 'expand': 0.8, 'count': 0.0, 'child': 0.4, 'allows': 0.1, 'poor': 0.0, 'prune': 0.6, 'extend': 32.2, 'contour_bound': 21.9, 'setup': 0.1, 'check': 0.3, 'probe': 0.0, 'probe_layer': 0.0}
+labels 0.18 M in Horizon of 5.66 M; at a length with a solution 0.00, strict 0.00, counts read 0.18
+runs 0.01 M, short 0.01 M with 0.02 M labels; effects by layer 0.013 M, by solve 0.006 M; chunks 0.002 M
+H6: unread counts 0.0 G = 0.00% [0.0, 0.0]
+H7: Poor lookup in normal mode 0.01 G = 0.00%
+H7: setup repeated, cache by layer_effects: 0.0 G = 0.01% [0.0, 0.0]
+H7: setup repeated, cache by solve_effects: 0.1 G = 0.03% [0.0, 0.1]
+seconds, four threads: {'t_bound': 1.88, 't_prices': 0.0, 't_prepare': 0.0, 't_prune': 0.01, 't_remove': 0.0, 't_parts': 0.0, 't_record': 0.0, 't_expand': 0.03, 't_merge': 0.01, 't_contour_bound': 0.83, 't_prune_full': 0.0, 't_durability': 0.0, 't_horizon': 3.13, 't_total': 0.0}
+variant 1: labels 0.18 -> 0.12 M (-31.9%) [-31.9, 0.0], median of 1 crafts with 1000 labels -31.9%, at most -31.9%; best possible saving 0.2% [0.0, 0.6]; wrong answers []; other actions 0
+    all labels 5.66 -> 5.60 M; first pass removed 0.02 of 0.14 M; seconds of the removal 0.0
+variant 2: labels 0.18 -> 0.10 M (-41.7%) [-41.7, 0.0], median of 1 crafts with 1000 labels -41.7%, at most -41.7%; best possible saving 0.3% [0.0, 0.8]; wrong answers []; other actions 0
+    all labels 5.66 -> 5.58 M; first pass removed 0.02 of 0.13 M; seconds of the removal 0.0
+variant 3: labels 0.18 -> 0.09 M (-48.2%) [-48.2, 0.0], median of 1 crafts with 1000 labels -48.2%, at most -48.2%; best possible saving 0.3% [0.0, 1.0]; wrong answers []; other actions 0
+    all labels 5.66 -> 5.57 M; first pass removed 0.03 of 0.12 M; seconds of the removal 0.1
+
+== charges: 50 crafts, failed [], 1072.9 G instructions, four threads 45.54 s
+share of all instructions, %: {'horizon': 44.6, 'length': 12.4, 'part': 10.6, 'expand': 10.0, 'count': 0.4, 'child': 5.9, 'allows': 2.2, 'poor': 0.1, 'prune': 3.4, 'extend': 16.2, 'contour_bound': 12.1, 'setup': 1.4, 'check': 2.2, 'probe': 0.0, 'probe_layer': 0.1}
+G instructions: {'horizon': 478.4, 'length': 132.9, 'part': 114.1, 'expand': 107.3, 'count': 4.6, 'child': 63.4, 'allows': 23.5, 'poor': 0.8, 'prune': 36.6, 'extend': 174.3, 'contour_bound': 130.2, 'setup': 14.8, 'check': 23.2, 'probe': 0.1, 'probe_layer': 0.5}
+labels 12.33 M in Horizon of 20.71 M; at a length with a solution 3.42, strict 0.00, counts read 8.65
+runs 1.95 M, short 1.46 M with 2.83 M labels; effects by layer 1.843 M, by solve 0.565 M; chunks 0.129 M
+H6: unread counts 1.4 G = 0.13% [0.1, 0.2]
+H7: Poor lookup in normal mode 0.84 G = 0.08%
+H7: setup repeated, cache by layer_effects: 0.9 G = 0.08% [0.0, 0.1]
+H7: setup repeated, cache by solve_effects: 10.6 G = 0.98% [0.4, 1.8]
+seconds, four threads: {'t_bound': 8.82, 't_prices': 1.36, 't_prepare': 0.24, 't_prune': 0.56, 't_remove': 0.0, 't_parts': 0.07, 't_record': 0.02, 't_expand': 3.49, 't_merge': 0.19, 't_contour_bound': 4.92, 't_prune_full': 0.0, 't_durability': 0.0, 't_horizon': 20.45, 't_total': 0.0}
+variant 1: labels 12.33 -> 13.72 M (+11.3%) [-16.1, 89.7], median of 26 crafts with 1000 labels -13.8%, at most +2054.9%; best possible saving -1.4% [-7.5, 2.0]; wrong answers []; other actions 9
+    all labels 20.71 -> 22.10 M; first pass removed 0.75 of 14.47 M; seconds of the removal 2.2
+variant 2: labels 12.33 -> 11.91 M (-3.4%) [-28.9, 58.8], median of 26 crafts with 1000 labels -23.0%, at most +1640.9%; best possible saving 0.6% [-4.7, 3.9]; wrong answers []; other actions 11
+    all labels 20.71 -> 20.29 M; first pass removed 1.65 of 13.56 M; seconds of the removal 7.6
+variant 3: labels 12.33 -> 10.83 M (-12.1%) [-36.0, 42.3], median of 26 crafts with 1000 labels -28.3%, at most +1419.9%; best possible saving 1.8% [-3.2, 5.2]; wrong answers []; other actions 18
+    all labels 20.71 -> 19.21 M; first pass removed 2.01 of 12.85 M; seconds of the removal 25.3
+
+== adversarial: 50 crafts, failed [], 80.0 G instructions, four threads 3.69 s
+share of all instructions, %: {'horizon': 39.5, 'length': 1.2, 'part': 1.1, 'expand': 1.1, 'count': 0.1, 'child': 0.7, 'allows': 0.3, 'poor': 0.0, 'prune': 0.1, 'extend': 24.2, 'contour_bound': 0.0, 'setup': 0.2, 'check': 0.2, 'probe': 0.0, 'probe_layer': 0.0}
+G instructions: {'horizon': 31.6, 'length': 1.0, 'part': 0.9, 'expand': 0.8, 'count': 0.0, 'child': 0.5, 'allows': 0.2, 'poor': 0.0, 'prune': 0.0, 'extend': 19.4, 'contour_bound': 0.0, 'setup': 0.1, 'check': 0.1, 'probe': 0.0, 'probe_layer': 0.0}
+labels 0.09 M in Horizon of 0.77 M; at a length with a solution 0.09, strict 0.00, counts read 0.00
+runs 0.02 M, short 0.02 M with 0.03 M labels; effects by layer 0.021 M, by solve 0.014 M; chunks 0.001 M
+H6: unread counts 0.0 G = 0.05% [0.0, 0.2]
+H7: Poor lookup in normal mode 0.00 G = 0.00%
+H7: setup repeated, cache by layer_effects: 0.0 G = 0.01% [0.0, 0.0]
+H7: setup repeated, cache by solve_effects: 0.1 G = 0.06% [0.0, 0.2]
+seconds, four threads: {'t_bound': 1.54, 't_prices': 0.01, 't_prepare': 0.0, 't_prune': 0.01, 't_remove': 0.0, 't_parts': 0.0, 't_record': 0.0, 't_expand': 0.03, 't_merge': 0.0, 't_contour_bound': 0.0, 't_prune_full': 0.0, 't_durability': 0.0, 't_horizon': 1.64, 't_total': 0.0}
+variant 1: labels 0.09 -> 0.08 M (-10.2%) [-11.9, -5.9], median of 9 crafts with 1000 labels -6.6%, at most -1.9%; best possible saving 0.1% [0.0, 0.4]; wrong answers []; other actions 1
+    all labels 0.77 -> 0.76 M; first pass removed 0.00 of 0.08 M; seconds of the removal 0.0
+variant 2: labels 0.09 -> 0.07 M (-15.4%) [-17.9, -9.0], median of 9 crafts with 1000 labels -8.9%, at most -4.3%; best possible saving 0.2% [0.0, 0.7]; wrong answers []; other actions 1
+    all labels 0.77 -> 0.76 M; first pass removed 0.00 of 0.08 M; seconds of the removal 0.0
+variant 3: labels 0.09 -> 0.07 M (-24.0%) [-27.0, -15.7], median of 9 crafts with 1000 labels -16.1%, at most -10.2%; best possible saving 0.3% [0.1, 1.0]; wrong answers []; other actions 13
+    all labels 0.77 -> 0.75 M; first pass removed 0.01 of 0.07 M; seconds of the removal 0.0
+
+== heavy: 40 crafts, failed [], 2952.5 G instructions, four threads 101.54 s
+share of all instructions, %: {'horizon': 100.0, 'length': 85.8, 'part': 67.8, 'expand': 62.2, 'count': 3.5, 'child': 23.0, 'allows': 3.9, 'poor': 0.3, 'prune': 111.6, 'extend': 9.4, 'contour_bound': 4.5, 'setup': 6.1, 'check': 29.2, 'probe': 0.1, 'probe_layer': 0.1}
+G instructions: {'horizon': 2952.4, 'length': 2533.6, 'part': 2001.9, 'expand': 1835.8, 'count': 101.9, 'child': 677.7, 'allows': 115.7, 'poor': 10.1, 'prune': 3295.2, 'extend': 276.9, 'contour_bound': 134.2, 'setup': 180.3, 'check': 861.3, 'probe': 2.6, 'probe_layer': 3.0}
+labels 338.20 M in Horizon of 338.20 M; at a length with a solution 301.28, strict 0.00, counts read 36.92
+runs 13.83 M, short 6.58 M with 13.84 M labels; effects by layer 10.422 M, by solve 2.072 M; chunks 3.527 M
+H6: unread counts 88.5 G = 3.00% [2.8, 3.1]
+H7: Poor lookup in normal mode 10.09 G = 0.34%
+H7: setup repeated, cache by layer_effects: 48.3 G = 1.64% [1.4, 1.9]
+H7: setup repeated, cache by solve_effects: 154.9 G = 5.25% [4.9, 5.6]
+seconds, four threads: {'t_bound': 7.19, 't_prices': 5.31, 't_prepare': 0.32, 't_prune': 15.38, 't_remove': 0.0, 't_parts': 1.82, 't_record': 0.53, 't_expand': 54.15, 't_merge': 6.22, 't_contour_bound': 5.02, 't_prune_full': 3.39, 't_durability': 0.02, 't_horizon': 101.53, 't_total': 0.0}
+variant 1: labels 338.20 -> 310.97 M (-8.1%) [-10.0, -6.2], median of 40 crafts with 1000 labels -7.1%, at most +18.5%; best possible saving 14.6% [9.2, 18.9]; wrong answers []; other actions 34
+    all labels 338.20 -> 310.97 M; first pass removed 10.41 of 321.38 M; seconds of the removal 55.0
+variant 2: labels 338.20 -> 261.38 M (-22.7%) [-26.5, -18.7], median of 40 crafts with 1000 labels -20.3%, at most +8.9%; best possible saving 42.0% [26.7, 53.9]; wrong answers []; other actions 34
+    all labels 338.20 -> 261.38 M; first pass removed 30.64 of 292.02 M; seconds of the removal 111.6
+variant 3: labels 338.20 -> 243.71 M (-27.9%) [-31.1, -23.8], median of 40 crafts with 1000 labels -23.8%, at most -4.1%; best possible saving 52.1% [33.7, 65.9]; wrong answers []; other actions 31
+    all labels 338.20 -> 243.71 M; first pass removed 40.16 of 283.88 M; seconds of the removal 441.6

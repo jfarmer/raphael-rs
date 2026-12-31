@@ -29,16 +29,16 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -qy valgrind
           echo '{"crafts":[{"group":"try","craft":"692,40,890,3680,491,598,100,0,4,0,0,0"},{"group":"try","craft":"776,60,8800,18040,324,344,100,0,3,0,0,0"}]}' > try.json
-          python3 horizon-probe/profile.py horizon-probe/solve try.json 0 1 try.jsonl
+          python3 horizon-probe/fields.py horizon-probe/solve try.json 0 1 try.jsonl
           head -c 30000 try.jsonl
       - uses: actions/upload-artifact@v7
         with:
           name: program
           path: horizon-probe/solve
 
-  profile:
+  fields:
     needs: build
-    if: contains(github.event.head_commit.message, '[profile]')
+    if: contains(github.event.head_commit.message, '[fields]')
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
@@ -56,9 +56,9 @@ jobs:
       - run: |
           chmod +x program/solve
           sudo apt-get update -q && sudo apt-get install -qy valgrind
-          python3 horizon-probe/profile.py program/solve horizon-probe/crafts.json ${{ matrix.machine }} 5 profile-${{ matrix.machine }}.jsonl
+          python3 horizon-probe/fields.py program/solve horizon-probe/crafts.json ${{ matrix.machine }} 5 fields-${{ matrix.machine }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: profile-${{ matrix.machine }}
-          path: profile-${{ matrix.machine }}.jsonl
+          name: fields-${{ matrix.machine }}
+          path: fields-${{ matrix.machine }}.jsonl

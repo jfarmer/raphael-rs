@@ -1,11 +1,11 @@
 //! Counts and phase times for the measurements of `horizon-probe`. Not for merging.
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
-/// 0: the normal comparison. 1: more durability also covers. 2: also more of the effects that never
-/// hurt. 3: also Waste Not, Innovation and quality above the cap.
-pub static VARIANT: AtomicU8 = AtomicU8::new(0);
+/// One bit for each field in which more is at least as good: durability, Inner Quiet, Manipulation,
+/// Great Strides, unused actions, Steady Hand, Waste Not, Innovation, and the limit at the cap.
+pub static VARIANT: AtomicU16 = AtomicU16::new(0);
 
 macro_rules! counters {
     ($($name:ident),*) => {

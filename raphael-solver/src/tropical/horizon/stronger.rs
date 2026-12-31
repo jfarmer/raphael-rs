@@ -32,7 +32,7 @@ fn at_least(a: Word, b: Word, guard: u64) -> bool {
 
 #[derive(Clone, Copy)]
 struct Item {
-    key: (u64, u16),
+    key: (u64, u16, u16),
     first: Word,
     second: Word,
     innovation: u8,
@@ -41,34 +41,51 @@ struct Item {
     index: u32,
 }
 
-fn item(v: &Label, variant: u8, cap: u16, group: usize, index: usize) -> Item {
+fn item(v: &Label, variant: u16, cap: u16, group: usize, index: usize) -> Item {
     let s = v.state;
     let e = s.effects;
-    let limit = if variant >= 3 { cap.into() } else { u32::MAX };
+    let has = |bit: u16| variant >> bit & 1 == 1;
+    let limit = if has(8) { cap.into() } else { u32::MAX };
     let mut key = e;
     let mut fields = [0u32; 8];
     fields[7] = best_quality(s).min(limit);
-    if variant >= 2 {
+    if has(1) {
         fields[0] = e.inner_quiet().into();
+        key = key.with_inner_quiet(0);
+    }
+    if has(2) {
         fields[1] = e.manipulation().into();
+        key = key.with_manipulation(0);
+    }
+    if has(3) {
         fields[2] = e.great_strides().into();
-        fields[3] = e.stellar_steady_hand().into();
-        fields[4] = e.stellar_steady_hand_charges().into();
+        key = key.with_great_strides(0);
+    }
+    if has(4) {
         key = key
-            .with_inner_quiet(0)
-            .with_manipulation(0)
-            .with_great_strides(0)
-            .with_stellar_steady_hand(0)
-            .with_stellar_steady_hand_charges(0)
             .with_trained_perfection_available(false)
             .with_trained_perfection_active(false)
             .with_heart_and_soul_available(false)
             .with_quick_innovation_available(false);
     }
-    if variant >= 3 {
+    if has(5) {
+        fields[3] = e.stellar_steady_hand().into();
+        fields[4] = e.stellar_steady_hand_charges().into();
+        key = key
+            .with_stellar_steady_hand(0)
+            .with_stellar_steady_hand_charges(0);
+    }
+    if has(6) {
         fields[5] = e.waste_not().into();
+        key = key.with_waste_not(0);
+    }
+    if has(7) {
         fields[6] = e.innovation().into();
-        key = key.with_waste_not(0).with_innovation(0);
+        key = key.with_innovation(0);
+    }
+    let mut key = (key.into_bits(), s.progress, 0);
+    if !has(0) {
+        key.2 = s.durability;
     }
     let resources = [
         s.cp.into(),
@@ -77,11 +94,11 @@ fn item(v: &Label, variant: u8, cap: u16, group: usize, index: usize) -> Item {
         255 - u32::from(v.slow_steps),
     ];
     Item {
-        key: (key.into_bits(), s.progress),
+        key,
         first: pack(&resources, &WIDE),
         second: pack(&fields, &EFFECTS),
         innovation: e.innovation(),
-        exact_innovation: variant >= 3 && e.quick_innovation_available(),
+        exact_innovation: has(7) && e.quick_innovation_available(),
         group: group as u8,
         index: index as u32,
     }
@@ -96,7 +113,7 @@ fn flags(e: Effects) -> u8 {
 
 /// Remove the labels that another one covers. The order of the others stays.
 #[inline(never)]
-pub(super) fn remove(groups: &mut [Vec<Label>], variant: u8, cap: u16) {
+pub(super) fn remove(groups: &mut [Vec<Label>], variant: u16, cap: u16) {
     let mut items: Vec<Item> = Vec::new();
     for (g, group) in groups.iter().enumerate() {
         items.extend(
@@ -106,7 +123,7 @@ pub(super) fn remove(groups: &mut [Vec<Label>], variant: u8, cap: u16) {
                 .map(|(i, v)| item(v, variant, cap, g, i)),
         );
     }
-    let durability_only = variant == 1;
+    let flags_in_key = variant >> 4 & 1 == 0;
     let flag = |x: &Item| flags(groups[usize::from(x.group)][x.index as usize].state.effects);
     items.par_sort_unstable_by_key(|x| {
         (
@@ -127,7 +144,7 @@ pub(super) fn remove(groups: &mut [Vec<Label>], variant: u8, cap: u16) {
                 let covered = kept.iter().any(|(y, yf)| {
                     at_least(y.first, x.first, g1)
                         && at_least(y.second, x.second, g2)
-                        && (durability_only || f & !yf == 0)
+                        && (flags_in_key || f & !yf == 0)
                         && (!x.exact_innovation || x.innovation == y.innovation)
                 });
                 if covered {
