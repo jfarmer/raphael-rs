@@ -59,3 +59,59 @@ jobs:
         with:
           name: results-${{ matrix.machine }}
           path: results-${{ matrix.machine }}.jsonl
+
+  test:
+    if: contains(github.event.head_commit.message, '[compare]') || contains(github.event.head_commit.message, '[test]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          git checkout -q origin/experiment/contour-new-labels
+          rustup toolchain install
+          cargo clippy -p raphael-solver --all-targets
+          cargo test -p raphael-solver tropical
+
+  programs:
+    if: contains(github.event.head_commit.message, '[compare]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: label-probe/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: program
+
+  compare:
+    needs: programs
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+          path: program
+      - run: |
+          chmod +x program/*
+          sudo apt-get update -q && sudo apt-get install -qy valgrind
+          python3 label-probe/compare.py program label-probe/versions.txt label-probe/crafts.json ${{ matrix.machine }} 5 results-${{ matrix.machine }}.jsonl base split
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.machine }}
+          path: results-${{ matrix.machine }}.jsonl
