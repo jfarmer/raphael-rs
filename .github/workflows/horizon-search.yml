@@ -10,9 +10,14 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   BASE: e5649504
+  WASM_BINDGEN: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.114/wasm-bindgen-0.2.114-x86_64-unknown-linux-musl.tar.gz
+  WASM_BINDGEN_SHA256: ce21be002bdbc22ede2a5cf250cb801d2106956fc3c529c75d9452729db3490c
+  BINARYEN: https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
 
 jobs:
   test:
+    if: contains(github.event.head_commit.message, '[compare]')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -27,6 +32,7 @@ jobs:
           cargo test --package raphael-solver
 
   build:
+    if: contains(github.event.head_commit.message, '[compare]')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -78,3 +84,61 @@ jobs:
         with:
           name: compare-${{ matrix.machine }}
           path: compare-${{ matrix.machine }}.jsonl
+
+  site:
+    if: contains(github.event.head_commit.message, '[web]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install wasm-bindgen and wasm-opt
+        run: |
+          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          curl -sSfL -o wasm-bindgen.tar.gz "$WASM_BINDGEN"
+          curl -sSfL -o binaryen.tar.gz "$BINARYEN"
+          echo "$WASM_BINDGEN_SHA256  wasm-bindgen.tar.gz" | sha256sum -c
+          echo "$BINARYEN_SHA256  binaryen.tar.gz" | sha256sum -c
+          for x in *.tar.gz; do tar -xzf "$x" --strip-components=1; done
+          echo "$PWD" >> "$GITHUB_PATH"
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: Build the versions
+        run: |
+          rustup toolchain install
+          git worktree add ../base "$BASE"
+          git worktree add ../new "$(cat horizon-probe/new-commit)"
+          web-bench/build.sh base ../base
+          web-bench/build.sh new ../new
+          cp -r web-bench/site/base web-bench/site/base-again
+          sha256sum web-bench/site/*/*.wasm
+      - run: python3 web-bench/bench.py 0 1 trial
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: web-bench/site
+          retention-days: 7
+
+  solve:
+    needs: site
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: web-bench/site
+      - run: python3 web-bench/bench.py ${{ matrix.part }} 5 results-${{ matrix.part }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.part }}
+          path: results-${{ matrix.part }}.jsonl
