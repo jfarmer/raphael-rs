@@ -292,7 +292,6 @@ impl PriceGraph {
             },
             actions: combos
                 .filter(|combo| !paid.iter().any(|&action| **combo == [action]))
-                .map(<[_]>::to_vec)
                 .collect(),
             losses: LOSSES,
         };
@@ -1163,7 +1162,9 @@ impl Cases {
     fn find(graph: &PriceGraph, effects: Effects) -> Option<Self> {
         Some(Self {
             normal: graph.find(effects, NO_LOSS)?,
-            poor: graph.find(effects, ANY_LOSS),
+            poor: (graph.model.settings.simulator_settings.adversarial)
+                .then(|| graph.find(effects, ANY_LOSS))
+                .flatten(),
         })
     }
 

@@ -61,6 +61,9 @@ pub struct Counted<W> {
     pub ways: Buffer<W>,
 }
 
+/// The ways of the moves of one node, each with the index of its move.
+type WaysOfMoves<W> = Vec<(u32, W)>;
+
 /// The moves of `node` with their ways. `Edge::ways` counts from the first way of the node.
 fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
     explorer: &Explorer<'_, V>,
@@ -68,7 +71,7 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
     node: State,
     sources: &[Effects],
     way: &impl Fn(Change) -> W,
-) -> (Vec<Outcomes<(State, Edge)>>, Vec<W>) {
+) -> (Vec<Outcomes<(State, Edge)>>, WaysOfMoves<W>) {
     let waited = explorer.wait(node, sources[0]);
     let wait_edge = Edge {
         ways: 0,
@@ -152,7 +155,7 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
             Outcomes::Worst([(to[0], a), (to[1], b)])
         }
     });
-    (moves.collect(), ways.iter().map(|&(_, way)| way).collect())
+    (moves.collect(), ways)
 }
 
 impl<W: Way> Counted<W> {
@@ -178,7 +181,7 @@ impl<W: Way> Counted<W> {
         while let Some(batch) = graph.next_batch() {
             batch.expand_with(expand, |(row, of_node)| {
                 let first = ways.len() as u32;
-                for way in of_node {
+                for (_, way) in of_node {
                     ways.push_or_grow(way)?;
                 }
                 let numbered = move |(to, edge): (State, Edge)| {

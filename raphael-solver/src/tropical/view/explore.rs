@@ -25,7 +25,7 @@ use wide::{CmpGt, CmpLt, i32x8};
 #[derive(Clone)]
 pub struct Setup {
     pub settings: Settings,
-    pub actions: Vec<Vec<Action>>,
+    pub actions: Vec<&'static [Action]>,
     pub losses: Losses,
 }
 
@@ -221,9 +221,11 @@ fn remove_beaten(moves: &mut Vec<Move>) {
         if moves[group..kept].iter().any(|old| old.beats(&new)) {
             continue;
         }
-        // Moves with the same cost come in any order.
-        let mut next = group;
-        for old in group..kept {
+        // Moves with the same cost come in any order. The new one cannot beat a cheaper one.
+        let cheaper =
+            moves[group..kept].partition_point(|old| old.edges[0].cost < new.edges[0].cost);
+        let mut next = group + cheaper;
+        for old in group + cheaper..kept {
             if !new.beats(&moves[old]) {
                 moves[next] = moves[old];
                 next += 1;
@@ -293,19 +295,20 @@ struct Sources {
 
 /// The sources of all views that an exploration has found.
 struct KnownSources {
-    of_views: FxHashMap<Effects, Sources>,
-    /// The memory of the lists in `of_views`.
-    list_bytes: usize,
-    counted: Reservation,
+    of_views: FxHashMap<Effects, Vec<Effects>>,
+    memory: MemoryBudget,
+    of_map: Reservation,
+    of_lists: Reservation,
 }
 
 impl KnownSources {
-    fn new(memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        Ok(Self {
+    fn new(memory: &MemoryBudget) -> Self {
+        Self {
             of_views: FxHashMap::default(),
-            list_bytes: 0,
-            counted: memory.reserve(0)?,
-        })
+            memory: memory.clone(),
+            of_map: Reservation::empty(memory),
+            of_lists: Reservation::empty(memory),
+        }
     }
 }
 
@@ -521,22 +524,33 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         nodes: &[State],
         known: &mut KnownSources,
     ) -> Result<Prepared, OutOfMemory> {
-        let sources = &mut known.of_views;
         let mut new: Vec<_> = nodes.iter().map(|node| node.buffs).collect();
-        new.retain(|buffs| !sources.contains_key(buffs));
+        new.retain(|buffs| !known.of_views.contains_key(buffs));
         new.sort_unstable_by_key(|buffs| buffs.into_bits());
         new.dedup();
-        sources.par_extend(new.par_iter().map(|&buffs| (buffs, self.sources(buffs))));
-        for buffs in &new {
-            let of_view = &sources[buffs];
-            known.list_bytes += vec_bytes(&of_view.buffs);
-            for (buff, found) in self.buffs.iter_mut().zip(&of_view.found) {
+        if new.is_empty() {
+            return Ok(Prepared::Enough);
+        }
+        let views = known.of_views.len() + new.len();
+        if views > known.of_views.capacity() {
+            // The map moves its entries to a new allocation and then frees the old one.
+            let larger = (known.memory).reserve(map_bytes::<Effects, Vec<Effects>>(views))?;
+            known.of_views.try_reserve(new.len())?;
+            known.of_map = larger;
+        }
+        let sources: Vec<_> = new.par_iter().map(|&buffs| self.sources(buffs)).collect();
+        let lists: usize = sources
+            .iter()
+            .map(|of_view| vec_bytes(&of_view.buffs))
+            .sum();
+        (known.of_lists).try_resize(known.of_lists.bytes() + lists)?;
+        for (view, of_view) in new.into_iter().zip(sources) {
+            known.of_views.insert(view, of_view.buffs);
+            for (buff, found) in self.buffs.iter_mut().zip(of_view.found) {
                 buff.found.uneven |= found.uneven;
                 buff.found.used_fewer |= found.used_fewer;
             }
         }
-        let map = map_bytes::<Effects, Sources>(sources.len());
-        known.counted.try_resize(map + known.list_bytes)?;
         let mut prepared = Prepared::Enough;
         for buff in &mut self.buffs {
             if buff.fewer && buff.found.used_fewer && buff.found.uneven {
@@ -557,15 +571,17 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         expand: impl Fn(&Self, State, &[Effects]) -> Vec<Outcomes<(State, E)>> + Sync,
     ) -> Result<Graph<State, E>, BuildError> {
         'again: loop {
-            let mut sources = KnownSources::new(memory)?;
+            let mut sources = KnownSources::new(memory);
             let mut graph = GraphBuilder::new(self.root(), node_limit, memory, stop)?;
             while let Some(batch) = graph.next_batch() {
                 match self.find_sources(batch.nodes(), &mut sources)? {
                     Prepared::Enough => {}
                     Prepared::NeedsMoreValues => continue 'again,
                 }
-                batch.expand(|node| expand(self, node, &sources.of_views[&node.buffs].buffs))?;
+                batch.expand(|node| expand(self, node, &sources.of_views[&node.buffs]))?;
             }
+            // `finish` needs memory to shrink the graph.
+            drop(sources);
             return Ok(graph.finish());
         }
     }
@@ -968,7 +984,8 @@ impl<V: Fn(&Craft) -> View> Table<V> {
         let settings = &self.setup.settings;
         // `craft` adds the turns of Manipulation to the durability.
         let craft = craft(settings, &SimulationState { effects, ..NOTHING }, UNCOUNTED);
-        let View { buffs, .. } = (self.view)(&craft);
+        let view = (self.view)(&craft);
+        let buffs = view.buffs;
         let node_map = self.cells.node_map();
         let losses = self.setup.losses;
         let mut places = [None; MOST_LOSSES];
@@ -978,7 +995,7 @@ impl<V: Fn(&Craft) -> View> Table<V> {
         }
         places.iter().any(Option::is_some).then(|| Frozen {
             table: self,
-            constants: numbers((self.view)(&craft)),
+            constants: numbers(view),
             places,
             losses,
         })
@@ -1136,7 +1153,7 @@ mod tests {
     #[test]
     fn the_source_of_horizon_is_the_only_one() {
         use crate::{
-            actions::FULL_SEARCH_ACTIONS,
+            actions::{ActionCombo, FULL_SEARCH_ACTIONS},
             tropical::view::horizon::{Axis, Terms},
         };
         let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
@@ -1162,9 +1179,7 @@ mod tests {
                 if has(5) { (100, 300) } else { (300, 100) };
             let setup = Setup {
                 settings,
-                actions: FULL_SEARCH_ACTIONS
-                    .map(|combo| combo.actions().to_vec())
-                    .to_vec(),
+                actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
                 losses: Losses::NONE_AND_ANY,
             };
             let terms = Terms::new(&settings, axis);
@@ -1191,7 +1206,7 @@ mod tests {
     #[test]
     fn exploring_starts_again_if_the_sources_are_not_enough() {
         use crate::{
-            actions::FULL_SEARCH_ACTIONS,
+            actions::{ActionCombo, FULL_SEARCH_ACTIONS},
             tropical::view::horizon::{Axis, Terms},
         };
         const GREAT_STRIDES: usize = 4;
@@ -1199,9 +1214,7 @@ mod tests {
         settings.allowed_actions = raphael_sim::ActionMask::all();
         let setup = Setup {
             settings,
-            actions: FULL_SEARCH_ACTIONS
-                .map(|combo| combo.actions().to_vec())
-                .to_vec(),
+            actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
             losses: Losses::NONE_AND_ANY,
         };
         let terms = Terms::new(&settings, Axis::Quality);
