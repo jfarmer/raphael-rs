@@ -1,0 +1,72 @@
+name: Cells of the price tables
+
+on:
+  push:
+    branches: ["bench/length-cells"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build both programs
+        run: |
+          cd length-probe
+          rustup toolchain install
+          export RUSTFLAGS=-Ctarget-cpu=x86-64-v2
+          cargo build --release
+          cp target/release/length-probe solve
+          cargo build --release --features log-reads
+          cp target/release/length-probe solve-reads
+      - name: Try two crafts
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy valgrind
+          python3 - <<'X'
+          import json
+          crafts = ["692,40,890,3680,491,598,100,0,4,0,0,0", "619,60,10890,5280,263,262,100,2,1,0,0,0"]
+          json.dump(dict(crafts=[dict(group="try", craft=c) for c in crafts]), open("try.json", "w"))
+          X
+          python3 length-probe/count.py length-probe/solve length-probe/solve-reads try.json 0 1 try.jsonl
+          head -c 20000 try.jsonl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: |
+            length-probe/solve
+            length-probe/solve-reads
+
+  count:
+    needs: build
+    if: contains(github.event.head_commit.message, '[count]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [0, 1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+          path: program
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - run: |
+          chmod +x program/solve program/solve-reads
+          python3 length-probe/count.py program/solve program/solve-reads length-probe/crafts.json ${{ matrix.machine }} 7 counts-${{ matrix.machine }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: counts-${{ matrix.machine }}
+          path: counts-${{ matrix.machine }}.jsonl
