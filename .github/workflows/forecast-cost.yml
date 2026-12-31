@@ -1,0 +1,84 @@
+name: Forecast against the cost of the table
+
+on:
+  push:
+    branches: ["bench/forecast-cost"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  BASE: e5649504
+  RULE: ba20e7d9
+  TIMERS: fbcba8c3
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          git checkout -q $RULE
+          rustup toolchain install
+          cargo fmt --check
+          cargo clippy --package raphael-solver --all-targets -- -Dwarnings
+          cargo test --package raphael-solver
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build the programs
+        run: |
+          export RUSTFLAGS=-Ctarget-cpu=x86-64-v2
+          git config user.name bench
+          git config user.email bench@localhost
+          git fetch -q origin experiment/horizon-search
+          mkdir program
+          for version in "base $BASE" "rule $RULE" "timers $TIMERS" "both $TIMERS"; do
+            set -- $version
+            git worktree add -q --detach ../$1 $2
+            if [ $1 = both ]; then git -C ../both cherry-pick $RULE; fi
+            cp -r forecast-probe ../$1/
+            (cd ../$1/forecast-probe && rustup toolchain install && cargo build --release)
+            cp ../$1/forecast-probe/target/release/horizon-probe program/$1
+          done
+          sha256sum program/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: program
+
+  compare:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+          path: program
+      - run: |
+          chmod +x program/*
+          python3 forecast-probe/compare.py program forecast-probe/crafts.json ${{ matrix.machine }} 8 compare-${{ matrix.machine }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compare-${{ matrix.machine }}
+          path: compare-${{ matrix.machine }}.jsonl
