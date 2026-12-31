@@ -838,6 +838,9 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         };
         let shape = self.quality.layout_at(needs_step, &scratch)?;
         let sketch = self.quality.sketch();
+        let layers = sketch[5] as u16;
+        let part = |i: u16| shape.update_count((u32::from(layers) * u32::from(i) / 32) as u16);
+        dp_tables::probe::note("small_parts", &(1..=32).map(part).collect::<Vec<_>>());
         let cells = shape.cell_bytes::<Capped>(NonZeroUsize::MIN) / 2;
         Ok([sketch[0], sketch[1], cells as u64, shape.update_count(u16::MAX), sketch[5]])
     }

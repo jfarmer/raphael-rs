@@ -6,7 +6,7 @@ for f in glob.glob(sys.argv[1]+'/**/small-*.jsonl',recursive=True):
     for x in map(json.loads,open(f)):
         s=parse(x['log'],1); n=[]; t=[]; log=x['log']
         for i,e in enumerate(log):
-            if e[0]=='small': n.append(log[i+2][3]); t.append((log[i+1][1]-e[1],log[i+2][1]-log[i+1][1]))
+            if e[0]=='small': j=next(j for j in range(i,len(log)) if log[j][0]=='small_numbers'); n.append(log[j][3]+[log[j-1][3] if log[j-1][0]=='small_parts' else [0]*32]); t.append((log[i+1][1]-e[1],log[j][1]-log[i+1][1]))
         s.graph=next(e[3] for e in log if e[0]=='horizon_graph') if n else None
         if n and s.plans: rows.append((x,s,n,t))
 print(len(rows),'crafts with a plan')
@@ -15,12 +15,13 @@ def cands(x,s,n):
     c=x['craft'].split(','); ch=max(int(c[7]),1); small=(s.enough or [[0,0]])[0][1]; layers=int(c[0])//2; moves=small/(ch*8*layers); columns=(1000*int(c[2])//(300*int(c[4]))+1)//8*8+8
     o={'small_work':small,'0.3 rule':max(small,.3*small*columns/8)}
     for k,name in enumerate(('with charges','no charges')):
-        _,nodes,mv,cells,up,lay=n[k]
+        _,nodes,mv,cells,up,lay,parts=n[k]
         if nodes: o[f'cells per node, {name}']=moves*ch*cells/nodes; o[f'updates per move, {name}']=moves*ch*up/mv
         else: o[f'cells per node, {name}']=o[f'updates per move, {name}']=0
     
-    _,nodes,mv,cells,up,lay=n[1]; hn,hm,hw=s.graph; ok=nodes or 1e99
-    o['distinct moves, no charges']=hm*ch*cells/ok; p=s.plans[-1]
+    _,nodes,mv,cells,up,lay,parts=n[1]; hn,hm,hw,pairs=s.graph; ok=nodes or 1e99
+    o['distinct moves, no charges']=hm*ch*cells/ok; p=s.plans[-1]; o['pairs of nodes, no charges']=pairs*ch*cells/ok
+    for f in(26,28,30): o[f'moves, layers up to {f}/32']=hm*ch*parts[f-1]/(mv or 1e99); o[f'pairs, layers up to {f}/32']=pairs*ch*parts[f-1]/(mv or 1e99)
     if p.sketch: o['Contour moves, no charges']=p.sketch[1]*cells/ok; o['Horizon distinct x real average']=hm*ch*p.work/p.sketch[1]
     return o
 for label,keep in (('normal',lambda x:x['group'] not in('charges list','strict')),('charges list',lambda x:x['group']=='charges list')):

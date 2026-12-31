@@ -941,6 +941,18 @@ impl Bound {
             prices.graph.graph.node_count() as u64,
             (moves().count() + pairs) as u64,
             prices.graph.way_count() as u64,
+            prices
+                .graph
+                .graph
+                .nodes()
+                .map(|(_, moves)| {
+                    let mut children = std::collections::HashSet::new();
+                    for outcomes in moves {
+                        outcomes.map(|(to, _)| children.insert(*to));
+                    }
+                    children.len() as u64
+                })
+                .sum(),
         ];
         probe::note("horizon_graph", &numbers);
         while !prices.full(current) {
