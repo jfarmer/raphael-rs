@@ -1,8 +1,8 @@
-name: Time without the two tighter bounds
+name: Price graph on all threads
 
 on:
   push:
-    branches: ["bench/rounding-time"]
+    branches: ["bench/price-graph"]
 
 permissions:
   contents: read
@@ -21,11 +21,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { version: stock, commit: 418383c8 }
           - { version: tropical, commit: 77e1bb60 }
-          - { version: round-up, commit: 77e1bb60, switches: ROUND_UP }
-          - { version: whole-cp, commit: 77e1bb60, switches: INT_COST }
-          - { version: neither, commit: 77e1bb60, switches: ROUND_UP INT_COST }
+          - { version: again, commit: 77e1bb60 }
+          - { version: price-graph, commit: c145302e }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,8 +43,6 @@ jobs:
         run: |
           rustup toolchain install
           git worktree add ../solver ${{ matrix.commit }}
-          for x in ${{ matrix.switches }}; do export $x=1; done
-          if [ ${{ matrix.version }} != stock ]; then git -C ../solver apply "$PWD/web-bench/switches.patch"; fi
           web-bench/build.sh ${{ matrix.version }} ../solver
           python3 web-bench/bench.py trial ${{ matrix.version }}
       - uses: actions/upload-artifact@v7
@@ -73,7 +69,7 @@ jobs:
           path: web-bench/site
       - run: |
           cd web-bench/site
-          for version in stock tropical round-up whole-cp neither; do mv site-$version $version; done
+          for version in tropical again price-graph; do mv site-$version $version; done
       - run: python3 web-bench/bench.py ${{ matrix.part }} 12 results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
