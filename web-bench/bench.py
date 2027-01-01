@@ -1,10 +1,10 @@
-"""bench.py <job> <jobs> <output>: solves its share of `items.json` and its pages of `repeat.json` with stock and with Tropical in headless Chrome.
+"""bench.py <job> <jobs> <output>: solves its share of `items.json` and its pages of `repeat.json` with each version in headless Chrome.
 bench.py trial <version>: solves four crafts with one version, and fails unless every solve finishes.
 bench.py plan <jobs>: prints the work of each job.
 
 An item is one craft. The small crafts of `repeat.json` share pages, because starting Chrome takes longer than solving one of them. Each version of an item
 opens a new Chrome with an empty profile. Large crafts do not share a Chrome, because it frees the memory of earlier crafts too late.
-The two versions run one after the other on the same machine, and the one that goes first changes from item to item.
+All versions run one after the other on the same machine, in a random order.
 
 The output has one line for each solve. `run` is 0 for the first solve of a craft and 1 for the second. `end` is "finished", "time limit",
 "crashed", "no reply" or "error: ...". A solver that gives up by itself has "finished" and its error as `answer`. After a failure the crafts
@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
-VERSIONS = ("stock", "tropical")
+VERSIONS = ("stock", "tropical", "round-up", "whole-cp", "neither")
 TRIAL = ["638,80,1246,2852,252,348,80,0,0,0,0,0", "649,70,696,999,832,1127,100,0,4,0,0,0", "431,80,12672,600,221,223,100,0,0,1,0,0", "649,70,696,999,832,1127,100,1,0,0,0,0"]
 # Seconds for starting Chrome and loading a page, on average. `share` adds them to the time of each page.
 START = 0.8
@@ -171,7 +171,7 @@ def main(job, mine, output):
     list(solve(port, "stock", TRIAL[:1]))
     with open(output, "w") as out:
         for i, (place, crafts) in enumerate(mine):
-            for position, version in enumerate(VERSIONS if place % 2 == 0 else VERSIONS[::-1]):
+            for position, version in enumerate(random.Random(f"{job} {i}").sample(VERSIONS, len(VERSIONS))):
                 start, total, ends = time.monotonic(), 0, []
                 for x in solve(port, version, crafts):
                     out.write(json.dumps(dict(place=place, crafts=len(crafts), position=position, **x, **machine)) + "\n")
