@@ -2,7 +2,7 @@ name: Tropical solver in Chrome
 
 on:
   push:
-    branches: ["bench/aae-dec31"]
+    branches: ["bench/parallel-planning"]
 
 permissions:
   contents: read
@@ -21,9 +21,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { version: base, commit: 7bd2602c }
-          - { version: middle, commit: dcb6b4ae }
-          - { version: new, commit: 98e9460b }
+          - { version: base, commit: 957a443d }
+          - { version: new, commit: b0696b0d }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,7 +68,7 @@ jobs:
           path: web-bench/site
       - run: |
           cd web-bench/site
-          for version in base middle new; do mv site-$version $version; done
+          for version in base new; do mv site-$version $version; done
           cp -r base base-again
       - run: python3 web-bench/bench.py ${{ matrix.part }} 16 results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
