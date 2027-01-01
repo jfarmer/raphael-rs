@@ -1,7 +1,7 @@
 """bench.py <job> <jobs> <output>: solves its share of `items.json` with stock and with Tropical in headless Chrome.
 bench.py trial <version>: solves four crafts with one version, and fails unless every solve finishes.
 bench.py plan <jobs>: prints the work of each job.
-bench.py repeat <job> <output>: solves all crafts of `repeat.json`, in an order that depends on the job.
+bench.py repeat <job> <output>: solves a quarter of the small crafts in `repeat.json` on pages that are warmed up.
 
 An item is one craft, or a pack of small crafts, because starting Chrome takes longer than solving one of them. Each version of an item
 opens a new Chrome with an empty profile. Large crafts do not share a Chrome, because it frees the memory of earlier crafts too late.
@@ -156,15 +156,13 @@ def trial(version):
 
 
 def repeat(job):
-    """The pages of a job that solves all crafts of `repeat.json`. Three solves of one craft go first on each shared page, because
-    WebAssembly code is slow until Chrome has optimized it."""
+    """The pages of one job. Jobs 0 to 3 solve all crafts of `repeat.json` once, and so do each four jobs after them. Every page starts
+    with 20 other crafts, because WebAssembly code is slow until Chrome has optimized it. Their solves have an `index` below 20."""
     crafts = json.loads((HERE / "repeat.json").read_text())
-    order, shared = random.Random(job), crafts["shared"]
-    warm = shared[:1] * 3
-    order.shuffle(shared)
-    pages = [[x] for x in crafts["alone"]] + [warm + shared[i : i + 60] for i in range(0, len(shared), 60)]
-    order.shuffle(pages)
-    return [(job + place, page) for place, page in enumerate(pages)]
+    random.Random(job // 4).shuffle(crafts)
+    order, mine = random.Random(job), crafts[job % 4 :: 4]
+    others = crafts[(job + 1) % 4 :: 4]
+    return [(job + place, order.sample(others, 20) + mine[i : i + 60]) for place, i in enumerate(range(0, len(mine), 60))]
 
 
 def main(job, mine, output):
