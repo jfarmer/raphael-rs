@@ -1,30 +1,20 @@
 use std::sync::{Mutex, OnceLock};
 
 use raphael_sim::{Action, ActionMask, Settings, SimulationState};
-use raphael_solver::{AtomicFlag, SolverSettings, TropicalSolver};
+#[cfg(feature = "stock")]
+use raphael_solver::MacroSolver as Solver;
+#[cfg(not(feature = "stock"))]
+use raphael_solver::TropicalSolver as Solver;
+use raphael_solver::{AtomicFlag, SolverSettings};
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
 pub use wasm_bindgen_rayon::init_thread_pool;
 
 static RESULT: Mutex<String> = Mutex::new(String::new());
-/// The messages of the solver.
-struct Log(Mutex<Vec<String>>);
-static LOG: Log = Log(Mutex::new(Vec::new()));
-
-impl log::Log for Log {
-    fn enabled(&self, _: &log::Metadata) -> bool {
-        true
-    }
-    fn log(&self, record: &log::Record) {
-        self.0.lock().unwrap().push(record.args().to_string());
-    }
-    fn flush(&self) {}
-}
-
 static INTERRUPT: OnceLock<AtomicFlag> = OnceLock::new();
 
-/// Starts a solve on the thread pool. `craft` is a value from `crafts.txt`.
+/// Starts a solve on the thread pool. `craft` is a value from `items.json`.
 #[wasm_bindgen]
 pub fn start(craft: &str) {
     let values: Vec<u16> = craft.split(',').map(|x| x.parse().unwrap()).collect();
@@ -57,13 +47,9 @@ pub fn start(craft: &str) {
     };
     let interrupt = INTERRUPT.get_or_init(AtomicFlag::new).clone();
     RESULT.lock().unwrap().clear();
-    LOG.0.lock().unwrap().clear();
-    if log::set_logger(&LOG).is_ok() {
-        log::set_max_level(log::LevelFilter::Debug);
-    }
     rayon::spawn(move || {
         let timer = Instant::now();
-        let mut solver = TropicalSolver::new(
+        let mut solver = Solver::new(
             solver_settings,
             Box::new(|_| {}),
             Box::new(|_| {}),
@@ -79,18 +65,14 @@ pub fn start(craft: &str) {
                 let duration: u32 = actions.iter().map(|x| u32::from(x.time_cost())).sum();
                 format!("{quality},{},{duration},{actions:?}", actions.len())
             }
-            Err(error) => format!("{error:?}").replace(' ', ""),
+            Err(error) => format!("{error:?}").replace(';', ","),
         };
-        *RESULT.lock().unwrap() = format!(
-            "{answer};{seconds};{:?};{:?}",
-            LOG.0.lock().unwrap(),
-            solver.runtime_stats()
-        );
+        *RESULT.lock().unwrap() = format!("{answer};{seconds};{:?}", solver.runtime_stats());
     });
 }
 
-/// The answer (quality, steps, macro duration and actions), the solve time in seconds, the messages
-/// of the solver and the statistics, or an empty string.
+/// The answer (quality, steps, macro duration and actions, or the error), the solve time in seconds
+/// and the statistics of the solver, or an empty string.
 #[wasm_bindgen]
 pub fn result() -> String {
     RESULT.try_lock().map(|x| x.clone()).unwrap_or_default()

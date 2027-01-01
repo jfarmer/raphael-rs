@@ -1,49 +1,41 @@
 <!doctype html>
 <script type="module">
-  // Solves all crafts, one after the other, does this `runs` times, and posts the results to `bench.py`.
+  // Solves the crafts one after the other, and posts every solve to `bench.py`. A craft whose first solve
+  // takes less than `again` seconds is solved a second time right away. The page stops at the first failure.
   const query = new URLSearchParams(location.search);
-  const id = query.get("id"), crafts = query.get("craft").split(";"), limit = 1000 * query.get("limit"), runs = query.get("runs");
+  const id = query.get("id"), crafts = query.get("crafts").split(";"), limit = 1000 * query.get("limit"), again = Number(query.get("again"));
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-  const out = { answers: [], seconds: [], logs: [], stats: [], bytes: null, threads: null, end: "finished" };
+  const post = (reply) => fetch(`/solve?id=${id}`, { method: "POST", body: JSON.stringify(reply) });
+  let index = 0, run = 0, memory = null;
   try {
     const module = await import(`./${query.get("version")}/web_bench.js`);
-    const { memory } = await module.default({});
-    out.threads = 4;
-    out.cores = navigator.hardwareConcurrency;
-    await module.initThreadPool(out.threads);
-    await sleep(Number(query.get("wait") ?? 0));
-    while (out.end === "finished" && out.seconds.length < runs * crafts.length) {
+    memory = (await module.default({})).memory;
+    await module.initThreadPool(4);
+    // Chrome is still busy when a page has just loaded.
+    await sleep(300);
+    while (index < crafts.length) {
       const start = performance.now();
-      let asked = start, interrupted = false, result;
-      module.start(crafts[out.seconds.length % crafts.length]);
+      let asked = start, end = "finished", result;
+      module.start(crafts[index]);
       while (!(result = module.result())) {
         await sleep(crafts.length > 1 ? 1 : 5);
         const now = performance.now();
-        if (now - start > limit && !interrupted) { module.interrupt(); interrupted = true; }
+        if (now - start > limit && end === "finished") { module.interrupt(); end = "time limit"; }
         if (now - start > limit + 8000) break;
         // A panic in a worker does not reach this page, so ask `bench.py`, which reads the log of Chrome.
         if (now - asked > 500) {
           asked = now;
-          if (await (await fetch(`/crashed?id=${id}`)).text() === "1") { out.end = "crashed"; break; }
+          if (await (await fetch(`/crashed?id=${id}`)).text() === "1") { end = "crashed"; break; }
         }
       }
-      // The memory never shrinks, so only the first solves tell what one solve needs.
-      if (out.seconds.length < crafts.length) out.bytes = memory.buffer.byteLength;
-      if (interrupted) out.end = "stopped";
-      if (!result || out.end !== "finished") break;
-      const [answer, seconds, logs, stats] = result.split(";");
-      out.answers.push(answer);
-      out.seconds.push(Number(seconds));
-      if (crafts.length === 1) out.logs.push(JSON.parse(logs));
-      // The numbers of `Statistics`.
-      out.stats.push(stats.match(/\d+/g).map(Number));
+      const [answer, seconds, stats] = result ? result.split(";") : [null, null, null];
+      // The memory never shrinks, so on a page with several crafts it is the most that any craft so far has needed.
+      await post({ index, run, end, answer, seconds: seconds && Number(seconds), bytes: memory.buffer.byteLength, stats });
+      if (end !== "finished") break;
+      if (run === 0 && Number(seconds) < again) { run = 1; } else { run = 0; index += 1; }
     }
+    if (index === crafts.length) await post({ end: "done" });
   } catch (error) {
-    out.end = `error: ${error}`;
-  }
-  const next = await (await fetch(`/done?id=${id}`, { method: "POST", body: JSON.stringify(out) })).text();
-  if (next) {
-    query.set("craft", next);
-    location.search = query;
+    await post({ index, run, end: `error: ${error}`, answer: null, seconds: null, bytes: memory?.buffer.byteLength ?? null, stats: null });
   }
 </script>
