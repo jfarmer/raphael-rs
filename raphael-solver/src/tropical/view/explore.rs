@@ -8,7 +8,7 @@ use crate::{
         bound_table::{Finished, FrozenBound},
         state_block::States,
     },
-    utils::maximum_muscle_memory_utilization,
+    utils::{maximum_muscle_memory_utilization, most_restored},
 };
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Estimate, Graph, GraphBuilder, Outcomes, Place, Plan, Position,
@@ -236,12 +236,6 @@ fn remove_beaten(moves: &mut Vec<Move>) {
     moves.truncate(kept);
 }
 
-/// The most units of 5 points that a repair can restore. The units of a craft are rounded up, so this
-/// is from 1 point to the maximum.
-fn most_restored(settings: &Settings) -> u16 {
-    settings.max_durability.div_ceil(5) - 1
-}
-
 pub(super) struct Explorer<'g, V> {
     pub(super) setup: &'g Setup,
     view: V,
@@ -369,7 +363,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             initial,
             weights,
             view,
-            // There is room for every cost. A repair cannot restore more than the real maximum allows,
+            // There is room for every cost. No action restores more than the real maximum allows,
             // see `most_restored`.
             roomy: Settings {
                 max_cp: (CP + 20) as u16,
@@ -622,8 +616,8 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         self.each_step(node, sources, |step| {
             let edges = self.edges(step).map(|edge| edge.pool(budget_step, live));
             let key = Move::key(step.to.buffs, step.losses);
-            // A repair can cost nothing. If it also changes nothing that the view shows then a walk does
-            // not need it.
+            // Restoring durability can cost nothing. If it also changes nothing that the view shows then
+            // a walk does not need it.
             let first = edges[0];
             if key != stays || first.cost < 0 || first.progress > 0 || first.quality > 0 {
                 moves.push(Move { key, edges });

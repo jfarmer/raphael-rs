@@ -93,7 +93,6 @@ pub fn maximum_muscle_memory_utilization(settings: &Settings) -> u16 {
     result
 }
 
-/// An action that restores durability.
 #[derive(Clone, Copy)]
 pub struct Restoration {
     pub cp: i32,
@@ -101,14 +100,20 @@ pub struct Restoration {
     pub durability: i32,
 }
 
+/// The most units of 5 durability that one action can restore. The units are rounded up, so this is
+/// from 1 point to the maximum.
+pub fn most_restored(settings: &Settings) -> u16 {
+    settings.max_durability.div_ceil(5).saturating_sub(1)
+}
+
+/// The allowed actions that can restore at least one unit.
 pub fn restorations(settings: &Settings) -> Vec<Restoration> {
-    // At least 5 durability is left before restoring, so the rest is the most to be restored.
-    let max_restored = i32::from(settings.max_durability.div_ceil(5).saturating_sub(1));
+    let most_restored = i32::from(most_restored(settings));
     let mut restorations = Vec::new();
     if settings.is_action_allowed::<MasterMend>() {
         restorations.push(Restoration {
             cp: i32::from(MasterMend::CP_COST),
-            durability: max_restored.min(6),
+            durability: most_restored.min(6),
         });
     }
     if settings.is_action_allowed::<Manipulation>() {
@@ -120,9 +125,10 @@ pub fn restorations(settings: &Settings) -> Vec<Restoration> {
     if settings.is_action_allowed::<ImmaculateMend>() {
         restorations.push(Restoration {
             cp: i32::from(ImmaculateMend::CP_COST),
-            durability: max_restored,
+            durability: most_restored,
         });
     }
+    restorations.retain(|restoration| restoration.durability > 0);
     restorations
 }
 

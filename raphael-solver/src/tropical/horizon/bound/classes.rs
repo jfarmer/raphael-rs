@@ -5,8 +5,8 @@
 //! reached, and states that differ only in whether Poor can hit are in the same class.
 //! The monomial of a state counts the resources that it still holds. The term of a move is the
 //! monomial after it divided by the monomial before it. A class has the moves of all its states,
-//! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
-//! nonnegative value, so the value at any prices is an upper bound.
+//! so every legal macro is a walk through the classes, apart from restorations. Unused resources
+//! have nonnegative value, so the value at any prices is an upper bound.
 use super::{PERFECTION_UNITS, PriceGraph, Way, budget};
 use crate::{AtomicFlag, tropical::view::State, utils::restorations};
 use dp_tables::Outcomes;
@@ -295,10 +295,10 @@ impl<'a> Classes<'a> {
         let sim = &model.settings.simulator_settings;
         let (demand, reward) = model.terms.root(sim);
         let mut cuts = Simplex::new();
-        // The graph has no moves for repairs, so `value` is an upper bound only if no repair gains
-        // anything at the prices.
-        for repair in restorations(sim) {
-            cuts.forbid(DURABILITY.powi(repair.durability) / CP.powi(repair.cp))?;
+        // The graph has no moves for restorations, so `value` is an upper bound only if none of them
+        // gains anything at the prices.
+        for r in restorations(sim) {
+            cuts.forbid(DURABILITY.powi(r.durability) / CP.powi(r.cp))?;
         }
         let start = start(sim) / GAIN.powi(demand);
         // The cuts only propose prices. Only a result of `value` can exclude the cap.

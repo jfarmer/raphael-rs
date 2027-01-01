@@ -172,14 +172,14 @@ mod suffixes {
     }
 
     #[test]
-    fn a_repair_can_restore_everything_but_the_last_point() {
+    fn one_action_can_restore_everything_but_the_last_point() {
         use Action::*;
-        for repair in [MasterMend, ImmaculateMend] {
+        for restoration in [MasterMend, ImmaculateMend] {
             let mut settings = crate::tropical::tests::settings(&[
                 BasicSynthesis,
                 BasicTouch,
                 PreparatoryTouch,
-                repair,
+                restoration,
             ]);
             let sim = &mut settings.simulator_settings;
             (sim.max_progress, sim.base_progress) = (505, 101);

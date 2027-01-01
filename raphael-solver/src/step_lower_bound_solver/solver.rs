@@ -75,7 +75,6 @@ struct StepLbSolverContext {
     settings: SolverSettings,
     interrupt_signal: utils::AtomicFlag,
     initial_state: SimulationState,
-    /// CP cost and restored units of 5 durability of each allowed action.
     restorations: Vec<Restoration>,
     prices: Prices,
     largest_progress_increase: u16,

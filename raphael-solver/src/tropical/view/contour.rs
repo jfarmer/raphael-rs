@@ -34,34 +34,33 @@ const QUICK_INNOVATION: i32 = 8;
 const TRICKS_CP: i32 = TricksOfTheTrade::CP_RESTORE as i32;
 const _: () = assert!(HEART_AND_SOUL > TRICKS_CP);
 
-/// What 5 points of durability cost if the cheapest repair restores them.
+/// What 5 points of durability cost if the cheapest action restores them.
 #[derive(Clone, Copy, Debug)]
 pub struct Durability {
     /// In half CP, rounded.
     pub price: i32,
-    /// At the rounded price, a repair can restore more than it costs. `extra / per` half CP for each CP
-    /// make up for that.
+    /// At the rounded price, an action can restore more than it costs. `extra / per` half CP for each
+    /// CP make up for that.
     pub extra: i32,
     pub per: i32,
 }
 
 impl Durability {
     pub fn new(settings: &Settings) -> Self {
-        let mut repairs = restorations(settings);
-        repairs.retain(|repair| repair.durability > 0);
+        let restorations = restorations(settings);
         let mut cheapest = Restoration {
             cp: 100,
             durability: 1,
         };
-        for &repair in &repairs {
-            if repair.cp * cheapest.durability < cheapest.cp * repair.durability {
-                cheapest = repair;
+        for &restoration in &restorations {
+            if restoration.cp * cheapest.durability < cheapest.cp * restoration.durability {
+                cheapest = restoration;
             }
         }
         let Restoration { cp, durability } = cheapest;
         let price = (UNITS_PER_CP * cp + durability / 2) / durability;
         let (mut extra, mut per) = (0, 1);
-        for Restoration { cp, durability } in repairs {
+        for Restoration { cp, durability } in restorations {
             let gain = durability * price - UNITS_PER_CP * cp;
             if gain * per > cp * extra {
                 (extra, per) = (gain, cp);
@@ -71,7 +70,7 @@ impl Durability {
     }
 }
 
-pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> View {
+pub fn contour(craft: &Craft, durability_price: Durability, muscle_memory: i32) -> View {
     let mut buffs = craft.buffs;
     let mut durability = craft.durability;
     let mut progress_left = craft.progress_left;
@@ -96,7 +95,7 @@ pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> View {
         tricks = TRICKS_CP;
     }
     // Most touches spend 10 durability and add a stack, so this keeps their costs on whole steps.
-    credit += (2 * repair.price * i32::from(buffs.inner_quiet())) % BUDGET_STEP;
+    credit += (2 * durability_price.price * i32::from(buffs.inner_quiet())) % BUDGET_STEP;
 
     buffs = buffs
         .with_trained_perfection_available(false)
@@ -109,10 +108,10 @@ pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> View {
         buffs.set_great_strides(3);
     }
 
-    let half_cp = UNITS_PER_CP * craft.cp + repair.price * durability + credit;
+    let half_cp = UNITS_PER_CP * craft.cp + durability_price.price * durability + credit;
     View {
         buffs,
-        budget: repair.per * half_cp + repair.extra * (craft.cp + tricks),
+        budget: durability_price.per * half_cp + durability_price.extra * (craft.cp + tricks),
         needs: 1000 * progress_left,
         value: craft.quality,
     }
@@ -190,14 +189,14 @@ pub fn select<T>(
     mut accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, BuildError> {
     let setup = setup(settings);
-    let repair = Durability::new(settings);
+    let durability_price = Durability::new(settings);
     let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
-    let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
+    let view = move |craft: &Craft| contour(craft, durability_price, muscle_memory);
     let mut refusals = Vec::new();
     let merged = Merged::new(
         &setup,
         view,
-        BUDGET_STEP * repair.per,
+        BUDGET_STEP * durability_price.per,
         memory,
         stop,
         quality,

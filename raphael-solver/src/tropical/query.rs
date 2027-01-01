@@ -11,7 +11,7 @@ use super::{
     horizon::RewardRule,
     view::QualityRule,
 };
-use crate::{AtomicFlag, SolverException, SolverSettings};
+use crate::{AtomicFlag, ProgressCallback, SolverException, SolverSettings};
 use dp_tables::memory::MemoryBudget;
 
 /// Settings that `check_supported` accepted. The bounds rely on these limits.
@@ -91,10 +91,10 @@ impl Deref for CraftSettings {
 ///
 /// Aeneas cannot translate `dyn Fn`. Formal verification treats this type and its methods as
 /// opaque, so that it can translate `Query`.
-pub(super) struct ProgressReporter<'a>(&'a dyn Fn(usize));
+pub(super) struct ProgressReporter<'a>(&'a ProgressCallback<'a>);
 
 impl<'a> ProgressReporter<'a> {
-    pub(super) fn new(callback: &'a dyn Fn(usize)) -> Self {
+    pub(super) fn new(callback: &'a ProgressCallback<'a>) -> Self {
         Self(callback)
     }
 

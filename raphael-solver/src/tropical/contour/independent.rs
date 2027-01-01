@@ -119,7 +119,7 @@ fn compare(sim: Settings) {
 
 #[test]
 fn both_solvers_match_the_simulator() {
-    // At level 13 the only repair is Master's Mend. Even unrestricted
+    // At level 13 the only restoration is Master's Mend. Even unrestricted
     // enumeration of all legal actions is small at these CP budgets.
     for (cp, d) in [(0, 5), (18, 20), (43, 20), (95, 10)] {
         for (p, q) in [

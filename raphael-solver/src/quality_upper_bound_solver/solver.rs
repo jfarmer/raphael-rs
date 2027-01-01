@@ -316,6 +316,6 @@ impl<'alloc> QualityUbSolver<'alloc> {
 fn durability_cost(settings: &Settings) -> u16 {
     utils::restorations(settings)
         .iter()
-        .map(|restoration| restoration.cp / restoration.durability.max(1))
+        .map(|restoration| restoration.cp / restoration.durability)
         .fold(100, i32::min) as u16
 }

@@ -81,7 +81,7 @@ fn length_count(g: &PriceGraph, table: &PriceTable) -> usize {
 }
 
 #[test]
-fn a_wait_covers_repairs_and_active_great_strides() {
+fn a_wait_covers_restorations_and_active_great_strides() {
     let mut s = settings(&[Action::GreatStrides, Action::MasterMend]);
     // Enough for Master's Mend to restore durability to more than a node starts with.
     s.simulator_settings.max_durability = 1000;
@@ -1009,4 +1009,13 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         }
     }
     assert!(lowered > 5 && excluded > 2, "{lowered} {excluded}");
+}
+
+#[test]
+fn durability_units_round_up() {
+    for durability in 0..=i32::from(u16::MAX) {
+        let expected = (durability as u32).div_ceil(5) as i32;
+        let units = durability_units(durability);
+        assert!(units == expected || (durability >= 43_688 && units == expected + 1));
+    }
 }

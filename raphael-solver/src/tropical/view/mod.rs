@@ -136,8 +136,8 @@ pub struct Craft {
     /// Without Manipulation, which is part of `durability`.
     pub buffs: Effects,
     pub cp: i32,
-    /// What the craft can still spend without another repair, in units of 5 points. This counts the
-    /// turns of Manipulation that are left, and what the last action can overdraw.
+    /// What the craft can still spend without restoring durability again, in units of 5 points.
+    /// This counts the turns of Manipulation that are left, and what the last action can overdraw.
     pub durability: i32,
     pub progress_left: i32,
     pub quality: i32,

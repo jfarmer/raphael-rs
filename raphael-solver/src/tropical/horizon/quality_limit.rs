@@ -22,7 +22,7 @@ struct Limit {
     last_level: u8,
     heart_and_soul: bool,
     quick_innovation: bool,
-    /// The price of one unit of durability. See `repair_price`.
+    /// The price of one unit of durability. See `restoration_price`.
     durability: u16,
     /// What Muscle Memory, Trained Perfection and Heart and Soul can save.
     savings: u16,
@@ -45,11 +45,12 @@ impl Line {
     }
 }
 
-/// The least price of a unit of durability among the repairs of the crafter.
-fn repair_price(sim: &Settings) -> Option<u16> {
-    let repairs = restorations(sim).into_iter();
-    let price = repairs.filter_map(|repair| (4 * repair.cp).checked_div(repair.durability));
-    price.min()?.try_into().ok()
+/// The least price of a unit of durability among the actions that restore it.
+fn restoration_price(sim: &Settings) -> Option<u16> {
+    let prices = restorations(sim)
+        .into_iter()
+        .map(|r| 4 * r.cp / r.durability);
+    prices.min()?.try_into().ok()
 }
 
 /// `Excluded` if no macro of any length finishes the craft and reaches the quality cap. This includes
@@ -60,7 +61,7 @@ pub(super) fn check_cap(settings: &CraftSettings) -> Verdict {
     if sim.is_action_allowed::<TrainedEye>() || sim.stellar_steady_hand_charges > 0 {
         return Verdict::Unknown;
     }
-    let price = repair_price(sim);
+    let price = restoration_price(sim);
     let heart_and_soul = sim.is_action_allowed::<HeartAndSoul>();
     let quick_innovation = sim.is_action_allowed::<QuickInnovation>();
     let limit = LIMITS.iter().find(|limit| {

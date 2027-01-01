@@ -1,8 +1,8 @@
 //! An upper bound on what a craft can still reach in a number of steps.
 //!
 //! The graph keeps the exact number of steps and the last action that adds progress. CP, spent
-//! durability and the opportunity cost of a repair get separate prices instead of limits. So does each
-//! use of Heart and Soul, which the graph allows repeatedly.
+//! durability and the opportunity cost of a restoration get separate prices instead of limits. So does
+//! each use of Heart and Soul, which the graph allows repeatedly.
 //!
 //! Any legal suffix maps to a walk that covers both deficits. The minimum over all prices tightens the
 //! bound. Only an evaluated price can rule out a suffix. The model and the tolerance below determine
@@ -18,7 +18,6 @@ use crate::tropical::{
     TABLE_BYTES, Updates,
     bound_table::{BoundTable, Finished, FrozenBound},
     contour::PlannedBound,
-    repair::durability_units,
     state_block::States,
     view::{self, Change, Counted, Craft, Edge, Losses, Setup, State, horizon::Terms},
 };
@@ -133,7 +132,7 @@ pub(super) struct Way {
     reward: i32,
     cp: i16,
     units: i16,
-    /// 1 for a step without an action. It pays for repairs and Trained Perfection.
+    /// 1 for a step without an action. It pays for restorations and Trained Perfection.
     ticks: i8,
     heart_and_soul: i8,
     quick_innovation: i8,
@@ -209,6 +208,12 @@ fn perfection_index(effects: Effects) -> usize {
 struct Resources<N> {
     cp: N,
     units: N,
+}
+
+/// `durability.div_ceil(5)`. This can be 1 too high from 43688, which only loosens a bound.
+#[inline]
+fn durability_units<N: Number>(durability: N) -> N {
+    ((durability + 4) * 26215) >> 17
 }
 
 impl From<SimulationState> for Resources<i32> {
@@ -435,17 +440,17 @@ impl Prices {
 struct PriceDomain {
     /// The constraints that hold for the prices of every table.
     constraints: Simplex<4>,
-    repairs: Vec<Restoration>,
+    restorations: Vec<Restoration>,
     /// The most CP and durability units that `PriceTable::credit` counts.
     largest_budget: [i64; 2],
 }
 impl PriceDomain {
     fn new(sim: &Settings) -> Result<Self, Unsolved> {
-        let repairs = restorations(sim);
+        let restorations = restorations(sim);
         let mut constraints = Simplex::new();
-        // A repair that restores at most m units for c CP requires
+        // An action that restores at most m units for c CP requires
         // tick >= m * dur - c * cp. All prices are nonnegative.
-        for r in &repairs {
+        for r in &restorations {
             constraints.forbid(D.powi(r.durability) / (C.powi(r.cp) * T))?;
         }
         if !sim.is_action_allowed::<HeartAndSoul>() {
@@ -455,12 +460,12 @@ impl PriceDomain {
             cp: sim.max_cp.into(),
             units: durability_units(sim.max_durability.into()),
         };
-        let effects = Effects::new().with_manipulation(8);
-        let largest = full.term() * held(effects, MAX_HORIZON) * D.powi(PERFECTION_UNITS);
+        let longest = held(Manipulation::EFFECT_SET_MASK, MAX_HORIZON);
+        let largest = full.term() * longest * D.powi(PERFECTION_UNITS);
         let [cp, units, ..] = largest.powers;
         Ok(Self {
             constraints,
-            repairs,
+            restorations,
             largest_budget: [cp.into(), units.into()],
         })
     }
@@ -483,7 +488,7 @@ impl PriceDomain {
         if credit > i64::from(LARGEST_CREDIT) {
             return None;
         }
-        for r in &self.repairs {
+        for r in &self.restorations {
             let gain = i64::from(r.durability) * i64::from(dur) - i64::from(r.cp) * i64::from(cp);
             tick = tick.max(i32::try_from(gain).ok()?);
         }

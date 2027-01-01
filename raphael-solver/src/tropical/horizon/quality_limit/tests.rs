@@ -376,7 +376,7 @@ fn limits() -> Vec<Limit> {
                 continue;
             }
             let prices = (4..=16).filter_map(|units| {
-                repair_price(&Settings {
+                restoration_price(&Settings {
                     max_durability: 5 * units,
                     ..sim
                 })

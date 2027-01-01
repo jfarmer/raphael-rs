@@ -52,7 +52,7 @@ pub struct Change {
 /// What a table keeps of a step.
 pub trait Way: Copy + PartialEq + Send + Sync {
     /// One step in which only turns go down. This also stands for every action that does no more, such
-    /// as a repair.
+    /// as a restoration.
     const WAIT: Self;
 }
 
