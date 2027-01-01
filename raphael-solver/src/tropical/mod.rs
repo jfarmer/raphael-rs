@@ -11,7 +11,10 @@ mod state_block;
 mod trace;
 mod view;
 
-use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
+use crate::{
+    AtomicFlag, ProgressCallback, SolutionCallback, SolverException, SolverSettings,
+    utils::ScopedTimer,
+};
 use horizon::HorizonResult;
 use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
 use raphael_sim::{Action, SimulationState};
@@ -63,9 +66,6 @@ fn sort_key(fields: [u16; 4]) -> u64 {
 fn reversed(field: u16) -> u16 {
     !field
 }
-
-type SolutionCallback<'a> = dyn Fn(&[Action]) + 'a;
-type ProgressCallback<'a> = dyn Fn(usize) + 'a;
 
 pub struct TropicalSolver<'a> {
     settings: SolverSettings,

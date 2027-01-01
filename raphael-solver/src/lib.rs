@@ -91,6 +91,9 @@ mod macros {
     pub(crate) use internal_error;
 }
 
+type SolutionCallback<'a> = dyn Fn(&[raphael_sim::Action]) + 'a;
+type ProgressCallback<'a> = dyn Fn(usize) + 'a;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SolverSettings {
     pub simulator_settings: raphael_sim::Settings,

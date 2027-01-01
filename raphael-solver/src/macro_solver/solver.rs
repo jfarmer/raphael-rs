@@ -10,7 +10,10 @@ use crate::quality_upper_bound_solver::QualityUbSolverStats;
 use crate::step_lower_bound_solver::StepLbSolverStats;
 use crate::utils::AtomicFlag;
 use crate::utils::ScopedTimer;
-use crate::{QualityUbSolver, SolverException, SolverSettings, StepLbSolver};
+use crate::{
+    ProgressCallback, QualityUbSolver, SolutionCallback, SolverException, SolverSettings,
+    StepLbSolver,
+};
 
 use std::vec::Vec;
 
@@ -33,9 +36,6 @@ impl Solution {
 /// Chunks per thread for the main search loop node expansion and filtering.
 /// A lower number reduces the number of workers but deteriorates load balancing.
 const CHUNKS_PER_THREAD: usize = 16;
-
-type SolutionCallback<'a> = dyn Fn(&[Action]) + 'a;
-type ProgressCallback<'a> = dyn Fn(usize) + 'a;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MacroSolverStats {
