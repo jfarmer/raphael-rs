@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
-VERSIONS = ("tropical", "again", "price-graph")
+VERSIONS = ("tropical", "parallel", "capacity", "price-graph")
 TRIAL = ["638,80,1246,2852,252,348,80,0,0,0,0,0", "649,70,696,999,832,1127,100,0,4,0,0,0", "431,80,12672,600,221,223,100,0,0,1,0,0", "649,70,696,999,832,1127,100,1,0,0,0,0"]
 # Seconds for starting Chrome and loading a page, on average. `share` adds them to the time of each page.
 START = 0.8

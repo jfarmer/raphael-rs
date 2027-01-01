@@ -22,7 +22,8 @@ jobs:
       matrix:
         include:
           - { version: tropical, commit: 77e1bb60 }
-          - { version: again, commit: 77e1bb60 }
+          - { version: parallel, commit: 0067a687 }
+          - { version: capacity, commit: 3d82f2d4 }
           - { version: price-graph, commit: c145302e }
     steps:
       - uses: actions/checkout@v7
@@ -69,7 +70,7 @@ jobs:
           path: web-bench/site
       - run: |
           cd web-bench/site
-          for version in tropical again price-graph; do mv site-$version $version; done
+          for version in tropical parallel capacity price-graph; do mv site-$version $version; done
       - run: python3 web-bench/bench.py ${{ matrix.part }} 12 results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
