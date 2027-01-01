@@ -22,7 +22,8 @@ jobs:
       matrix:
         include:
           - { version: base, commit: 957a443d }
-          - { version: new, commit: b0696b0d }
+          - { version: middle, commit: 8486f535 }
+          - { version: new, commit: e07a06a7 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,7 +69,7 @@ jobs:
           path: web-bench/site
       - run: |
           cd web-bench/site
-          for version in base new; do mv site-$version $version; done
+          for version in base middle new; do mv site-$version $version; done
           cp -r base base-again
       - run: python3 web-bench/bench.py ${{ matrix.part }} 16 results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7

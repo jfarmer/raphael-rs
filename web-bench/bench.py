@@ -12,9 +12,9 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
-VERSIONS = ("base", "new", "base-again")
+VERSIONS = ("base", "middle", "new", "base-again")
 # Only one of this many items is solved with `base-again`, which shows the noise.
-AGAIN = 2
+AGAIN = 4
 TRIAL = ["638,80,1246,2852,252,348,80,0,0,0,0,0", "649,70,696,999,832,1127,100,0,4,0,0,0", "431,80,12672,600,221,223,100,0,0,0,0,0", "655,50,9800,27900,261,280,100,0,3,0,0,0"]
 # Solves for each page. `report.py` reads the first and the second.
 RUNS = 2
