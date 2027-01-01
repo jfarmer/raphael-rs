@@ -8,10 +8,7 @@
 //! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
 //! nonnegative value, so the value at any prices is an upper bound.
 use super::{PERFECTION_UNITS, PriceGraph, Way, budget};
-use crate::{
-    AtomicFlag,
-    tropical::{repair::Repair, view::State},
-};
+use crate::{AtomicFlag, tropical::view::State, utils::restorations};
 use dp_tables::Outcomes;
 use raphael_sim::*;
 use rayon::prelude::*;
@@ -300,8 +297,8 @@ impl<'a> Classes<'a> {
         let mut cuts = Simplex::new();
         // The graph has no moves for repairs, so `value` is an upper bound only if no repair gains
         // anything at the prices.
-        for repair in Repair::options(sim).into_iter().flatten() {
-            cuts.forbid(DURABILITY.powi(repair.units) / CP.powi(repair.cp))?;
+        for repair in restorations(sim) {
+            cuts.forbid(DURABILITY.powi(repair.durability) / CP.powi(repair.cp))?;
         }
         let start = start(sim) / GAIN.powi(demand);
         // The cuts only propose prices. Only a result of `value` can exclude the cap.

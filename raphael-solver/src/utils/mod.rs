@@ -93,6 +93,39 @@ pub fn maximum_muscle_memory_utilization(settings: &Settings) -> u16 {
     result
 }
 
+/// An action that restores durability.
+#[derive(Clone, Copy)]
+pub struct Restoration {
+    pub cp: i32,
+    /// The most that one use restores, in units of 5 durability.
+    pub durability: i32,
+}
+
+pub fn restorations(settings: &Settings) -> Vec<Restoration> {
+    // At least 5 durability is left before restoring, so the rest is the most to be restored.
+    let max_restored = i32::from(settings.max_durability.div_ceil(5).saturating_sub(1));
+    let mut restorations = Vec::new();
+    if settings.is_action_allowed::<MasterMend>() {
+        restorations.push(Restoration {
+            cp: i32::from(MasterMend::CP_COST),
+            durability: max_restored.min(6),
+        });
+    }
+    if settings.is_action_allowed::<Manipulation>() {
+        restorations.push(Restoration {
+            cp: i32::from(Manipulation::CP_COST),
+            durability: 8,
+        });
+    }
+    if settings.is_action_allowed::<ImmaculateMend>() {
+        restorations.push(Restoration {
+            cp: i32::from(ImmaculateMend::CP_COST),
+            durability: max_restored,
+        });
+    }
+    restorations
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

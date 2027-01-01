@@ -18,11 +18,15 @@ use crate::tropical::{
     TABLE_BYTES, Updates,
     bound_table::{BoundTable, Finished, FrozenBound},
     contour::PlannedBound,
-    repair::{MANIPULATION_UNITS, Repair, durability_units},
+    repair::durability_units,
     state_block::States,
     view::{self, Change, Counted, Craft, Edge, Losses, Setup, State, horizon::Terms},
 };
-use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
+use crate::{
+    AtomicFlag, SolverException,
+    actions::FULL_SEARCH_ACTIONS,
+    utils::{Restoration, restorations},
+};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use dp_tables::memory::{Buffer, MemoryBudget};
@@ -431,18 +435,18 @@ impl Prices {
 struct PriceDomain {
     /// The constraints that hold for the prices of every table.
     constraints: Simplex<4>,
-    repairs: [Option<Repair>; 3],
+    repairs: Vec<Restoration>,
     /// The most CP and durability units that `PriceTable::credit` counts.
     largest_budget: [i64; 2],
 }
 impl PriceDomain {
     fn new(sim: &Settings) -> Result<Self, Unsolved> {
-        let repairs = Repair::options(sim);
+        let repairs = restorations(sim);
         let mut constraints = Simplex::new();
         // A repair that restores at most m units for c CP requires
         // tick >= m * dur - c * cp. All prices are nonnegative.
-        for r in repairs.into_iter().flatten() {
-            constraints.forbid(D.powi(r.units) / (C.powi(r.cp) * T))?;
+        for r in &repairs {
+            constraints.forbid(D.powi(r.durability) / (C.powi(r.cp) * T))?;
         }
         if !sim.is_action_allowed::<HeartAndSoul>() {
             constraints.forbid(H)?;
@@ -451,7 +455,7 @@ impl PriceDomain {
             cp: sim.max_cp.into(),
             units: durability_units(sim.max_durability.into()),
         };
-        let effects = Effects::new().with_manipulation(MANIPULATION_UNITS as u8);
+        let effects = Effects::new().with_manipulation(8);
         let largest = full.term() * held(effects, MAX_HORIZON) * D.powi(PERFECTION_UNITS);
         let [cp, units, ..] = largest.powers;
         Ok(Self {
@@ -479,8 +483,8 @@ impl PriceDomain {
         if credit > i64::from(LARGEST_CREDIT) {
             return None;
         }
-        for r in self.repairs.into_iter().flatten() {
-            let gain = i64::from(r.units) * i64::from(dur) - i64::from(r.cp) * i64::from(cp);
+        for r in &self.repairs {
+            let gain = i64::from(r.durability) * i64::from(dur) - i64::from(r.cp) * i64::from(cp);
             tick = tick.max(i32::try_from(gain).ok()?);
         }
         if tick > 9_000_000 {

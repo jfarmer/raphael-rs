@@ -3,7 +3,7 @@ use std::num::NonZeroU8;
 use crate::{
     SolverException, SolverSettings,
     macros::internal_error,
-    utils::{self, ProgressScale, QualityCurve, QualityCurveBuilder},
+    utils::{self, ProgressScale, QualityCurve, QualityCurveBuilder, Restoration},
 };
 
 use bump_scope::BumpPool;
@@ -37,9 +37,9 @@ struct Prices {
 }
 
 impl Prices {
-    fn new(cp: i32, durability: i32, restorations: &[(u16, u16)]) -> Self {
+    fn new(cp: i32, durability: i32, restorations: &[Restoration]) -> Self {
         let restoration_score = (restorations.iter())
-            .map(|&(cp_cost, restored)| i32::from(restored) * durability - i32::from(cp_cost) * cp)
+            .map(|restoration| restoration.durability * durability - restoration.cp * cp)
             .fold(0, i32::max);
         Self {
             cp,
@@ -76,7 +76,7 @@ struct StepLbSolverContext {
     interrupt_signal: utils::AtomicFlag,
     initial_state: SimulationState,
     /// CP cost and restored units of 5 durability of each allowed action.
-    restorations: Vec<(u16, u16)>,
+    restorations: Vec<Restoration>,
     prices: Prices,
     largest_progress_increase: u16,
     scale: ProgressScale,
@@ -106,7 +106,7 @@ pub struct StepLbSolver {
 impl StepLbSolver {
     pub fn new(mut settings: SolverSettings, interrupt_signal: utils::AtomicFlag) -> Self {
         let initial_state = SimulationState::new(&settings.simulator_settings);
-        let restorations = restorations(&settings.simulator_settings);
+        let restorations = utils::restorations(&settings.simulator_settings);
         Template::optimize_settings(&mut settings.simulator_settings);
         Self {
             context: StepLbSolverContext {
@@ -466,21 +466,4 @@ impl StepLbSolver {
                 .sum(),
         }
     }
-}
-
-/// CP cost and restored units of 5 durability of each allowed action.
-fn restorations(settings: &Settings) -> Vec<(u16, u16)> {
-    // At least 5 durability is left before restoring, so the rest is the most to be restored.
-    let max_restored = settings.max_durability.div_ceil(5) - 1;
-    let mut restorations = Vec::new();
-    if settings.is_action_allowed::<MasterMend>() {
-        restorations.push((MasterMend::CP_COST, max_restored.min(6)));
-    }
-    if settings.is_action_allowed::<Manipulation>() {
-        restorations.push((Manipulation::CP_COST, 8));
-    }
-    if settings.is_action_allowed::<ImmaculateMend>() {
-        restorations.push((ImmaculateMend::CP_COST, max_restored));
-    }
-    restorations
 }

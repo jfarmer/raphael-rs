@@ -6,8 +6,7 @@ use super::{
 use crate::{
     AtomicFlag,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-    tropical::repair::Repair,
-    utils::maximum_muscle_memory_utilization,
+    utils::{Restoration, maximum_muscle_memory_utilization, restorations},
 };
 use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
 use raphael_sim::{Settings, TricksOfTheTrade};
@@ -48,19 +47,22 @@ pub struct Durability {
 
 impl Durability {
     pub fn new(settings: &Settings) -> Self {
-        let repairs = Repair::options(settings).into_iter().flatten();
-        let repairs: Vec<_> = repairs.filter(|repair| repair.units > 0).collect();
-        let mut cheapest = Repair { cp: 100, units: 1 };
+        let mut repairs = restorations(settings);
+        repairs.retain(|repair| repair.durability > 0);
+        let mut cheapest = Restoration {
+            cp: 100,
+            durability: 1,
+        };
         for &repair in &repairs {
-            if repair.cp * cheapest.units < cheapest.cp * repair.units {
+            if repair.cp * cheapest.durability < cheapest.cp * repair.durability {
                 cheapest = repair;
             }
         }
-        let Repair { cp, units } = cheapest;
-        let price = (UNITS_PER_CP * cp + units / 2) / units;
+        let Restoration { cp, durability } = cheapest;
+        let price = (UNITS_PER_CP * cp + durability / 2) / durability;
         let (mut extra, mut per) = (0, 1);
-        for Repair { cp, units } in repairs {
-            let gain = units * price - UNITS_PER_CP * cp;
+        for Restoration { cp, durability } in repairs {
+            let gain = durability * price - UNITS_PER_CP * cp;
             if gain * per > cp * extra {
                 (extra, per) = (gain, cp);
             }
