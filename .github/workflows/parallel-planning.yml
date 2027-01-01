@@ -22,8 +22,8 @@ jobs:
       matrix:
         include:
           - { version: base, commit: 957a443d }
-          - { version: middle, commit: 8486f535 }
-          - { version: new, commit: e07a06a7 }
+          - { version: middle, commit: b0696b0d }
+          - { version: new, commit: 91500da0 }
     steps:
       - uses: actions/checkout@v7
         with:
