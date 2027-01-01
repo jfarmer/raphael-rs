@@ -2,7 +2,7 @@ name: Tropical solver in Chrome
 
 on:
   push:
-    branches: ["bench/parallel-planning"]
+    branches: ["bench/structural-fixes"]
 
 permissions:
   contents: read
@@ -22,8 +22,8 @@ jobs:
       matrix:
         include:
           - { version: base, commit: 89264d65 }
-          - { version: middle, commit: 13bb341a }
-          - { version: new, commit: 480208bd }
+          - { version: middle, commit: 5d3fe763 }
+          - { version: new, commit: 77e1bb60 }
     steps:
       - uses: actions/checkout@v7
         with:
