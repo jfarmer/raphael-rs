@@ -45,6 +45,26 @@ pub(super) enum Finished {
     Drop,
 }
 
+/// The lists that `expand` fills for each run of labels. A caller with many batches passes the same
+/// ones again, so that they are allocated only once.
+pub(super) struct Lists<P> {
+    actions: Vec<SharedAction<P>>,
+    blocks: Vec<StateBlock>,
+    /// The upper bounds of all blocks for the first action, then for the second, ...
+    uppers: Vec<i32x8>,
+}
+
+// `derive` would ask for `P: Default`.
+impl<P> Default for Lists<P> {
+    fn default() -> Self {
+        Self {
+            actions: Vec::new(),
+            blocks: Vec::new(),
+            uppers: Vec::new(),
+        }
+    }
+}
+
 /// Call `child` for each label and each action that the table does not exclude. The table excludes
 /// an unfinished child if its upper bound is below `min_upper`, which has the unit of the table.
 /// `T::Frozen::FINISHED` decides what happens to a finished child. The arguments of `child` are
@@ -55,19 +75,21 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     labels: &Recorded<'_, L>,
     table: T,
     min_upper: i32,
+    lists: &mut Lists<T::Frozen>,
     child: impl Fn(&L, u32, &SharedAction<T::Frozen>, Option<i32>) -> Option<L>,
 ) -> Result<Vec<L>, OutOfMemory> {
     let mut out = Vec::new();
     let mut parent = labels.first();
-    let mut actions = Vec::new();
-    let mut blocks = Vec::new();
-    // The upper bounds of all blocks for the first action, then for the second, ...
-    let mut uppers = Vec::new();
+    let Lists {
+        actions,
+        blocks,
+        uppers,
+    } = lists;
     for run in labels.labels().chunk_by(|a, b| a.effects() == b.effects()) {
         let effects = run[0].effects();
         actions.clear();
         actions.extend(SharedAction::all(settings, effects, run.len(), table));
-        StateBlock::fill(&mut blocks, run, L::state, &actions);
+        StateBlock::fill(blocks, run, L::state, actions);
         uppers.resize(actions.len() * blocks.len(), i32x8::ZERO);
         for (index, (shared, uppers)) in (actions.iter())
             .zip(uppers.chunks_mut(blocks.len()))
@@ -78,7 +100,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
             {
                 check(
                     settings,
-                    &mut blocks,
+                    blocks,
                     index,
                     change,
                     frozen,
@@ -88,7 +110,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
             }
         }
         for (n, (label, kept)) in (run.iter())
-            .zip(StateBlock::kept_actions(&blocks))
+            .zip(StateBlock::kept_actions(blocks))
             .enumerate()
         {
             // An action has at most one child.

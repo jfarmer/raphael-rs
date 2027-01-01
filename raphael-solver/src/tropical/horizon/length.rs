@@ -7,7 +7,10 @@ use super::{
     bound::{self, RemainingLayers},
     duration, into_parts, quality_bound_is_due, search_work,
 };
-use crate::tropical::{bound_table::most_child_bytes, layer::copy_bytes};
+use crate::tropical::{
+    bound_table::{Lists, most_child_bytes},
+    layer::copy_bytes,
+};
 use dp_tables::memory::Reservation;
 use rayon::prelude::*;
 use std::num::NonZeroU8;
@@ -246,9 +249,10 @@ impl Frontier {
         // The closure simplifies formal verification of the trace.
         #[expect(clippy::redundant_closure_for_method_calls)]
         let input = self.trace.record(prefixes, |label| label.entry())?;
-        let batches = input
-            .par_chunks(CHUNK)
-            .map(|chunk| Ok((checks.expand(&chunk)?, checks.count(chunk.labels()))));
+        let batches = (input.par_chunks(CHUNK)).map_init(Lists::default, |lists, chunk| {
+            let children = checks.expand(&chunk, lists)?;
+            Ok((children, checks.count(chunk.labels())))
+        });
         Ok(batches.collect::<Result<_, OutOfMemory>>()?)
     }
 }

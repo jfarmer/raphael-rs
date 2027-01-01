@@ -12,7 +12,7 @@ mod settings;
 use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, TableCost, Updates,
     best_quality,
-    bound_table::{self, BoundTable, FrozenBound},
+    bound_table::{self, BoundTable, FrozenBound, Lists},
     contour::{ColumnWidth, PooledQualityBound},
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
     reversed,
@@ -511,7 +511,7 @@ struct Checks<'a> {
     durability: Option<&'a ProgressInSteps>,
 }
 
-impl Checks<'_> {
+impl<'a> Checks<'a> {
     fn durability_allows(&self, bound: ChildBound<'_>, state: SimulationState) -> bool {
         self.durability
             .is_none_or(|b| b.allows(state, bound.steps_left().get()))
@@ -565,7 +565,11 @@ impl Checks<'_> {
             .count()
     }
 
-    fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, OutOfMemory> {
+    fn expand(
+        &self,
+        labels: &Recorded<'_, Label>,
+        lists: &mut Lists<Frozen<'a>>,
+    ) -> Result<Vec<Label>, OutOfMemory> {
         // An unfinished child cannot finish if its bound is negative.
         let min_upper = 0;
         bound_table::expand(
@@ -573,6 +577,7 @@ impl Checks<'_> {
             labels,
             self.bound,
             min_upper,
+            lists,
             |v, parent, shared, upper| self.child(v, parent, shared, upper),
         )
     }

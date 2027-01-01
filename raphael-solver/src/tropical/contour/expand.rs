@@ -6,7 +6,7 @@ use super::{
     progress::Breakpoints,
 };
 use crate::tropical::{
-    bound_table,
+    bound_table::{self, Lists},
     layer::PendingLabel,
     shared_action::SharedAction,
     view::{BoxedView, Frozen},
@@ -120,12 +120,17 @@ impl<'a> Expansion<'a> {
 
     // Position in the trace is determined by the source, independently
     // of Rayon scheduling and of how many children preceding labels emit.
-    fn batch(self, sources: &Recorded<'_, Label>) -> Result<Vec<Label>, OutOfMemory> {
+    fn batch(
+        self,
+        sources: &Recorded<'_, Label>,
+        lists: &mut Lists<Frozen<'a, BoxedView>>,
+    ) -> Result<Vec<Label>, OutOfMemory> {
         bound_table::expand(
             &self.settings,
             sources,
             self.quality_bound,
             self.cut.threshold.into(),
+            lists,
             |source, parent, shared, upper| self.child(source, parent, shared, upper),
         )
     }
@@ -133,6 +138,8 @@ impl<'a> Expansion<'a> {
     pub fn block(self, batches: &[Recorded<'_, Label>]) -> Result<Vec<Vec<Label>>, OutOfMemory> {
         use rayon::prelude::*;
 
-        batches.par_iter().map(|batch| self.batch(batch)).collect()
+        (batches.par_iter())
+            .map_init(Lists::default, |lists, batch| self.batch(batch, lists))
+            .collect()
     }
 }

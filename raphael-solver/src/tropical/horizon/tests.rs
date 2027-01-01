@@ -669,7 +669,7 @@ fn expansion_matches_the_simulator() {
                 fewer += usize::from(counts.two_fewer < counts.one_fewer);
                 let mut trace = Trace::new(&MemoryBudget::unlimited());
                 let recorded = trace.record(&labels, Label::entry).unwrap();
-                let result: Vec<_> = (checks.expand(&recorded).unwrap().iter())
+                let result: Vec<_> = (checks.expand(&recorded, &mut Lists::default()).unwrap().iter())
                     .map(|v| (v.state, v.slow_steps, v.parent, v.action.unwrap()))
                     .collect();
                 assert_eq!(result, expected, "{axis:?}, {remaining} steps left");
