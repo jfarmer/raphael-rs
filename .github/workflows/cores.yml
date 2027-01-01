@@ -1,0 +1,27 @@
+name: Cores of the machines
+on:
+  push:
+    branches: ["bench/cores"]
+permissions:
+  contents: read
+jobs:
+  cores:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]
+    steps:
+      - run: |
+          lscpu | grep -E "^(Model name|CPU\(s\)|Thread|Core|Socket)"
+          cat > work.py <<'P'
+          import multiprocessing as m, time
+          def f(_):
+              x = 0
+              for i in range(30_000_000): x += i * i & 7
+              return x
+          for n in (1, 2, 4):
+              with m.Pool(n) as p:
+                  p.map(f, range(n)); t = time.time(); p.map(f, range(n), 1); print("SCALE", n, round(time.time() - t, 2))
+          P
+          python3 work.py
