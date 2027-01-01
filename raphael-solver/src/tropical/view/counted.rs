@@ -5,12 +5,13 @@ use super::{
     explore::{self, Explorer, MergedStep, Setup, SourceBuffs},
     round_up,
 };
-use crate::AtomicFlag;
+use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS};
 use dp_tables::{
     BuildError, Graph, GraphBuilder, Outcomes,
     memory::{Buffer, MemoryBudget, OutOfMemory},
 };
 use raphael_sim::Effects;
+use smallvec::SmallVec;
 
 /// Steps that spend and cover the same and lead to the same nodes are one edge, which is worth as much
 /// as the best of them.
@@ -61,6 +62,10 @@ pub struct Counted<W> {
     pub ways: Buffer<W>,
 }
 
+/// Waiting, each combo, and Groundwork without enough durability. Lists of this size are on the stack,
+/// because all threads of a WebAssembly program wait for the same lock when they allocate.
+const MOST_STEPS: usize = FULL_SEARCH_ACTIONS.len() + 2;
+
 /// The moves of `node`. This adds their ways to `all_ways`.
 fn moves<W: Way, V: Fn(&Craft) -> View + Sync, F: Fn(Change) -> W>(
     explorer: &Explorer<'_, V>,
@@ -80,10 +85,9 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync, F: Fn(Change) -> W>(
         less_value: 0,
     };
     // `best_walk` takes the first of several best moves, so it prefers to wait.
-    let combos = explorer.setup.actions.len();
-    let mut edges = Vec::with_capacity(combos);
+    let mut edges = SmallVec::<[_; MOST_STEPS]>::new();
     edges.push(([waited; 2], [wait_edge; 2]));
-    let mut ways = Vec::with_capacity(combos);
+    let mut ways = SmallVec::<[_; MOST_STEPS]>::new();
     ways.push((0, W::WAIT));
     explorer.each_step(node, sources, |step: &MergedStep| {
         let seen = explorer.edges(step);
