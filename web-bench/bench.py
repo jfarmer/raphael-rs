@@ -1,9 +1,8 @@
-"""bench.py <job> <jobs> <output>: solves its share of `items.json` with stock and with Tropical in headless Chrome.
+"""bench.py <job> <jobs> <output>: solves its share of `items.json` and its pages of `repeat.json` with stock and with Tropical in headless Chrome.
 bench.py trial <version>: solves four crafts with one version, and fails unless every solve finishes.
 bench.py plan <jobs>: prints the work of each job.
-bench.py repeat <job> <output>: solves a quarter of the small crafts in `repeat.json` on pages that are warmed up.
 
-An item is one craft, or a pack of small crafts, because starting Chrome takes longer than solving one of them. Each version of an item
+An item is one craft. The small crafts of `repeat.json` share pages, because starting Chrome takes longer than solving one of them. Each version of an item
 opens a new Chrome with an empty profile. Large crafts do not share a Chrome, because it frees the memory of earlier crafts too late.
 The two versions run one after the other on the same machine, and the one that goes first changes from item to item.
 
@@ -18,7 +17,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
 VERSIONS = ("stock", "tropical")
-TRIAL = ["638,80,1246,2852,252,348,80,0,0,0,0,0", "649,70,696,999,832,1127,100,0,4,0,0,0", "431,80,12672,600,221,223,100,0,0,0,0,0", "649,70,696,999,832,1127,100,1,0,0,0,0"]
+TRIAL = ["638,80,1246,2852,252,348,80,0,0,0,0,0", "649,70,696,999,832,1127,100,0,4,0,0,0", "431,80,12672,600,221,223,100,0,0,1,0,0", "649,70,696,999,832,1127,100,1,0,0,0,0"]
 # Seconds for starting Chrome and loading a page, on average. `share` adds them to the time of each page.
 START = 0.8
 # Seconds for one solve.
@@ -162,7 +161,7 @@ def repeat(job):
     random.Random(job // 4).shuffle(crafts)
     order, mine = random.Random(job), crafts[job % 4 :: 4]
     others = crafts[(job + 1) % 4 :: 4]
-    return [(job + place, order.sample(others, 20) + mine[i : i + 60]) for place, i in enumerate(range(0, len(mine), 60))]
+    return [(job // 4 + place, order.sample(others, 20) + mine[i : i + 60]) for place, i in enumerate(range(0, len(mine), 60))]
 
 
 def main(job, mine, output):
@@ -189,10 +188,8 @@ if __name__ == "__main__":
     elif sys.argv[1] == "plan":
         jobs = int(sys.argv[2])
         print([(len(mine), round(work)) for mine, work in (share(job, jobs) for job in range(jobs))])
-    elif sys.argv[1] == "repeat":
-        main(int(sys.argv[2]), repeat(int(sys.argv[2])), sys.argv[3])
     else:
         job, jobs = int(sys.argv[1]), int(sys.argv[2])
-        mine, _ = share(job, jobs)
+        mine = share(job, jobs)[0] + repeat(job)
         random.Random(job).shuffle(mine)
         main(job, mine, sys.argv[3])
