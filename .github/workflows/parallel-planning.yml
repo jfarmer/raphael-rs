@@ -23,7 +23,7 @@ jobs:
         include:
           - { version: base, commit: 957a443d }
           - { version: middle, commit: edf21304 }
-          - { version: new, commit: ac1d1b63 }
+          - { version: new, commit: cb68fdb7 }
     steps:
       - uses: actions/checkout@v7
         with:
