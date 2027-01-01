@@ -264,13 +264,13 @@ struct Found<N, E, T> {
 }
 
 impl<N: Node, E: Counted, T: Counted> Found<N, E, T> {
-    fn new(memory: &MemoryBudget, nodes: usize) -> Result<Self, OutOfMemory> {
+    fn new(memory: &MemoryBudget, nodes: usize, capacity: usize) -> Result<Self, OutOfMemory> {
         Ok(Self {
-            new_nodes: memory.buffer(0)?,
-            edges: memory.buffer(0)?,
-            moves: memory.buffer(0)?,
+            new_nodes: memory.buffer(capacity)?,
+            edges: memory.buffer(capacity)?,
+            moves: memory.buffer(capacity)?,
             ends: memory.buffer(nodes)?,
-            items: memory.buffer(0)?,
+            items: memory.buffer(capacity)?,
         })
     }
 
@@ -334,6 +334,9 @@ pub struct GraphBuilder<'s, N, E, T = ()> {
     tasks: Buffer<Numbered<N, E, T>>,
     expanded: usize,
     edge_count: usize,
+    /// The most edges or items of a task so far. The lists of new tasks start with this capacity, so that
+    /// they seldom grow.
+    largest_task: usize,
     limit: usize,
     /// Set while a batch expands. It stays set if the batch returns an error.
     poisoned: bool,
@@ -402,10 +405,13 @@ impl<N: Node, E: Counted + Send, T: Counted + Send> Batch<'_, '_, N, E, T> {
         let tasks = self.nodes().par_chunks(EXPAND_CHUNK);
         let mut results = self.graph.memory.list(tasks.len())?;
         let GraphBuilder {
-            memory, node_map, ..
+            memory,
+            node_map,
+            largest_task,
+            ..
         } = &*self.graph;
         results.par_extend(tasks.map(|nodes| {
-            let mut found = Found::new(memory, nodes.len())?;
+            let mut found = Found::new(memory, nodes.len(), *largest_task)?;
             for &node in nodes {
                 let row = expand(node, &mut found.items)?;
                 found.push_row(node_map, row)?;
@@ -447,6 +453,7 @@ impl<'s, N: Node, E: Counted, T: Counted> GraphBuilder<'s, N, E, T> {
             tasks: memory.buffer(0)?,
             expanded: 0,
             edge_count: 0,
+            largest_task: 0,
             limit,
             poisoned: false,
         })
@@ -481,6 +488,8 @@ impl<'s, N: Node, E: Counted, T: Counted> GraphBuilder<'s, N, E, T> {
             next_id(last)?;
         }
         self.expanded += found.ends.len();
+        let size = found.edges.len().max(found.items.len());
+        self.largest_task = self.largest_task.max(size);
         Ok(self.tasks.push_or_grow(Numbered { found, new_ids })?)
     }
 
@@ -639,7 +648,7 @@ impl<N: Node, E> Graph<N, E> {
         let mut row = Moves(Vec::new());
         while !graph.pending().is_empty() {
             let nodes = graph.pending().len().min(EXPAND_CHUNK);
-            let mut found = Found::new(memory, nodes)?;
+            let mut found = Found::new(memory, nodes, graph.largest_task)?;
             for &node in &graph.pending()[..nodes] {
                 expand(node, &mut row);
                 check_stop(stop)?;
