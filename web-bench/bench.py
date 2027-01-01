@@ -1,6 +1,7 @@
 """bench.py <job> <jobs> <output>: solves its share of `items.json` with stock and with Tropical in headless Chrome.
 bench.py trial <version>: solves four crafts with one version, and fails unless every solve finishes.
 bench.py plan <jobs>: prints the work of each job.
+bench.py repeat <job> <output>: solves all crafts of `repeat.json`, in an order that depends on the job.
 
 An item is one craft, or a pack of small crafts, because starting Chrome takes longer than solving one of them. Each version of an item
 opens a new Chrome with an empty profile. Large crafts do not share a Chrome, because it frees the memory of earlier crafts too late.
@@ -154,9 +155,19 @@ def trial(version):
     assert all(x["end"] == "finished" and x["answer"][0].isdigit() for x in solves) and {x["craft"] for x in solves} == set(TRIAL)
 
 
-def main(job, jobs, output):
-    mine, _ = share(job, jobs)
-    random.Random(job).shuffle(mine)
+def repeat(job):
+    """The pages of a job that solves all crafts of `repeat.json`. Three solves of one craft go first on each shared page, because
+    WebAssembly code is slow until Chrome has optimized it."""
+    crafts = json.loads((HERE / "repeat.json").read_text())
+    order, shared = random.Random(job), crafts["shared"]
+    warm = shared[:1] * 3
+    order.shuffle(shared)
+    pages = [[x] for x in crafts["alone"]] + [warm + shared[i : i + 60] for i in range(0, len(shared), 60)]
+    order.shuffle(pages)
+    return [(job + place, page) for place, page in enumerate(pages)]
+
+
+def main(job, mine, output):
     port = start_server()
     machine = dict(cpu=cpu(), cpus=os.cpu_count(), job=job)
     # The first start of Chrome on a machine is slow, so its result is not kept.
@@ -180,5 +191,10 @@ if __name__ == "__main__":
     elif sys.argv[1] == "plan":
         jobs = int(sys.argv[2])
         print([(len(mine), round(work)) for mine, work in (share(job, jobs) for job in range(jobs))])
+    elif sys.argv[1] == "repeat":
+        main(int(sys.argv[2]), repeat(int(sys.argv[2])), sys.argv[3])
     else:
-        main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3])
+        job, jobs = int(sys.argv[1]), int(sys.argv[2])
+        mine, _ = share(job, jobs)
+        random.Random(job).shuffle(mine)
+        main(job, mine, sys.argv[3])
