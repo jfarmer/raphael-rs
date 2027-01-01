@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 HERE = Path(__file__).resolve().parent
 CHROME = os.environ.get("CHROME", "google-chrome")
-VERSIONS = ("stock", "tropical", "round-up", "whole-cp", "neither")
+VERSIONS = ("tropical", "round-up", "whole-cp", "neither")
 TRIAL = ["638,80,1246,2852,252,348,80,0,0,0,0,0", "649,70,696,999,832,1127,100,0,4,0,0,0", "431,80,12672,600,221,223,100,0,0,1,0,0", "649,70,696,999,832,1127,100,1,0,0,0,0"]
 # Seconds for starting Chrome and loading a page, on average. `share` adds them to the time of each page.
 START = 0.8
@@ -168,7 +168,7 @@ def main(job, mine, output):
     port = start_server()
     machine = dict(cpu=cpu(), cpus=os.cpu_count(), job=job)
     # The first start of Chrome on a machine is slow, so its result is not kept.
-    list(solve(port, "stock", TRIAL[:1]))
+    list(solve(port, VERSIONS[0], TRIAL[:1]))
     with open(output, "w") as out:
         for i, (place, crafts) in enumerate(mine):
             for position, version in enumerate(random.Random(f"{job} {i}").sample(VERSIONS, len(VERSIONS))):

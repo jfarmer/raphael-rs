@@ -2,7 +2,7 @@ name: Time without the two tighter bounds
 
 on:
   push:
-    branches: ["bench/rounding-time"]
+    branches: ["bench/specialist-rounding"]
 
 permissions:
   contents: read
@@ -21,7 +21,6 @@ jobs:
     strategy:
       matrix:
         include:
-          - { version: stock, commit: 418383c8 }
           - { version: tropical, commit: 77e1bb60 }
           - { version: round-up, commit: 77e1bb60, switches: ROUND_UP }
           - { version: whole-cp, commit: 77e1bb60, switches: INT_COST }
@@ -73,7 +72,7 @@ jobs:
           path: web-bench/site
       - run: |
           cd web-bench/site
-          for version in stock tropical round-up whole-cp neither; do mv site-$version $version; done
+          for version in tropical round-up whole-cp neither; do mv site-$version $version; done
       - run: python3 web-bench/bench.py ${{ matrix.part }} 12 results-${{ matrix.part }}.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
