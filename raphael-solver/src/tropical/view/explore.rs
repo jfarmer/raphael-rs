@@ -564,7 +564,10 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 
     /// The graph of the nodes that the start of the craft can reach. `expand` returns the moves of a
     /// node.
-    pub(super) fn explore<E: Counted + Send, R: IntoIterator<Item = Outcomes<(State, E)>>>(
+    pub(super) fn explore<
+        E: Counted + Clone + Send + Sync,
+        R: IntoIterator<Item = Outcomes<(State, E)>>,
+    >(
         &mut self,
         node_limit: usize,
         memory: &MemoryBudget,

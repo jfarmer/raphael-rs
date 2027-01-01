@@ -8,7 +8,7 @@ use super::{
 use crate::AtomicFlag;
 use dp_tables::{
     BuildError, Graph, GraphBuilder, Outcomes,
-    memory::{Buffer, MemoryBudget},
+    memory::{Buffer, MemoryBudget, OutOfMemory},
 };
 use raphael_sim::Effects;
 
@@ -61,17 +61,15 @@ pub struct Counted<W> {
     pub ways: Buffer<W>,
 }
 
-/// The ways of the moves of one node, each with the index of its move.
-type WaysOfMoves<W> = Vec<(u32, W)>;
-
-/// The moves of `node` with their ways. `Edge::ways` counts from the first way of the node.
-fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
+/// The moves of `node`. This adds their ways to `all_ways`.
+fn moves<W: Way, V: Fn(&Craft) -> View + Sync, F: Fn(Change) -> W>(
     explorer: &Explorer<'_, V>,
     needs_step: i32,
     node: State,
     sources: &[SourceBuffs],
-    way: &impl Fn(Change) -> W,
-) -> (Vec<Outcomes<(State, Edge)>>, WaysOfMoves<W>) {
+    way: &F,
+    all_ways: &mut Buffer<W>,
+) -> Result<impl Iterator<Item = Outcomes<(State, Edge)>> + use<W, V, F>, OutOfMemory> {
     let waited = explorer.wait(node, sources[0].buffs);
     let wait_edge = Edge {
         ways: 0,
@@ -138,24 +136,24 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
     // `Classes` looks at the ways in the order of the actions.
     ways.sort_by_key(|&(edge, _)| edge);
     ways.dedup();
-    let mut found = ways.chunk_by(|(a, _), (b, _)| a == b);
-    let mut first = 0;
-    let moves = edges.into_iter().map(|(to, both)| {
-        let of_edge = found.next().expect("every edge has a way");
-        let ways = first;
-        first += of_edge.len() as u32;
-        let [a, b] = both.map(|edge| Edge {
-            ways,
-            way_count: of_edge.len() as u32,
-            ..edge
-        });
+    let of_edges = ways.chunk_by(|(a, _), (b, _)| a == b);
+    for ((_, both), of_edge) in edges.iter_mut().zip(of_edges) {
+        let first = all_ways.len() as u32;
+        for &(_, way) in of_edge {
+            all_ways.push_or_grow(way)?;
+        }
+        for edge in both {
+            edge.ways = first;
+            edge.way_count = of_edge.len() as u32;
+        }
+    }
+    Ok(edges.into_iter().map(|(to, [a, b])| {
         if to[0] == to[1] {
             Outcomes::Single((to[0], a))
         } else {
             Outcomes::Worst([(to[0], a), (to[1], b)])
         }
-    });
-    (moves.collect(), ways)
+    }))
 }
 
 impl<W: Way> Counted<W> {
@@ -172,29 +170,18 @@ impl<W: Way> Counted<W> {
         way: impl Fn(Change) -> W + Sync,
     ) -> Result<Self, BuildError> {
         let explorer = Explorer::new(setup, view);
-        let expand = |node: State| {
+        let expand = |node: State, ways: &mut Buffer<W>| {
             let sources = [explorer.source(source(node.buffs))];
-            moves(&explorer, needs_step, node, &sources, &way)
+            moves(&explorer, needs_step, node, &sources, &way, ways)
         };
-        let mut ways = memory.buffer(0)?;
         let mut graph = GraphBuilder::new(explorer.root(), node_limit, memory, stop)?;
         while let Some(batch) = graph.next_batch() {
-            batch.expand_with(expand, |(row, of_node)| {
-                let first = ways.len() as u32;
-                for (_, way) in of_node {
-                    ways.push_or_grow(way)?;
-                }
-                let numbered = move |(to, edge): (State, Edge)| {
-                    let ways = first + edge.ways;
-                    (to, Edge { ways, ..edge })
-                };
-                Ok(row.into_iter().map(move |both| both.map(numbered)))
-            })?;
+            batch.expand_with_items(expand)?;
         }
-        ways.shrink_to_fit();
-        Ok(Self {
-            graph: graph.finish()?,
-            ways,
-        })
+        let (graph, ways) = graph.finish_with_items(|edge: Edge, ways_before| Edge {
+            ways: ways_before as u32 + edge.ways,
+            ..edge
+        })?;
+        Ok(Self { graph, ways })
     }
 }

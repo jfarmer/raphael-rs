@@ -58,16 +58,6 @@ impl<T: Counted> ChunkList<T> {
         &self.memory
     }
 
-    /// A list with one chunk of any size, which must not be empty. Only `count` and the methods that
-    /// add an item can be used.
-    #[cfg(test)]
-    pub(crate) fn with_chunk(memory: &MemoryBudget, chunk: Buffer<T>) -> Self {
-        Self {
-            chunks: vec![chunk],
-            ..Self::new(memory)
-        }
-    }
-
     /// Return the items and leave an empty list.
     #[must_use]
     pub fn take(&mut self) -> Self {
@@ -137,15 +127,6 @@ impl<T: Counted> ChunkList<T> {
             last.extend(items.by_ref().take(last.room()));
         }
         Ok(())
-    }
-
-    /// Copy the items to one buffer. This frees each chunk after its items are copied.
-    pub fn join(self) -> Result<Buffer<T>, OutOfMemory> {
-        let mut all = self.memory.buffer(self.count())?;
-        for mut chunk in self.chunks {
-            all.extend(chunk.drain(..));
-        }
-        Ok(all)
     }
 
     /// Remove items without allocating memory. The others keep their order and move to the first

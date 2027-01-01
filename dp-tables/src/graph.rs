@@ -1,7 +1,7 @@
 //! Nodes, and the moves between them, in the solver's own types.
 use crate::{
     AtomicFlag, BuildError, Refusal,
-    memory::{Buffer, ChunkList, Counted, CountedMap, MemoryBudget, OutOfMemory},
+    memory::{Buffer, Counted, CountedMap, MemoryBudget, OutOfMemory},
     stages::{Classes, split, split_by_children},
 };
 use rayon::{iter::repeat_n, prelude::*};
@@ -251,7 +251,7 @@ enum Target {
 
 /// The moves of some nodes of a batch. Threads can collect them at the same time, because they only
 /// read the graph.
-struct Found<N, E> {
+struct Found<N, E, T> {
     /// The nodes that the graph did not have before the batch, in the order of the moves. A node can
     /// occur more than once.
     new_nodes: Buffer<N>,
@@ -260,15 +260,17 @@ struct Found<N, E> {
     moves: Buffer<Outcomes<Target>>,
     /// Where the moves of each node end in `moves`.
     ends: Buffer<usize>,
+    items: Buffer<T>,
 }
 
-impl<N: Node, E: Counted> Found<N, E> {
+impl<N: Node, E: Counted, T: Counted> Found<N, E, T> {
     fn new(memory: &MemoryBudget, nodes: usize) -> Result<Self, OutOfMemory> {
         Ok(Self {
             new_nodes: memory.buffer(0)?,
             edges: memory.buffer(0)?,
             moves: memory.buffer(0)?,
             ends: memory.buffer(nodes)?,
+            items: memory.buffer(0)?,
         })
     }
 
@@ -323,119 +325,105 @@ impl<N: Node, E: Counted> Found<N, E> {
 /// assert_eq!(graph.finish()?.node_count(), 20);
 /// # Ok::<_, dp_tables::BuildError>(())
 /// ```
-pub struct GraphBuilder<'s, N, E> {
+pub struct GraphBuilder<'s, N, E, T = ()> {
     memory: MemoryBudget,
     stop: &'s AtomicFlag,
-    /// In the order in which they were found. Those without an end in `ends` are not expanded yet.
+    /// In the order in which they were found. The first `expanded` ones have their moves in `tasks`.
     nodes: Buffer<N>,
     node_map: NodeMap<N>,
-    edges: ChunkList<E>,
-    moves: ChunkList<Outcomes<(NodeId, EdgeId)>>,
-    /// See `NodeMoves::ends`.
-    ends: Buffer<usize>,
-    // Consecutive outcomes often lead to the same node. Skip the second lookup.
-    last: (N, NodeId),
+    tasks: Buffer<Numbered<N, E, T>>,
+    expanded: usize,
+    edge_count: usize,
     limit: usize,
     /// Set while a batch expands. It stays set if the batch returns an error.
     poisoned: bool,
 }
+
+struct Numbered<N, E, T> {
+    found: Found<N, E, T>,
+    new_ids: Buffer<NodeId>,
+}
+
+impl<N: Node, E: Counted, T: Counted> Counted for Numbered<N, E, T> {}
 
 /// The next nodes that a solver expands.
 ///
 /// It borrows the graph and `expand` consumes it, so the moves of a node cannot be added twice or to
 /// another node. If it is dropped, the next batch has the same nodes.
 #[must_use]
-pub struct Batch<'a, 's, N, E> {
-    graph: &'a mut GraphBuilder<'s, N, E>,
+pub struct Batch<'a, 's, N, E, T = ()> {
+    graph: &'a mut GraphBuilder<'s, N, E, T>,
 }
 
-impl<'s, N: Node, E: Counted> Batch<'_, 's, N, E> {
+impl<N: Node, E: Counted + Send> Batch<'_, '_, N, E> {
+    /// Add the moves that `expand` returns for each node. This calls `expand` and reads its moves in
+    /// parallel. The moves of a node must all be different.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::expand_with_items`].
+    pub fn expand<R>(self, expand: impl Fn(N) -> R + Sync) -> Result<(), BuildError>
+    where
+        R: IntoIterator<Item = Outcomes<(N, E)>>,
+    {
+        self.expand_with_items(|node, _| Ok(expand(node)))
+    }
+}
+
+impl<N: Node, E: Counted + Send, T: Counted + Send> Batch<'_, '_, N, E, T> {
     /// In the order in which the graph found them.
     pub fn nodes(&self) -> &[N] {
         let nodes = self.graph.pending();
         &nodes[..nodes.len().min(BATCH)]
     }
 
-    /// Add the moves that `expand` returns for each node. This calls `expand` and reads its moves in
-    /// parallel. The moves of a node must all be different.
+    /// The same as [`Self::expand`] for edges that refer to items. `expand` adds the items of a node to a
+    /// list that it shares with other nodes. [`GraphBuilder::finish_with_items`] joins the lists.
     ///
     /// # Errors
     ///
-    /// The same as [`Self::expand_with`], but this checks `stop` only after the moves of several nodes,
-    /// and the budget counts the collected moves. Each thread has lists that grow, so the number of
-    /// threads can decide whether the last bytes of the budget are enough.
-    pub fn expand<R>(self, expand: impl Fn(N) -> R + Sync) -> Result<(), BuildError>
-    where
-        R: IntoIterator<Item = Outcomes<(N, E)>>,
-        E: Send,
-    {
-        let memory = self.graph.memory.clone();
-        let collect = |node_map: &NodeMap<N>, nodes: &[N]| {
-            let mut found = Found::new(&memory, nodes.len())?;
-            for &node in nodes {
-                found.push_row(node_map, expand(node))?;
-            }
-            Ok::<_, BuildError>(found)
-        };
-        self.expand_chunks(EXPAND_CHUNK, collect, |graph, found| {
-            graph.push_found(found?)
-        })
-    }
-
-    /// Call `expand` for each node in parallel. Then call `append` for each result, one after the other
-    /// in the order of the nodes. It returns the moves of the node, which must all be different, and it
-    /// can store other data.
-    ///
-    /// The budget does not count what a result allocates until its moves are in the graph.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BuildError::Interrupted`] if `stop` is set before or after the calls of `expand`, or after
-    /// the moves of any node. This takes priority over an error with the same node.
-    /// Returns the errors of `append`. The graph is refused with [`Refusal::TooManyNodes`] on discovering
+    /// Returns [`BuildError::Interrupted`] if `stop` is set before or after the calls of `expand`. This
+    /// takes priority over other errors.
+    /// Returns the errors of `expand`. The graph is refused with [`Refusal::TooManyNodes`] on discovering
     /// more nodes than the limit, or [`Refusal::TooLarge`] if the node or edge count would exceed
-    /// `u32::MAX`.
+    /// `u32::MAX`. The budget counts the collected moves. Each thread has lists that grow, so the number of
+    /// threads can decide whether the last bytes of the budget are enough.
     ///
     /// The graph cannot be used after an error.
-    pub fn expand_with<R: Send, M: IntoIterator<Item = Outcomes<(N, E)>>>(
+    pub fn expand_with_items<R>(
         self,
-        expand: impl Fn(N) -> R + Sync,
-        mut append: impl FnMut(R) -> Result<M, BuildError>,
-    ) -> Result<(), BuildError> {
-        self.expand_chunks(
-            1,
-            |_, nodes| expand(nodes[0]),
-            |graph, result| graph.push_row(append(result)?),
-        )
-    }
-
-    /// Call `expand` in parallel for each `size` nodes. Then call `add` for each result in the order of
-    /// the nodes.
-    fn expand_chunks<R: Send>(
-        self,
-        size: usize,
-        expand: impl Fn(&NodeMap<N>, &[N]) -> R + Sync,
-        mut add: impl FnMut(&mut GraphBuilder<'s, N, E>, R) -> Result<(), BuildError>,
-    ) -> Result<(), BuildError> {
+        expand: impl Fn(N, &mut Buffer<T>) -> Result<R, OutOfMemory> + Sync,
+    ) -> Result<(), BuildError>
+    where
+        R: IntoIterator<Item = Outcomes<(N, E)>>,
+    {
         self.graph.poisoned = true;
         check_stop(self.graph.stop)?;
-        let chunks = self.nodes().par_chunks(size);
-        let mut results = self.graph.memory.list(chunks.len())?;
-        let node_map = &self.graph.node_map;
-        results.par_extend(chunks.map(|nodes| expand(node_map, nodes)));
-        let graph = self.graph;
-        check_stop(graph.stop)?;
-        for result in results.drain(..) {
-            let added = add(graph, result);
-            check_stop(graph.stop)?;
+        let tasks = self.nodes().par_chunks(EXPAND_CHUNK);
+        let mut results = self.graph.memory.list(tasks.len())?;
+        let GraphBuilder {
+            memory, node_map, ..
+        } = &*self.graph;
+        results.par_extend(tasks.map(|nodes| {
+            let mut found = Found::new(memory, nodes.len())?;
+            for &node in nodes {
+                let row = expand(node, &mut found.items)?;
+                found.push_row(node_map, row)?;
+            }
+            Ok::<_, BuildError>(found)
+        }));
+        check_stop(self.graph.stop)?;
+        for found in results.drain(..) {
+            let added = found.and_then(|found| Ok(self.graph.add_task(found)?));
+            check_stop(self.graph.stop)?;
             added?;
         }
-        graph.poisoned = false;
+        self.graph.poisoned = false;
         Ok(())
     }
 }
 
-impl<'s, N: Node, E: Counted> GraphBuilder<'s, N, E> {
+impl<'s, N: Node, E: Counted, T: Counted> GraphBuilder<'s, N, E, T> {
     /// A graph with only the root. The graph keeps a clone of `memory`, as in [`Graph::explore`].
     ///
     /// # Errors
@@ -451,16 +439,14 @@ impl<'s, N: Node, E: Counted> GraphBuilder<'s, N, E> {
         if limit == 0 {
             return Err(Refusal::TooManyNodes.into());
         }
-        let first = (root, NodeId(0));
         Ok(Self {
             memory: memory.clone(),
             stop,
             nodes: memory.collect([root].into_iter())?,
-            node_map: NodeMap::collect(memory, [first].into_iter())?,
-            edges: ChunkList::new(memory),
-            moves: ChunkList::new(memory),
-            ends: memory.collect([0].into_iter())?,
-            last: first,
+            node_map: NodeMap::collect(memory, [(root, NodeId(0))].into_iter())?,
+            tasks: memory.buffer(0)?,
+            expanded: 0,
+            edge_count: 0,
             limit,
             poisoned: false,
         })
@@ -471,7 +457,7 @@ impl<'s, N: Node, E: Counted> GraphBuilder<'s, N, E> {
     /// # Panics
     ///
     /// Panics if an earlier batch returned an error.
-    pub fn next_batch(&mut self) -> Option<Batch<'_, 's, N, E>> {
+    pub fn next_batch(&mut self) -> Option<Batch<'_, 's, N, E, T>> {
         self.assert_usable();
         (!self.pending().is_empty()).then_some(Batch { graph: self })
     }
@@ -481,27 +467,27 @@ impl<'s, N: Node, E: Counted> GraphBuilder<'s, N, E> {
     }
 
     fn pending(&self) -> &[N] {
-        &self.nodes[self.ends.len() - 1..]
+        &self.nodes[self.expanded..]
     }
 
-    #[inline]
-    fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
-        if self.last.0 != to {
-            self.last = (to, self.find_or_add_node(to)?);
+    /// The order of the calls decides the numbers of the new nodes, so it must be the order of the tasks.
+    fn add_task(&mut self, found: Found<N, E, T>) -> Result<(), Refusal> {
+        let mut new_ids = self.memory.buffer(found.new_nodes.len())?;
+        for &node in &found.new_nodes {
+            new_ids.push(self.find_or_add_node(node)?);
         }
-        let id = EdgeId(next_id(self.edges.count())?);
-        self.edges.push_or_grow(edge)?;
-        Ok((self.last.1, id))
+        self.edge_count += found.edges.len();
+        if let Some(last) = self.edge_count.checked_sub(1) {
+            next_id(last)?;
+        }
+        self.expanded += found.ends.len();
+        Ok(self.tasks.push_or_grow(Numbered { found, new_ids })?)
     }
 
     fn find_or_add_node(&mut self, node: N) -> Result<NodeId, Refusal> {
-        match self.node_map.ids.get(&node) {
-            Some(&id) => Ok(id),
-            None => self.add_node(node),
+        if let Some(&id) = self.node_map.ids.get(&node) {
+            return Ok(id);
         }
-    }
-
-    fn add_node(&mut self, node: N) -> Result<NodeId, Refusal> {
         if self.nodes.len() >= self.limit {
             return Err(Refusal::TooManyNodes);
         }
@@ -511,49 +497,88 @@ impl<'s, N: Node, E: Counted> GraphBuilder<'s, N, E> {
         Ok(id)
     }
 
-    fn push_row(
-        &mut self,
-        row: impl IntoIterator<Item = Outcomes<(N, E)>>,
-    ) -> Result<(), BuildError> {
-        for outcomes in row {
-            // A method that takes `add_edge` as a closure makes small crafts 4 to 5% slower in Chrome.
-            let numbered = match outcomes {
-                Outcomes::Single(a) => Outcomes::Single(self.add_edge(a)?),
-                Outcomes::Worst([a, b]) => Outcomes::Worst([self.add_edge(a)?, self.add_edge(b)?]),
-            };
-            self.moves.push_or_grow(numbered)?;
-        }
-        Ok(self.ends.push_or_grow(self.moves.count())?)
+    /// The same as [`Self::finish`] for edges that refer to items. `number` gets each edge and the number
+    /// of items before the list that the edge refers to.
+    pub fn finish_with_items(
+        mut self,
+        number: impl Fn(E, usize) -> E + Sync,
+    ) -> Result<(Graph<N, E>, Buffer<T>), OutOfMemory>
+    where
+        E: Clone + Send + Sync,
+        T: Clone + Send + Sync,
+    {
+        self.assert_usable();
+        assert!(self.pending().is_empty(), "a node is not expanded");
+        self.nodes.shrink_to_fit();
+        let (edges, (moves, items)) = rayon::join(
+            || self.join_edges(&number),
+            || rayon::join(|| self.join_moves(), || self.join_items()),
+        );
+        let parts = Parts {
+            nodes: self.nodes,
+            node_map: Arc::new(self.node_map),
+            edges: edges?,
+            moves: moves?,
+            memory: self.memory,
+        };
+        let graph = Graph {
+            parts: Arc::new(parts),
+        };
+        Ok((graph, items?))
     }
 
-    fn push_found(&mut self, mut found: Found<N, E>) -> Result<(), BuildError> {
-        let mut new_ids = self.memory.buffer(found.new_nodes.len())?;
-        for &node in &found.new_nodes {
-            new_ids.push(self.find_or_add_node(node)?);
+    fn join_edges(&self, number: impl Fn(E, usize) -> E) -> Result<Buffer<E>, OutOfMemory>
+    where
+        E: Clone,
+    {
+        let mut edges = self.memory.buffer(self.edge_count)?;
+        let mut first_item = 0;
+        for Numbered { found, .. } in &self.tasks {
+            let of_task = found.edges.iter().cloned();
+            edges.extend(of_task.map(|edge| number(edge, first_item)));
+            first_item += found.items.len();
         }
-        let first_edge = self.edges.count();
-        if let Some(last) = found.edges.len().checked_sub(1) {
-            next_id(first_edge + last)?;
-        }
-        self.edges.extend(found.edges.drain(..))?;
-        let mut edges = (first_edge as u32..).map(EdgeId);
-        let first_move = self.moves.count();
-        let numbered = found.moves.iter().map(|&outcomes| {
-            outcomes.map(|target| {
-                let to = match target {
-                    Target::Known(id) => id,
-                    Target::New(index) => new_ids[index as usize],
-                };
-                (to, edges.next().expect("every edge has a number"))
-            })
-        });
-        self.moves.extend(numbered)?;
-        for end in &found.ends {
-            self.ends.push_or_grow(first_move + end)?;
-        }
-        Ok(())
+        Ok(edges)
     }
 
+    fn join_moves(&self) -> Result<NodeMoves, OutOfMemory> {
+        let count = self.tasks.iter().map(|task| task.found.moves.len()).sum();
+        let mut all = self.memory.buffer(count)?;
+        let mut ends = self.memory.buffer(self.nodes.len() + 1)?;
+        ends.push(0);
+        let mut edges = (0..).map(EdgeId);
+        for Numbered { found, new_ids } in &self.tasks {
+            let first_move = all.len();
+            all.extend(found.moves.iter().map(|&outcomes| {
+                outcomes.map(|target| {
+                    let to = match target {
+                        Target::Known(id) => id,
+                        Target::New(index) => new_ids[index as usize],
+                    };
+                    (to, edges.next().expect("every edge has a number"))
+                })
+            }));
+            ends.extend(found.ends.iter().map(|end| first_move + end));
+        }
+        Ok(NodeMoves { all, ends })
+    }
+
+    fn join_items(&self) -> Result<Buffer<T>, OutOfMemory>
+    where
+        T: Clone,
+    {
+        let lists = self.tasks.iter().map(|task| &task.found.items);
+        let mut items = self
+            .memory
+            .buffer(lists.clone().map(|list| list.len()).sum())?;
+        for list in lists {
+            items.extend(list.iter().cloned());
+        }
+        Ok(items)
+    }
+}
+
+impl<N: Node, E: Counted + Clone + Send + Sync> GraphBuilder<'_, N, E> {
     /// # Errors
     ///
     /// Returns [`OutOfMemory`] if the budget has no room for a copy of the edges or the moves.
@@ -561,24 +586,9 @@ impl<'s, N: Node, E: Counted> GraphBuilder<'s, N, E> {
     /// # Panics
     ///
     /// Panics if a node is not expanded, or if a batch returned an error.
-    pub fn finish(mut self) -> Result<Graph<N, E>, OutOfMemory> {
-        self.assert_usable();
-        assert!(self.pending().is_empty(), "a node is not expanded");
-        self.nodes.shrink_to_fit();
-        self.ends.shrink_to_fit();
-        let parts = Parts {
-            nodes: self.nodes,
-            node_map: Arc::new(self.node_map),
-            edges: self.edges.join()?,
-            moves: NodeMoves {
-                all: self.moves.join()?,
-                ends: self.ends,
-            },
-            memory: self.memory,
-        };
-        Ok(Graph {
-            parts: Arc::new(parts),
-        })
+    pub fn finish(self) -> Result<Graph<N, E>, OutOfMemory> {
+        let (graph, _) = self.finish_with_items(|edge, _| edge)?;
+        Ok(graph)
     }
 }
 
@@ -623,15 +633,19 @@ impl<N: Node, E> Graph<N, E> {
         mut expand: impl FnMut(N, &mut Moves<N, E>),
     ) -> Result<Self, BuildError>
     where
-        E: Counted + PartialEq,
+        E: Counted + Clone + PartialEq + Send + Sync,
     {
         let mut graph = GraphBuilder::new(root, limit, memory, stop)?;
-        let mut found = Moves(Vec::new());
-        while let Some(&node) = graph.pending().first() {
-            expand(node, &mut found);
-            let result = graph.push_row(found.0.drain(..));
-            check_stop(stop)?;
-            result?;
+        let mut row = Moves(Vec::new());
+        while !graph.pending().is_empty() {
+            let nodes = graph.pending().len().min(EXPAND_CHUNK);
+            let mut found = Found::new(memory, nodes)?;
+            for &node in &graph.pending()[..nodes] {
+                expand(node, &mut row);
+                check_stop(stop)?;
+                found.push_row(&graph.node_map, row.0.drain(..))?;
+            }
+            graph.add_task(found)?;
         }
         Ok(graph.finish()?)
     }
@@ -805,29 +819,15 @@ impl<N: Node, E> Graph<N, E> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChunkList, EdgeId, GraphBuilder, MemoryBudget, NodeId, Outcomes, Refusal};
-
-    #[test]
-    fn the_edge_count_must_fit_after_insertion() {
-        let memory = MemoryBudget::new(1 << 10);
-        let stop = crate::AtomicFlag::new();
-        let mut graph = GraphBuilder::new((), 1, &memory, &stop).unwrap();
-        // Unit edges let us exercise the actual limit without allocating storage for them.
-        let edges = memory.zeroed(u32::MAX as usize - 1).unwrap();
-        graph.edges = ChunkList::with_chunk(&memory, edges);
-        let edge = ((), ());
-        assert_eq!(graph.add_edge(edge), Ok((NodeId(0), EdgeId(u32::MAX - 1))));
-        assert_eq!(graph.add_edge(edge), Err(Refusal::TooLarge));
-    }
+    use super::{GraphBuilder, MemoryBudget, Outcomes, Refusal};
 
     #[test]
     fn the_edges_of_a_batch_must_fit() {
-        let memory = MemoryBudget::new(1 << 10);
+        let memory = MemoryBudget::unlimited();
         let stop = crate::AtomicFlag::new();
         for (count, expected) in [(1, Ok(())), (2, Err(Refusal::TooLarge.into()))] {
             let mut graph = GraphBuilder::new(0, 2, &memory, &stop).unwrap();
-            let edges = memory.zeroed(u32::MAX as usize - 1).unwrap();
-            graph.edges = ChunkList::with_chunk(&memory, edges);
+            graph.edge_count = u32::MAX as usize - 1;
             let batch = graph.next_batch().unwrap();
             let moves = |_| (0..count).map(|to| Outcomes::Single((to, ())));
             assert_eq!(batch.expand(moves), expected);
