@@ -110,7 +110,7 @@ fn solve(&mut self) -> Result<Solution, NoAnswer> {
                 }
             }
         }
-        if self.run_cutting_planes(steps)? == Verdict::Impossible {
+        if self.check_length(steps)? == Verdict::Impossible {
             previous = None;
             continue;
         }
@@ -135,7 +135,7 @@ exhausted, so a faster macro at that length can still win.
 #### Record the transitions
 
 Usually the demand is progress and the reward is quality. Horizon can
-also demand quality and maximize progress. The [projection](../raphael-solver/src/tropical/horizon/lagrangian_bound/translation.rs)
+also demand quality and maximize progress. The [projection](../raphael-solver/src/tropical/horizon/lagrangian_bound/steps.rs)
 chooses which quantity to subtract from the demand. The same recurrence
 handles both choices.
 
@@ -158,7 +158,7 @@ pub(super) fn reward_in_exact_steps(
 }
 ```
 
-[Horizon's graph](../raphael-solver/src/tropical/horizon/lagrangian_bound/template_graph.rs)
+[Horizon's graph](../raphael-solver/src/tropical/horizon/lagrangian_bound/steps.rs)
 groups different ways of taking a step. All tables at different prices
 can share the resulting layout.
 
@@ -205,7 +205,7 @@ transitions. Each table owns its weights and cells.
 
 #### Read eight bounds
 
-[Horizon](../raphael-solver/src/tropical/horizon/lagrangian_bound/completion_bound.rs) resolves
+[Horizon](../raphael-solver/src/tropical/horizon/lagrangian_bound/mod.rs) resolves
 places for the two layouts and each possible loss when it freezes the
 lookup. One place can be reused across prices within its layout.
 

@@ -1,4 +1,4 @@
-//! An upper bound on the reward over all lengths, by the cutting-plane method on merged states.
+//! The relaxation for macros of any length, on merged states.
 //!
 //! States that differ only in the turns left of Waste Not, Innovation or Veneration, or only in
 //! whether Poor can hit, form a class. A class has the moves of all its states, so every legal
@@ -6,31 +6,22 @@
 //! holds after it divided by what it held before. Unused resources have nonnegative value, so the
 //! longest walk at any multipliers at which no repair gains anything is an upper bound.
 use super::{
-    template_graph::{AFTER_NORMAL, TemplateGraph},
-    translation::{Missing, ResourceChange, held_by_state},
+    cutting_planes::ExactMultipliers,
+    steps::{AFTER_NORMAL, ResourceChange, TemplateGraph, held_by_state},
 };
-use crate::{
-    AtomicFlag, SolverException,
-    tropical::{
-        polyfill::{PERFECTION_UNITS, Repair},
-        template_graph::Template,
-    },
-};
+use crate::tropical::{polyfill::PERFECTION_UNITS, template_graph::Template};
 use dp_tables::Outcomes;
 use raphael_sim::*;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use tropical_algebra::{
-    Monomial,
-    master_problem::{MasterProblem, MasterSolution, Unsolved},
-};
+use tropical_algebra::{Monomial, master_problem::Unsolved};
 
 /// The coefficient is the reward. The variables are in the order of the constants below.
-type Holdings = Monomial<9>;
-const CP: Holdings = Holdings::variable(0);
-const DURABILITY: Holdings = Holdings::variable(1);
+pub(super) type Holdings = Monomial<9>;
+pub(super) const CP: Holdings = Holdings::variable(0);
+pub(super) const DURABILITY: Holdings = Holdings::variable(1);
 /// The demand that is covered beyond that of the craft.
-const GAIN: Holdings = Holdings::variable(2);
+pub(super) const GAIN: Holdings = Holdings::variable(2);
 const STEADY_HAND: Holdings = Holdings::variable(3);
 const HEART_AND_SOUL: Holdings = Holdings::variable(4);
 const QUICK_INNOVATION: Holdings = Holdings::variable(5);
@@ -163,59 +154,24 @@ fn holdings(change: &ResourceChange, gain: u16) -> Holdings {
     Holdings::new(change.reward, powers)
 }
 
-/// With a `u32` denominator, the product with an `i32` always fits in an `i64`.
-#[derive(Clone, Copy)]
-struct ExactMultipliers {
-    values: [u32; 9],
-    denominator: u32,
-}
-
-impl ExactMultipliers {
-    fn in_lowest_terms(solution: &MasterSolution<9>) -> Result<Self, Unsolved> {
-        let common = (solution.multipliers.into_iter()).fold(solution.denominator, gcd);
-        let mut multipliers = Self {
-            values: [0; 9],
-            denominator: u32::try_from(solution.denominator / common)?,
-        };
-        for (value, numerator) in multipliers.values.iter_mut().zip(solution.multipliers) {
-            *value = u32::try_from(numerator / common)?;
-        }
-        Ok(multipliers)
-    }
-
-    /// The value of `holdings` times the denominator.
-    fn value(&self, holdings: Holdings) -> Result<i64, Unsolved> {
-        let mut value = i64::from(holdings.coefficient) * i64::from(self.denominator);
-        for (power, multiplier) in holdings.powers.into_iter().zip(self.values) {
-            value = add(value, i64::from(power) * i64::from(multiplier))?;
-        }
-        Ok(value)
-    }
-}
-
-fn add(a: i64, b: i64) -> Result<i64, Unsolved> {
+pub(super) fn add(a: i64, b: i64) -> Result<i64, Unsolved> {
     a.checked_add(b).ok_or(Unsolved)
 }
 
-fn mul(a: Holdings, b: Holdings) -> Result<Holdings, Unsolved> {
+pub(super) fn mul(a: Holdings, b: Holdings) -> Result<Holdings, Unsolved> {
     a.checked_mul(b).ok_or(Unsolved)
 }
-
-/// A proof that no macro of any length reaches max quality with the settings of the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Unreachable(());
 
 /// On a small graph, starting threads takes longer than the work.
 const CLASSES_PER_TASK: usize = 256;
 
 /// The memory budget does not count the classes. `NODE_LIMIT` keeps them small.
-pub(super) struct StateSpaceRelaxation<'a> {
-    graph: &'a TemplateGraph,
+pub(super) struct StateSpaceRelaxation {
     moves: Vec<Vec<Move>>,
 }
 
-impl<'a> StateSpaceRelaxation<'a> {
-    pub(super) fn new(graph: &'a TemplateGraph) -> Self {
+impl StateSpaceRelaxation {
+    pub(super) fn new(graph: &TemplateGraph) -> Self {
         let partition = Partition::new(graph);
         let keys = &partition.keys;
         let free = |child| Move {
@@ -258,68 +214,14 @@ impl<'a> StateSpaceRelaxation<'a> {
             let weaker = key.weaker().filter_map(|key| partition.ids.get(&key));
             moves.extend(weaker.map(|&child| free(child)));
         }
-        Self { graph, moves }
-    }
-
-    pub(super) fn prove_max_quality_unreachable(
-        &self,
-        stop: &AtomicFlag,
-    ) -> Result<Option<Unreachable>, SolverException> {
-        // An error means that no multipliers satisfy the cuts or that a number does not fit.
-        // Neither excludes max quality.
-        let proof = self.search(stop).unwrap_or(None);
-        if proof.is_none() && stop.is_set() {
-            return Err(SolverException::Interrupted);
-        }
-        Ok(proof)
-    }
-
-    fn search(&self, stop: &AtomicFlag) -> Result<Option<Unreachable>, Unsolved> {
-        let model = &self.graph.model;
-        let sim = &model.settings.simulator_settings;
-        let Missing { demand, reward } = model.roles.missing_at_start(sim);
-        let mut master = MasterProblem::new();
-        // The graph has no moves for repairs, so the dual function is an upper bound only if no
-        // repair gains anything at the multipliers.
-        for repair in Repair::options(sim).into_iter().flatten() {
-            let repair = DURABILITY.powi(repair.units) / CP.powi(repair.cp);
-            master = master.with_feasibility_cut(repair)?;
-        }
-        let start = start(sim) / GAIN.powi(demand);
-        while !stop.is_set() {
-            let solution = master.solution();
-            let target = i128::from(reward) * i128::from(solution.denominator);
-            if i128::from(solution.objective) >= target {
-                return Ok(None);
-            }
-            let multipliers = ExactMultipliers::in_lowest_terms(&solution)?;
-            match self.solve_subproblem(&multipliers)? {
-                LongestWalk::Finite { value, walk } => {
-                    let dual_function = add(value, multipliers.value(start)?)?;
-                    if dual_function < i64::from(reward) * i64::from(multipliers.denominator) {
-                        return Ok(Some(Unreachable(())));
-                    }
-                    master = master.with_optimality_cut(mul(start, walk)?)?;
-                }
-                LongestWalk::Unbounded { cycles } => {
-                    for cycle in cycles {
-                        if stop.is_set() {
-                            return Ok(None);
-                        }
-                        // An earlier cut can already rule out this cycle, and every cut makes the
-                        // later ones slower.
-                        if master.solution().violates(cycle) {
-                            master = master.with_feasibility_cut(cycle)?;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(None)
+        Self { moves }
     }
 
     /// The longest walk from the first class, by value iteration.
-    fn solve_subproblem(&self, multipliers: &ExactMultipliers) -> Result<LongestWalk, Unsolved> {
+    pub(super) fn solve_subproblem(
+        &self,
+        multipliers: &ExactMultipliers,
+    ) -> Result<LongestWalk, Unsolved> {
         let weights = self
             .moves
             .par_iter()
@@ -365,7 +267,7 @@ impl<'a> StateSpaceRelaxation<'a> {
 }
 
 /// Without a limit on the steps, a cycle that gains value makes the walk unbounded.
-enum LongestWalk {
+pub(super) enum LongestWalk {
     /// The value is times the denominator of the multipliers.
     Finite {
         value: i64,
@@ -404,7 +306,7 @@ fn find_cycles(best: &[Option<Move>]) -> Result<Vec<Holdings>, Unsolved> {
     Ok(cycles)
 }
 
-fn start(sim: &Settings) -> Holdings {
+pub(super) fn start(sim: &Settings) -> Holdings {
     let state = SimulationState::new(sim);
     let [cp, mut units, 0, heart_and_soul] = held_by_state(state, 1).powers else {
         unreachable!("a state holds no waits");
@@ -417,10 +319,6 @@ fn start(sim: &Settings) -> Holdings {
         * HEART_AND_SOUL.powi(heart_and_soul)
         * STEADY_HAND.powi(sim.stellar_steady_hand_charges.into())
         * QUICK_INNOVATION.powi(state.effects.quick_innovation_available().into())
-}
-
-fn gcd(a: i64, b: i64) -> i64 {
-    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 #[cfg(test)]

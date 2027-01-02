@@ -1,9 +1,10 @@
-//! The subproblem of the relaxation at fixed multipliers: the best walk of each length.
+//! The subproblem of the relaxation: the best macro of each length if the multipliers are the
+//! prices of the resources. A macro is a walk in the `TemplateGraph`.
 use super::{
-    multipliers::{Cut, Multipliers, NO_WALK, UNIT},
-    template_graph::{Places, TemplateGraph},
-    translation::{
-        Resources, held_by_state, held_in_effects, optional_perfection, perfection_index,
+    cutting_planes::{Cut, Multipliers, NO_WALK, UNIT},
+    steps::{
+        AFTER_NORMAL, Missing, Places, Resources, TemplateGraph, held_by_state, held_in_effects,
+        optional_perfection, perfection_index,
     },
 };
 use crate::tropical::{SolveContext, template_graph::Template};
@@ -147,4 +148,19 @@ pub(super) struct Root {
     pub(super) demand: i32,
     /// In units of `1 / UNIT`.
     pub(super) target: i32,
+}
+
+impl Root {
+    pub(super) fn new(graph: &TemplateGraph) -> Self {
+        let sim = &graph.settings.simulator_settings;
+        let Missing { demand, reward } = graph.roles.missing_at_start(sim);
+        Self {
+            state: SimulationState::new(sim),
+            places: graph
+                .find(Effects::initial(sim), AFTER_NORMAL)
+                .expect("the graph has its root"),
+            demand,
+            target: reward * UNIT,
+        }
+    }
 }

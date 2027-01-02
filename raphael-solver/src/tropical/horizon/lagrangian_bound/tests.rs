@@ -3,14 +3,14 @@ use crate::tropical::{
     CheckedSettings, ProgressReporter,
     bound_table::FrozenBound,
     horizon::{
+        DEFAULT_HORIZON,
         lagrangian_bound::{
-            multipliers::{Cut, DualDomain, NO_WALK, UNIT, tests::solution},
-            subproblem::{Root, Subproblem},
-            template_graph::{
-                AFTER_NORMAL, Edge, UNRELIABLE_LEVELS,
+            cutting_planes::{Cut, DualDomain, Multipliers, NO_WALK, tests::solution},
+            steps::{
+                optional_perfection,
                 tests::{graph, pairs},
             },
-            translation::{Missing, optional_perfection},
+            subproblem::{Root, Subproblem},
         },
         pareto_front::Label,
     },
@@ -25,7 +25,7 @@ use crate::{
 };
 use dp_tables::Outcomes;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
-use raphael_sim::{Action, ActionMask, Effects, SimulationState};
+use raphael_sim::{Action, ActionMask, SimulationState};
 use rustc_hash::FxHashMap;
 
 impl LagrangianBound {
@@ -40,27 +40,15 @@ impl LagrangianBound {
 
 fn solve(g: &TemplateGraph, multipliers: Multipliers, length: u8) -> Subproblem {
     let stop = AtomicFlag::new();
-    let context =
-        SolveContext::new(*g.model.settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let context = SolveContext::new(*g.settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut subproblem = Subproblem::new(g, multipliers).unwrap();
     subproblem.solve_to(&context, length).unwrap();
     subproblem
 }
 
-fn craft_root(g: &TemplateGraph) -> Root {
-    let sim = &g.model.settings.simulator_settings;
-    let Missing { demand, reward } = g.model.roles.missing_at_start(sim);
-    Root {
-        state: SimulationState::new(sim),
-        places: g.find(Effects::initial(sim), AFTER_NORMAL).unwrap(),
-        demand,
-        target: reward * UNIT,
-    }
-}
-
 /// The values of length `k` for every node and every demand.
 fn values(g: &TemplateGraph, subproblem: &Subproblem, k: u8) -> Vec<i32> {
-    let demands = 0..=craft_root(g).demand;
+    let demands = 0..=Root::new(g).demand;
     let nodes = g.graph.nodes().map(|(node, _)| {
         let node = g.graph.find(node).unwrap();
         let place = g.shape_for(subproblem.multipliers).place(node).unwrap();
@@ -124,22 +112,25 @@ fn drop_the_oldest_subproblem_only_when_a_length_needs_its_memory() {
     let stop = AtomicFlag::new();
     let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let multipliers = |cp| Multipliers::unchecked([cp, 0, 0, 0]);
-    let mut dual = LagrangianDual::new(g, SubproblemLimits::for_lengths(203).unwrap()).unwrap();
+    let mut planes = CuttingPlanes::new(g, SubproblemLimits::for_lengths(203).unwrap()).unwrap();
     for cp in 0..6 {
-        dual.add_subproblem(multipliers(cp)).unwrap();
+        planes.add_subproblem(multipliers(cp)).unwrap();
     }
     // Six subproblems of 33 lengths fit in 203 lengths. Six of 34 do not.
     for (end, oldest) in [(30, 0), (32, 0), (33, 1), (39, 1), (40, 2)] {
-        dual.solve_subproblems_freeing_oldest(&context, end)
-            .unwrap();
+        planes.solve_all_freeing_oldest(&context, end).unwrap();
         assert!(
-            dual.subproblems
+            planes
+                .subproblems
                 .iter()
                 .map(|t| t.multipliers)
                 .eq((oldest..6).map(multipliers))
         );
-        for subproblem in &dual.subproblems {
-            assert_eq!(length_count(&dual.graph, subproblem), usize::from(end) + 1);
+        for subproblem in &planes.subproblems {
+            assert_eq!(
+                length_count(&planes.graph, subproblem),
+                usize::from(end) + 1
+            );
         }
     }
 }
@@ -168,11 +159,11 @@ fn freed_lengths_do_not_change_the_bound() {
         for horizon in (14..=16).filter_map(NonZeroU8::new) {
             let mut expected = full.prepare(&context, horizon).unwrap();
             let mut layers = freed.prepare(&context, horizon).unwrap();
-            let [dual, all] = [&layers.bound.dual, &expected.bound.dual];
-            for (subproblem, expected) in dual.subproblems.iter().zip(&all.subproblems) {
+            let [planes, all] = [&layers.bound.planes, &expected.bound.planes];
+            for (subproblem, expected) in planes.subproblems.iter().zip(&all.subproblems) {
                 for k in 0..horizon.get() {
                     let expected = values(&all.graph, expected, k);
-                    assert_eq!(values(&dual.graph, subproblem, k), expected);
+                    assert_eq!(values(&planes.graph, subproblem, k), expected);
                 }
             }
             for steps_left in (1..=horizon.get()).rev().filter_map(NonZeroU8::new) {
@@ -181,10 +172,10 @@ fn freed_lengths_do_not_change_the_bound() {
                 layers.shorten_to(steps_left);
                 layers.free_unused_lengths();
                 let layer = layers.layer_bound();
-                let dual = &layer.bound.dual;
-                for subproblem in &dual.subproblems {
+                let planes = &layer.bound.planes;
+                for subproblem in &planes.subproblems {
                     assert_eq!(
-                        length_count(&dual.graph, subproblem),
+                        length_count(&planes.graph, subproblem),
                         steps_left.get().into()
                     );
                 }
@@ -222,16 +213,16 @@ fn unused_lengths_are_freed_before_a_subproblem() {
     let mut bound = LagrangianBound::without_contour(&context, Requirement::Quality).unwrap();
     let subproblems = [0, 100].map(|cp| {
         let multipliers = Multipliers::unchecked([cp, 0, 0, 0]);
-        solve(&bound.dual.graph, multipliers, 8)
+        solve(&bound.planes.graph, multipliers, 8)
     });
-    bound.dual.subproblems = subproblems.into();
+    bound.planes.subproblems = subproblems.into();
     let mut layers = bound.prepare(&context, 9.try_into().unwrap()).unwrap();
     layers.shorten_to(7.try_into().unwrap());
     for sizes in [&[7, 7][..], &[7]] {
         assert_eq!(layers.free_unused_lengths_or_oldest_subproblem(), Ok(()));
-        let dual = &layers.bound.dual;
-        let counts = dual.subproblems.iter();
-        let counts = counts.map(|subproblem| length_count(&dual.graph, subproblem));
+        let planes = &layers.bound.planes;
+        let counts = planes.subproblems.iter();
+        let counts = counts.map(|subproblem| length_count(&planes.graph, subproblem));
         assert!(counts.eq(sizes.iter().copied()));
     }
     assert_eq!(
@@ -274,7 +265,7 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
     ] {
         for multipliers in [Multipliers::ZERO, Multipliers::unchecked([100, 0, 50, 70])] {
             let g = graph(s, requirement);
-            let root = craft_root(&g);
+            let root = Root::new(&g);
             let shared = solve(&g, multipliers, 6);
             let mut without = graph(s, requirement);
             without.free_durability = without.exact.stand_in(|node| *node).unwrap();
@@ -293,7 +284,7 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
                 let a = shared.cut_of_longest_walk(&g, Root { demand, ..root }, k);
                 let full_root = Root {
                     demand,
-                    ..craft_root(&without)
+                    ..Root::new(&without)
                 };
                 assert_eq!(
                     a,
@@ -369,7 +360,7 @@ fn resources_include_only_effects_that_the_state_has() {
 
 /// Compute every value again from the changes of each move.
 fn scalar_check(subproblem: &Subproblem, g: &TemplateGraph) {
-    let width = craft_root(g).demand as usize + 1;
+    let width = Root::new(g).demand as usize + 1;
     let ids: FxHashMap<Template, usize> =
         (g.graph.nodes().map(|(&node, _)| node)).zip(0..).collect();
     let lengths: Vec<_> = (0..=6).map(|k| values(g, subproblem, k)).collect();
@@ -456,7 +447,7 @@ fn subproblems_match_the_changes_one_at_a_time_and_attaining_walks() {
                 delayed.table.filled_cells()
             );
         }
-        let root = craft_root(&g);
+        let root = Root::new(&g);
         for (k, demand) in (1..=6).flat_map(|k| (0..=root.demand).map(move |d| (k, d))) {
             let root = Root { demand, ..root };
             let cut = subproblem.cut_of_longest_walk(&g, root, k);
@@ -493,11 +484,11 @@ impl Check<'_> {
         if let Some(quality) = best
             && self.g.find(state.effects, first.0).is_some()
         {
-            let model = &self.g.model;
-            let demand = model.progress_needed(state.effects) - i32::from(state.progress);
+            let g = self.g;
+            let demand = g.progress_needed(state.effects) - i32::from(state.progress);
             // In the transposed table this exact suffix certifies that
             // the progress demand can be met at any smaller quality target.
-            let q = if model.roles.requirement == Requirement::Quality {
+            let q = if g.roles.requirement == Requirement::Quality {
                 self.settings.max_quality().min(quality)
             } else {
                 quality
@@ -505,7 +496,7 @@ impl Check<'_> {
             for (unreliable_level, more) in [first, second] {
                 let places = self.g.find(state.effects, unreliable_level).unwrap();
                 let missing = (i32::from(q) - i32::from(state.quality) - more).max(0);
-                let Missing { demand, reward } = model.roles.missing(demand.max(0), missing);
+                let Missing { demand, reward } = g.roles.missing(demand.max(0), missing);
                 for subproblem in self.subproblems {
                     assert!(
                         subproblem.completion_bound(state, k, places, demand) >= reward * UNIT,
@@ -658,13 +649,13 @@ fn upper_agrees_with_every_subproblem_when_heart_and_soul_has_a_multiplier() {
             let multipliers = domain.nearest_multipliers(&solution(x, 1)).unwrap();
             solve(&g, multipliers, 8)
         });
-        let mut dual = LagrangianDual::new(g, SubproblemLimits::for_lengths(203).unwrap()).unwrap();
-        dual.subproblems = subproblems.into();
+        let mut planes =
+            CuttingPlanes::new(g, SubproblemLimits::for_lengths(203).unwrap()).unwrap();
+        planes.subproblems = subproblems.into();
         let mut bound = LagrangianBound {
-            dual,
-            spent_work: CellUpdates::default(),
+            planes,
             candidate_lengths: 1..=9,
-            stopped: Stopped::GapClosed,
+            contour_is_cheaper: false,
         };
         let stop = AtomicFlag::new();
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
@@ -753,7 +744,7 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
         let mut bound = LagrangianBound::without_contour(&context, requirement).unwrap();
         assert!(bound.candidate_lengths.contains(&steps.get()));
         // Also check the subproblems that this adds.
-        let check = bound.run_cutting_planes(&context, steps, CellUpdates(u64::MAX));
+        let check = bound.check_length(&context, steps, CellUpdates(u64::MAX));
         assert!(check == Ok(Verdict::Unknown));
         let mut layers = bound.prepare(&context, steps).ok().unwrap();
         let mut state = SimulationState::new(sim);
@@ -784,34 +775,35 @@ fn chosen_multipliers_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macr
         let mut bound = LagrangianBound::without_contour(&context, requirement).unwrap();
         for steps in bound.first_length()..=total {
             bound
-                .dual
-                .solve_subproblems_freeing_oldest(&context, steps)
+                .planes
+                .solve_all_freeing_oldest(&context, steps)
                 .unwrap();
             let upper = |bound: &LagrangianBound| {
-                let dual = &bound.dual;
-                let subproblems = dual.subproblems.iter();
+                let planes = &bound.planes;
+                let subproblems = planes.subproblems.iter();
                 subproblems
-                    .map(|subproblem| subproblem.dual_function(dual.root, steps))
+                    .map(|subproblem| subproblem.dual_function(planes.root, steps))
                     .min()
             };
-            let (before, count) = (upper(&bound), bound.dual.subproblems.len());
-            let work = bound.dual.subproblem_work(steps);
+            let (before, count) = (upper(&bound), bound.planes.subproblems.len());
+            let work = bound.planes.subproblem_work(steps);
             let length = NonZeroU8::new(steps).unwrap();
             for affordable in [0, 20] {
-                let limit = CellUpdates(bound.spent_work.0 + affordable * work.0 + work.0 - 1);
-                let check = bound.run_cutting_planes(&context, length, limit).unwrap();
-                assert!(bound.spent_work <= limit);
-                assert!(bound.dual.subproblems.len() <= count.max(LEAST_SUBPROBLEMS_IN_SEARCH));
+                let limit =
+                    CellUpdates(bound.planes.spent_work.0 + affordable * work.0 + work.0 - 1);
+                let check = bound.check_length(&context, length, limit).unwrap();
+                assert!(bound.planes.spent_work <= limit);
+                assert!(bound.planes.subproblems.len() <= count.max(3));
                 assert!(steps < total || check == Verdict::Unknown, "{actions:?}");
                 if affordable == 0 {
                     assert_eq!(
-                        (upper(&bound), bound.dual.subproblems.len()),
+                        (upper(&bound), bound.planes.subproblems.len()),
                         (before, count)
                     );
                 } else {
                     assert_eq!(
                         check == Verdict::Impossible,
-                        bound.dual.at_length(steps).rules_out()
+                        (bound.planes.upper_bound(steps) < bound.planes.root.target)
                     );
                 }
             }
@@ -820,10 +812,10 @@ fn chosen_multipliers_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macr
         }
         // `build` excluded this length. Keep only a subproblem that does not exclude it.
         let shorter = NonZeroU8::new(bound.first_length() - 1).unwrap();
-        let subproblem = solve(&bound.dual.graph, Multipliers::ZERO, shorter.get());
-        bound.dual.subproblems = vec![subproblem];
-        if !bound.dual.at_length(shorter.get()).rules_out() {
-            let check = bound.run_cutting_planes(&context, shorter, CellUpdates(u64::MAX));
+        let subproblem = solve(&bound.planes.graph, Multipliers::ZERO, shorter.get());
+        bound.planes.subproblems = vec![subproblem];
+        if bound.planes.upper_bound(shorter.get()) >= bound.planes.root.target {
+            let check = bound.check_length(&context, shorter, CellUpdates(u64::MAX));
             assert!(check == Ok(Verdict::Impossible));
             excluded += 1;
         }

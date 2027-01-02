@@ -1,7 +1,9 @@
 use super::*;
 use crate::SolverSettings;
-use crate::tropical::{horizon::reward_in_exact_steps, tests::settings};
-use raphael_sim::{Condition, SimulationState, SpecialQualityState};
+use crate::tropical::{
+    horizon::reward_in_exact_steps, template_graph::check_buffs_to_play, tests::settings,
+};
+use raphael_sim::{ActionMask, Condition, SimulationState, SpecialQualityState};
 
 pub(in crate::tropical::horizon::lagrangian_bound) fn graph(
     s: SolverSettings,
@@ -146,4 +148,51 @@ fn a_touch_has_the_outcomes_of_both_conditions() {
         checked += 1;
     }
     assert!(checked > 10);
+}
+
+#[test]
+fn buffs_to_play_have_the_best_steps() {
+    for requirement in [Requirement::Progress, Requirement::Quality] {
+        for backload_progress in [false, true] {
+            let mut sim = settings(&[]).simulator_settings;
+            sim.allowed_actions = ActionMask::all().remove(Action::TrainedPerfection);
+            sim.stellar_steady_hand_charges = 1;
+            sim.backload_progress = backload_progress;
+            let roles = Roles::new(&sim, requirement);
+            let initial = Effects::initial(&sim);
+            check_buffs_to_play(
+                sim,
+                |craft| roles.reduce(craft),
+                |buffs| [Roles::buffs_to_play(buffs, initial)],
+            );
+        }
+    }
+}
+
+#[test]
+fn projection_matches_integer_division() {
+    for requirement in [Requirement::Progress, Requirement::Quality] {
+        for base in [1, 7, 100, 333, 1999, 2000] {
+            let mut sim = settings(&[Action::BasicSynthesis]).simulator_settings;
+            (sim.base_progress, sim.base_quality) = (base, base);
+            let roles = Roles::new(&sim, requirement);
+            for amount in 0..=2 * u32::from(u16::MAX) {
+                let expected = (amount * 20).div_ceil(3 * u32::from(base)) as i32;
+                let Missing { demand, reward } = match requirement {
+                    Requirement::Progress => roles.missing(amount as i32, 5),
+                    Requirement::Quality => roles.missing(5, amount as i32),
+                };
+                assert_eq!((demand, reward), (expected, 5));
+            }
+        }
+    }
+}
+
+#[test]
+fn durability_units_round_up() {
+    for durability in 0..=i32::from(u16::MAX) {
+        let expected = (durability as u32).div_ceil(5) as i32;
+        let units = durability_units(durability);
+        assert!(units == expected || (durability >= 43_688 && units == expected + 1));
+    }
 }

@@ -1,12 +1,13 @@
 use super::*;
 use crate::{
-    SolverSettings,
+    AtomicFlag, SolverException, SolverSettings,
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     tropical::{
         horizon::{
             lagrangian_bound::{
                 Requirement,
-                template_graph::{self, tests::graph},
+                cutting_planes::prove_max_quality_unreachable,
+                steps::{self, tests::graph},
             },
             tests::random_craft,
         },
@@ -14,6 +15,7 @@ use crate::{
     },
 };
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+use tropical_algebra::master_problem::MasterSolution;
 
 const ACTIONS: [Action; 16] = [
     Action::BasicTouch,
@@ -53,7 +55,7 @@ fn random_settings(rng: &mut StdRng) -> SolverSettings {
 /// Whether `StateSpaceRelaxation` excludes the progress and the quality of `s`.
 fn excluded(s: SolverSettings, requirement: Requirement) -> bool {
     let g = graph(s, requirement);
-    let proof = StateSpaceRelaxation::new(&g).prove_max_quality_unreachable(&AtomicFlag::new());
+    let proof = prove_max_quality_unreachable(&g, &AtomicFlag::new());
     proof.unwrap().is_some()
 }
 
@@ -136,7 +138,7 @@ fn an_interrupted_check_excludes_nothing() {
     let stop = AtomicFlag::new();
     stop.set();
     assert_eq!(
-        StateSpaceRelaxation::new(&g).prove_max_quality_unreachable(&stop),
+        prove_max_quality_unreachable(&g, &stop),
         Err(SolverException::Interrupted)
     );
 }
@@ -153,7 +155,7 @@ fn adversarial_mode_has_the_moves_of_normal_mode() {
         let [normal, adversarial] = [false, true].map(|adversarial| {
             s.simulator_settings.adversarial = adversarial;
             let g = graph(s, requirement);
-            pairs += template_graph::tests::pairs(&g);
+            pairs += steps::tests::pairs(&g);
             let keys = Partition::new(&g).keys;
             let moves = StateSpaceRelaxation::new(&g)
                 .moves
@@ -184,7 +186,7 @@ fn fewer_moves_do_not_lower_the_value() {
         let partition = Partition::new(&g);
         let moves = partition.moves().into_iter().map(Iterator::collect);
         let moves = moves.collect();
-        let all = StateSpaceRelaxation { graph: &g, moves };
+        let all = StateSpaceRelaxation { moves };
         let count =
             |classes: &StateSpaceRelaxation| classes.moves.iter().map(Vec::len).sum::<usize>();
         fewer += usize::from(count(&kept) < count(&all));
@@ -220,13 +222,11 @@ fn fewer_moves_do_not_lower_the_value() {
 
 #[test]
 fn a_cycle_that_breaks_even_is_bounded() {
-    let g = graph(settings(&[]), Requirement::Progress);
     let gain = Move {
         child: 0,
         change: Holdings::new(10, [0; 9]) / CP.powi(7),
     };
     let classes = StateSpaceRelaxation {
-        graph: &g,
         moves: vec![vec![gain]],
     };
     let longest_walk = |cp| {
@@ -272,7 +272,6 @@ fn numbers_that_do_not_fit_are_errors() {
         values: [u32::MAX; 9],
         denominator: u32::MAX,
     };
-    let g = graph(settings(&[]), Requirement::Progress);
     // Class 0 leads to class 1, which leads to class 2. The value of class 0 is the first sum
     // that does not fit.
     for (coefficient, sum_fits) in [(i32::MAX, true), (i32::MIN, false)] {
@@ -282,7 +281,6 @@ fn numbers_that_do_not_fit_are_errors() {
         assert!(mul(change, change).is_err());
         let to = |child| vec![Move { child, change }];
         let classes = StateSpaceRelaxation {
-            graph: &g,
             moves: vec![to(1), to(2), Vec::new()],
         };
         assert_eq!(
