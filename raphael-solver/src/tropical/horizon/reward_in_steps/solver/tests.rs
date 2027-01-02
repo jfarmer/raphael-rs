@@ -6,16 +6,19 @@ use crate::tropical::{
         pareto_front::Label,
         reward_in_exact_steps,
         reward_in_steps::{
-            prices::tests::solution,
+            price_table::{PriceTable, Root},
+            prices::{NO_WALK, PriceDomain, UNIT, tests::solution},
             remaining_steps::Child,
+            state::{Projection, Term, optional_perfection},
             template_graph::{
-                UNRELIABLE_LEVELS,
+                AFTER_NORMAL, Edge, UNRELIABLE_LEVELS,
                 tests::{graph, pairs},
             },
         },
     },
     shared_action::SharedAction,
     state_block::StateBlock,
+    template_graph::Template,
     tests::settings,
 };
 use crate::{
@@ -24,7 +27,7 @@ use crate::{
 };
 use dp_tables::Outcomes;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
-use raphael_sim::{Action, ActionMask};
+use raphael_sim::{Action, ActionMask, Effects, SimulationState};
 use rustc_hash::FxHashMap;
 
 impl RewardInSteps {

@@ -3,6 +3,8 @@
 //! legal suffix maps to a walk that covers both deficits, so its value at any prices is an upper
 //! bound.
 mod buff_classes;
+mod price_table;
+mod price_tables;
 mod prices;
 mod remaining_steps;
 mod solver;
