@@ -6,8 +6,8 @@
 //! holds after it divided by what it held before. Unused resources have nonnegative value, so the
 //! longest walk at any multipliers at which no repair gains anything is an upper bound.
 use super::{
-    state::{Missing, ResourceChange, budget},
     template_graph::{AFTER_NORMAL, TemplateGraph},
+    translation::{Missing, ResourceChange, held_by_state},
 };
 use crate::{
     AtomicFlag, SolverException,
@@ -277,7 +277,7 @@ impl<'a> StateSpaceRelaxation<'a> {
     fn search(&self, stop: &AtomicFlag) -> Result<Option<Unreachable>, Unsolved> {
         let model = &self.graph.model;
         let sim = &model.settings.simulator_settings;
-        let Missing { demand, reward } = model.terms.missing_at_start(sim);
+        let Missing { demand, reward } = model.roles.missing_at_start(sim);
         let mut master = MasterProblem::new();
         // The graph has no moves for repairs, so the dual function is an upper bound only if no
         // repair gains anything at the multipliers.
@@ -406,7 +406,7 @@ fn find_cycles(best: &[Option<Move>]) -> Result<Vec<Holdings>, Unsolved> {
 
 fn start(sim: &Settings) -> Holdings {
     let state = SimulationState::new(sim);
-    let [cp, mut units, 0, heart_and_soul] = budget(state, 1).powers else {
+    let [cp, mut units, 0, heart_and_soul] = held_by_state(state, 1).powers else {
         unreachable!("a state holds no waits");
     };
     if state.effects.trained_perfection_available() {

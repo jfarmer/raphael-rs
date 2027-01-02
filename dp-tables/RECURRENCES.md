@@ -135,7 +135,7 @@ exhausted, so a faster macro at that length can still win.
 #### Record the transitions
 
 Usually the demand is progress and the reward is quality. Horizon can
-also demand quality and maximize progress. The [projection](../raphael-solver/src/tropical/horizon/lagrangian_bound/state.rs)
+also demand quality and maximize progress. The [projection](../raphael-solver/src/tropical/horizon/lagrangian_bound/translation.rs)
 chooses which quantity to subtract from the demand. The same recurrence
 handles both choices.
 

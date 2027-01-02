@@ -1,8 +1,10 @@
 //! The subproblem of the relaxation at fixed multipliers: the best walk of each length.
 use super::{
     multipliers::{Cut, Multipliers, NO_WALK, UNIT},
-    state::{Resources, budget, held, optional_perfection, perfection_index},
     template_graph::{Places, TemplateGraph},
+    translation::{
+        Resources, held_by_state, held_in_effects, optional_perfection, perfection_index,
+    },
 };
 use crate::tropical::{SolveContext, template_graph::Template};
 use dp_tables::{Bounds, BuildError, Growing, Points, Position};
@@ -69,9 +71,9 @@ impl Subproblem {
         length: u8,
     ) -> N {
         // `MOST_VALUE_OF_RESOURCES` limits the part for CP and durability.
-        let common = self.multipliers.value(held(effects, length))
+        let common = self.multipliers.value(held_in_effects(effects, length))
             + self.value_of_perfection[perfection_index(effects)];
-        self.multipliers.value(resources.term()) + N::splat(common)
+        self.multipliers.value(resources.balance()) + N::splat(common)
     }
 
     /// The most reward that a walk from `state` can earn, or `NO_WALK`.
@@ -120,11 +122,11 @@ impl Subproblem {
         };
         let walk = self.table.best_walk(start).ok()?;
         let edges = walk.edges(&graph.graph);
-        let cut = edges.fold(budget(root.state, length), |cut, edge| {
+        let cut = edges.fold(held_by_state(root.state, length), |cut, edge| {
             let changes = edge.changes(&graph.changes).iter();
             let best = changes.max_by_key(|&&change| self.multipliers.reduced_reward(change));
             let change = best.expect("every edge has a change");
-            cut * change.term() * Cut::new(-edge.value_below_first_outcome(), [0; 4])
+            cut * change.balance() * Cut::new(-edge.value_below_first_outcome(), [0; 4])
         });
         let coordinates = self.multipliers.coordinates().map(i64::from);
         let MaxPlus(value) = cut.widen::<i64>().eval(coordinates, UNIT.into());

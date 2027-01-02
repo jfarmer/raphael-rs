@@ -2,9 +2,9 @@
 //! method.
 use super::{
     multipliers::{Cut, DualDomain, Multipliers, UNIT},
-    state::Missing,
     subproblem::{Root, Subproblem},
     template_graph::{AFTER_NORMAL, TemplateGraph},
+    translation::Missing,
 };
 use crate::tropical::{
     CellUpdates, SolveContext, TABLE_BYTES,
@@ -38,7 +38,7 @@ impl LagrangianDual {
     pub(super) fn new(graph: TemplateGraph, limits: SubproblemLimits) -> Result<Self, NoAnswer> {
         let model = &graph.model;
         let sim = &model.settings.simulator_settings;
-        let Missing { demand, reward } = model.terms.missing_at_start(sim);
+        let Missing { demand, reward } = model.roles.missing_at_start(sim);
         Ok(Self {
             root: Root {
                 state: SimulationState::new(sim),

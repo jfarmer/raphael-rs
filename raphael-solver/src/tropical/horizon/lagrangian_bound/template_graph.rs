@@ -2,7 +2,7 @@
 //! keeps the `ResourceChange` of every step that it stands for.
 use super::{
     multipliers::Multipliers,
-    state::{Requirement, ResourceChange, Terms},
+    translation::{Requirement, ResourceChange, Roles},
 };
 use crate::tropical::{
     CheckedSettings, TABLE_BYTES,
@@ -51,10 +51,10 @@ type ChangesOfMoves = Vec<(u32, ResourceChange)>;
 /// `Edge::changes` counts from the first change of the node.
 fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     explorer: &Explorer<'_, V>,
-    terms: Terms,
+    roles: Roles,
     node: Template,
 ) -> (Vec<Outcomes<(Template, Edge)>>, ChangesOfMoves) {
-    let buffs = Terms::buffs_to_play(node.buffs, explorer.initial);
+    let buffs = Roles::buffs_to_play(node.buffs, explorer.initial);
     let waited = explorer.wait(node, buffs);
     let wait_edge = Edge {
         changes: 0,
@@ -91,7 +91,7 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
             change_count: 0,
             steps: seen.cost as u8,
             // `TemplateGraph::new` limits the needs of a craft, so `u16::MAX` covers all of them.
-            toward_demand: round_up(seen.cover.max(0), terms.base)
+            toward_demand: round_up(seen.cover.max(0), roles.base)
                 .try_into()
                 .unwrap_or(u16::MAX),
             can_end: step.can_end,
@@ -107,7 +107,7 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
             edges.push((to, both));
             edges.len() - 1
         });
-        changes.push((index as u32, ResourceChange::new(step, terms)));
+        changes.push((index as u32, ResourceChange::new(step, roles)));
     });
     // `StateSpaceRelaxation` looks at the changes in the order of the actions.
     changes.sort_by_key(|&(edge, _)| edge);
@@ -134,12 +134,12 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
 
 fn explore(
     setup: &Setup,
-    terms: Terms,
+    roles: Roles,
     memory: &MemoryBudget,
     stop: &AtomicFlag,
 ) -> Result<(Graph<Template, Edge>, Buffer<ResourceChange>), BuildError> {
-    let explorer = Explorer::new(setup, |craft| terms.reduce(craft));
-    let expand = |node| moves(&explorer, terms, node);
+    let explorer = Explorer::new(setup, |craft| roles.reduce(craft));
+    let expand = |node| moves(&explorer, roles, node);
     let mut changes = memory.buffer(0)?;
     let mut graph = GraphBuilder::new(explorer.root(), NODE_LIMIT, memory, stop)?;
     while let Some(batch) = graph.next_batch() {
@@ -161,18 +161,18 @@ fn explore(
 
 pub(super) struct Model {
     pub(super) settings: CheckedSettings,
-    pub(super) terms: Terms,
+    pub(super) roles: Roles,
 }
 
 impl Model {
     fn new(settings: CheckedSettings, requirement: Requirement) -> Self {
-        let terms = Terms::new(&settings.simulator_settings, requirement);
-        Self { settings, terms }
+        let roles = Roles::new(&settings.simulator_settings, requirement);
+        Self { settings, roles }
     }
 
     #[inline]
     pub(super) fn progress_needed(&self, effects: Effects) -> i32 {
-        i32::from(self.settings.max_progress()) - self.terms.muscle_memory(effects)
+        i32::from(self.settings.max_progress()) - self.roles.muscle_memory(effects)
     }
 }
 
@@ -197,7 +197,7 @@ impl TemplateGraph {
     ) -> Result<Self, BuildError> {
         let sim = &settings.simulator_settings;
         let model = Model::new(settings, requirement);
-        let demand = u16::try_from(model.terms.missing_at_start(sim).demand)
+        let demand = u16::try_from(model.roles.missing_at_start(sim).demand)
             .map_err(|_| Refusal::TooLarge)?;
         // A wait pays for these. `Multipliers::value_of_perfection` counts what Trained Perfection
         // saves.
@@ -219,7 +219,7 @@ impl TemplateGraph {
                 .collect(),
             unreliable_levels: UNRELIABLE_LEVELS,
         };
-        let (graph, changes) = explore(&setup, model.terms, memory, stop)?;
+        let (graph, changes) = explore(&setup, model.roles, memory, stop)?;
         let scratch = Scratch {
             bytes: TABLE_BYTES,
             stop,
@@ -277,7 +277,7 @@ impl TemplateGraph {
         // `budget` counts the turns of Manipulation.
         let craft = Craft::empty(effects.with_manipulation(0));
         let node = self.graph.find(&Template {
-            buffs: self.model.terms.reduce(&craft).buffs,
+            buffs: self.model.roles.reduce(&craft).buffs,
             unreliable_level,
         })?;
         Some(Places {

@@ -1,7 +1,7 @@
 //! The multipliers of a subproblem, and how they follow from the cuts.
-use super::state::{
-    CP, DURABILITY, HEART_AND_SOUL, ResourceChange, Resources, Term, WAIT, durability_units, held,
-    optional_perfection,
+use super::translation::{
+    Balance, CP, DURABILITY, HEART_AND_SOUL, ResourceChange, Resources, WAIT, durability_units,
+    held_in_effects, optional_perfection,
 };
 use crate::tropical::{
     horizon::MAX_HORIZON,
@@ -19,44 +19,50 @@ pub(super) const UNIT: i32 = 64;
 /// Resources of this value keep `NO_WALK` negative.
 const MOST_VALUE_OF_RESOURCES: i32 = -NO_WALK / 4;
 
-/// What a walk earns and what it leaves of each relaxed resource.
-pub(super) type Cut = Term;
+/// What a macro earns and what it leaves of each relaxed resource.
+pub(super) type Cut = Balance;
 
-/// In units of `1 / UNIT` reward points. Only `DualDomain` chooses multipliers other than zero,
-/// because others may not give an upper bound.
+/// What the resources of a craft are worth, in units of `1 / UNIT` reward points. Only `DualDomain`
+/// chooses multipliers other than zero, because others may not give an upper bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Multipliers {
-    cp: i32,
-    durability: i32,
-    wait: i32,
-    heart_and_soul: i32,
+    per_cp: i32,
+    per_5_durability: i32,
+    /// For each step without an action. Repairs and Trained Perfection use them.
+    per_wait: i32,
+    per_heart_and_soul: i32,
 }
 
 impl Multipliers {
     pub(super) const ZERO: Self = Self {
-        cp: 0,
-        durability: 0,
-        wait: 0,
-        heart_and_soul: 0,
+        per_cp: 0,
+        per_5_durability: 0,
+        per_wait: 0,
+        per_heart_and_soul: 0,
     };
 
     pub(super) fn coordinates(self) -> [i32; 4] {
-        [self.cp, self.durability, self.wait, self.heart_and_soul]
+        [
+            self.per_cp,
+            self.per_5_durability,
+            self.per_wait,
+            self.per_heart_and_soul,
+        ]
     }
 
     #[inline]
     pub(super) fn durability_is_free(self) -> bool {
-        self.durability == 0
+        self.per_5_durability == 0
     }
 
     #[inline]
-    pub(super) fn value<N: Number>(self, term: Term<N>) -> N {
-        term.eval(self.coordinates(), UNIT).0
+    pub(super) fn value<N: Number>(self, balance: Balance<N>) -> N {
+        balance.eval(self.coordinates(), UNIT).0
     }
 
     /// The reward of a step minus the value of what it uses.
     pub(super) fn reduced_reward(self, change: ResourceChange) -> i32 {
-        self.value(change.term())
+        self.value(change.balance())
     }
 
     pub(super) fn value_of_perfection(self, effects: Effects) -> i32 {
@@ -83,7 +89,7 @@ impl DualDomain {
         let repairs = Repair::options(sim);
         let mut master = MasterProblem::new();
         // A repair that restores at most m units for c CP requires
-        // wait >= m * durability - c * cp. All multipliers are nonnegative.
+        // per_wait >= m * per_5_durability - c * per_cp. All multipliers are nonnegative.
         for r in repairs.into_iter().flatten() {
             let repair = DURABILITY.powi(r.units) / (CP.powi(r.cp) * WAIT);
             master = master.with_feasibility_cut(repair)?;
@@ -93,10 +99,10 @@ impl DualDomain {
         }
         let full = Resources {
             cp: sim.max_cp.into(),
-            units: durability_units(sim.max_durability.into()),
+            durability_units: durability_units(sim.max_durability.into()),
         };
-        let most_held = held(Manipulation::EFFECT_SET_MASK, MAX_HORIZON);
-        let largest = full.term() * most_held * DURABILITY.powi(PERFECTION_UNITS);
+        let most_held = held_in_effects(Manipulation::EFFECT_SET_MASK, MAX_HORIZON);
+        let largest = full.balance() * most_held * DURABILITY.powi(PERFECTION_UNITS);
         let [cp, units, ..] = largest.powers;
         Ok(Self {
             repairs_gain_nothing: master,
@@ -120,30 +126,31 @@ impl DualDomain {
         // `v * UNIT` always fits in `i128`, which makes formal verification easier.
         let den = i128::from(solution.denominator);
         let round = |v: i64| i32::try_from((i128::from(v) * i128::from(UNIT) + den / 2) / den).ok();
-        let cp = round(x[0])?;
-        let durability = round(x[1])?;
-        let mut wait = round(x[2])?;
-        let heart_and_soul = round(x[3])?;
-        if cp > 100_000 || durability > 1_000_000 || heart_and_soul > 9_000_000 {
+        let per_cp = round(x[0])?;
+        let per_5_durability = round(x[1])?;
+        let mut per_wait = round(x[2])?;
+        let per_heart_and_soul = round(x[3])?;
+        if per_cp > 100_000 || per_5_durability > 1_000_000 || per_heart_and_soul > 9_000_000 {
             return None;
         }
         let [max_cp, max_units] = self.largest_budget;
-        let value = i64::from(cp) * max_cp + i64::from(durability) * max_units;
+        let value = i64::from(per_cp) * max_cp + i64::from(per_5_durability) * max_units;
         if value > i64::from(MOST_VALUE_OF_RESOURCES) {
             return None;
         }
         for r in self.repairs.into_iter().flatten() {
-            let gain = i64::from(r.units) * i64::from(durability) - i64::from(r.cp) * i64::from(cp);
-            wait = wait.max(i32::try_from(gain).ok()?);
+            let gain = i64::from(r.units) * i64::from(per_5_durability)
+                - i64::from(r.cp) * i64::from(per_cp);
+            per_wait = per_wait.max(i32::try_from(gain).ok()?);
         }
-        if wait > 9_000_000 {
+        if per_wait > 9_000_000 {
             return None;
         }
         Some(Multipliers {
-            cp,
-            durability,
-            wait,
-            heart_and_soul,
+            per_cp,
+            per_5_durability,
+            per_wait,
+            per_heart_and_soul,
         })
     }
 }
@@ -156,13 +163,13 @@ pub(super) mod tests {
 
     impl Multipliers {
         pub(in crate::tropical::horizon::lagrangian_bound) fn unchecked(
-            [cp, durability, wait, heart_and_soul]: [i32; 4],
+            [per_cp, per_5_durability, per_wait, per_heart_and_soul]: [i32; 4],
         ) -> Self {
             Self {
-                cp,
-                durability,
-                wait,
-                heart_and_soul,
+                per_cp,
+                per_5_durability,
+                per_wait,
+                per_heart_and_soul,
             }
         }
     }
@@ -199,7 +206,7 @@ pub(super) mod tests {
             .solution();
         assert_eq!(3 * solution.objective, 260 * solution.denominator);
         let multipliers = domain.nearest_multipliers(&solution).unwrap();
-        assert_eq!(multipliers.cp, (20 * UNIT + 1) / 3);
+        assert_eq!(multipliers.per_cp, (20 * UNIT + 1) / 3);
     }
 
     #[test]
@@ -213,6 +220,6 @@ pub(super) mod tests {
             .solution();
         assert_eq!(solution.objective, 60 * solution.denominator);
         let multipliers = domain.nearest_multipliers(&solution).unwrap();
-        assert_eq!(multipliers.heart_and_soul, 20 * UNIT);
+        assert_eq!(multipliers.per_heart_and_soul, 20 * UNIT);
     }
 }

@@ -5,12 +5,12 @@ use crate::tropical::{
     horizon::{
         lagrangian_bound::{
             multipliers::{Cut, DualDomain, NO_WALK, UNIT, tests::solution},
-            state::{Missing, optional_perfection},
             subproblem::{Root, Subproblem},
             template_graph::{
                 AFTER_NORMAL, Edge, UNRELIABLE_LEVELS,
                 tests::{graph, pairs},
             },
+            translation::{Missing, optional_perfection},
         },
         pareto_front::Label,
     },
@@ -49,7 +49,7 @@ fn solve(g: &TemplateGraph, multipliers: Multipliers, length: u8) -> Subproblem 
 
 fn craft_root(g: &TemplateGraph) -> Root {
     let sim = &g.model.settings.simulator_settings;
-    let Missing { demand, reward } = g.model.terms.missing_at_start(sim);
+    let Missing { demand, reward } = g.model.roles.missing_at_start(sim);
     Root {
         state: SimulationState::new(sim),
         places: g.find(Effects::initial(sim), AFTER_NORMAL).unwrap(),
@@ -497,7 +497,7 @@ impl Check<'_> {
             let demand = model.progress_needed(state.effects) - i32::from(state.progress);
             // In the transposed table this exact suffix certifies that
             // the progress demand can be met at any smaller quality target.
-            let q = if model.terms.requirement == Requirement::Quality {
+            let q = if model.roles.requirement == Requirement::Quality {
                 self.settings.max_quality().min(quality)
             } else {
                 quality
@@ -505,7 +505,7 @@ impl Check<'_> {
             for (unreliable_level, more) in [first, second] {
                 let places = self.g.find(state.effects, unreliable_level).unwrap();
                 let missing = (i32::from(q) - i32::from(state.quality) - more).max(0);
-                let Missing { demand, reward } = model.terms.missing(demand.max(0), missing);
+                let Missing { demand, reward } = model.roles.missing(demand.max(0), missing);
                 for subproblem in self.subproblems {
                     assert!(
                         subproblem.completion_bound(state, k, places, demand) >= reward * UNIT,

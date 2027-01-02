@@ -2,8 +2,8 @@
 use super::{
     LagrangianBound,
     multipliers::UNIT,
-    state::{Missing, Requirement, Resources},
     template_graph::{AFTER_NORMAL, AFTER_POOR, Places, TemplateGraph, UNRELIABLE_LEVELS},
+    translation::{Missing, Requirement, Resources},
 };
 use crate::tropical::{
     CellUpdates,
@@ -176,7 +176,7 @@ impl FrozenBound for Frozen<'_> {
         let resources = Resources::from(states);
         self.cases.least(&states, |places, earned| {
             let Missing { demand, reward } =
-                (model.terms).missing(progress, (quality - earned).at_least(0));
+                (model.roles).missing(progress, (quality - earned).at_least(0));
             let demand = demand.to_array();
             let target = reward * UNIT;
             let mut excess = i32x8::MAX;
@@ -216,7 +216,7 @@ impl CompletionBound<'_> {
         let length = self.steps_left.get();
         let model = &self.bound.dual.graph.model;
         let progress = model.progress_needed(state.effects) - i32::from(state.progress);
-        let Missing { demand, reward } = model.terms.missing(
+        let Missing { demand, reward } = model.roles.missing(
             progress.max(0),
             (i32::from(model.settings.max_quality()) - earned).max(0),
         );

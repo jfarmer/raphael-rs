@@ -1,19 +1,32 @@
-//! An upper bound on what a craft can still reach in a number of steps. It is the Lagrangian
-//! relaxation of CP, durability, waits and Heart and Soul: a multiplier for each replaces its limit.
-//! Any legal suffix maps to a walk that covers both deficits, so the best walk is an upper bound at
-//! all multipliers in the `DualDomain`.
+//! An upper bound on the quality that a craft can still reach in a number of steps, by Lagrangian
+//! relaxation: a macro can use more CP, durability and Heart and Soul than the craft has, but each
+//! unit costs quality.
+//!
+//! | Craft | Relaxation |
+//! |---|---|
+//! | A macro, with any use of these resources | A walk in the `TemplateGraph` |
+//! | The progress that is missing | The demand |
+//! | The quality that it adds | The reward |
+//! | What one CP or 5 durability is worth in quality | A multiplier |
+//! | The best macro of each length when resources cost that much | The solution of a `Subproblem` |
+//! | Its quality and what it leaves of each resource | A `Cut` |
+//! | No repair is worth more than it costs | The `DualDomain` |
+//! | The bound from the start of the craft | The dual function |
+//! | The bound from a label of the search | The `CompletionBound` |
+//!
+//! With `Requirement::Quality`, progress and quality swap roles.
 mod completion_bound;
 mod dual;
 mod multipliers;
-mod state;
 mod state_space_relaxation;
 mod subproblem;
 mod template_graph;
+mod translation;
 
 pub(super) use completion_bound::{Child, CompletionBound, Frozen, LayerBound, SolvedLengths};
-pub(super) use state::Requirement;
 pub(super) use state_space_relaxation::Unreachable;
 pub(super) use template_graph::Edge;
+pub(super) use translation::Requirement;
 
 use super::{DEFAULT_HORIZON, HorizonSettings, NoAnswer, Reason, Verdict};
 use crate::SolverException;
@@ -161,7 +174,7 @@ impl LagrangianBound {
     }
 
     pub fn requirement(&self) -> Requirement {
-        self.dual.graph.model.terms.requirement
+        self.dual.graph.model.roles.requirement
     }
 
     pub fn layer_size(&self) -> usize {

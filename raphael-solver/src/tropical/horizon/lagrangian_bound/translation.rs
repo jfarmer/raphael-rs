@@ -1,4 +1,5 @@
-//! How a craft looks to the subproblems, and what a state can still spend.
+//! Translates the craft into the quantities of the relaxation: progress and quality into demand and
+//! reward, and each step and state into a `Balance`.
 use crate::tropical::{
     horizon::DEFAULT_HORIZON,
     polyfill::PERFECTION_UNITS,
@@ -33,26 +34,21 @@ impl Requirement {
 }
 
 #[derive(Clone, Copy)]
-pub struct Roles<N> {
-    needs: N,
-    reward: N,
-}
-
-#[derive(Clone, Copy)]
 pub struct Missing<N> {
     pub demand: N,
     pub reward: N,
 }
 
+/// Which of progress and quality is the demand, and which is the reward.
 #[derive(Clone, Copy)]
-pub struct Terms {
+pub struct Roles {
     pub requirement: Requirement,
     /// The needs of a reduced state that are one unit of demand.
     pub base: i32,
     muscle_memory: i32,
 }
 
-impl Terms {
+impl Roles {
     pub fn new(sim: &Settings, requirement: Requirement) -> Self {
         let base = match requirement {
             Requirement::Progress => sim.base_progress,
@@ -80,7 +76,7 @@ impl Terms {
         if buffs.great_strides() > 0 {
             buffs.set_great_strides(GreatStrides::EFFECT_SET_MASK.great_strides());
         }
-        let Roles { needs, reward } = self.roles(progress_left, craft.quality_left);
+        let (needs, reward) = self.needs_and_reward(progress_left, craft.quality_left);
         ReducedState {
             buffs,
             budget: craft.steps_left,
@@ -98,21 +94,18 @@ impl Terms {
     }
 
     #[inline]
-    fn roles<N: Number>(self, progress: N, quality: N) -> Roles<N> {
+    fn needs_and_reward<N: Number>(self, progress: N, quality: N) -> (N, N) {
         let (required, reward) = match self.requirement {
             Requirement::Progress => (progress, quality),
             Requirement::Quality => (quality, progress),
         };
-        Roles {
-            needs: required * 20,
-            reward,
-        }
+        (required * 20, reward)
     }
 
     /// Rounding each gain up covers the rounded sum, so no demand is too high.
     #[inline]
     pub fn missing<N: Number>(self, progress: N, quality: N) -> Missing<N> {
-        let Roles { needs, reward } = self.roles(progress, quality);
+        let (needs, reward) = self.needs_and_reward(progress, quality);
         Missing {
             demand: (needs + (self.base - 1)).quotient(self.base),
             reward,
@@ -159,11 +152,12 @@ impl ResourceChange {
         charges: 0,
     };
 
-    pub(super) fn new(step: &MergedStep, terms: Terms) -> Self {
+    pub(super) fn new(step: &MergedStep, roles: Roles) -> Self {
         // The quality of the first outcome.
         let change = &step.changes[0];
         let more = |amount: fn(Effects) -> i16| amount(step.after) - amount(step.before);
-        let progress = terms.muscle_memory(step.after) - change.progress_left;
+        let progress = roles.muscle_memory(step.after) - change.progress_left;
+        let (_, reward) = roles.needs_and_reward(progress, change.quality);
         // With `backload_progress`, progress also takes Quick Innovation away. That is not a use.
         let quick_innovation = if change.progress_left < 0 {
             0
@@ -171,7 +165,7 @@ impl ResourceChange {
             more(|e| e.quick_innovation_available().into())
         };
         Self {
-            reward: terms.roles(progress, change.quality).reward,
+            reward,
             cp: change.cp as i16,
             durability: change.durability as i16,
             waits: 0,
@@ -181,29 +175,29 @@ impl ResourceChange {
         }
     }
 
-    pub(super) fn term(self) -> Term {
+    pub(super) fn balance(self) -> Balance {
         let powers = [
             self.cp.into(),
             self.durability.into(),
             self.waits.into(),
             self.heart_and_soul.into(),
         ];
-        Term::new(self.reward, powers)
+        Balance::new(self.reward, powers)
     }
 }
 
 const OVERDRAWN_UNITS: i32 = 1;
 
-// Powers are signed balances of CP, five-point durability units, waits
-// and uses of Heart and Soul.
-pub(super) type Term<N = i32> = Monomial<4, N>;
-pub(super) const CP: Term = Term::variable(0);
-pub(super) const DURABILITY: Term = Term::variable(1);
-pub(super) const WAIT: Term = Term::variable(2);
-pub(super) const HEART_AND_SOUL: Term = Term::variable(3);
+/// What a step or a macro earns, and what it adds to CP, units of 5 durability, waits and uses of
+/// Heart and Soul. Spent amounts are negative.
+pub(super) type Balance<N = i32> = Monomial<4, N>;
+pub(super) const CP: Balance = Balance::variable(0);
+pub(super) const DURABILITY: Balance = Balance::variable(1);
+pub(super) const WAIT: Balance = Balance::variable(2);
+pub(super) const HEART_AND_SOUL: Balance = Balance::variable(3);
 
 pub(super) fn optional_perfection() -> Binomial<4> {
-    Term::ONE + DURABILITY.powi(PERFECTION_UNITS) / WAIT
+    Balance::ONE + DURABILITY.powi(PERFECTION_UNITS) / WAIT
 }
 
 pub(super) fn perfection_index(effects: Effects) -> usize {
@@ -214,7 +208,7 @@ pub(super) fn perfection_index(effects: Effects) -> usize {
 #[derive(Clone, Copy)]
 pub(super) struct Resources<N> {
     pub(super) cp: N,
-    pub(super) units: N,
+    pub(super) durability_units: N,
 }
 
 /// `durability.div_ceil(5)`. This can be 1 too high from 43688, which only loosens a bound.
@@ -227,7 +221,7 @@ impl From<SimulationState> for Resources<i32> {
     fn from(state: SimulationState) -> Self {
         Self {
             cp: state.cp.into(),
-            units: durability_units(state.durability.into()),
+            durability_units: durability_units(state.durability.into()),
         }
     }
 }
@@ -237,31 +231,31 @@ impl From<States> for Resources<i32x8> {
     fn from(states: States) -> Self {
         Self {
             cp: states.cp,
-            units: durability_units(states.durability),
+            durability_units: durability_units(states.durability),
         }
     }
 }
 
 impl<N: Number> Resources<N> {
     #[inline]
-    pub(super) fn term(self) -> Term<N> {
+    pub(super) fn balance(self) -> Balance<N> {
         let zero = N::splat(0);
         Monomial {
             coefficient: zero,
-            powers: [self.cp, self.units, zero, zero],
+            powers: [self.cp, self.durability_units, zero, zero],
         }
     }
 }
 
-pub(super) fn held(effects: Effects, k: u8) -> Term {
+pub(super) fn held_in_effects(effects: Effects, steps_left: u8) -> Balance {
     // Manipulation cannot restore durability on the last action.
-    let ticks = effects.manipulation().min(k.saturating_sub(1));
+    let ticks = effects.manipulation().min(steps_left.saturating_sub(1));
     DURABILITY.powi(OVERDRAWN_UNITS + i32::from(ticks))
         * HEART_AND_SOUL.powi(effects.heart_and_soul_available().into())
 }
 
-pub(super) fn budget(state: SimulationState, k: u8) -> Term {
-    Resources::from(state).term() * held(state.effects, k)
+pub(super) fn held_by_state(state: SimulationState, steps_left: u8) -> Balance {
+    Resources::from(state).balance() * held_in_effects(state.effects, steps_left)
 }
 
 #[cfg(test)]
@@ -278,12 +272,12 @@ mod tests {
                 sim.allowed_actions = ActionMask::all().remove(Action::TrainedPerfection);
                 sim.stellar_steady_hand_charges = 1;
                 sim.backload_progress = backload_progress;
-                let terms = Terms::new(&sim, requirement);
+                let roles = Roles::new(&sim, requirement);
                 let initial = Effects::initial(&sim);
                 check_buffs_to_play(
                     sim,
-                    |craft| terms.reduce(craft),
-                    |buffs| [Terms::buffs_to_play(buffs, initial)],
+                    |craft| roles.reduce(craft),
+                    |buffs| [Roles::buffs_to_play(buffs, initial)],
                 );
             }
         }
@@ -295,12 +289,12 @@ mod tests {
             for base in [1, 7, 100, 333, 1999, 2000] {
                 let mut sim = settings(&[Action::BasicSynthesis]).simulator_settings;
                 (sim.base_progress, sim.base_quality) = (base, base);
-                let terms = Terms::new(&sim, requirement);
+                let roles = Roles::new(&sim, requirement);
                 for amount in 0..=2 * u32::from(u16::MAX) {
                     let expected = (amount * 20).div_ceil(3 * u32::from(base)) as i32;
                     let Missing { demand, reward } = match requirement {
-                        Requirement::Progress => terms.missing(amount as i32, 5),
-                        Requirement::Quality => terms.missing(5, amount as i32),
+                        Requirement::Progress => roles.missing(amount as i32, 5),
+                        Requirement::Quality => roles.missing(5, amount as i32),
                     };
                     assert_eq!((demand, reward), (expected, 5));
                 }
