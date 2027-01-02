@@ -280,12 +280,22 @@ impl<'a> SolveContext<'a> {
     }
 
     pub(super) fn replay(&self, solution: Solution) -> Result<Vec<Action>, SolverException> {
-        if !replay_valid(self.settings, &solution) {
-            return Err(SolverException::InternalError(
-                "Winning trace failed replay".into(),
-            ));
+        let Solution { score, actions } = solution;
+        let failed = |reason: String| {
+            SolverException::InternalError(format!("Winning trace failed replay: {reason}"))
+        };
+        let sim = &self.settings.simulator_settings;
+        let state = SimulationState::from_macro(sim, &actions)
+            .map_err(|error| failed(format!("{error:?}")))?;
+        if state.progress < sim.max_progress || state.quality < self.settings.required_quality() {
+            return Err(failed(format!("{state:?} does not meet the settings")));
         }
-        Ok(solution.actions)
+        let duration = actions.iter().map(|a| usize::from(a.time_cost())).sum();
+        let replayed: (u16, usize, usize) = (state.quality, actions.len(), duration);
+        if replayed != (score.quality, score.steps.into(), score.duration.into()) {
+            return Err(failed(format!("{score:?} became {replayed:?}")));
+        }
+        Ok(actions)
     }
 }
 
@@ -322,28 +332,6 @@ fn zero_target_matches_enumeration() {
             &SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap(),
         );
     }
-}
-
-pub(super) fn replay_valid(settings: CraftSettings, solution: &Solution) -> bool {
-    let actions: &[Action] = &solution.actions;
-    let score = solution.score;
-    if actions.len() != usize::from(score.steps) {
-        return false;
-    }
-    let mut duration = 0;
-    for action in actions {
-        duration += usize::from(action.time_cost());
-    }
-    if duration != usize::from(score.duration) {
-        return false;
-    }
-    let sim = &settings.simulator_settings;
-    let Ok(state) = SimulationState::from_macro(sim, actions) else {
-        return false;
-    };
-    state.progress >= sim.max_progress
-        && state.quality == score.quality
-        && score.quality >= settings.required_quality()
 }
 
 fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {

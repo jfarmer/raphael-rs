@@ -512,10 +512,7 @@ mod stellar {
                     }
                     let winner = found.unwrap();
                     assert_eq!(winner.score.rank(sim.max_quality), best);
-                    assert!(crate::tropical::solve_context::replay_valid(
-                        context.settings(),
-                        &winner
-                    ));
+                    context.replay(winner).unwrap();
                 }
             }
         }
