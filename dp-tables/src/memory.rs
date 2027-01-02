@@ -239,11 +239,11 @@ impl Drop for Reservation {
 pub(crate) struct Tracked<T> {
     // Fields are dropped in this order, so the value is freed before the budget gets its bytes back.
     value: T,
-    pub reservation: Reservation,
+    pub(crate) reservation: Reservation,
 }
 
 impl<T> Tracked<T> {
-    pub fn new(value: T, reservation: Reservation) -> Self {
+    pub(crate) fn new(value: T, reservation: Reservation) -> Self {
         Self { value, reservation }
     }
 }

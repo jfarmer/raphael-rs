@@ -17,16 +17,16 @@ use tropical_algebra::{
 use wide::u16x8;
 
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
-pub struct RowId(pub usize);
+pub(crate) struct RowId(pub(crate) usize);
 
 /// A move without its score. Unlike a move that fills a table, it can have no cost.
 #[derive(Clone, Copy, Debug)]
-pub struct Move {
-    pub child: RowId,
-    pub cover: u16,
-    pub cost: u16,
+pub(crate) struct Move {
+    pub(crate) child: RowId,
+    pub(crate) cover: u16,
+    pub(crate) cost: u16,
     /// The least budget with this move.
-    pub needs: u16,
+    pub(crate) needs: u16,
 }
 
 impl Dominance<2> for Move {
@@ -63,7 +63,7 @@ impl Walk {
 
 /// The moves of a graph whose rows with the same group are merged.
 #[derive(Debug)]
-pub struct Merged {
+pub(crate) struct Merged {
     /// The moves of each row, in the order of their costs. The first row contains the root.
     rows: Tracked<Vec<Vec<Move>>>,
     /// Every row once. Each of the first `ordered` rows comes after the rows that it reads in the
@@ -120,7 +120,7 @@ impl Merged {
     /// Merge the rows with the same group. `rows` has the number and the group of every row, and begins
     /// with the root. The numbers begin at 0, and each occurs once. `moves_of` has the moves of a row,
     /// and all rows together have at most `most_moves`.
-    pub fn new<G: Copy + Eq + Hash, I: Iterator<Item = Move>>(
+    pub(crate) fn new<G: Copy + Eq + Hash, I: Iterator<Item = Move>>(
         memory: &MemoryBudget,
         rows: impl ExactSizeIterator<Item = (RowId, G)> + Clone,
         most_moves: usize,
@@ -202,7 +202,7 @@ impl Merged {
     }
 
     /// Whether a walk that begins in the root with budget `h` can cover `target`.
-    pub fn reaches(
+    pub(crate) fn reaches(
         &self,
         target: usize,
         h: usize,
@@ -355,7 +355,7 @@ pub(crate) struct Reach {
 
 impl Reach {
     /// `h` is the budget of the root.
-    pub fn new(
+    pub(crate) fn new(
         merged: &Merged,
         h: usize,
         memory: &MemoryBudget,
@@ -397,7 +397,7 @@ impl Reach {
     /// The demands of each layer up to the budget of the root, or `None` if the limits show that no
     /// walk covers `target`. The limits can be too high, so a table can still show this after
     /// `Some`. The first demand never decreases from one layer to the next.
-    pub fn strips(&self, target: usize) -> Option<Vec<Strip>> {
+    pub(crate) fn strips(&self, target: usize) -> Option<Vec<Strip>> {
         if !self.of_whole_walk.covers(target) {
             return None;
         }

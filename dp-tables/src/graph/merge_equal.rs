@@ -124,9 +124,9 @@ impl<N: Node, E> Graph<N, E> {
 }
 
 pub(crate) struct Classes {
-    pub of_nodes: Buffer<u32>,
+    pub(crate) of_nodes: Buffer<u32>,
     /// The first node of each class. These are in ascending order.
-    pub firsts: Buffer<usize>,
+    pub(crate) firsts: Buffer<usize>,
 }
 
 /// The nodes of a class have equal keys. Each node with `is_alone` gets its own class, and its key is

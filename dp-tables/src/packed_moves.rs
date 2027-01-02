@@ -15,12 +15,12 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct Packed<W> {
-    pub child: Child,
+    pub(crate) child: Child,
     /// At least 1, so a layer reads only earlier layers.
-    pub cost: u16,
-    pub needs: u16,
-    pub cover: u16,
-    pub weight: W,
+    pub(crate) cost: u16,
+    pub(crate) needs: u16,
+    pub(crate) cover: u16,
+    pub(crate) weight: W,
 }
 
 // The fill reads every move of a row in each layer.
@@ -33,22 +33,22 @@ const _: () = assert!(size_of::<Packed<u16>>() == 12);
 pub(crate) struct Child(u32);
 
 impl Child {
-    pub fn new(row: u32, ends: bool) -> Self {
+    pub(crate) fn new(row: u32, ends: bool) -> Self {
         assert!(row <= u32::MAX >> 1);
         Self(row << 1 | u32::from(ends))
     }
 
-    pub fn row(self) -> u32 {
+    pub(crate) fn row(self) -> u32 {
         self.0 >> 1
     }
 
-    pub fn ends(self) -> bool {
+    pub(crate) fn ends(self) -> bool {
         self.0 & 1 == 1
     }
 }
 
 impl<W> Packed<W> {
-    pub fn with_weight<X>(&self, weight: X) -> Packed<X> {
+    pub(crate) fn with_weight<X>(&self, weight: X) -> Packed<X> {
         Packed {
             child: self.child,
             cost: self.cost,
@@ -61,7 +61,7 @@ impl<W> Packed<W> {
 
 impl<W: Copy> Packed<W> {
     /// Whether this move is worth at least as much as `other` in every cell.
-    pub fn beats<C: Encoding<Weight = W>>(
+    pub(crate) fn beats<C: Encoding<Weight = W>>(
         &self,
         other: &Self,
         complete: Complete,
@@ -152,16 +152,16 @@ pub(crate) fn possible_moves<'a, N, E>(
 
 /// The inputs for packing moves, available before we know which cells the table needs.
 pub(crate) struct Packing<N, E> {
-    pub graph: Graph<N, E>,
+    pub(crate) graph: Graph<N, E>,
     /// Every plan and table of a shape uses the same rows.
-    pub rows: Arc<Rows<N>>,
+    pub(crate) rows: Arc<Rows<N>>,
     /// Each edge's cost and cover. Stand-ins share the original limits.
-    pub limits: Arc<Buffer<(Cost, Cover)>>,
-    pub demand: u16,
+    pub(crate) limits: Arc<Buffer<(Cost, Cover)>>,
+    pub(crate) demand: u16,
 }
 
 impl<N: Node, E: Send + Sync> Packing<N, E> {
-    pub fn move_list(&self) -> Result<Arc<MoveList<()>>, OutOfMemory> {
+    pub(crate) fn move_list(&self) -> Result<Arc<MoveList<()>>, OutOfMemory> {
         let moves = |node| {
             let from = self.rows.row_layers(node);
             let pack = move |outcome: (_, _)| (self.pack(from, outcome, |_| ()), outcome.1);
@@ -173,7 +173,7 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
 
     /// The list of the moves of each node with a row. `moves_of` can leave out moves that the node has in
     /// the graph, but it must not add others.
-    pub fn list_moves<W: Copy + Send + Sync, I: IntoIterator<Item = Move<W>>>(
+    pub(crate) fn list_moves<W: Copy + Send + Sync, I: IntoIterator<Item = Move<W>>>(
         &self,
         moves_of: impl Fn(NodeId) -> I + Sync,
     ) -> Result<MoveList<W>, OutOfMemory> {
@@ -194,7 +194,7 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
 
     /// The number of moves that a fill reads in one row for each amount of budget. A move with two
     /// outcomes counts twice.
-    pub fn move_count_of(&self, node: NodeId) -> usize {
+    pub(crate) fn move_count_of(&self, node: NodeId) -> usize {
         let moves = possible_moves(&self.graph, &self.limits, node, self.rows.row_layers(node));
         moves.map(|outcomes| outcomes.as_slice().len()).sum()
     }
@@ -205,7 +205,7 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
     }
 
     /// The possible moves of a node, first those with one outcome and then those with two.
-    pub fn moves_of<W: Copy>(
+    pub(crate) fn moves_of<W: Copy>(
         &self,
         node: NodeId,
         from: NodeLayers,
@@ -223,7 +223,7 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
     }
 
     /// A move as the fill reads it, from a node with the layers `from`.
-    pub fn pack<W>(
+    pub(crate) fn pack<W>(
         &self,
         from: NodeLayers,
         (to, EdgeId(edge)): (NodeId, EdgeId),

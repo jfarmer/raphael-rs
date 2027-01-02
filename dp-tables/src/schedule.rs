@@ -62,7 +62,7 @@ impl Complete {
 
 /// Which cells the table must have.
 #[derive(Clone, Copy, Debug)]
-pub enum Scope {
+pub(crate) enum Scope {
     /// Those that a walk from the root with this budget can read.
     FromRoot(u16),
     /// All nodes with every budget up to this one, for a solver that reads the root with every
@@ -75,19 +75,19 @@ pub enum Scope {
 ///
 /// The table has a layer for each time, so small keys keep it small.
 #[derive(Clone, Copy, Debug)]
-pub struct Time<K> {
+pub(crate) struct Time<K> {
     key: K,
 }
 
 impl Time<()> {
     /// The time is the budget. Every move must spend some.
-    pub fn budget<N>() -> Time<impl Fn(&N) -> u16> {
+    pub(crate) fn budget<N>() -> Time<impl Fn(&N) -> u16> {
         Self::budget_plus(|_: &N| 0)
     }
 
     /// For a graph with moves that cost nothing or give budget back. `key` must fall by more than such
     /// a move gives back. For example, skipping an item for free leaves one fewer item to consider.
-    pub fn budget_plus<N, K: Fn(&N) -> u16>(key: K) -> Time<K> {
+    pub(crate) fn budget_plus<N, K: Fn(&N) -> u16>(key: K) -> Time<K> {
         Time { key }
     }
 }
@@ -95,15 +95,15 @@ impl Time<()> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NodeLayers {
     /// The layer of budget 0. This is the key of the node, see `Time`.
-    pub shift: u16,
+    pub(crate) shift: u16,
     /// The highest layer that the table has for the node.
-    pub last: u16,
+    pub(crate) last: u16,
 }
 
 impl NodeLayers {
     /// The layer of the node with this budget, or `None` if the table does not have it.
     #[inline]
-    pub fn layer(self, budget: usize) -> Option<usize> {
+    pub(crate) fn layer(self, budget: usize) -> Option<usize> {
         let layer = budget.checked_add(self.shift.into())?;
         (layer <= self.last.into()).then_some(layer)
     }
@@ -309,38 +309,38 @@ impl Waiting {
 /// The layers of a table. A node with budget `b` is in layer `NodeLayers::shift + b`.
 #[derive(Clone, Copy)]
 pub(crate) struct Layers {
-    pub count: usize,
+    pub(crate) count: usize,
     /// The shift of the root with `Scope::FromRoot`, and the largest one with `Scope::Everything`.
     shift: usize,
 }
 
 impl Layers {
     /// The number of layers that a table with this budget has. This can be more than `count`.
-    pub fn up_to(self, budget: u16) -> usize {
+    pub(crate) fn up_to(self, budget: u16) -> usize {
         usize::from(budget) + self.shift + 1
     }
 }
 
 /// The layers and row order shared by all demand resolutions.
 pub(crate) struct Schedule<N, E> {
-    pub graph: Graph<N, E>,
-    pub scope: Scope,
-    pub complete: Complete,
+    pub(crate) graph: Graph<N, E>,
+    pub(crate) scope: Scope,
+    pub(crate) complete: Complete,
     /// The layers of each node, or `None` if no walk in the scope reaches it.
-    pub node_layers: Buffer<Option<NodeLayers>>,
-    pub layers: Layers,
+    pub(crate) node_layers: Buffer<Option<NodeLayers>>,
+    pub(crate) layers: Layers,
     /// See `node_order`.
-    pub order: Buffer<NodeId>,
+    pub(crate) order: Buffer<NodeId>,
     /// The first node of the group of each node, see `reach_group`.
-    pub reach_groups: Buffer<NodeId>,
+    pub(crate) reach_groups: Buffer<NodeId>,
 }
 
 impl<N: Node, E: Send + Sync> Schedule<N, E> {
-    pub fn memory(&self) -> &MemoryBudget {
+    pub(crate) fn memory(&self) -> &MemoryBudget {
         &self.graph.parts.memory
     }
 
-    pub fn node_order<K: Ord + Send>(
+    pub(crate) fn node_order<K: Ord + Send>(
         mut self,
         key: impl Fn(&N) -> K + Sync,
     ) -> Result<Self, OutOfMemory> {
@@ -350,7 +350,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         Ok(self)
     }
 
-    pub fn reach_group<G: Copy + Eq + Hash>(
+    pub(crate) fn reach_group<G: Copy + Eq + Hash>(
         self,
         group: impl Fn(&N) -> G,
     ) -> Result<Self, OutOfMemory> {

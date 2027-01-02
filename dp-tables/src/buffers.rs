@@ -45,7 +45,7 @@ pub(crate) fn highest_costs<I: Iterator<Item = (u32, u16)>>(
 
 /// Whether each row should be one of the first, so that the buffers take the least memory. `reads` has
 /// the highest cost with which a move reads each row.
-pub fn long_reads(reads: &[u16]) -> impl Fn(usize) -> bool {
+pub(crate) fn long_reads(reads: &[u16]) -> impl Fn(usize) -> bool {
     let mut sorted = reads.to_vec();
     sorted.sort_unstable_by_key(|&cost| Reverse(cost));
     let full = full_layers(&sorted);
@@ -54,19 +54,19 @@ pub fn long_reads(reads: &[u16]) -> impl Fn(usize) -> bool {
 
 /// Which rows of the earlier layers the fill keeps.
 #[derive(Clone, Copy, Debug)]
-pub struct Window {
+pub(crate) struct Window {
     rows: usize,
     /// The number of earlier layers with all rows.
-    pub full: usize,
+    pub(crate) full: usize,
     /// The number of layers before them that a move can read.
     old: usize,
     /// The number of rows of these old layers. Later rows are only read from the full layers.
-    pub old_rows: usize,
+    pub(crate) old_rows: usize,
 }
 
 impl Window {
     /// `reads` has the highest cost with which a move reads each row.
-    pub fn new(mut reads: Vec<u16>) -> Self {
+    pub(crate) fn new(mut reads: Vec<u16>) -> Self {
         // An old layer keeps all rows before the last one that is read.
         let mut longest = 0;
         for cost in reads.iter_mut().rev() {
@@ -84,7 +84,7 @@ impl Window {
 
     /// The number of cells of each buffer for the full layers, and then of each one for the old
     /// layers.
-    pub fn cells(self, layout: &Layout) -> [impl Iterator<Item = usize>; 2] {
+    pub(crate) fn cells(self, layout: &Layout) -> [impl Iterator<Item = usize>; 2] {
         // One more buffer has the layer that is being filled.
         let rings = [(self.rows, self.full + 1), (self.old_rows, self.old)];
         rings.map(|(rows, count)| {
@@ -133,7 +133,7 @@ impl<V: Copy> Ring<V> {
 }
 
 /// The last layers that were filled, with the rows in the order of the fill.
-pub struct Buffers<V> {
+pub(crate) struct Buffers<V> {
     window: Window,
     /// These have all rows.
     full: Ring<V>,
@@ -142,7 +142,7 @@ pub struct Buffers<V> {
 }
 
 impl<V: Copy + Send + Sync> Buffers<V> {
-    pub fn new(window: Window) -> Self {
+    pub(crate) fn new(window: Window) -> Self {
         Self {
             window,
             full: Ring::new(),
@@ -150,32 +150,36 @@ impl<V: Copy + Send + Sync> Buffers<V> {
         }
     }
 
-    pub fn reserve(&mut self, memory: &MemoryBudget, layout: &Layout) -> Result<(), OutOfMemory> {
+    pub(crate) fn reserve(
+        &mut self,
+        memory: &MemoryBudget,
+        layout: &Layout,
+    ) -> Result<(), OutOfMemory> {
         let [full, old] = self.window.cells(layout);
         self.full.reserve(memory, full)?;
         self.old.reserve(memory, old)
     }
 
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         *self = Self::new(self.window);
     }
 
-    pub fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.full.bytes() + self.old.bytes()
     }
 
     /// The memory for the next layer. It can have the values of another layer.
-    pub fn next(&mut self) -> Buffer<V> {
+    pub(crate) fn next(&mut self) -> Buffer<V> {
         self.full.free.pop_front().expect("a buffer is free")
     }
 
     /// The newest one first.
-    pub fn layers(&self) -> impl Iterator<Item = &Buffer<V>> {
+    pub(crate) fn layers(&self) -> impl Iterator<Item = &Buffer<V>> {
         self.full.layers.iter().chain(&self.old.layers)
     }
 
     /// Add layer `t`, and drop what no later layer can read.
-    pub fn push(&mut self, layer: Buffer<V>, t: usize, layout: &Layout) {
+    pub(crate) fn push(&mut self, layer: Buffer<V>, t: usize, layout: &Layout) {
         let Self { window, full, old } = self;
         full.layers.push_front(layer);
         if full.layers.len() <= window.full {

@@ -11,6 +11,8 @@
 //!
 //! `Graph` -> `Recurrence` -> `Shape` -> `Plan` -> `Reserved` -> `Table`
 
+#![warn(unreachable_pub)]
+
 mod atomic_flag;
 mod buffers;
 mod cells;

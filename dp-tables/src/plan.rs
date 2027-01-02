@@ -45,7 +45,7 @@ pub(crate) enum FirstWrite {
 }
 
 impl FirstWrite {
-    pub const DEFAULT: Self = if cfg!(target_family = "wasm") {
+    pub(crate) const DEFAULT: Self = if cfg!(target_family = "wasm") {
         Self::Fill
     } else {
         Self::System

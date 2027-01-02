@@ -22,24 +22,24 @@ pub struct Place {
 
 /// The rows of a shape. All of its plans and tables use this.
 pub(crate) struct Rows<N> {
-    pub node_map: Arc<NodeMap<N>>,
+    pub(crate) node_map: Arc<NodeMap<N>>,
     /// Where each node is, or `None` if no walk in the scope reaches it.
-    pub places: Buffer<Option<Place>>,
+    pub(crate) places: Buffer<Option<Place>>,
     /// The node whose moves each row has, in the order in which the rows are filled.
-    pub nodes: Buffer<NodeId>,
+    pub(crate) nodes: Buffer<NodeId>,
     /// The highest layer that a node of each row needs.
-    pub last: Buffer<u16>,
+    pub(crate) last: Buffer<u16>,
     /// The rows in the order in which the cells are stored, in descending order of `last`. The rows that
     /// a layer needs then come first.
-    pub stored: Buffer<u32>,
+    pub(crate) stored: Buffer<u32>,
     /// A different number for every shape. Lookups compare it with `Place::shape`.
-    pub shape: u32,
+    pub(crate) shape: u32,
 }
 
 impl<N: Node> Rows<N> {
     /// Each node reads the row of its owner, which has the same shift. The rows are filled in this
     /// `order` of their nodes.
-    pub fn new(
+    pub(crate) fn new(
         memory: &MemoryBudget,
         node_map: &Arc<NodeMap<N>>,
         owners: &[NodeId],
@@ -92,7 +92,7 @@ impl<N: Node> Rows<N> {
         })
     }
 
-    pub fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         let Self {
             node_map: _,
             places,
@@ -107,7 +107,7 @@ impl<N: Node> Rows<N> {
     }
 
     /// The cells of a table whose layers need these demands and share no cells.
-    pub fn layout(
+    pub(crate) fn layout(
         &self,
         memory: &MemoryBudget,
         strips: impl ExactSizeIterator<Item = Strip>,
@@ -120,22 +120,22 @@ impl<N: Node> Rows<N> {
     }
 
     /// Whether the rows are stored in the order in which they are filled.
-    pub fn stored_as_filled(&self) -> bool {
+    pub(crate) fn stored_as_filled(&self) -> bool {
         self.stored.is_sorted()
     }
 
-    pub fn place(&self, NodeId(node): NodeId) -> Option<Place> {
+    pub(crate) fn place(&self, NodeId(node): NodeId) -> Option<Place> {
         self.places[node as usize]
     }
 
     /// The row of a place in the order in which the rows are filled.
-    pub fn fill_row(&self, place: Place) -> u32 {
+    pub(crate) fn fill_row(&self, place: Place) -> u32 {
         self.stored[place.index as usize]
     }
 
     /// The layers of the row that a node reads. The node needs only a part of them if another node
     /// of the row has more budget.
-    pub fn row_layers(&self, node: NodeId) -> NodeLayers {
+    pub(crate) fn row_layers(&self, node: NodeId) -> NodeLayers {
         let place = self.place(node).expect("the scope has the node");
         NodeLayers {
             last: self.last[self.fill_row(place) as usize],
@@ -144,7 +144,7 @@ impl<N: Node> Rows<N> {
     }
 
     /// `place` for a caller that does not have a `NodeId`.
-    pub fn find(&self, node: &N) -> Option<Place> {
+    pub(crate) fn find(&self, node: &N) -> Option<Place> {
         self.place(self.node_map.id(self.node_map.find(node)?))
     }
 }

@@ -61,7 +61,7 @@ impl Scratch<'_> {
 }
 
 impl<N: Node, E: Send + Sync> Schedule<N, E> {
-    pub fn layout(
+    pub(crate) fn layout(
         &self,
         demand: u16,
         scratch: &Scratch<'_>,

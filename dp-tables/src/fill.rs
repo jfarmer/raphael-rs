@@ -39,7 +39,7 @@ pub(crate) struct MoveList<W> {
 }
 
 impl<W: Copy> MoveList<W> {
-    pub fn with_room(
+    pub(crate) fn with_room(
         memory: &MemoryBudget,
         rows: usize,
         [singles, pairs]: [usize; 2],
@@ -57,7 +57,7 @@ impl<W: Copy> MoveList<W> {
     }
 
     /// Add the moves of the next row. The list must have room for them.
-    pub fn push_row(&mut self, moves: impl IntoIterator<Item = Move<W>>) {
+    pub(crate) fn push_row(&mut self, moves: impl IntoIterator<Item = Move<W>>) {
         for outcomes in moves {
             for (packed, _) in outcomes.as_slice() {
                 self.most_cost = self.most_cost.max(packed.cost.into());
@@ -76,7 +76,7 @@ impl<W: Copy> MoveList<W> {
         self.ends.push([self.singles.len(), self.pairs.len()]);
     }
 
-    pub fn concat(memory: &MemoryBudget, parts: &[Self]) -> Result<Self, OutOfMemory>
+    pub(crate) fn concat(memory: &MemoryBudget, parts: &[Self]) -> Result<Self, OutOfMemory>
     where
         W: Copy,
     {
@@ -109,7 +109,7 @@ impl<W: Copy> MoveList<W> {
         [from[0]..to[0], from[1]..to[1]]
     }
 
-    pub fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         let Self {
             singles,
             single_edges,
@@ -124,7 +124,7 @@ impl<W: Copy> MoveList<W> {
 
 impl<W: Copy> Moves<W> {
     /// The moves of `list` with the weights that `weight` gives to their edges.
-    pub fn shared(
+    pub(crate) fn shared(
         memory: &MemoryBudget,
         list: &Arc<MoveList<()>>,
         weight: impl Fn(EdgeId) -> W,
@@ -139,7 +139,7 @@ impl<W: Copy> Moves<W> {
     }
 
     /// The moves of `row` with their edges, first those with one outcome and then those with two.
-    pub fn with_edges(&self, row: usize) -> impl Iterator<Item = Move<W>> {
+    pub(crate) fn with_edges(&self, row: usize) -> impl Iterator<Item = Move<W>> {
         let [singles, pairs] = match self {
             Self::Own(list) => list.ranges(row),
             Self::Shared { list, .. } => list.ranges(row),
@@ -172,7 +172,7 @@ impl<W: Copy> Moves<W> {
     }
 
     /// The number of moves of `row`. A move with two outcomes counts twice.
-    pub fn count_of(&self, row: usize) -> usize {
+    pub(crate) fn count_of(&self, row: usize) -> usize {
         let [singles, pairs] = match self {
             Self::Own(list) => list.ranges(row),
             Self::Shared { list, .. } => list.ranges(row),
@@ -180,7 +180,7 @@ impl<W: Copy> Moves<W> {
         singles.len() + 2 * pairs.len()
     }
 
-    pub fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         let shared = match self {
             Self::Own(_) => 0,
             Self::Shared { list, .. } => list.bytes(),
@@ -189,7 +189,7 @@ impl<W: Copy> Moves<W> {
     }
 
     /// The memory of the moves, without the list that other plans also use.
-    pub fn own_bytes(&self) -> usize {
+    pub(crate) fn own_bytes(&self) -> usize {
         match self {
             Self::Own(list) => list.bytes(),
             Self::Shared { singles, pairs, .. } => singles.bytes() + pairs.bytes(),

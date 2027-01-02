@@ -167,12 +167,12 @@ pub struct Graph<N, E> {
 
 pub(crate) struct Parts<N, E> {
     /// The root is the first one.
-    pub nodes: Buffer<N>,
-    pub node_map: Arc<NodeMap<N>>,
-    pub edges: Buffer<E>,
-    pub moves: NodeMoves,
+    pub(crate) nodes: Buffer<N>,
+    pub(crate) node_map: Arc<NodeMap<N>>,
+    pub(crate) edges: Buffer<E>,
+    pub(crate) moves: NodeMoves,
     /// The graph and everything that is made from it use this memory.
-    pub memory: MemoryBudget,
+    pub(crate) memory: MemoryBudget,
 }
 
 /// The moves of each node, one node after the other.
@@ -184,28 +184,28 @@ pub(crate) struct NodeMoves {
 }
 
 impl NodeMoves {
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.ends.len() - 1
     }
 
-    pub fn of(&self, NodeId(node): NodeId) -> &[Outcomes<(NodeId, EdgeId)>] {
+    pub(crate) fn of(&self, NodeId(node): NodeId) -> &[Outcomes<(NodeId, EdgeId)>] {
         let node = node as usize;
         &self.all[self.ends[node]..self.ends[node + 1]]
     }
 
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &[Outcomes<(NodeId, EdgeId)>]> {
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &[Outcomes<(NodeId, EdgeId)>]> {
         self.ends.windows(2).map(|ends| &self.all[ends[0]..ends[1]])
     }
 
     /// The number of edges that the first `nodes` nodes have.
-    pub fn edges_before(&self, nodes: usize) -> usize {
+    pub(crate) fn edges_before(&self, nodes: usize) -> usize {
         let last = self.all[..self.ends[nodes]].last();
         let last = last.and_then(|outcomes| outcomes.as_slice().last());
         last.map_or(0, |&(_, EdgeId(edge))| edge as usize + 1)
     }
 
     /// The nodes in groups for parallel work.
-    pub fn groups(&self) -> impl Iterator<Item = Range<usize>> + Clone + use<> {
+    pub(crate) fn groups(&self) -> impl Iterator<Item = Range<usize>> + Clone + use<> {
         let nodes = self.len();
         let starts = (0..nodes).step_by(NODES_PER_TASK);
         starts.map(move |start| start..nodes.min(start + NODES_PER_TASK))

@@ -8,14 +8,14 @@ use crate::{
 };
 use std::{hash::Hash, sync::Arc};
 
-pub struct Costed<N, E> {
+pub(super) struct Costed<N, E> {
     graph: Graph<N, E>,
     schedule: Schedule<N, E>,
     costs: Buffer<Cost>,
 }
 
 impl<N: Node, E: Send + Sync> Graph<N, E> {
-    pub fn costs(
+    pub(super) fn costs(
         &self,
         scope: Scope,
         complete: Complete,
@@ -33,21 +33,21 @@ impl<N: Node, E: Send + Sync> Graph<N, E> {
 }
 
 impl<N: Node, E: Send + Sync> Costed<N, E> {
-    pub fn node_order<K: Ord + Send>(self, key: impl Fn(&N) -> K + Sync) -> Self {
+    pub(super) fn node_order<K: Ord + Send>(self, key: impl Fn(&N) -> K + Sync) -> Self {
         Self {
             schedule: self.schedule.node_order(key).unwrap(),
             ..self
         }
     }
 
-    pub fn reach_group<G: Copy + Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
+    pub(super) fn reach_group<G: Copy + Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
         Self {
             schedule: self.schedule.reach_group(group).unwrap(),
             ..self
         }
     }
 
-    pub fn covers(
+    pub(super) fn covers(
         &self,
         demand: u16,
         scratch: &Scratch<'_>,
@@ -60,7 +60,7 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
     }
 
     /// A walk can end with every move.
-    pub fn without_demand(&self, scratch: &Scratch<'_>) -> Result<Shape<N, E>, BuildError> {
+    pub(super) fn without_demand(&self, scratch: &Scratch<'_>) -> Result<Shape<N, E>, BuildError> {
         self.covers(0, scratch, |_| Cover::new(0, End::Allowed))
     }
 }

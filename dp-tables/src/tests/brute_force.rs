@@ -5,21 +5,21 @@ use rand::{Rng, rngs::StdRng};
 use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Edge {
-    pub to: usize,
-    pub spends: i32,
-    pub needs: i32,
-    pub covers: i32,
-    pub ends: bool,
-    pub scores: [i32; 4],
+pub(super) struct Edge {
+    pub(super) to: usize,
+    pub(super) spends: i32,
+    pub(super) needs: i32,
+    pub(super) covers: i32,
+    pub(super) ends: bool,
+    pub(super) scores: [i32; 4],
 }
 
 impl Edge {
-    pub fn cost(&self) -> Cost {
+    pub(super) fn cost(&self) -> Cost {
         Cost::new(self.spends).needs(self.needs)
     }
 
-    pub fn cover(&self) -> Cover {
+    pub(super) fn cover(&self) -> Cover {
         let end = if self.ends {
             End::Allowed
         } else {
@@ -43,7 +43,7 @@ impl Edge {
 
 /// The moves of each node. The root is node 0.
 #[derive(Clone, Debug)]
-pub struct Problem(pub Vec<Vec<Outcomes<Edge>>>);
+pub(super) struct Problem(pub(super) Vec<Vec<Outcomes<Edge>>>);
 
 /// What a walk did so far.
 #[derive(Clone, Copy, Default)]
@@ -56,12 +56,12 @@ struct Walk {
 
 /// The question that a cell answers.
 #[derive(Clone, Copy, Debug)]
-pub struct Question {
-    pub complete: Complete,
-    pub budget: i32,
-    pub demand: i32,
+pub(super) struct Question {
+    pub(super) complete: Complete,
+    pub(super) budget: i32,
+    pub(super) demand: i32,
     /// Which one of `Edge::scores` counts.
-    pub score: usize,
+    pub(super) score: usize,
 }
 
 impl Question {
@@ -76,7 +76,7 @@ impl Question {
 }
 
 impl Problem {
-    pub fn random(rng: &mut StdRng, least_cost: i32) -> Self {
+    pub(super) fn random(rng: &mut StdRng, least_cost: i32) -> Self {
         let nodes = rng.random_range(1..=4);
         let moves = (0..nodes).map(|_| {
             let count = rng.random_range(0..=3);
@@ -97,7 +97,7 @@ impl Problem {
     }
 
     /// The same problem with two copies of each node. Each move leads to one of the two copies.
-    pub fn with_copies(&self, rng: &mut StdRng) -> Self {
+    pub(super) fn with_copies(&self, rng: &mut StdRng) -> Self {
         let count = self.0.len();
         let nodes = self.0.iter().chain(&self.0);
         let moves = nodes.map(|moves| {
@@ -113,7 +113,7 @@ impl Problem {
     }
 
     /// The graph of a problem from `with_copies`. The edges do not say to which copy they lead.
-    pub fn graph_of_copies(&self) -> Graph<usize, Edge> {
+    pub(super) fn graph_of_copies(&self) -> Graph<usize, Edge> {
         let mut graph = self.graph();
         let parts = Arc::get_mut(&mut graph.parts);
         for edge in &mut parts.unwrap().edges[..] {
@@ -122,7 +122,7 @@ impl Problem {
         graph
     }
 
-    pub fn graph(&self) -> Graph<usize, Edge> {
+    pub(super) fn graph(&self) -> Graph<usize, Edge> {
         let graph = Graph::explore(
             0,
             self.0.len(),
@@ -141,7 +141,7 @@ impl Problem {
     }
 
     /// The best value of a walk from `node`, or `None` if no walk is complete.
-    pub fn best(&self, node: usize, question: Question) -> Option<i32> {
+    pub(super) fn best(&self, node: usize, question: Question) -> Option<i32> {
         self.play(node, question, Walk::default())
     }
 
@@ -179,7 +179,7 @@ impl Problem {
 
     /// The problem as `Graph::may_have_walk` sees it: every outcome is a move of its own, and a walk
     /// can end with every move.
-    pub fn simplified(&self) -> Self {
+    pub(super) fn simplified(&self) -> Self {
         let moves = self.0.iter().map(|moves| {
             let edges = moves.iter().flat_map(Outcomes::as_slice);
             edges
@@ -192,7 +192,7 @@ impl Problem {
     /// Whether a walk from `node` can cover `missing`. Moves can cost nothing or give budget back. A
     /// walk that comes to the same place twice can leave out what it did in between, so `path` has the
     /// places so far.
-    pub fn can_cover(
+    pub(super) fn can_cover(
         &self,
         node: usize,
         left: i32,
@@ -219,7 +219,7 @@ impl Problem {
     }
 
     /// Every position that a walk from this one reads. A demand below 0 counts as 0.
-    pub fn read_positions(
+    pub(super) fn read_positions(
         &self,
         node: usize,
         budget: i32,
@@ -243,7 +243,7 @@ impl Problem {
 
     /// Whether some cycle of `k` moves that `node` reaches spends less than `k * least`. `path` has the
     /// nodes so far and what was spent before each one, less `least` for each move.
-    pub fn has_cheap_cycle(
+    pub(super) fn has_cheap_cycle(
         &self,
         node: usize,
         least: i32,
