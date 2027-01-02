@@ -86,59 +86,38 @@ impl<'a> BeamSearch<'a> {
         Ok(best)
     }
 
+    fn has_next_length(&self) -> bool {
+        !self.pending.is_empty()
+            || usize::from(self.pending.next_depth()) < self.search_queue.depths()
+    }
+
+    fn make_room_for_next_length(&mut self, beam_width: NonZeroUsize, best: Option<&Solution>) {
+        while self.context.memory().left() + self.pending.advance_bytes()
+            < self
+                .search_queue
+                .next_length_bytes(&self.pending, beam_width)
+        {
+            if self.free_memory(best).is_err() {
+                break;
+            }
+        }
+    }
+
+    fn next_length(&mut self) -> Result<QueuedLayer<Label>, SolverException> {
+        if self.context.stop().is_set() {
+            return Err(SolverException::Interrupted);
+        }
+        // The longest action combo has 3 steps. Keep this check before `advance`. It makes formal
+        // verification easier, because the depth then cannot overflow in `advance`.
+        if self.pending.next_depth() > MAX_STEPS - 3 {
+            return Err(SolverException::SearchQueueCapacityExceeded);
+        }
+        Ok(self.pending.advance())
+    }
+
     fn score_to_beat(&self, best: Option<&Solution>) -> ScoreToBeat {
         let settings = self.context.settings();
         ScoreToBeat::new(best, settings.required_quality(), settings.max_quality())
-    }
-
-    fn accept(
-        &mut self,
-        depth: u16,
-        children: Vec<Label>,
-        mut best: Option<Solution>,
-    ) -> Result<Option<Solution>, OutOfMemory> {
-        let sim = &self.context.settings().simulator_settings;
-        for mut child in children {
-            if child.progress >= sim.max_progress {
-                let steps = child.action.map_or(0, ActionCombo::steps);
-                let score = Score {
-                    quality: child.quality,
-                    steps: depth + u16::from(steps),
-                    duration: child.duration,
-                };
-                if best
-                    .as_ref()
-                    .is_none_or(|best| score.improves(best.score, sim.max_quality))
-                {
-                    best = Some(Solution {
-                        score,
-                        actions: self.trace.actions(child.entry()),
-                    });
-                }
-            } else {
-                while let Err(refused) = self.pending.push(child) {
-                    self.free_memory(best.as_ref())?;
-                    child = refused;
-                }
-            }
-        }
-        Ok(best)
-    }
-
-    /// Aeneas cannot translate a loop with `?` inside another loop, so this is separate from
-    /// `expand`.
-    fn accept_all(
-        &mut self,
-        depth: u16,
-        batches: Vec<Vec<Label>>,
-        mut best: Option<Solution>,
-        stats: &mut Statistics,
-    ) -> Result<Option<Solution>, OutOfMemory> {
-        for batch in batches {
-            stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
-            best = self.accept(depth, batch, best)?;
-        }
-        Ok(best)
     }
 
     fn expand(
@@ -198,8 +177,54 @@ impl<'a> BeamSearch<'a> {
         Ok(best)
     }
 
-    pub fn free_first_expanded(&mut self) -> Result<(), OutOfMemory> {
-        self.search_queue.free_first_expanded()
+    /// Aeneas cannot translate a loop with `?` inside another loop, so this is separate from
+    /// `expand`.
+    fn accept_all(
+        &mut self,
+        depth: u16,
+        batches: Vec<Vec<Label>>,
+        mut best: Option<Solution>,
+        stats: &mut Statistics,
+    ) -> Result<Option<Solution>, OutOfMemory> {
+        for batch in batches {
+            stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
+            best = self.accept(depth, batch, best)?;
+        }
+        Ok(best)
+    }
+
+    fn accept(
+        &mut self,
+        depth: u16,
+        children: Vec<Label>,
+        mut best: Option<Solution>,
+    ) -> Result<Option<Solution>, OutOfMemory> {
+        let sim = &self.context.settings().simulator_settings;
+        for mut child in children {
+            if child.progress >= sim.max_progress {
+                let steps = child.action.map_or(0, ActionCombo::steps);
+                let score = Score {
+                    quality: child.quality,
+                    steps: depth + u16::from(steps),
+                    duration: child.duration,
+                };
+                if best
+                    .as_ref()
+                    .is_none_or(|best| score.improves(best.score, sim.max_quality))
+                {
+                    best = Some(Solution {
+                        score,
+                        actions: self.trace.actions(child.entry()),
+                    });
+                }
+            } else {
+                while let Err(refused) = self.pending.push(child) {
+                    self.free_memory(best.as_ref())?;
+                    child = refused;
+                }
+            }
+        }
+        Ok(best)
     }
 
     fn free_memory(&mut self, best: Option<&Solution>) -> Result<(), OutOfMemory> {
@@ -213,33 +238,8 @@ impl<'a> BeamSearch<'a> {
             .or_else(|OutOfMemory| (self.pending).prune_once(self.quality_bound.root_bound()))
     }
 
-    fn has_next_length(&self) -> bool {
-        !self.pending.is_empty()
-            || usize::from(self.pending.next_depth()) < self.search_queue.depths()
-    }
-
-    fn make_room_for_next_length(&mut self, beam_width: NonZeroUsize, best: Option<&Solution>) {
-        while self.context.memory().left() + self.pending.advance_bytes()
-            < self
-                .search_queue
-                .next_length_bytes(&self.pending, beam_width)
-        {
-            if self.free_memory(best).is_err() {
-                break;
-            }
-        }
-    }
-
-    fn next_length(&mut self) -> Result<QueuedLayer<Label>, SolverException> {
-        if self.context.stop().is_set() {
-            return Err(SolverException::Interrupted);
-        }
-        // The longest action combo has 3 steps. Keep this check before `advance`. It makes formal
-        // verification easier, because the depth then cannot overflow in `advance`.
-        if self.pending.next_depth() > MAX_STEPS - 3 {
-            return Err(SolverException::SearchQueueCapacityExceeded);
-        }
-        Ok(self.pending.advance())
+    pub fn free_first_expanded(&mut self) -> Result<(), OutOfMemory> {
+        self.search_queue.free_first_expanded()
     }
 }
 

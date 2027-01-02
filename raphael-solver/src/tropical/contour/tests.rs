@@ -2,7 +2,9 @@ use super::expand::{Expansion, ScoreToBeat};
 use super::*;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::{ProgressReporter, layer::pruned};
+use crate::{AtomicFlag, SolverSettings};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+use std::cmp::Reverse;
 
 fn input(target: u16) -> SolverSettings {
     SolverSettings {
@@ -313,5 +315,235 @@ fn equal_labels_keep_the_lower_upper_bound() {
     ] {
         let labels = pruned(labels, RootBound::without_table(10));
         assert_eq!(labels.iter().map(|x| x.upper).collect::<Vec<_>>(), [5]);
+    }
+}
+
+#[test]
+fn a_label_dominates_another_one() {
+    let root = RootBound::from_root(10, Some(10)).unwrap();
+    let below = RootBound::from_root(10, Some(5)).unwrap();
+    let max = u16::MAX;
+    let label = |[cp, durability, quality, unreliable_quality, duration]: [u16; 5]| Label {
+        effects: Effects::new(),
+        parent: 0,
+        cp,
+        durability,
+        progress: 0,
+        quality,
+        unreliable_quality,
+        duration,
+        upper: 0,
+        action: None,
+    };
+    let a = [5, 5, 5, 5, 5];
+    for (a, b, expected) in [
+        (a, a, [true, true, true]),
+        (a, [6, 5, 5, 5, 5], [false, false, false]),
+        (a, [5, 6, 5, 5, 5], [false, false, false]),
+        (a, [5, 5, 6, 4, 5], [false, false, false]),
+        (a, [5, 5, 4, 7, 5], [false, false, false]),
+        (a, [5, 5, 3, 6, 5], [true, true, true]),
+        (a, [5, 5, 5, 5, 4], [false, false, true]),
+        (a, [5, 5, 4, 5, 4], [false, true, true]),
+        (a, [5, 5, 4, 6, 4], [false, false, true]),
+        (a, [5, 5, 5, 4, 4], [false, false, true]),
+        ([5, 5, max, 9, 5], [5, 5, max, 0, 5], [true, true, true]),
+        ([0, 0, max, max, max], [0, 0, 0, 0, 0], [false, true, true]),
+    ] {
+        let steps = [Steps::Same(root), Steps::Same(below), Steps::Fewer];
+        let dominates = steps.map(|steps| label(a).term(steps).dominates(label(b).term(steps)));
+        assert_eq!(dominates, expected, "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn a_zero_quality_finish_beats_an_empty_language() {
+    let mut settings = SolverSettings {
+        simulator_settings: Settings {
+            max_cp: 40,
+            max_durability: 10,
+            max_progress: 120,
+            max_quality: 1000,
+            base_progress: 100,
+            base_quality: 100,
+            job_level: 100,
+            allowed_actions: ActionMask::none().add(Action::BasicSynthesis),
+            stellar_steady_hand_charges: 0,
+            backload_progress: false,
+            adversarial: false,
+        },
+        allow_non_max_quality_solutions: true,
+    };
+    let stop = AtomicFlag::new();
+    let run = |s| {
+        let mut context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {}))?;
+        let winner = best_at_any_length(&mut context, &mut Statistics::default())?;
+        context.replay(winner)
+    };
+    assert_eq!(run(settings), Ok(vec![Action::BasicSynthesis]));
+    settings.simulator_settings.max_progress += 1;
+    assert_eq!(run(settings), Err(SolverException::NoSolution));
+}
+
+mod stellar {
+    use super::{independent::Rank, *};
+    use quality_bound::Table;
+
+    // In this alphabet every action consumes CP, durability or a charge.
+    // Enumerate without dominance, progress classes or a time horizon.
+    fn exact(settings: &SolverSettings, s: SimulationState, bound: &Table) -> Option<Rank> {
+        if s.is_final(&settings.simulator_settings) {
+            return (s.progress >= settings.max_progress()).then_some((
+                s.quality.min(settings.max_quality()),
+                Reverse(0),
+                Reverse(0),
+                s.quality,
+            ));
+        }
+        let mut best = None;
+        for action in FULL_SEARCH_ACTIONS {
+            if let Ok(next) = use_action_combo(settings, s, action)
+                && let Some((q, Reverse(n), Reverse(t), raw)) = exact(settings, next, bound)
+            {
+                best = best.max(Some((
+                    q,
+                    Reverse(n + u16::from(action.steps())),
+                    Reverse(t + u16::from(action.duration())),
+                    raw,
+                )));
+            }
+        }
+        if let Some((q, ..)) = best {
+            assert!(bound.upper(s) >= i32::from(q), "{s:?}");
+        }
+        best
+    }
+
+    #[test]
+    fn rapid_and_daring_suffixes_survive_the_resource_projection() {
+        use Action::*;
+        let actions = [
+            BasicSynthesis,
+            BasicTouch,
+            RapidSynthesis,
+            StellarSteadyHand,
+            HastyTouch,
+            DaringTouch,
+            Veneration,
+        ];
+        let mut settings = SolverSettings {
+            simulator_settings: Settings {
+                max_cp: 24,
+                max_durability: 40,
+                max_progress: 520,
+                max_quality: 1600,
+                base_progress: 101,
+                base_quality: 100,
+                job_level: 100,
+                allowed_actions: actions.iter().fold(ActionMask::none(), |m, &a| m.add(a)),
+                stellar_steady_hand_charges: 1,
+                backload_progress: false,
+                adversarial: false,
+            },
+            allow_non_max_quality_solutions: true,
+        };
+        let stop = AtomicFlag::new();
+        for charges in [1, 2] {
+            settings.simulator_settings.stellar_steady_hand_charges = charges;
+            for progress in [505, 506, 765] {
+                settings.simulator_settings.max_progress = progress;
+                let sim = &settings.simulator_settings;
+                let mut stats = Statistics::default();
+                let mut context =
+                    SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+                let bound = context
+                    .get_or_build_quality_bound(&mut stats)
+                    .unwrap()
+                    .table();
+                let value = exact(&settings, SimulationState::new(sim), bound);
+                quality_bound::for_each_table(&settings, |table| {
+                    assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
+                });
+                let actions = best_at_any_length(&mut context, &mut stats)
+                    .unwrap()
+                    .actions;
+                let s = SimulationState::from_macro(sim, &actions).unwrap();
+                assert!(s.progress >= progress);
+                assert_eq!(
+                    value,
+                    Some((
+                        s.quality.min(sim.max_quality),
+                        Reverse(actions.len() as u16),
+                        Reverse(actions.iter().map(|a| u16::from(a.time_cost())).sum()),
+                        s.quality,
+                    ))
+                );
+            }
+        }
+    }
+
+    // Labels of the optimum wait in the narrow beams, so the answer comes from a later run.
+    #[test]
+    fn every_first_width_leads_to_the_same_score() {
+        use Action::*;
+        let stop = AtomicFlag::new();
+        let mut improved = 0;
+        let actions = [
+            BasicSynthesis,
+            CarefulSynthesis,
+            BasicTouch,
+            StandardTouch,
+            Innovation,
+            GreatStrides,
+            TrainedPerfection,
+        ];
+        for cp in [0, 7, 17, 18, 24, 35, 36, 43, 50, 54, 61, 72, 89] {
+            for progress in [115, 121, 182, 235, 301] {
+                let settings = SolverSettings {
+                    simulator_settings: Settings {
+                        max_cp: cp,
+                        max_durability: 30,
+                        max_progress: progress,
+                        max_quality: 1600,
+                        base_progress: 101,
+                        base_quality: 100,
+                        job_level: 100,
+                        allowed_actions: actions.iter().fold(ActionMask::none(), |m, &a| m.add(a)),
+                        stellar_steady_hand_charges: 0,
+                        backload_progress: false,
+                        adversarial: false,
+                    },
+                    allow_non_max_quality_solutions: true,
+                };
+                let sim = &settings.simulator_settings;
+                let mut stats = Statistics::default();
+                let context =
+                    SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+                let quality = context.get_or_build_quality_bound(&mut stats).unwrap();
+                let Some(best) = exact(&settings, SimulationState::new(sim), quality.table())
+                else {
+                    continue;
+                };
+                for (first, forget) in (1..5).flat_map(|first| [(first, false), (first, true)]) {
+                    let mut search = BeamSearch::new(&context, quality).unwrap();
+                    let mut found = None;
+                    for width in first.. {
+                        let width = NonZeroUsize::new(width).unwrap();
+                        found = search.run(width, found, &mut stats).unwrap();
+                        while forget && search.free_first_expanded().is_ok() {}
+                        let optimal =
+                            (found.as_ref()).is_some_and(|x| x.score.rank(sim.max_quality) == best);
+                        if !search.has_waiting_labels() {
+                            break;
+                        }
+                        improved += usize::from(!optimal);
+                    }
+                    let winner = found.unwrap();
+                    assert_eq!(winner.score.rank(sim.max_quality), best);
+                    context.replay(winner).unwrap();
+                }
+            }
+        }
+        assert!(improved > 0);
     }
 }

@@ -8,6 +8,47 @@ pub(super) struct Breakpoints {
     specialist: Vec<u16>,
 }
 
+impl Breakpoints {
+    pub(super) fn new(settings: CheckedSettings) -> Self {
+        let sim = &settings.simulator_settings;
+        let mut sums = vec![false; usize::from(sim.max_progress)];
+        sums[0] = true;
+        let effects = effects_without_muscle_memory(sim);
+        for g in progress_gains(settings, effects) {
+            for x in g..sums.len() {
+                sums[x] |= sums[x - g];
+            }
+        }
+        let ordinary = representatives(&sums);
+        // An Intensive Synthesis can spend the single Heart and Soul.
+        // Read from the ordinary row so we can add it at most once.
+        let mut larger = sums.clone();
+        for g in progress_gains(settings, effects.with_heart_and_soul_available(true)) {
+            for x in g..sums.len() {
+                larger[x] |= sums[x - g];
+            }
+        }
+        Self {
+            ordinary,
+            specialist: representatives(&larger),
+        }
+    }
+    pub(super) fn round_down(&self, s: SimulationState) -> u16 {
+        if s.effects.combo() == Combo::SynthesisBegin
+            || s.effects.muscle_memory() != 0
+            || s.effects.heart_and_soul_active()
+        {
+            return s.progress;
+        }
+        let ids = if s.effects.heart_and_soul_available() {
+            &self.specialist
+        } else {
+            &self.ordinary
+        };
+        ids[usize::from(s.progress)]
+    }
+}
+
 fn effects_without_muscle_memory(sim: &Settings) -> Effects {
     Effects::initial(sim)
         .with_combo(Combo::None)
@@ -52,47 +93,6 @@ fn representatives(sums: &[bool]) -> Vec<u16> {
         ids.push(first);
     }
     ids
-}
-
-impl Breakpoints {
-    pub(super) fn new(settings: CheckedSettings) -> Self {
-        let sim = &settings.simulator_settings;
-        let mut sums = vec![false; usize::from(sim.max_progress)];
-        sums[0] = true;
-        let effects = effects_without_muscle_memory(sim);
-        for g in progress_gains(settings, effects) {
-            for x in g..sums.len() {
-                sums[x] |= sums[x - g];
-            }
-        }
-        let ordinary = representatives(&sums);
-        // An Intensive Synthesis can spend the single Heart and Soul.
-        // Read from the ordinary row so we can add it at most once.
-        let mut larger = sums.clone();
-        for g in progress_gains(settings, effects.with_heart_and_soul_available(true)) {
-            for x in g..sums.len() {
-                larger[x] |= sums[x - g];
-            }
-        }
-        Self {
-            ordinary,
-            specialist: representatives(&larger),
-        }
-    }
-    pub(super) fn round_down(&self, s: SimulationState) -> u16 {
-        if s.effects.combo() == Combo::SynthesisBegin
-            || s.effects.muscle_memory() != 0
-            || s.effects.heart_and_soul_active()
-        {
-            return s.progress;
-        }
-        let ids = if s.effects.heart_and_soul_available() {
-            &self.specialist
-        } else {
-            &self.ordinary
-        };
-        ids[usize::from(s.progress)]
-    }
 }
 
 #[cfg(test)]

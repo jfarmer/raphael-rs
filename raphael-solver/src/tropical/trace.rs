@@ -10,58 +10,15 @@ pub(super) type Entry = Option<(u32, ActionCombo)>;
 
 const _: () = assert!(size_of::<Entry>() == 8);
 
-struct TraceLayer {
-    first: usize,
-    entries: Buffer<Entry>,
-}
-
 /// One allocation of the exact size per layer, so adding a layer copies no earlier entries.
 pub(super) struct Trace {
     layers: Vec<TraceLayer>,
     memory: MemoryBudget,
 }
 
-pub(super) struct Recorded<'a, L> {
-    first: u32,
-    labels: &'a [L],
-}
-
-impl<'a, L: Sync> Recorded<'a, L> {
-    pub fn first(&self) -> u32 {
-        self.first
-    }
-
-    pub fn labels(&self) -> &'a [L] {
-        self.labels
-    }
-
-    pub fn chunks(&self, size: usize) -> impl Iterator<Item = Self> {
-        let first = self.first;
-        (self.labels.chunks(size).enumerate())
-            .map(move |(i, labels)| Self::chunk(first, i * size, labels))
-    }
-
-    pub fn par_chunks(&self, size: usize) -> impl IndexedParallelIterator<Item = Self> {
-        let first = self.first;
-        (self.labels.par_chunks(size).enumerate())
-            .map(move |(i, labels)| Self::chunk(first, i * size, labels))
-    }
-
-    // `Trace::record` checked that every index fits.
-    fn chunk(first: u32, start: usize, labels: &'a [L]) -> Self {
-        Self {
-            first: first + start as u32,
-            labels,
-        }
-    }
-}
-
-/// This function cannot overflow for any arguments. That makes formal verification easier than
-/// the same arithmetic inside `Trace::record` does.
-fn first_index(len: usize, count: usize) -> Option<u32> {
-    let end = u32::try_from(len.checked_add(count)?).ok()?;
-    // `count` is not above `end`.
-    Some(end - count as u32)
+struct TraceLayer {
+    first: usize,
+    entries: Buffer<Entry>,
 }
 
 impl Trace {
@@ -121,6 +78,49 @@ impl Trace {
             }
         }
         steps
+    }
+}
+
+/// This function cannot overflow for any arguments. That makes formal verification easier than
+/// the same arithmetic inside `Trace::record` does.
+fn first_index(len: usize, count: usize) -> Option<u32> {
+    let end = u32::try_from(len.checked_add(count)?).ok()?;
+    // `count` is not above `end`.
+    Some(end - count as u32)
+}
+
+pub(super) struct Recorded<'a, L> {
+    first: u32,
+    labels: &'a [L],
+}
+
+impl<'a, L: Sync> Recorded<'a, L> {
+    pub fn first(&self) -> u32 {
+        self.first
+    }
+
+    pub fn labels(&self) -> &'a [L] {
+        self.labels
+    }
+
+    pub fn chunks(&self, size: usize) -> impl Iterator<Item = Self> {
+        let first = self.first;
+        (self.labels.chunks(size).enumerate())
+            .map(move |(i, labels)| Self::chunk(first, i * size, labels))
+    }
+
+    pub fn par_chunks(&self, size: usize) -> impl IndexedParallelIterator<Item = Self> {
+        let first = self.first;
+        (self.labels.par_chunks(size).enumerate())
+            .map(move |(i, labels)| Self::chunk(first, i * size, labels))
+    }
+
+    // `Trace::record` checked that every index fits.
+    fn chunk(first: u32, start: usize, labels: &'a [L]) -> Self {
+        Self {
+            first: first + start as u32,
+            labels,
+        }
     }
 }
 

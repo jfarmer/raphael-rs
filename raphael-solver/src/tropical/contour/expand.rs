@@ -9,32 +9,6 @@ use dp_tables::memory::OutOfMemory;
 pub(super) const BATCH: usize = 128;
 
 #[derive(Clone, Copy)]
-pub(super) struct ScoreToBeat {
-    threshold: u16,
-    best_steps: u16,
-}
-
-impl ScoreToBeat {
-    pub fn new(incumbent: Option<&Solution>, required_quality: u16, max_quality: u16) -> Self {
-        // A finish below the required quality is not kept, so it is never the incumbent.
-        incumbent.map_or(
-            Self {
-                threshold: required_quality,
-                best_steps: u16::MAX,
-            },
-            |best| Self {
-                threshold: best.score.quality.min(max_quality),
-                best_steps: best.score.steps,
-            },
-        )
-    }
-
-    pub fn eligible(self, upper: u16, depth: u16) -> bool {
-        upper >= self.threshold && (upper > self.threshold || depth < self.best_steps)
-    }
-}
-
-#[derive(Clone, Copy)]
 pub(super) struct Expansion<'a> {
     settings: CheckedSettings,
     breakpoints: &'a Breakpoints,
@@ -58,6 +32,23 @@ impl<'a> Expansion<'a> {
             depth,
             score_to_beat,
         }
+    }
+
+    pub fn block(self, batches: &[Recorded<'_, Label>]) -> Result<Vec<Vec<Label>>, OutOfMemory> {
+        use rayon::prelude::*;
+
+        batches.par_iter().map(|batch| self.batch(batch)).collect()
+    }
+
+    // The place in the trace depends only on the label, not on the order in which threads finish.
+    fn batch(self, sources: &Recorded<'_, Label>) -> Result<Vec<Label>, OutOfMemory> {
+        bound_table::expand(
+            &self.settings,
+            sources,
+            self.quality_bound,
+            self.score_to_beat.threshold.into(),
+            |source, parent, shared, upper| self.child(source, parent, shared, upper),
+        )
     }
 
     #[inline]
@@ -107,21 +98,30 @@ impl<'a> Expansion<'a> {
             action: Some(shared.action()),
         }))
     }
+}
 
-    // The place in the trace depends only on the label, not on the order in which threads finish.
-    fn batch(self, sources: &Recorded<'_, Label>) -> Result<Vec<Label>, OutOfMemory> {
-        bound_table::expand(
-            &self.settings,
-            sources,
-            self.quality_bound,
-            self.score_to_beat.threshold.into(),
-            |source, parent, shared, upper| self.child(source, parent, shared, upper),
+#[derive(Clone, Copy)]
+pub(super) struct ScoreToBeat {
+    threshold: u16,
+    best_steps: u16,
+}
+
+impl ScoreToBeat {
+    pub fn new(incumbent: Option<&Solution>, required_quality: u16, max_quality: u16) -> Self {
+        // A finish below the required quality is not kept, so it is never the incumbent.
+        incumbent.map_or(
+            Self {
+                threshold: required_quality,
+                best_steps: u16::MAX,
+            },
+            |best| Self {
+                threshold: best.score.quality.min(max_quality),
+                best_steps: best.score.steps,
+            },
         )
     }
 
-    pub fn block(self, batches: &[Recorded<'_, Label>]) -> Result<Vec<Vec<Label>>, OutOfMemory> {
-        use rayon::prelude::*;
-
-        batches.par_iter().map(|batch| self.batch(batch)).collect()
+    pub fn eligible(self, upper: u16, depth: u16) -> bool {
+        upper >= self.threshold && (upper > self.threshold || depth < self.best_steps)
     }
 }

@@ -20,38 +20,6 @@ const QUICK_INNOVATION: i32 = 8;
 const TRICKS_CP: i32 = polyfill::TRICKS_OF_THE_TRADE_CP as i32;
 const _: () = assert!(HEART_AND_SOUL > TRICKS_CP);
 
-#[derive(Clone, Copy, Debug)]
-struct DurabilityPrice {
-    /// In half CP, rounded.
-    price: i32,
-    /// At the rounded price, a repair can restore more than it costs. `extra / per` half CP for each CP
-    /// make up for that.
-    extra: i32,
-    per: i32,
-}
-
-impl DurabilityPrice {
-    fn new(settings: &Settings) -> Self {
-        let repairs = Repair::options(settings);
-        let mut cheapest = Repair { cp: 100, units: 1 };
-        for repair in repairs.into_iter().flatten() {
-            if repair.cp * cheapest.units < cheapest.cp * repair.units {
-                cheapest = repair;
-            }
-        }
-        let Repair { cp, units } = cheapest;
-        let price = (UNITS_PER_CP * cp + units / 2) / units;
-        let (mut extra, mut per) = (0, 1);
-        for Repair { cp, units } in repairs.into_iter().flatten() {
-            let gain = units * price - UNITS_PER_CP * cp;
-            if gain * per > cp * extra {
-                (extra, per) = (gain, cp);
-            }
-        }
-        Self { price, extra, per }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct PooledTerms {
     repair: DurabilityPrice,
@@ -134,6 +102,38 @@ impl PooledTerms {
             settings.backload_progress && initial.quick_innovation_available();
         iter::once(all_available)
             .chain(progress_removes_quick_innovation.then_some(quick_innovation_lost))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DurabilityPrice {
+    /// In half CP, rounded.
+    price: i32,
+    /// At the rounded price, a repair can restore more than it costs. `extra / per` half CP for each CP
+    /// make up for that.
+    extra: i32,
+    per: i32,
+}
+
+impl DurabilityPrice {
+    fn new(settings: &Settings) -> Self {
+        let repairs = Repair::options(settings);
+        let mut cheapest = Repair { cp: 100, units: 1 };
+        for repair in repairs.into_iter().flatten() {
+            if repair.cp * cheapest.units < cheapest.cp * repair.units {
+                cheapest = repair;
+            }
+        }
+        let Repair { cp, units } = cheapest;
+        let price = (UNITS_PER_CP * cp + units / 2) / units;
+        let (mut extra, mut per) = (0, 1);
+        for Repair { cp, units } in repairs.into_iter().flatten() {
+            let gain = units * price - UNITS_PER_CP * cp;
+            if gain * per > cp * extra {
+                (extra, per) = (gain, cp);
+            }
+        }
+        Self { price, extra, per }
     }
 }
 

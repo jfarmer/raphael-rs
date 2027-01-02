@@ -2,7 +2,9 @@
 use super::*;
 use crate::tropical::ProgressReporter;
 use crate::tropical::horizon::{self, NoAnswer};
+use crate::{AtomicFlag, SolverSettings};
 use rustc_hash::FxHashMap;
+use std::cmp::Reverse;
 use strum::IntoEnumIterator;
 
 pub(super) type Rank = (u16, Reverse<u16>, Reverse<u16>, u16);

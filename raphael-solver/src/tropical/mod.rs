@@ -24,48 +24,6 @@ const MEMORY: usize = ((1u64 << 32) / 10 * 9) as usize;
 const _: () = assert!(MEMORY as u64 == (1 << 32) / 10 * 9);
 const TABLE_BYTES: usize = MEMORY / 3;
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Statistics {
-    pub generated_labels: usize,
-    pub expanded_labels: usize,
-    pub bound_values: usize,
-}
-
-impl From<std::collections::TryReserveError> for SolverException {
-    fn from(_: std::collections::TryReserveError) -> Self {
-        Self::OutOfMemory
-    }
-}
-
-impl From<dp_tables::memory::OutOfMemory> for SolverException {
-    fn from(_: dp_tables::memory::OutOfMemory) -> Self {
-        Self::OutOfMemory
-    }
-}
-
-// Quality if the last touch that Poor could hit was Normal. In adversarial mode
-// `state.quality` assumes the worst case. In normal mode both are equal.
-fn best_quality(state: SimulationState) -> u32 {
-    u32::from(state.quality) + u32::from(state.unreliable_quality)
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct CellUpdates(u64);
-
-impl CellUpdates {
-    fn saturating_add(self, other: Self) -> Self {
-        Self(self.0.saturating_add(other.0))
-    }
-}
-
-fn sort_key(fields: [u16; 4]) -> u64 {
-    fields.iter().fold(0, |key, &x| key << 16 | u64::from(x))
-}
-
-fn reversed(field: u16) -> u16 {
-    !field
-}
-
 pub struct TropicalSolver<'a> {
     settings: SolverSettings,
     solution_callback: Box<SolutionCallback<'a>>,
@@ -136,6 +94,48 @@ impl<'a> TropicalSolver<'a> {
     pub fn runtime_stats(&self) -> Statistics {
         self.last_solve_runtime_stats
     }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Statistics {
+    pub generated_labels: usize,
+    pub expanded_labels: usize,
+    pub bound_values: usize,
+}
+
+impl From<std::collections::TryReserveError> for SolverException {
+    fn from(_: std::collections::TryReserveError) -> Self {
+        Self::OutOfMemory
+    }
+}
+
+impl From<dp_tables::memory::OutOfMemory> for SolverException {
+    fn from(_: dp_tables::memory::OutOfMemory) -> Self {
+        Self::OutOfMemory
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct CellUpdates(u64);
+
+impl CellUpdates {
+    fn saturating_add(self, other: Self) -> Self {
+        Self(self.0.saturating_add(other.0))
+    }
+}
+
+// Quality if the last touch that Poor could hit was Normal. In adversarial mode
+// `state.quality` assumes the worst case. In normal mode both are equal.
+fn best_quality(state: SimulationState) -> u32 {
+    u32::from(state.quality) + u32::from(state.unreliable_quality)
+}
+
+fn sort_key(fields: [u16; 4]) -> u64 {
+    fields.iter().fold(0, |key, &x| key << 16 | u64::from(x))
+}
+
+fn reversed(field: u16) -> u16 {
+    !field
 }
 
 #[cfg(test)]

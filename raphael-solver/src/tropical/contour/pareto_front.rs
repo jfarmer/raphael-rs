@@ -10,121 +10,6 @@ use crate::tropical::{
     reversed, sort_key,
 };
 
-pub(super) type Key = (EffectsKey, u16);
-
-/// The first label to keep is usually near the start, so look there first.
-pub(super) fn skip_below(labels: &[Label], key: Key) -> &[Label] {
-    let mut size = 1;
-    while size < labels.len() && labels[size - 1].key() < key {
-        size *= 2;
-    }
-    let near = &labels[..size.min(labels.len())];
-    &labels[near.partition_point(|a| a.key() < key)..]
-}
-
-/// The keys in the calls of `take_below` and `take_run` must increase.
-struct Cursor<'a> {
-    labels: &'a [Label],
-    start: usize,
-}
-
-impl<'a> Cursor<'a> {
-    fn new(labels: Sorted<'a>) -> Self {
-        Self {
-            labels: labels.as_slice(),
-            start: 0,
-        }
-    }
-
-    fn take_until(&mut self, end: usize) -> Range<u32> {
-        let start = std::mem::replace(&mut self.start, end);
-        start as u32..end as u32
-    }
-
-    fn take_below(&mut self, key: Key) -> Range<u32> {
-        let rest = skip_below(&self.labels[self.start..], key);
-        self.take_until(self.labels.len() - rest.len())
-    }
-
-    fn take_run(&mut self, key: Key) -> &'a [Label] {
-        self.take_below(key);
-        let rest = &self.labels[self.start..];
-        let run = &rest[..rest.iter().take_while(|a| a.key() == key).count()];
-        self.start += run.len();
-        run
-    }
-}
-
-/// `undominated` reads these instead of the labels, which are twice as large.
-#[derive(Clone, Copy, Default)]
-pub(super) struct SortEntry {
-    key: u64,
-    duration: u16,
-    best_quality: u16,
-    index: u32,
-}
-
-const _: () = assert!(size_of::<SortEntry>() == 16);
-
-impl SortEntry {
-    fn new(label: &Label, index: u32) -> Self {
-        let fields = [label.cp, label.durability, label.quality].map(reversed);
-        let [cp, durability, quality] = fields;
-        Self {
-            key: sort_key([label.progress, cp, durability, quality]),
-            duration: label.duration,
-            best_quality: label.quality.saturating_add(label.unreliable_quality),
-            index,
-        }
-    }
-
-    fn progress(self) -> u16 {
-        (self.key >> 48) as u16
-    }
-
-    fn term(self, steps: Steps) -> Monomial<4> {
-        TermFields {
-            cp: reversed((self.key >> 32) as u16),
-            durability: reversed((self.key >> 16) as u16),
-            quality: reversed(self.key as u16),
-            best_quality: self.best_quality,
-            duration: self.duration,
-        }
-        .term(steps)
-    }
-}
-
-/// In a run of labels with the same key, no later label dominates an earlier one.
-struct Runs {
-    order: Buffer<SortEntry>,
-    effects: Vec<(EffectsKey, Range<usize>)>,
-}
-
-impl Runs {
-    fn new(labels: &ChunkList<Label>, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        let (mut order, effects) =
-            group_by_effects(labels, EffectsKey::new, SortEntry::new, memory)?;
-        let rest = |x: &SortEntry| {
-            let label = labels.get(x.index as usize);
-            let best = reversed(x.best_quality);
-            (x.duration, best, label.upper, label.parent)
-        };
-        for (_, range) in &effects {
-            order[range.clone()]
-                .sort_unstable_by(|a, b| (a.key.cmp(&b.key)).then_with(|| rest(a).cmp(&rest(b))));
-        }
-        Ok(Self { order, effects })
-    }
-
-    fn iter(&self) -> impl Iterator<Item = (Key, &[SortEntry])> {
-        self.effects.iter().flat_map(|(effects, range)| {
-            self.order[range.clone()]
-                .chunk_by(|a, b| a.progress() == b.progress())
-                .map(|run| ((*effects, run[0].progress()), run))
-        })
-    }
-}
-
 #[derive(Clone, Copy, Default)]
 pub(super) struct Older<'a> {
     pub waiting: Sorted<'a>,
@@ -194,6 +79,121 @@ pub(super) fn undominated(
     }
     left.extend(waiting.take_until(waiting.labels.len()));
     Ok(left)
+}
+
+/// In a run of labels with the same key, no later label dominates an earlier one.
+struct Runs {
+    order: Buffer<SortEntry>,
+    effects: Vec<(EffectsKey, Range<usize>)>,
+}
+
+impl Runs {
+    fn new(labels: &ChunkList<Label>, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
+        let (mut order, effects) =
+            group_by_effects(labels, EffectsKey::new, SortEntry::new, memory)?;
+        let rest = |x: &SortEntry| {
+            let label = labels.get(x.index as usize);
+            let best = reversed(x.best_quality);
+            (x.duration, best, label.upper, label.parent)
+        };
+        for (_, range) in &effects {
+            order[range.clone()]
+                .sort_unstable_by(|a, b| (a.key.cmp(&b.key)).then_with(|| rest(a).cmp(&rest(b))));
+        }
+        Ok(Self { order, effects })
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (Key, &[SortEntry])> {
+        self.effects.iter().flat_map(|(effects, range)| {
+            self.order[range.clone()]
+                .chunk_by(|a, b| a.progress() == b.progress())
+                .map(|run| ((*effects, run[0].progress()), run))
+        })
+    }
+}
+
+/// `undominated` reads these instead of the labels, which are twice as large.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SortEntry {
+    key: u64,
+    duration: u16,
+    best_quality: u16,
+    index: u32,
+}
+
+const _: () = assert!(size_of::<SortEntry>() == 16);
+
+impl SortEntry {
+    fn new(label: &Label, index: u32) -> Self {
+        let fields = [label.cp, label.durability, label.quality].map(reversed);
+        let [cp, durability, quality] = fields;
+        Self {
+            key: sort_key([label.progress, cp, durability, quality]),
+            duration: label.duration,
+            best_quality: label.quality.saturating_add(label.unreliable_quality),
+            index,
+        }
+    }
+
+    fn progress(self) -> u16 {
+        (self.key >> 48) as u16
+    }
+
+    fn term(self, steps: Steps) -> Monomial<4> {
+        TermFields {
+            cp: reversed((self.key >> 32) as u16),
+            durability: reversed((self.key >> 16) as u16),
+            quality: reversed(self.key as u16),
+            best_quality: self.best_quality,
+            duration: self.duration,
+        }
+        .term(steps)
+    }
+}
+
+/// The keys in the calls of `take_below` and `take_run` must increase.
+struct Cursor<'a> {
+    labels: &'a [Label],
+    start: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(labels: Sorted<'a>) -> Self {
+        Self {
+            labels: labels.as_slice(),
+            start: 0,
+        }
+    }
+
+    fn take_until(&mut self, end: usize) -> Range<u32> {
+        let start = std::mem::replace(&mut self.start, end);
+        start as u32..end as u32
+    }
+
+    fn take_below(&mut self, key: Key) -> Range<u32> {
+        let rest = skip_below(&self.labels[self.start..], key);
+        self.take_until(self.labels.len() - rest.len())
+    }
+
+    fn take_run(&mut self, key: Key) -> &'a [Label] {
+        self.take_below(key);
+        let rest = &self.labels[self.start..];
+        let run = &rest[..rest.iter().take_while(|a| a.key() == key).count()];
+        self.start += run.len();
+        run
+    }
+}
+
+pub(super) type Key = (EffectsKey, u16);
+
+/// The first label to keep is usually near the start, so look there first.
+pub(super) fn skip_below(labels: &[Label], key: Key) -> &[Label] {
+    let mut size = 1;
+    while size < labels.len() && labels[size - 1].key() < key {
+        size *= 2;
+    }
+    let near = &labels[..size.min(labels.len())];
+    &labels[near.partition_point(|a| a.key() < key)..]
 }
 
 #[test]

@@ -16,83 +16,6 @@ pub(super) struct SharedAction<P> {
     change: Option<StateChange<P>>,
 }
 
-pub(super) struct StateChange<P> {
-    pub cp: i16,
-    pub durability: i16,
-    pub progress: u16,
-    pub quality: QualityChange,
-    pub effects: Effects,
-    pub frozen: Option<P>,
-    min_durability_before: u16,
-    pub max_durability_after: u16,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct QualityChange {
-    gain: u16,
-    /// `None` without adversarial mode.
-    unreliable: Option<UnreliableChange>,
-}
-
-/// `u` is the `unreliable_quality` of the state.
-#[derive(Clone, Copy)]
-struct UnreliableChange {
-    /// The quality also increases by `min(u, most_recovered)`.
-    most_recovered: u16,
-    /// `u` becomes `loss + earlier * u`, or 0 if that is negative.
-    loss: u16,
-    earlier: Earlier,
-}
-
-#[derive(Clone, Copy)]
-#[repr(i8)]
-enum Earlier {
-    Subtracted = -1,
-    Dropped = 0,
-    Kept = 1,
-}
-
-impl QualityChange {
-    /// `without` starts with `u` and the quality at 0, and `with_most` with `u` at `u16::MAX`.
-    /// Every action keeps `u`, drops it or subtracts it from a new loss, so two states are enough.
-    fn find(without: SimulationState, with_most: Option<SimulationState>) -> Option<Self> {
-        let gain = without.quality;
-        let Some(with) = with_most else {
-            return Some(Self {
-                gain,
-                unreliable: None,
-            });
-        };
-        let loss = without.unreliable_quality;
-        let earlier = match with.unreliable_quality {
-            after if after == loss => Earlier::Dropped,
-            0 => Earlier::Subtracted,
-            u16::MAX if loss == 0 => Earlier::Kept,
-            _ => return None,
-        };
-        Some(Self {
-            gain,
-            unreliable: Some(UnreliableChange {
-                most_recovered: with.quality - gain,
-                loss,
-                earlier,
-            }),
-        })
-    }
-
-    /// The quality can be above `u16::MAX`.
-    #[inline]
-    pub fn apply<N: Number>(self, quality: N, unreliable: N) -> (N, N) {
-        let quality = quality + i32::from(self.gain);
-        let Some(change) = self.unreliable else {
-            return (quality, unreliable);
-        };
-        let recovered = unreliable.at_most(change.most_recovered.into());
-        let left = unreliable * change.earlier as i32 + i32::from(change.loss);
-        (quality + recovered, left.at_least(0))
-    }
-}
-
 impl<P> SharedAction<P> {
     pub fn action(&self) -> ActionCombo {
         self.action
@@ -181,6 +104,17 @@ impl<P> SharedAction<P> {
     }
 }
 
+pub(super) struct StateChange<P> {
+    pub cp: i16,
+    pub durability: i16,
+    pub progress: u16,
+    pub quality: QualityChange,
+    pub effects: Effects,
+    pub frozen: Option<P>,
+    min_durability_before: u16,
+    pub max_durability_after: u16,
+}
+
 impl<P> StateChange<P> {
     /// Return an error if no state with `effects` can use the action, and `None` if only the
     /// simulator can apply it.
@@ -250,6 +184,72 @@ impl<P> StateChange<P> {
             min_durability_before: durability_cost + 1,
             max_durability_after: after_full.durability,
         }))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct QualityChange {
+    gain: u16,
+    /// `None` without adversarial mode.
+    unreliable: Option<UnreliableChange>,
+}
+
+/// `u` is the `unreliable_quality` of the state.
+#[derive(Clone, Copy)]
+struct UnreliableChange {
+    /// The quality also increases by `min(u, most_recovered)`.
+    most_recovered: u16,
+    /// `u` becomes `loss + earlier * u`, or 0 if that is negative.
+    loss: u16,
+    earlier: Earlier,
+}
+
+#[derive(Clone, Copy)]
+#[repr(i8)]
+enum Earlier {
+    Subtracted = -1,
+    Dropped = 0,
+    Kept = 1,
+}
+
+impl QualityChange {
+    /// `without` starts with `u` and the quality at 0, and `with_most` with `u` at `u16::MAX`.
+    /// Every action keeps `u`, drops it or subtracts it from a new loss, so two states are enough.
+    fn find(without: SimulationState, with_most: Option<SimulationState>) -> Option<Self> {
+        let gain = without.quality;
+        let Some(with) = with_most else {
+            return Some(Self {
+                gain,
+                unreliable: None,
+            });
+        };
+        let loss = without.unreliable_quality;
+        let earlier = match with.unreliable_quality {
+            after if after == loss => Earlier::Dropped,
+            0 => Earlier::Subtracted,
+            u16::MAX if loss == 0 => Earlier::Kept,
+            _ => return None,
+        };
+        Some(Self {
+            gain,
+            unreliable: Some(UnreliableChange {
+                most_recovered: with.quality - gain,
+                loss,
+                earlier,
+            }),
+        })
+    }
+
+    /// The quality can be above `u16::MAX`.
+    #[inline]
+    pub fn apply<N: Number>(self, quality: N, unreliable: N) -> (N, N) {
+        let quality = quality + i32::from(self.gain);
+        let Some(change) = self.unreliable else {
+            return (quality, unreliable);
+        };
+        let recovered = unreliable.at_most(change.most_recovered.into());
+        let left = unreliable * change.earlier as i32 + i32::from(change.loss);
+        (quality + recovered, left.at_least(0))
     }
 }
 

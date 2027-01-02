@@ -8,58 +8,9 @@ use crate::{
 use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
 use raphael_sim::Settings;
 
-// The widths of a column in thousandths of the base progress, the best one first. Most actions are a
-// multiple of the first. Rapid Synthesis is a multiple of the other two. `widths` also has wider ones.
-const WIDTHS: [i32; 3] = [300, 625, 1250];
-const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::tropical) enum ColumnWidth {
-    Narrow,
-    /// Wider than `WIDTHS`. The table removes fewer labels, and its bound of the initial state is
-    /// often max quality even if max quality is out of reach.
-    Wide,
-}
-
-/// A table has at least `BLOCK` columns, so wider columns than the last would not make it smaller.
-fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
-    let (base, max) = (settings.base_progress, settings.max_progress);
-    let [.., widest] = WIDTHS;
-    let wider = std::iter::successors(Some(widest), move |width| {
-        let covered = (BLOCK as i32 - 1) * i32::from(base) * width;
-        (covered < 1000 * i32::from(max)).then_some(2 * width)
-    });
-    let narrow = WIDTHS.map(|width| (width, ColumnWidth::Narrow));
-    let wide = wider.skip(1).map(|width| (width, ColumnWidth::Wide));
-    narrow.into_iter().chain(wide)
-}
-
-pub(super) fn most_columns(settings: &Settings) -> u64 {
-    let width = WIDTHS[0] as u64 * u64::from(settings.base_progress);
-    let columns = (1000 * u64::from(settings.max_progress)).div_ceil(width);
-    columns.next_multiple_of(BLOCK as u64)
-}
-
 pub(super) struct Selection<T> {
     pub(super) accepted: Option<T>,
     pub(super) refusals: Vec<Refusal>,
-}
-
-fn setup(settings: &Settings) -> Setup {
-    let mut unreliable_levels = UnreliableLevels::NONE;
-    if settings.adversarial {
-        unreliable_levels = UnreliableLevels::NONE_AND_ANY;
-        // Poor costs at most 7.5 times the base quality, which is less than four of these steps.
-        let step = settings.base_quality.saturating_mul(2);
-        for i in [1, 2, 3] {
-            unreliable_levels = unreliable_levels.with(step.saturating_mul(i));
-        }
-    }
-    Setup {
-        settings: *settings,
-        actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
-        unreliable_levels,
-    }
 }
 
 pub(super) fn select<T>(
@@ -96,6 +47,55 @@ pub(super) fn select<T>(
         accepted: None,
         refusals,
     })
+}
+
+fn setup(settings: &Settings) -> Setup {
+    let mut unreliable_levels = UnreliableLevels::NONE;
+    if settings.adversarial {
+        unreliable_levels = UnreliableLevels::NONE_AND_ANY;
+        // Poor costs at most 7.5 times the base quality, which is less than four of these steps.
+        let step = settings.base_quality.saturating_mul(2);
+        for i in [1, 2, 3] {
+            unreliable_levels = unreliable_levels.with(step.saturating_mul(i));
+        }
+    }
+    Setup {
+        settings: *settings,
+        actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
+        unreliable_levels,
+    }
+}
+
+// The widths of a column in thousandths of the base progress, the best one first. Most actions are a
+// multiple of the first. Rapid Synthesis is a multiple of the other two. `widths` also has wider ones.
+const WIDTHS: [i32; 3] = [300, 625, 1250];
+const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tropical) enum ColumnWidth {
+    Narrow,
+    /// Wider than `WIDTHS`. The table removes fewer labels, and its bound of the initial state is
+    /// often max quality even if max quality is out of reach.
+    Wide,
+}
+
+/// A table has at least `BLOCK` columns, so wider columns than the last would not make it smaller.
+fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
+    let (base, max) = (settings.base_progress, settings.max_progress);
+    let [.., widest] = WIDTHS;
+    let wider = std::iter::successors(Some(widest), move |width| {
+        let covered = (BLOCK as i32 - 1) * i32::from(base) * width;
+        (covered < 1000 * i32::from(max)).then_some(2 * width)
+    });
+    let narrow = WIDTHS.map(|width| (width, ColumnWidth::Narrow));
+    let wide = wider.skip(1).map(|width| (width, ColumnWidth::Wide));
+    narrow.into_iter().chain(wide)
+}
+
+pub(super) fn most_columns(settings: &Settings) -> u64 {
+    let width = WIDTHS[0] as u64 * u64::from(settings.base_progress);
+    let columns = (1000 * u64::from(settings.max_progress)).div_ceil(width);
+    columns.next_multiple_of(BLOCK as u64)
 }
 
 #[cfg(test)]

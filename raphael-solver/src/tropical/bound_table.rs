@@ -12,31 +12,6 @@ use raphael_sim::Effects;
 use std::num::NonZeroU8;
 use wide::{CmpLt, i32x8};
 
-/// A `Vec` that grows gets up to twice the memory that it needs.
-pub(super) const fn most_child_bytes<L>(labels: usize) -> usize {
-    2 * labels * FULL_SEARCH_ACTIONS.len() * size_of::<L>()
-}
-
-pub(super) trait BoundTable: Copy {
-    type Frozen: FrozenBound;
-
-    fn freeze(self, effects: Effects, steps: NonZeroU8) -> Option<Self::Frozen>;
-}
-
-pub(super) trait FrozenBound {
-    /// `Drop` is correct only if `freeze` returns `None` when no steps are left.
-    const FINISHED: Finished;
-
-    /// The values of unpaid and finished states are not used.
-    fn upper(&self, states: States) -> i32x8;
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Finished {
-    Keep,
-    Drop,
-}
-
 /// `min_upper` has the unit of the table.
 pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     settings: &CheckedSettings,
@@ -124,6 +99,31 @@ fn bound_and_drop_children<F: FrozenBound>(
             *kept &= !(u64::from(dropped != 0) << index);
         }
     }
+}
+
+pub(super) trait BoundTable: Copy {
+    type Frozen: FrozenBound;
+
+    fn freeze(self, effects: Effects, steps: NonZeroU8) -> Option<Self::Frozen>;
+}
+
+pub(super) trait FrozenBound {
+    /// `Drop` is correct only if `freeze` returns `None` when no steps are left.
+    const FINISHED: Finished;
+
+    /// The values of unpaid and finished states are not used.
+    fn upper(&self, states: States) -> i32x8;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Finished {
+    Keep,
+    Drop,
+}
+
+/// A `Vec` that grows gets up to twice the memory that it needs.
+pub(super) const fn most_child_bytes<L>(labels: usize) -> usize {
+    2 * labels * FULL_SEARCH_ACTIONS.len() * size_of::<L>()
 }
 
 #[cfg(test)]

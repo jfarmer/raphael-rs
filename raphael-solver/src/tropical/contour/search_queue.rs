@@ -16,29 +16,223 @@ use std::{
 };
 use tropical_algebra::pareto_front::ParetoFront;
 
+pub(super) struct SearchQueue {
+    waiting: Vec<SortedLabels>,
+    expanded: Expanded,
+    memory: MemoryBudget,
+}
+
+impl SearchQueue {
+    pub fn new(root: Label, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
+        Ok(Self {
+            waiting: vec![SortedLabels::one(root, memory)?],
+            expanded: Expanded::default(),
+            memory: memory.clone(),
+        })
+    }
+
+    pub fn has_waiting_labels(&self) -> bool {
+        self.waiting.iter().any(|labels| !labels.is_empty())
+    }
+
+    /// Labels can wait only at depths below this number.
+    pub fn depths(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub fn merge_undominated(
+        &mut self,
+        queued: QueuedLayer<Label>,
+        score_to_beat: ScoreToBeat,
+        root_bound: RootBound,
+    ) -> Result<SortedLabels, OutOfMemory> {
+        let row = usize::from(queued.depth());
+        grow(&mut self.waiting, row)?;
+        let waiting = std::mem::take(&mut self.waiting[row]);
+        merge_undominated(queued, waiting, score_to_beat, root_bound, &self.expanded)
+    }
+
+    pub fn set_waiting(&mut self, depth: u16, labels: SortedLabels) {
+        self.waiting[usize::from(depth)] = labels;
+    }
+
+    pub fn add_expanded(
+        &mut self,
+        depth: u16,
+        labels: Arc<SortedLabels>,
+    ) -> Result<(), OutOfMemory> {
+        // A later run finds new labels of this depth only if labels of a shorter length wait.
+        let mut shorter = self.waiting[..usize::from(depth)].iter();
+        if shorter.all(SortedLabels::is_empty) {
+            self.expanded.drop_before(depth);
+        }
+        self.expanded.add(depth, labels, &self.memory)
+    }
+
+    /// For `merge_undominated`, `split` and `add_expanded`, in addition to the labels that they
+    /// free. `split` can need more if very many labels have the rank of the last one within the
+    /// width.
+    pub fn next_length_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {
+        const LABEL: usize = size_of::<Label>();
+        let depth = usize::from(pending.next_depth());
+        let mut counts = pending.next_counts();
+        let add = |counts: &mut [usize; GROUPS], labels: &SortedLabels| {
+            for (count, more) in counts.iter_mut().zip(labels.group_counts()) {
+                *count += more;
+            }
+        };
+        if let Some(waiting) = self.waiting.get(depth) {
+            add(&mut counts, waiting);
+        }
+        let prune = copy_bytes::<Label>(counts);
+        let count = counts.iter().sum::<usize>();
+        let split = if count > width.get() {
+            (most_at_once(counts) * LABEL).max(count * size_of::<u64>())
+        } else {
+            0
+        };
+        let merge = match self.expanded.rows.get(depth) {
+            Some(row) if !row.is_empty() => {
+                add(&mut counts, row);
+                (most_at_once(counts) + count.min(width.get())).saturating_mul(LABEL)
+            }
+            _ => 0,
+        };
+        prune.max(split).max(merge)
+    }
+
+    /// A later run can then expand labels that the freed ones dominate.
+    pub fn free_first_expanded(&mut self) -> Result<(), OutOfMemory> {
+        self.expanded.free_first()
+    }
+}
+
+#[derive(Default)]
+struct Expanded {
+    rows: Vec<Arc<SortedLabels>>,
+    last: (u16, Arc<SortedLabels>),
+}
+
+impl Expanded {
+    fn add(
+        &mut self,
+        depth: u16,
+        sources: Arc<SortedLabels>,
+        memory: &MemoryBudget,
+    ) -> Result<(), OutOfMemory> {
+        self.last = (depth, Arc::clone(&sources));
+        let row = usize::from(depth);
+        grow(&mut self.rows, row)?;
+        let row = &mut self.rows[row];
+        if row.is_empty() {
+            *row = sources;
+        } else if !sources.is_empty() {
+            // Only `last` shares a row, and it was replaced above.
+            let row = Arc::get_mut(row).expect("no other owner");
+            row.merge(&sources, memory)?;
+        }
+        Ok(())
+    }
+
+    fn free_first(&mut self) -> Result<(), OutOfMemory> {
+        let (_, last) = &self.last;
+        let mut rows = self.rows.iter_mut();
+        let row = rows.find(|row| !row.is_empty() && !Arc::ptr_eq(row, last));
+        *row.ok_or(OutOfMemory)? = Arc::default();
+        Ok(())
+    }
+
+    fn drop_before(&mut self, depth: u16) {
+        let rows = self.rows.iter_mut().take(depth.into());
+        for row in rows.filter(|row| !row.is_empty()) {
+            *row = Arc::default();
+        }
+    }
+}
+
+fn grow<T: Default>(rows: &mut Vec<T>, row: usize) -> Result<(), OutOfMemory> {
+    rows.try_reserve((row + 1).saturating_sub(rows.len()))?;
+    // This loop makes formal verification easier than `resize_with` does.
+    while rows.len() <= row {
+        rows.push(T::default());
+    }
+    Ok(())
+}
+
+fn merge_undominated(
+    queued: QueuedLayer<Label>,
+    waiting: SortedLabels,
+    score_to_beat: ScoreToBeat,
+    root_bound: RootBound,
+    expanded: &Expanded,
+) -> Result<SortedLabels, OutOfMemory> {
+    let (depth, mut layer) = queued.into_depth_and_layer();
+    let threads = Threads::for_labels(layer.count() + waiting.len());
+    layer.retain(|label| score_to_beat.eligible(label.upper, depth));
+    let (last_depth, last) = &expanded.last;
+    let last = (last_depth + 1 == depth).then_some(&**last);
+    let row = |depth| expanded.rows.get(usize::from(depth)).map(|row| &**row);
+    // If the row was freed, `last` still has the labels that this run expanded.
+    let shorter = (depth.checked_sub(1).and_then(row))
+        .filter(|row| !row.is_empty())
+        .or(last);
+    let same = row(depth);
+    let mut waiting = waiting.groups;
+    let older = std::array::from_fn(|i| {
+        let expanded = [last, same, shorter].map(|labels| {
+            labels.map_or_else(Sorted::default, |labels| Sorted::new(&labels.groups[i]))
+        });
+        (std::mem::take(&mut waiting[i]), expanded)
+    });
+    // The waiting labels were already compared with each other and with the older expanded ones.
+    let groups = layer.map_groups(older, threads, |new, (mut old, [last, same, shorter])| {
+        let new = new.take();
+        let memory = new.memory();
+        old.retain(|label| score_to_beat.eligible(label.upper, depth));
+        remove_dominated(last, &mut old, Steps::Fewer);
+        if new.count() == 0 {
+            old.shrink_to_fit();
+            return Ok(old);
+        }
+        let older = Older {
+            waiting: Sorted::new(&old),
+            same,
+            shorter,
+        };
+        let left = undominated(&new, older, root_bound, memory)?;
+        let labels = memory.collect(left.iter().map(|&i| {
+            let i = i as usize;
+            *(old.get(i)).unwrap_or_else(|| new.get(i - old.len()))
+        }))?;
+        debug_assert!(labels.is_sorted_by_key(Label::key));
+        Ok(labels)
+    })?;
+    Ok(SortedLabels { groups })
+}
+
+fn remove_dominated(dominating: Sorted<'_>, labels: &mut Buffer<Label>, steps: Steps) {
+    debug_assert!(labels.is_sorted_by_key(Label::key));
+    let mut rest = dominating.as_slice();
+    let mut kept = ParetoFront::new();
+    let mut last = None;
+    labels.retain(|label| {
+        let key = label.key();
+        if last != Some(key) {
+            last = Some(key);
+            rest = skip_below(rest, key);
+            kept.clear();
+            rest.iter()
+                .take_while(|a| a.key() == key)
+                .for_each(|a| kept.push(a.term(steps)));
+        }
+        !kept.dominates(label.term(steps))
+    });
+}
+
 /// The groups are separate, so that each step copies only a few of them at a time.
 #[derive(Default)]
 pub(super) struct SortedLabels {
     groups: [Buffer<Label>; GROUPS],
-}
-
-pub(super) struct Split {
-    pub beam: SortedLabels,
-    pub waiting: SortedLabels,
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct Sorted<'a>(&'a [Label]);
-
-impl<'a> Sorted<'a> {
-    pub fn new(labels: &'a [Label]) -> Self {
-        debug_assert!(labels.is_sorted_by_key(Label::key));
-        Self(labels)
-    }
-
-    pub fn as_slice(self) -> &'a [Label] {
-        self.0
-    }
 }
 
 impl SortedLabels {
@@ -173,23 +367,9 @@ impl SortedLabels {
     }
 }
 
-fn remove_dominated(dominating: Sorted<'_>, labels: &mut Buffer<Label>, steps: Steps) {
-    debug_assert!(labels.is_sorted_by_key(Label::key));
-    let mut rest = dominating.as_slice();
-    let mut kept = ParetoFront::new();
-    let mut last = None;
-    labels.retain(|label| {
-        let key = label.key();
-        if last != Some(key) {
-            last = Some(key);
-            rest = skip_below(rest, key);
-            kept.clear();
-            rest.iter()
-                .take_while(|a| a.key() == key)
-                .for_each(|a| kept.push(a.term(steps)));
-        }
-        !kept.dominates(label.term(steps))
-    });
+pub(super) struct Split {
+    pub beam: SortedLabels,
+    pub waiting: SortedLabels,
 }
 
 /// Both are sorted by `Label::key`.
@@ -210,197 +390,17 @@ fn merge_group(
     Ok(merged)
 }
 
-fn merge_undominated(
-    queued: QueuedLayer<Label>,
-    waiting: SortedLabels,
-    score_to_beat: ScoreToBeat,
-    root_bound: RootBound,
-    expanded: &Expanded,
-) -> Result<SortedLabels, OutOfMemory> {
-    let (depth, mut layer) = queued.into_depth_and_layer();
-    let threads = Threads::for_labels(layer.count() + waiting.len());
-    layer.retain(|label| score_to_beat.eligible(label.upper, depth));
-    let (last_depth, last) = &expanded.last;
-    let last = (last_depth + 1 == depth).then_some(&**last);
-    let row = |depth| expanded.rows.get(usize::from(depth)).map(|row| &**row);
-    // If the row was freed, `last` still has the labels that this run expanded.
-    let shorter = (depth.checked_sub(1).and_then(row))
-        .filter(|row| !row.is_empty())
-        .or(last);
-    let same = row(depth);
-    let mut waiting = waiting.groups;
-    let older = std::array::from_fn(|i| {
-        let expanded = [last, same, shorter].map(|labels| {
-            labels.map_or_else(Sorted::default, |labels| Sorted::new(&labels.groups[i]))
-        });
-        (std::mem::take(&mut waiting[i]), expanded)
-    });
-    // The waiting labels were already compared with each other and with the older expanded ones.
-    let groups = layer.map_groups(older, threads, |new, (mut old, [last, same, shorter])| {
-        let new = new.take();
-        let memory = new.memory();
-        old.retain(|label| score_to_beat.eligible(label.upper, depth));
-        remove_dominated(last, &mut old, Steps::Fewer);
-        if new.count() == 0 {
-            old.shrink_to_fit();
-            return Ok(old);
-        }
-        let older = Older {
-            waiting: Sorted::new(&old),
-            same,
-            shorter,
-        };
-        let left = undominated(&new, older, root_bound, memory)?;
-        let labels = memory.collect(left.iter().map(|&i| {
-            let i = i as usize;
-            *(old.get(i)).unwrap_or_else(|| new.get(i - old.len()))
-        }))?;
+#[derive(Clone, Copy, Default)]
+pub(super) struct Sorted<'a>(&'a [Label]);
+
+impl<'a> Sorted<'a> {
+    pub fn new(labels: &'a [Label]) -> Self {
         debug_assert!(labels.is_sorted_by_key(Label::key));
-        Ok(labels)
-    })?;
-    Ok(SortedLabels { groups })
-}
-
-fn grow<T: Default>(rows: &mut Vec<T>, row: usize) -> Result<(), OutOfMemory> {
-    rows.try_reserve((row + 1).saturating_sub(rows.len()))?;
-    // This loop makes formal verification easier than `resize_with` does.
-    while rows.len() <= row {
-        rows.push(T::default());
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct Expanded {
-    rows: Vec<Arc<SortedLabels>>,
-    last: (u16, Arc<SortedLabels>),
-}
-
-impl Expanded {
-    fn add(
-        &mut self,
-        depth: u16,
-        sources: Arc<SortedLabels>,
-        memory: &MemoryBudget,
-    ) -> Result<(), OutOfMemory> {
-        self.last = (depth, Arc::clone(&sources));
-        let row = usize::from(depth);
-        grow(&mut self.rows, row)?;
-        let row = &mut self.rows[row];
-        if row.is_empty() {
-            *row = sources;
-        } else if !sources.is_empty() {
-            // Only `last` shares a row, and it was replaced above.
-            let row = Arc::get_mut(row).expect("no other owner");
-            row.merge(&sources, memory)?;
-        }
-        Ok(())
+        Self(labels)
     }
 
-    fn free_first(&mut self) -> Result<(), OutOfMemory> {
-        let (_, last) = &self.last;
-        let mut rows = self.rows.iter_mut();
-        let row = rows.find(|row| !row.is_empty() && !Arc::ptr_eq(row, last));
-        *row.ok_or(OutOfMemory)? = Arc::default();
-        Ok(())
-    }
-
-    fn drop_before(&mut self, depth: u16) {
-        let rows = self.rows.iter_mut().take(depth.into());
-        for row in rows.filter(|row| !row.is_empty()) {
-            *row = Arc::default();
-        }
-    }
-}
-
-pub(super) struct SearchQueue {
-    waiting: Vec<SortedLabels>,
-    expanded: Expanded,
-    memory: MemoryBudget,
-}
-
-impl SearchQueue {
-    pub fn new(root: Label, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        Ok(Self {
-            waiting: vec![SortedLabels::one(root, memory)?],
-            expanded: Expanded::default(),
-            memory: memory.clone(),
-        })
-    }
-
-    /// For `merge_undominated`, `split` and `add_expanded`, in addition to the labels that they
-    /// free. `split` can need more if very many labels have the rank of the last one within the
-    /// width.
-    pub fn next_length_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {
-        const LABEL: usize = size_of::<Label>();
-        let depth = usize::from(pending.next_depth());
-        let mut counts = pending.next_counts();
-        let add = |counts: &mut [usize; GROUPS], labels: &SortedLabels| {
-            for (count, more) in counts.iter_mut().zip(labels.group_counts()) {
-                *count += more;
-            }
-        };
-        if let Some(waiting) = self.waiting.get(depth) {
-            add(&mut counts, waiting);
-        }
-        let prune = copy_bytes::<Label>(counts);
-        let count = counts.iter().sum::<usize>();
-        let split = if count > width.get() {
-            (most_at_once(counts) * LABEL).max(count * size_of::<u64>())
-        } else {
-            0
-        };
-        let merge = match self.expanded.rows.get(depth) {
-            Some(row) if !row.is_empty() => {
-                add(&mut counts, row);
-                (most_at_once(counts) + count.min(width.get())).saturating_mul(LABEL)
-            }
-            _ => 0,
-        };
-        prune.max(split).max(merge)
-    }
-
-    /// A later run can then expand labels that the freed ones dominate.
-    pub fn free_first_expanded(&mut self) -> Result<(), OutOfMemory> {
-        self.expanded.free_first()
-    }
-
-    pub fn has_waiting_labels(&self) -> bool {
-        self.waiting.iter().any(|labels| !labels.is_empty())
-    }
-
-    /// Labels can wait only at depths below this number.
-    pub fn depths(&self) -> usize {
-        self.waiting.len()
-    }
-
-    pub fn merge_undominated(
-        &mut self,
-        queued: QueuedLayer<Label>,
-        score_to_beat: ScoreToBeat,
-        root_bound: RootBound,
-    ) -> Result<SortedLabels, OutOfMemory> {
-        let row = usize::from(queued.depth());
-        grow(&mut self.waiting, row)?;
-        let waiting = std::mem::take(&mut self.waiting[row]);
-        merge_undominated(queued, waiting, score_to_beat, root_bound, &self.expanded)
-    }
-
-    pub fn set_waiting(&mut self, depth: u16, labels: SortedLabels) {
-        self.waiting[usize::from(depth)] = labels;
-    }
-
-    pub fn add_expanded(
-        &mut self,
-        depth: u16,
-        labels: Arc<SortedLabels>,
-    ) -> Result<(), OutOfMemory> {
-        // A later run finds new labels of this depth only if labels of a shorter length wait.
-        let mut shorter = self.waiting[..usize::from(depth)].iter();
-        if shorter.all(SortedLabels::is_empty) {
-            self.expanded.drop_before(depth);
-        }
-        self.expanded.add(depth, labels, &self.memory)
+    pub fn as_slice(self) -> &'a [Label] {
+        self.0
     }
 }
 
