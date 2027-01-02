@@ -135,8 +135,8 @@ fn drop_the_oldest_subproblem_only_when_a_length_needs_its_memory() {
     }
 }
 
-// `free_unused_lengths` must keep every length that the layer reads, and `prepare` must fill the
-// others again.
+// `free_unused_lengths` must keep every length that the layer reads, and `completion_bounds` must
+// fill the others again.
 #[test]
 fn freed_lengths_do_not_change_the_bound() {
     let mut rng = StdRng::seed_from_u64(0);
@@ -157,8 +157,8 @@ fn freed_lengths_do_not_change_the_bound() {
         let mut full = LagrangianBound::without_contour(&context, requirement).unwrap();
         let (mut live, mut total) = (0, 0);
         for horizon in (14..=16).filter_map(NonZeroU8::new) {
-            let mut expected = full.prepare(&context, horizon).unwrap();
-            let mut layers = freed.prepare(&context, horizon).unwrap();
+            let mut expected = full.completion_bounds(&context, horizon).unwrap();
+            let mut layers = freed.completion_bounds(&context, horizon).unwrap();
             let [planes, all] = [&layers.bound.planes, &expected.bound.planes];
             for (subproblem, expected) in planes.subproblems.iter().zip(&all.subproblems) {
                 for k in 0..horizon.get() {
@@ -216,7 +216,9 @@ fn unused_lengths_are_freed_before_a_subproblem() {
         solve(&bound.planes.graph, multipliers, 8)
     });
     bound.planes.subproblems = subproblems.into();
-    let mut layers = bound.prepare(&context, 9.try_into().unwrap()).unwrap();
+    let mut layers = bound
+        .completion_bounds(&context, 9.try_into().unwrap())
+        .unwrap();
     layers.shorten_to(7.try_into().unwrap());
     for sizes in [&[7, 7][..], &[7]] {
         assert_eq!(layers.free_unused_lengths_or_oldest_subproblem(), Ok(()));
@@ -659,7 +661,9 @@ fn upper_agrees_with_every_subproblem_when_heart_and_soul_has_a_multiplier() {
         };
         let stop = AtomicFlag::new();
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut layers = bound.prepare(&context, 12.try_into().unwrap()).unwrap();
+        let mut layers = bound
+            .completion_bounds(&context, 12.try_into().unwrap())
+            .unwrap();
         let (mut live, mut total) = (0, 0);
         // The last three layers have no room for every action.
         for steps_left in (4..=12).rev().filter_map(NonZeroU8::new) {
@@ -746,7 +750,7 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
         // Also check the subproblems that this adds.
         let check = bound.check_length(&context, steps, CellUpdates(u64::MAX));
         assert!(check == Ok(Verdict::Unknown));
-        let mut layers = bound.prepare(&context, steps).ok().unwrap();
+        let mut layers = bound.completion_bounds(&context, steps).ok().unwrap();
         let mut state = SimulationState::new(sim);
         for action in &actions[..actions.len() - 1] {
             state = use_action_combo(&s, state, *action).unwrap();

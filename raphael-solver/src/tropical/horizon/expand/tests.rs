@@ -83,7 +83,9 @@ fn expansion_matches_the_simulator() {
         let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let settings = HorizonSettings::new(context.settings());
         let mut bound = LagrangianBound::without_contour(&context, requirement).unwrap();
-        let mut layers = bound.prepare(&context, 11.try_into().unwrap()).unwrap();
+        let mut layers = bound
+            .completion_bounds(&context, 11.try_into().unwrap())
+            .unwrap();
         let (mut kept, mut finished, mut possible, mut fewer) = (0, 0, 0, 0);
         for steps_left in (1..=11).rev().filter_map(NonZeroU8::new) {
             layers.shorten_to(steps_left);

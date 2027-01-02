@@ -216,7 +216,9 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     let enough = work.div_ceil(UPDATES_PER_LABEL);
     assert!(enough > 1);
     let is_due = |bound: &mut LagrangianBound, expanded_labels| {
-        let layers = bound.prepare(&context, 5.try_into().unwrap()).unwrap();
+        let layers = bound
+            .completion_bounds(&context, 5.try_into().unwrap())
+            .unwrap();
         let layer = layers.layer_bound();
         let work = CellUpdates::for_labels(expanded_labels).saturating_add(layer.spent_work());
         quality_bound_is_due(&context, layer.layer_size(), work).unwrap()

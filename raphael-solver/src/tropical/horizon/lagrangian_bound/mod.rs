@@ -73,15 +73,15 @@ impl LagrangianBound {
         self.planes.check_length(context, length.get(), search_work)
     }
 
-    pub fn prepare(
+    pub fn completion_bounds(
         &mut self,
         context: &SolveContext<'_>,
         length: NonZeroU8,
-    ) -> Result<SolvedLengths<'_>, BuildError> {
+    ) -> Result<CompletionBounds<'_>, BuildError> {
         // The first action spends at least one step.
         let longest_child = length.get() - 1;
         (self.planes).solve_all_freeing_oldest(context, longest_child)?;
-        Ok(SolvedLengths {
+        Ok(CompletionBounds {
             bound: self,
             steps_left: length,
         })
@@ -113,12 +113,12 @@ impl LagrangianBound {
 }
 
 /// The subproblems are solved for every length below `steps_left`.
-pub struct SolvedLengths<'a> {
+pub struct CompletionBounds<'a> {
     bound: &'a mut LagrangianBound,
     steps_left: NonZeroU8,
 }
 
-impl SolvedLengths<'_> {
+impl CompletionBounds<'_> {
     pub fn layer_bound(&self) -> LayerBound<'_> {
         LayerBound {
             bound: self.bound,
