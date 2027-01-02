@@ -19,7 +19,7 @@ use dp_tables::memory::{MemoryBudget, OutOfMemory};
 use std::{num::NonZeroU8, ops::RangeInclusive};
 
 /// The first table has only zero prices and excludes few states, so one table is not enough.
-const LARGE_SEARCH_PRICES: usize = 3;
+const LARGE_SEARCH_TABLES: usize = 3;
 
 pub struct RewardInSteps {
     pub(super) price_tables: PriceTables,
@@ -106,7 +106,7 @@ impl RewardInSteps {
         if !affordable(self.spent_work) {
             return Ok(Verdict::Unknown);
         }
-        price_tables.least_tables = LARGE_SEARCH_PRICES;
+        price_tables.least_tables = LARGE_SEARCH_TABLES;
         if optional(price_tables.extend_to(k, stop, stats))?.is_none() {
             return Ok(Verdict::Unknown);
         }

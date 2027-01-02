@@ -88,7 +88,7 @@ impl<L: PendingLabel + Send> Pending<L> {
         layers.max().unwrap_or(0)
     }
 
-    pub fn advance_bytes(&self) -> usize {
+    pub fn bytes_freed_by_advance(&self) -> usize {
         let others = self.layers[1..].iter();
         let index = others.map(|layer| most_at_once(layer.capacities()) * L::INDEX_BYTES);
         self.index.bytes() - index.max().unwrap_or(0)

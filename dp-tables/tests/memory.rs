@@ -288,7 +288,7 @@ impl Case {
         let mut table = step(steps, "into_growing", || plan.into_growing())?;
         let mut result = Ok(());
         for budget in [self.budget / 2, self.budget, self.budget / 3, self.budget] {
-            step(steps, "shorten_to", || table.shorten_to(budget));
+            step(steps, "free_above", || table.free_above(budget));
             result = step(steps, "extend_to", || table.extend_to(budget, &stop));
         }
         result

@@ -10,7 +10,9 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         let read = |layer: usize, row: usize, column: usize| earlier[layer][row][column];
         let cell = |moves: &[Move<C::Weight>], demand| {
             let values = (moves.iter()).map(|m| self.value(read, m, earlier.len(), demand));
-            values.fold(self.nothing(), |best, value| self.cells.better(best, value))
+            values.fold(self.nothing(), |best, value| {
+                self.encoding.better(best, value)
+            })
         };
         let row = |row| {
             let moves: Vec<_> = self.moves.of(row).collect();
@@ -32,9 +34,9 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         self.fill_with(|layer, demand| {
             let strip = self.layout.layers[layer].needed;
             if demand < strip.lo() {
-                Some(self.cells.most())
+                Some(self.encoding.most())
             } else {
-                (demand >= strip.lo() + strip.width()).then(|| self.cells.no_walk())
+                (demand >= strip.lo() + strip.width()).then(|| self.encoding.no_walk())
             }
         })
     }
@@ -81,7 +83,7 @@ impl<N: Node, C: Encoding> PlainTable<'_, N, C> {
         let demand = demand.clamp(0, self.plan.most_demand as i32) as usize;
         let score = self
             .plan
-            .cells
+            .encoding
             .score(self.layers[layer][self.plan.rows.row_in_fill_order(place) as usize][demand]);
         score.map_or(Bound::NoWalk, Bound::AtMost)
     }

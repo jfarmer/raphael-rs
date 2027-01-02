@@ -198,7 +198,7 @@ impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
         Ok(Recurrence {
             schedule,
             demand,
-            limits: Arc::new(records),
+            costs_and_covers: Arc::new(records),
         })
     }
 }
@@ -208,7 +208,7 @@ impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
 pub struct Recurrence<N, E> {
     schedule: Schedule<N, E>,
     demand: i32,
-    limits: Arc<Records>,
+    costs_and_covers: Arc<Records>,
 }
 
 type Records = Buffer<(Cost, Cover)>;
@@ -254,14 +254,15 @@ impl<N: Node, E: Send + Sync> Recurrence<N, E> {
         assert!(step > 0, "a unit of demand is at least 1");
         let units = |n: i32| u32::try_from(n).unwrap_or(0).div_ceil(step.unsigned_abs());
         let demand = u16::try_from(units(self.demand)).map_err(|_| Refusal::TooLarge)?;
-        let limits = if step == 1 {
-            Arc::clone(&self.limits)
+        let costs_and_covers = if step == 1 {
+            Arc::clone(&self.costs_and_covers)
         } else {
-            let limits = self.limits.iter();
-            let limits = limits.map(|&(cost, c)| (cost, Cover::new(units(c.demand) as i32, c.end)));
-            Arc::new(self.schedule.memory().collect(limits)?)
+            let costs_and_covers = self.costs_and_covers.iter();
+            let costs_and_covers = costs_and_covers
+                .map(|&(cost, c)| (cost, Cover::new(units(c.demand) as i32, c.end)));
+            Arc::new(self.schedule.memory().collect(costs_and_covers)?)
         };
-        self.schedule.layout(demand, scratch, limits)
+        self.schedule.layout(demand, scratch, costs_and_covers)
     }
 }
 

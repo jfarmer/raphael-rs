@@ -115,14 +115,14 @@ pub struct Moves<N, E>(Vec<Outcomes<(N, E)>>);
 
 impl<N: Node, E: PartialEq> Moves<N, E> {
     pub fn to(&mut self, node: N, edge: E) {
-        self.push(Outcomes::Single((node, edge)));
+        self.push_if_new(Outcomes::Single((node, edge)));
     }
 
     pub fn worst_of(&mut self, outcomes: [(N, E); 2]) {
-        self.push(Outcomes::Worst(outcomes));
+        self.push_if_new(Outcomes::Worst(outcomes));
     }
 
-    fn push(&mut self, m: Outcomes<(N, E)>) {
+    fn push_if_new(&mut self, m: Outcomes<(N, E)>) {
         if !self.0.contains(&m) {
             self.0.push(m);
         }

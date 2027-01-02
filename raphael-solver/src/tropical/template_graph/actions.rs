@@ -1,5 +1,7 @@
 //! What each action does to a craft with some buffs.
-use super::{Amounts, CP, Craft, DURABILITY, ReducedState, Template, explore::Explorer, play};
+use super::{
+    Amounts, Craft, PLENTY_CP, PLENTY_DURABILITY, ReducedState, Template, explore::Explorer, play,
+};
 use crate::tropical::polyfill;
 use raphael_sim::{Action, Effects, SimulationState};
 
@@ -50,8 +52,8 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
         mut add: impl FnMut(&MergedStep),
     ) {
         let before = SimulationState {
-            cp: CP as u16,
-            durability: DURABILITY as u16,
+            cp: PLENTY_CP as u16,
+            durability: PLENTY_DURABILITY as u16,
             progress: 0,
             quality: 0,
             unreliable_quality: self.setup.unreliable_levels.values()
@@ -68,7 +70,7 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
         let restored = if after.durability == self.roomy.max_durability {
             polyfill::most_restored_units(&self.setup.settings).into()
         } else {
-            (i32::from(after.durability) - DURABILITY) / 5
+            (i32::from(after.durability) - PLENTY_DURABILITY) / 5
         };
         let units = restored + i32::from(after.effects.manipulation());
         let step = MergedStep {
@@ -79,7 +81,7 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
             unreliable_levels: cases.map(|(unreliable_level, _)| unreliable_level),
             changes: cases.map(|(_, more)| {
                 let quality = (i32::from(after.quality) + more).min(u16::MAX.into());
-                let cp = i32::from(after.cp) - CP;
+                let cp = i32::from(after.cp) - PLENTY_CP;
                 Amounts {
                     cp,
                     durability: units,

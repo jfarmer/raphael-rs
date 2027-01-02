@@ -78,13 +78,13 @@ impl<'a> FixedLength<'a> {
         self.layers.steps_left = steps_left;
         let refill_is_cheap = self.layers.price_bytes() < self.frontier.written_bytes;
         if refill_is_cheap {
-            self.layers.drop_unused_prices();
+            self.layers.drop_unused_lengths();
         }
         if self.context.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
-        while self.context.memory().left() + self.frontier.pending.advance_bytes()
-            < self.frontier.next_bytes()
+        while self.context.memory().left() + self.frontier.pending.bytes_freed_by_advance()
+            < self.frontier.next_layer_bytes()
         {
             if self.free_memory(fastest).is_err() {
                 break;
@@ -146,7 +146,7 @@ impl<'a> FixedLength<'a> {
             quality_bound,
             progress_bound,
         };
-        let children = self.frontier.children(labels, &expansion)?;
+        let children = self.frontier.record_and_expand(labels, &expansion)?;
         Ok(self.accept(children, fastest, stats)?)
     }
 
@@ -251,7 +251,7 @@ impl Frontier {
         })
     }
 
-    fn next_bytes(&self) -> usize {
+    fn next_layer_bytes(&self) -> usize {
         let counts = self.pending.next_counts();
         let part = counts.iter().sum::<usize>().min(PART) * size_of::<Label>();
         copy_bytes::<Label>(counts).max(part)
@@ -268,7 +268,7 @@ impl Frontier {
         self.pending.free_except(|v, _| v.may_improve(&best))
     }
 
-    fn children(
+    fn record_and_expand(
         &mut self,
         labels: &[Label],
         expansion: &Expansion<'_>,

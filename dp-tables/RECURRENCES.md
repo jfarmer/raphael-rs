@@ -187,7 +187,7 @@ At each price, `TemplateGraph::for_prices` selects one of these layouts.
 let shape = graph.for_prices(price);
 let plan = shape.earns(Points, |edge| {
     let worths = edge.changes(&graph.changes).iter().map(|&change| price.worth(change));
-    worths.max().expect("every edge has a change") - UNIT * edge.less_value()
+    worths.max().expect("every edge has a change") - UNIT * edge.value_below_first_outcome()
 })?;
 let mut table = plan.into_growing()?;
 table.extend_to(steps, stop)?;
@@ -255,8 +255,8 @@ pub(super) fn quality_with_cp_and_durability(
 ) -> Result<Recurrence<Template, PooledEdge>, BuildError> {
     dp_tables::from_root(graph)
         .budget(pooled_cp)
-        // For a refund, turns_left must fall by more than the CP returned.
-        .fill_order(|state, cp| cp + state.turns_left())
+        // For a refund, free_moves_left must fall by more than the CP returned.
+        .fill_order(|state, cp| cp + state.free_moves_left())
         .demand(progress)
         .max_plus(|actions, cp, progress, quality| {
             actions.best(|Transition { to, edge, gain }| {
@@ -303,9 +303,9 @@ pub fn run(
 ) -> Result<Option<Solution>, SolverException> {
     self.pending = Pending::new(self.context.memory());
     let root_bound = self.quality_bound.root_bound();
-    while self.has_next_length() {
-        self.make_room_for_next_length(beam_width, best.as_ref());
-        let layer = self.next_length()?;
+    while self.has_next_layer() {
+        self.make_room_for_next_layer(beam_width, best.as_ref());
+        let layer = self.next_layer()?;
         let depth = layer.depth();
         let score_to_beat = self.score_to_beat(best.as_ref());
         let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;

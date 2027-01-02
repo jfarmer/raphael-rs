@@ -27,16 +27,16 @@ struct Limit {
     lines: [Line; 2],
 }
 
-/// The quality in 400ths of the base quality: `slope * budget - offset`, and at least 0.
+/// The quality in 400ths of the base quality: `slope * budget - deduction`, and at least 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Line {
     slope: u16,
-    offset: u16,
+    deduction: u16,
 }
 
 impl Line {
     fn at(self, budget: u64) -> u64 {
-        (u64::from(self.slope) * budget).saturating_sub(self.offset.into())
+        (u64::from(self.slope) * budget).saturating_sub(self.deduction.into())
     }
 }
 

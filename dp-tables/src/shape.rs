@@ -64,7 +64,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     /// The memory of the costs and the covers. All shapes that `stand_in` makes from the same
     /// shape share it, so a solver that adds up several shapes counts it once.
     pub fn cost_and_cover_bytes(&self) -> usize {
-        self.packing.limits.bytes()
+        self.packing.costs_and_covers.bytes()
     }
 
     /// Where the tables have a node, or `None` if no walk in the scope reaches it. The place is valid
@@ -88,7 +88,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         let filled = self.layers.up_to(budget).min(self.layers.count);
         let packing = &self.packing;
         let rows = packing.rows.nodes.iter().zip(&packing.rows.last);
-        let rows = rows.map(|(&node, &last)| (last, packing.move_count_of(node)));
+        let rows = rows.map(|(&node, &last)| (last, packing.outcome_count(node)));
         self.layout.updates(filled, rows)
     }
 
@@ -142,7 +142,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         });
         let shifts = memory.collect(layers.clone().map(|layers| layers.shift.into()))?;
         let starts = layers.map(|layers| layers.last.into());
-        let cost = |EdgeId(edge)| packing.limits[edge as usize].0;
+        let cost = |EdgeId(edge)| packing.costs_and_covers[edge as usize].0;
         let node_layers = layers_to_read(&packing.graph, cost, &shifts, &owners, starts)?;
         self.with_owners(owners, &node_layers)
     }
@@ -165,7 +165,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             packing: Packing {
                 graph: packing.graph.clone(),
                 rows: Arc::new(rows),
-                limits: Arc::clone(&packing.limits),
+                costs_and_covers: Arc::clone(&packing.costs_and_covers),
                 demand: packing.demand,
             },
             scope: self.scope,
@@ -186,12 +186,12 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     /// moves stays. `Growing::best_walk` depends on this order.
     pub fn earns<C: Encoding>(
         &self,
-        cells: C,
+        encoding: C,
         score: impl Fn(&E) -> C::Score + Sync,
     ) -> Result<Plan<N, C>, BuildError> {
         let packing = &self.packing;
         let Parts { edges, memory, .. } = &*packing.graph.parts;
-        let weights = memory.collect(edges.iter().map(|edge| cells.weight(score(edge))))?;
+        let weights = memory.collect(edges.iter().map(|edge| encoding.weight(score(edge))))?;
         let weight = |EdgeId(edge)| weights[edge as usize];
         let moves_of = |node| packing.moves_of(node, packing.rows.row_layers(node), weight);
         if cfg!(debug_assertions) {
@@ -205,7 +205,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
                 for m in packing.moves_of(node, layers, weight) {
                     let is_beaten = better
                         .iter()
-                        .any(|other| other.beats(&m, self.complete, cells));
+                        .any(|other| other.beats(&m, self.complete, encoding));
                     assert!(is_beaten, "a stand-in is worse than its node");
                 }
             }
@@ -214,7 +214,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             .flat_map(|&node| {
                 possible_moves(
                     &packing.graph,
-                    &packing.limits,
+                    &packing.costs_and_covers,
                     node,
                     packing.rows.row_layers(node),
                 )
@@ -224,20 +224,20 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         // Every move costs at least one layer. The weights of all edges are next to each other, so check
         // those first.
         let most_moves = self.layers.count - 1;
-        if !cells.has_headroom(most_moves, weights.iter().copied())
-            && !cells.has_headroom(most_moves, possible)
+        if !encoding.has_headroom(most_moves, weights.iter().copied())
+            && !encoding.has_headroom(most_moves, possible)
         {
             return Err(Refusal::NoHeadroom.into());
         }
         let moves = match &self.shared_moves {
             Some(list) => Moves::shared(memory, list, weight)?,
             None => {
-                let moves = |node| without_beaten(&moves_of(node), self.complete, cells);
+                let moves = |node| without_beaten(&moves_of(node), self.complete, encoding);
                 Moves::Own(packing.list_moves(moves)?)
             }
         };
         Ok(Plan {
-            cells,
+            encoding,
             complete: self.complete,
             moves: Arc::new(moves),
             rows: Arc::clone(&packing.rows),
@@ -257,9 +257,9 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         &self,
         demand: u16,
         scratch: &Scratch<'_>,
-        limits: Arc<Buffer<(Cost, Cover)>>,
+        costs_and_covers: Arc<Buffer<(Cost, Cover)>>,
     ) -> Result<Shape<N, E>, BuildError> {
-        debug_assert_eq!(limits.len(), self.graph.parts.edges.len());
+        debug_assert_eq!(costs_and_covers.len(), self.graph.parts.edges.len());
         let memory = self.memory();
         let owners = memory.collect((0..self.graph.parts.nodes.len() as u32).map(NodeId))?;
         let nodes = &self.graph.parts.node_map;
@@ -268,13 +268,13 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             Rows::new(memory, nodes, &owners, &self.node_layers, order)
         };
         let rows = match self.scope {
-            Scope::FromRoot(_) => rows(&self.fill_order(&limits)?)?,
+            Scope::FromRoot(_) => rows(&self.fill_order(&costs_and_covers)?)?,
             Scope::Everything(_) => rows(&self.order)?,
         };
         let packing = Packing {
             graph: self.graph.clone(),
             rows: Arc::new(rows),
-            limits,
+            costs_and_covers,
             demand,
         };
         let layout = match (self.scope, self.complete) {
@@ -301,17 +301,25 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
 
     /// The nodes in the scope, in the order in which their rows are filled. Put the rows that expensive
     /// moves read first.
-    fn fill_order(&self, limits: &[(Cost, Cover)]) -> Result<Buffer<NodeId>, OutOfMemory> {
+    fn fill_order(
+        &self,
+        costs_and_covers: &[(Cost, Cover)],
+    ) -> Result<Buffer<NodeId>, OutOfMemory> {
         let memory = self.memory();
         let layers = |NodeId(node): NodeId| self.node_layers[node as usize];
         let costs = |node: usize| {
             let node = NodeId(node as u32);
             let moves = layers(node).map(|from| {
-                let moves = possible_moves(&self.graph, limits, node, from);
+                let moves = possible_moves(&self.graph, costs_and_covers, node, from);
                 let outcomes = moves.flat_map(Outcomes::as_slice);
                 outcomes.map(move |&(to, EdgeId(edge))| {
                     let child = layers(to).expect("a possible move stays in the scope");
-                    (to.0, limits[edge as usize].0.layers_between(from, child))
+                    (
+                        to.0,
+                        costs_and_covers[edge as usize]
+                            .0
+                            .layers_between(from, child),
+                    )
                 })
             });
             moves.into_iter().flatten()
@@ -343,7 +351,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         // Only the root reaches the last layer, so storage order puts it first as `Merged` requires.
         let rows = &packing.rows.stored;
         let counts = nodes.par_iter().with_min_len(NODES_PER_TASK);
-        let counts = counts.map(|&node| packing.move_count_of(node));
+        let counts = counts.map(|&node| packing.outcome_count(node));
         let groups = rows.iter().map(|&row| {
             let NodeId(node) = nodes[row as usize];
             let group = self.reach_groups[node as usize];
@@ -352,7 +360,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         let moves_of = |most_cover::RowId(row)| {
             let node = nodes[row];
             let layers = packing.rows.row_layers(node);
-            let moves = possible_moves(&packing.graph, &packing.limits, node, layers);
+            let moves = possible_moves(&packing.graph, &packing.costs_and_covers, node, layers);
             let outcomes = moves.flat_map(Outcomes::as_slice);
             outcomes.map(move |&outcome| {
                 let packed = packing.pack(layers, outcome, |_| ());

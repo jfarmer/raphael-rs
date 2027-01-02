@@ -126,7 +126,7 @@ fn a_touch_has_the_outcomes_of_both_conditions() {
                 let [change] = edge.changes(&g.changes) else {
                     panic!("only Basic Touch can be Poor");
                 };
-                change.reward - edge.less_value()
+                change.reward - edge.value_below_first_outcome()
             })),
         });
         let touches: Vec<_> = touches.collect();

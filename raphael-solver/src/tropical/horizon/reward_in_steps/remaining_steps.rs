@@ -25,7 +25,7 @@ pub struct RemainingLayers<'a> {
 impl RemainingLayers<'_> {
     pub fn free_least_useful(&mut self) -> Result<(), OutOfMemory> {
         let bytes = self.price_bytes();
-        self.drop_unused_prices();
+        self.drop_unused_lengths();
         if self.price_bytes() < bytes {
             return Ok(());
         }
@@ -36,9 +36,9 @@ impl RemainingLayers<'_> {
         self.bound.price_tables.bytes()
     }
 
-    pub fn drop_unused_prices(&mut self) {
+    pub fn drop_unused_lengths(&mut self) {
         let longest_child = self.steps_left.get() - 1;
-        self.bound.price_tables.shorten_to(longest_child);
+        self.bound.price_tables.free_above(longest_child);
     }
 
     pub fn current(&self) -> LayerBound<'_> {

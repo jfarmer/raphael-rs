@@ -25,7 +25,7 @@ impl PriceTable {
                 .changes(&graph.changes)
                 .iter()
                 .map(|&change| price.worth(change));
-            worths.max().expect("every edge has a change") - UNIT * edge.less_value()
+            worths.max().expect("every edge has a change") - UNIT * edge.value_below_first_outcome()
         })?;
         let mut perfection = [MaxPlus(0); 4];
         for (available, active) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -108,7 +108,7 @@ impl PriceTable {
             let changes = edge.changes(&graph.changes).iter();
             let best = changes.max_by_key(|&&change| self.price.worth(change));
             let change = best.expect("every edge has a change");
-            term * change.term() * Term::new(-edge.less_value(), [0; 4])
+            term * change.term() * Term::new(-edge.value_below_first_outcome(), [0; 4])
         });
         assert_eq!(
             term.widen()

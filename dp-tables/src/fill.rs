@@ -173,8 +173,7 @@ impl<W: Copy> Moves<W> {
         }
     }
 
-    /// The number of moves of `row`. A move with two outcomes counts twice.
-    pub(crate) fn count_of(&self, row: usize) -> usize {
+    pub(crate) fn outcome_count(&self, row: usize) -> usize {
         let [singles, pairs] = match self {
             Self::Own(list) => list.ranges(row),
             Self::Shared { list, .. } => list.ranges(row),
@@ -358,7 +357,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
                 // Every cell already allows a walk to end.
                 Complete::Whenever => false,
             };
-            Earlier::new(self.cells, cells, [from, to], can_end)
+            Earlier::new(self.encoding, cells, [from, to], can_end)
         });
         let earlier: Vec<_> = earlier.collect();
         let size = rows * to.width();
@@ -414,7 +413,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         // `None` if the move needs more budget.
         let source = |m: Packed<C::Weight>| {
             (usize::from(m.needs) <= t)
-                .then(|| earlier[usize::from(m.cost) - 1].source(self.cells, m))
+                .then(|| earlier[usize::from(m.cost) - 1].source(self.encoding, m))
         };
         cells
             .par_chunks_exact_mut(width)
@@ -430,12 +429,12 @@ impl<N: Node, C: Encoding> Plan<N, C> {
                 let (singles, pairs) = moves(row);
                 for m in singles {
                     if let Some(source) = source(m) {
-                        source.raise(self.cells, cells);
+                        source.raise(self.encoding, cells);
                     }
                 }
                 for [a, b] in pairs {
                     if let (Some(a), Some(b)) = (source(a), source(b)) {
-                        a.raise_to_worse(&b, self.cells, cells);
+                        a.raise_to_worse(&b, self.encoding, cells);
                     }
                 }
             });

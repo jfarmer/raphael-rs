@@ -18,7 +18,7 @@ use std::{
 /// A table that is not filled. A plan is cheap to clone, so a solver can keep several.
 #[derive(Debug)]
 pub struct Plan<N, C: Encoding> {
-    pub(crate) cells: C,
+    pub(crate) encoding: C,
     pub(crate) complete: Complete,
     pub(crate) moves: Arc<Moves<C::Weight>>,
     pub(crate) rows: Arc<Rows<N>>,
@@ -40,7 +40,7 @@ pub struct Plan<N, C: Encoding> {
 impl<N, C: Encoding> Clone for Plan<N, C> {
     fn clone(&self) -> Self {
         Self {
-            cells: self.cells,
+            encoding: self.encoding,
             complete: self.complete,
             moves: Arc::clone(&self.moves),
             rows: Arc::clone(&self.rows),
@@ -101,7 +101,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     /// The updates of the first `count` layers, as in `Estimate::updates`.
     pub(crate) fn updates(&self, count: usize) -> u64 {
         let rows = self.rows.last.iter().enumerate();
-        let rows = rows.map(|(row, &last)| (last, self.moves.count_of(row)));
+        let rows = rows.map(|(row, &last)| (last, self.moves.outcome_count(row)));
         self.layout.updates(count, rows)
     }
 
@@ -137,8 +137,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     /// The value of a cell to which no move leads.
     pub(crate) fn nothing(&self) -> C::Cell {
         match self.complete {
-            Complete::Whenever => self.cells.complete(),
-            Complete::WithLeftovers | Complete::Exactly => self.cells.no_walk(),
+            Complete::Whenever => self.encoding.complete(),
+            Complete::WithLeftovers | Complete::Exactly => self.encoding.no_walk(),
         }
     }
 
@@ -152,7 +152,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     ) -> C::Cell {
         match m.map(|(packed, _)| self.outcome_value(&read, packed, layer, demand)) {
             Outcomes::Single(value) => value,
-            Outcomes::Worst([a, b]) => self.cells.worse(a, b),
+            Outcomes::Worst([a, b]) => self.encoding.worse(a, b),
         }
     }
 
@@ -164,15 +164,15 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         demand: usize,
     ) -> C::Cell {
         if usize::from(packed.needs) > layer {
-            return self.cells.no_walk();
+            return self.encoding.no_walk();
         }
         let left = layer - usize::from(packed.cost);
         let missing = demand.saturating_sub(packed.cover.into());
         let mut after = read(left, packed.child.row() as usize, missing);
         if self.can_end(packed, left, missing) {
-            after = self.cells.better(after, self.cells.complete());
+            after = self.encoding.better(after, self.encoding.complete());
         }
-        self.cells.earn(after, packed.weight)
+        self.encoding.earn(after, packed.weight)
     }
 
     /// Whether a walk can end with a move after which this demand is left and that leads to layer

@@ -105,19 +105,19 @@ impl ProgressGraph {
         memory: &MemoryBudget,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
-        const CP: u16 = 2000;
+        const PLENTY_CP: u16 = 2000;
         let _timer = ScopedTimer::new("Tropical / Horizon / Progress Graph");
         let root = Node::new(SimulationState::new(&craft.simulator_settings));
         let mut settings = **craft;
         settings.simulator_settings.max_progress = u16::MAX;
         // The simulator limits CP to `max_cp`, so leave room for the CP that Tricks restores.
-        settings.simulator_settings.max_cp = CP + polyfill::TRICKS_OF_THE_TRADE_CP;
+        settings.simulator_settings.max_cp = PLENTY_CP + polyfill::TRICKS_OF_THE_TRADE_CP;
         let graph = Graph::explore(root, NODE_LIMIT, memory, stop, |node, out| {
             if node == Node::END {
                 return;
             }
             let mut state = SimulationState {
-                cp: CP,
+                cp: PLENTY_CP,
                 durability: node.durability,
                 progress: 0,
                 quality: 0,
@@ -136,7 +136,7 @@ impl ProgressGraph {
                 let edge = Edge {
                     steps: via.steps(),
                     progress: after.progress,
-                    cp: i32::from(CP) - i32::from(after.cp),
+                    cp: i32::from(PLENTY_CP) - i32::from(after.cp),
                 };
                 out.to(if is_over { Node::END } else { Node::new(after) }, edge);
             }

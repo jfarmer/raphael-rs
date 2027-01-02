@@ -84,7 +84,7 @@ fn uncounted(nodes: u32, storage: MoveStorage) -> [usize; 5] {
             let plan = shape.earns(Points, |&step| step as i32).unwrap();
             let mut table = plan.into_growing().unwrap();
             table.extend_to(20, &stop).unwrap();
-            table.shorten_to(15);
+            table.free_above(15);
             table
         });
         let uncounted = bytes - table.own_bytes();

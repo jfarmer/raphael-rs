@@ -73,8 +73,8 @@ pub(super) fn quality_with_cp_and_durability(
 ) -> Result<Recurrence<Template, PooledEdge>, BuildError> {
     dp_tables::from_root(graph)
         .budget(pooled_cp)
-        // For a refund, turns_left must fall by more than the CP returned.
-        .fill_order(|state, cp| cp + state.turns_left())
+        // For a refund, free_moves_left must fall by more than the CP returned.
+        .fill_order(|state, cp| cp + state.free_moves_left())
         .demand(progress)
         .max_plus(|actions, cp, progress, quality| {
             actions.best(|Transition { to, edge, gain }| {

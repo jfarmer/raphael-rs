@@ -86,9 +86,9 @@ fn length_count(g: &TemplateGraph, table: &PriceTable) -> usize {
 }
 
 #[test]
-fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
+fn price_plan_accounts_for_length_zero_and_keeps_the_last_table() {
     assert!(PricePlan::new(30).is_none());
-    for (layers, prices, last) in [
+    for (layers, tables, last) in [
         (31, 1, 30),
         (50, 1, 49),
         (62, 2, 60),
@@ -96,9 +96,9 @@ fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
         (203, 6, 39),
     ] {
         let plan = PricePlan::new(layers).unwrap();
-        assert_eq!(plan.price_limit(30), prices);
-        assert_eq!(plan.extended_horizon(prices), last);
-        assert!(plan.price_limit(last) >= (prices - 1).max(1));
+        assert_eq!(plan.table_limit(30), tables);
+        assert_eq!(plan.extended_horizon(tables), last);
+        assert!(plan.table_limit(last) >= (tables - 1).max(1));
     }
 }
 
@@ -155,7 +155,7 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
     }
 }
 
-// `drop_unused_prices` must keep every length that the layer reads, and `prepare` must fill the others
+// `drop_unused_lengths` must keep every length that the layer reads, and `prepare` must fill the others
 // again.
 #[test]
 fn freed_lengths_do_not_change_the_bound() {
@@ -193,7 +193,7 @@ fn freed_lengths_do_not_change_the_bound() {
                 expected.steps_left = steps_left;
                 let expected = expected.current();
                 layers.steps_left = steps_left;
-                layers.drop_unused_prices();
+                layers.drop_unused_lengths();
                 let layer = layers.current();
                 let price_tables = &layer.bound.price_tables;
                 for table in &price_tables.tables {
@@ -261,9 +261,9 @@ fn unread_lengths_are_freed_before_a_table() {
 fn tables_of_every_length_fit_in_the_plan() {
     for layers in 31..=800 {
         let plan = PricePlan::new(layers).unwrap();
-        for end in 0..=plan.extended_horizon(plan.price_limit(30)) {
+        for end in 0..=plan.extended_horizon(plan.table_limit(30)) {
             assert!(
-                plan.price_limit(end) * (usize::from(end) + 1) <= layers,
+                plan.table_limit(end) * (usize::from(end) + 1) <= layers,
                 "{layers} {end}"
             );
         }
@@ -418,7 +418,7 @@ fn scalar_check(table: &PriceTable, g: &TemplateGraph) {
                     + x.wait * i32::from(change.waits)
                     + x.heart_and_soul * i32::from(change.heart_and_soul)
             });
-            Some(value + changes.max().unwrap() - UNIT * edge.less_value())
+            Some(value + changes.max().unwrap() - UNIT * edge.value_below_first_outcome())
         };
         for (node, moves) in g.graph.nodes() {
             let best = moves.filter_map(|outcomes| match outcomes {
@@ -827,7 +827,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
                     .check_length(length, limit, &stop, &mut stats)
                     .unwrap();
                 assert!(bound.spent_work <= limit);
-                assert!(bound.price_tables.tables.len() <= count.max(LARGE_SEARCH_PRICES));
+                assert!(bound.price_tables.tables.len() <= count.max(LARGE_SEARCH_TABLES));
                 assert!(steps < total || check == Verdict::Unknown, "{actions:?}");
                 if tables == 0 {
                     assert_eq!(

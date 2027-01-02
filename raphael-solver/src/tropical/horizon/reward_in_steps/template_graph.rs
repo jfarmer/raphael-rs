@@ -33,12 +33,12 @@ pub struct Edge {
     pub toward_demand: u16,
     pub can_end: bool,
     /// How much less value the step gives than with the first outcome.
-    less_value: i32,
+    value_below_first_outcome: i32,
 }
 
 impl Edge {
-    pub(super) fn less_value(&self) -> i32 {
-        self.less_value
+    pub(super) fn value_below_first_outcome(&self) -> i32 {
+        self.value_below_first_outcome
     }
 
     pub(super) fn changes<'a>(&self, changes: &'a [ResourceChange]) -> &'a [ResourceChange] {
@@ -62,7 +62,7 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
         steps: 1,
         toward_demand: 0,
         can_end: false,
-        less_value: 0,
+        value_below_first_outcome: 0,
     };
     // `best_walk` takes the first of several best moves, so it prefers to wait.
     let combos = explorer.setup.actions.len();
@@ -86,7 +86,7 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
         if to == [waited; 2] && steps_left == -1 && cp <= 0 && progress_left == 0 && quality == 0 {
             return;
         }
-        let edge = |seen: UnroundedEdge, less_value| Edge {
+        let edge = |seen: UnroundedEdge, value_below_first_outcome| Edge {
             changes: 0,
             change_count: 0,
             steps: seen.cost as u8,
@@ -95,7 +95,7 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
                 .try_into()
                 .unwrap_or(u16::MAX),
             can_end: step.can_end,
-            less_value,
+            value_below_first_outcome,
         };
         let both = [
             edge(seen[0], 0),

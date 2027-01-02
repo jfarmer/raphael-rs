@@ -1235,7 +1235,7 @@ fn growing_with_buffers() {
         growing.extend_to(4, &stop).unwrap();
         for shorter in [None, Some(3), Some(5), Some(0)] {
             if let Some(shorter) = shorter {
-                growing.shorten_to(shorter);
+                growing.free_above(shorter);
                 growing.extend_to(1, &stop).unwrap();
             }
             growing.extend_to(BUDGET, &stop).unwrap();
@@ -1435,7 +1435,7 @@ fn outside_the_table() {
     // Demands below and above the ones that the table has with this budget. With
     // `Scope::Everything`, it has all of them.
     let view = Bounds {
-        cells: Points,
+        encoding: Points,
         most_demand: 4,
         first: 2,
         row: &[20, 30],
@@ -1718,7 +1718,7 @@ fn growing_keeps_finished_layers() {
     stopped.set();
     assert_eq!(growing.extend_to(5, &stopped), Err(BuildError::Interrupted));
     assert_eq!(growing.table().bound(at(0, 3, 0)), Bound::AtMost(30));
-    growing.shorten_to(1);
+    growing.free_above(1);
     assert_eq!((growing.filled_cells(), growing.update_count()), (2, 1));
     growing.extend_to(5, &AtomicFlag::new()).unwrap();
     assert_eq!(growing.table().bound(at(0, 5, 0)), Bound::AtMost(50));

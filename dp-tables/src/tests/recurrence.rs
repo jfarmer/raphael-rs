@@ -76,7 +76,7 @@ fn exact_spending_preserves_packed_moves_and_every_bound_when_rescored() {
             check_plan(&graph, &before, &after, &stop);
             let mut growing = after.into_growing().unwrap();
             for end in [BUDGET, 3, BUDGET] {
-                growing.shorten_to(end);
+                growing.free_above(end);
                 growing.extend_to(end, &stop).unwrap();
                 let pos = at(0, end.into(), TARGET.into());
                 let query = Question {

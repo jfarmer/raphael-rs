@@ -16,7 +16,7 @@ use dp_tables::{BuildError, Refusal, Shape};
 use raphael_sim::{Effects, SimulationState};
 use tropical_algebra::simplex::Unsolved;
 
-const MAXIMUM_PRICES: usize = 12;
+const MAXIMUM_TABLES: usize = 12;
 const TOLERANCE: i64 = 2;
 
 pub(super) struct PriceTables {
@@ -46,7 +46,7 @@ impl PriceTables {
             domain: PriceDomain::new(sim).map_err(|Unsolved| Reason::NoBound)?,
             plan,
             least_tables: 0,
-            tables: Vec::with_capacity(plan.price_limit(DEFAULT_HORIZON)),
+            tables: Vec::with_capacity(plan.table_limit(DEFAULT_HORIZON)),
             graph,
         })
     }
@@ -155,7 +155,7 @@ impl PriceTables {
     }
 
     fn limit(&self, end: u8) -> usize {
-        self.plan.price_limit(end).max(self.least_tables)
+        self.plan.table_limit(end).max(self.least_tables)
     }
 
     pub(super) fn is_full(&self, end: u8) -> bool {
@@ -176,9 +176,9 @@ impl PriceTables {
         Ok(())
     }
 
-    pub(super) fn shorten_to(&mut self, end: u8) {
+    pub(super) fn free_above(&mut self, end: u8) {
         for table in &mut self.tables {
-            table.table.shorten_to(end.into());
+            table.table.free_above(end.into());
         }
     }
 
@@ -216,13 +216,13 @@ impl PricePlan {
         Self::new(TABLE_BYTES / bytes)
     }
 
-    pub(super) fn price_limit(self, end: u8) -> usize {
-        MAXIMUM_PRICES.min(self.lengths / (usize::from(end.max(DEFAULT_HORIZON)) + 1))
+    pub(super) fn table_limit(self, end: u8) -> usize {
+        MAXIMUM_TABLES.min(self.lengths / (usize::from(end.max(DEFAULT_HORIZON)) + 1))
     }
 
-    // Trade at most one price for more lengths.
-    pub(super) fn extended_horizon(self, prices: usize) -> u8 {
-        let keep = prices.saturating_sub(1).max(1);
+    // Trade at most one table for more lengths.
+    pub(super) fn extended_horizon(self, tables: usize) -> u8 {
+        let keep = tables.saturating_sub(1).max(1);
         (self.lengths / keep - 1).min(usize::from(MAX_HORIZON)) as u8
     }
 
@@ -231,7 +231,7 @@ impl PricePlan {
         if horizon != DEFAULT_HORIZON {
             return None;
         }
-        let limit = self.price_limit(horizon);
+        let limit = self.table_limit(horizon);
         let extended = self.extended_horizon(limit);
         (extended > horizon).then_some(extended)
     }

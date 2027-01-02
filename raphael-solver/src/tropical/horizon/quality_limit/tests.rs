@@ -295,13 +295,13 @@ fn fit(quality: &[u32]) -> [Line; 2] {
     if steps.is_empty() {
         return [Line {
             slope: 0,
-            offset: 0,
+            deduction: 0,
         }; 2];
     }
-    // The greatest offset for which a line with this slope is not below the steps.
-    let offset = |slope: u16, steps: &[(i64, i64)]| {
-        let offsets = steps.iter().map(|&(x, y)| i64::from(slope) * x - y);
-        offsets.min()
+    // The greatest deduction for which a line with this slope is not below the steps.
+    let deduction = |slope: u16, steps: &[(i64, i64)]| {
+        let deductions = steps.iter().map(|&(x, y)| i64::from(slope) * x - y);
+        deductions.min()
     };
     let area = |lines: [Line; 2]| -> u64 {
         let top = |budget| lines[0].at(budget).max(lines[1].at(budget));
@@ -310,26 +310,26 @@ fn fit(quality: &[u32]) -> [Line; 2] {
     let mut best = None;
     for slope in SLOPES {
         // The first line covers the first steps, and the second line covers the others.
-        let mut offsets: Vec<(i64, usize)> = Vec::new();
+        let mut deductions: Vec<(i64, usize)> = Vec::new();
         for end in 1..=steps.len() {
-            let first = offset(slope, &steps[..end]).unwrap();
-            match offsets.last_mut() {
+            let first = deduction(slope, &steps[..end]).unwrap();
+            match deductions.last_mut() {
                 Some(last) if last.0 == first => last.1 = end,
-                _ => offsets.push((first, end)),
+                _ => deductions.push((first, end)),
             }
         }
-        for (first, end) in offsets {
+        for (first, end) in deductions {
             for steeper in slope + 1..=*SLOPES.end() {
                 // One line is enough if it covers all steps.
                 let second =
-                    offset(steeper, &steps[end..]).map_or((slope, first), |x| (steeper, x));
-                let [Ok(first), Ok(second)] = [(slope, first), second].map(|(slope, offset)| {
-                    u16::try_from(offset).map(|offset| Line { slope, offset })
+                    deduction(steeper, &steps[end..]).map_or((slope, first), |x| (steeper, x));
+                let [Ok(first), Ok(second)] = [(slope, first), second].map(|(slope, deduction)| {
+                    u16::try_from(deduction).map(|deduction| Line { slope, deduction })
                 }) else {
                     continue;
                 };
                 let lines = [first, second];
-                let candidate = (area(lines), lines.map(|line| (line.slope, line.offset)));
+                let candidate = (area(lines), lines.map(|line| (line.slope, line.deduction)));
                 if best.is_none_or(|best| candidate < best) {
                     best = Some(candidate);
                 }
@@ -337,7 +337,7 @@ fn fit(quality: &[u32]) -> [Line; 2] {
         }
     }
     let (_, lines) = best.unwrap();
-    lines.map(|(slope, offset)| Line { slope, offset })
+    lines.map(|(slope, deduction)| Line { slope, deduction })
 }
 
 /// `graphs` has the graph with the first step and, if Muscle Memory is allowed, the one after it.

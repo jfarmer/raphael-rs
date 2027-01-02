@@ -54,9 +54,10 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
         cover: impl Fn(&E) -> Cover,
     ) -> Result<Shape<N, E>, BuildError> {
         let covers = self.graph.parts.edges.iter().map(cover);
-        let limits = self.costs.iter().copied().zip(covers);
-        let limits = self.schedule.memory().collect(limits)?;
-        self.schedule.layout(demand, scratch, Arc::new(limits))
+        let costs_and_covers = self.costs.iter().copied().zip(covers);
+        let costs_and_covers = self.schedule.memory().collect(costs_and_covers)?;
+        self.schedule
+            .layout(demand, scratch, Arc::new(costs_and_covers))
     }
 
     /// A walk can end with every move.

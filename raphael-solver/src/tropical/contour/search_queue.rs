@@ -72,7 +72,7 @@ impl SearchQueue {
     /// For `merge_waiting`, `split` and `add_expanded`, in addition to the labels that they
     /// free. `split` can need more if very many labels have the rank of the last one within the
     /// width.
-    pub fn next_length_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {
+    pub fn next_layer_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {
         const LABEL: usize = size_of::<Label>();
         let depth = usize::from(pending.next_depth());
         let mut counts = pending.next_counts();

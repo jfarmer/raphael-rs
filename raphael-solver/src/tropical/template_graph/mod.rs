@@ -182,7 +182,7 @@ pub struct Template {
 impl Template {
     /// A free move uses up a turn, a combo, unreliable quality or a charge of Stellar Steady Hand.
     /// A charge counts as more than the three turns that it gives.
-    pub fn turns_left(&self) -> u16 {
+    pub fn free_moves_left(&self) -> u16 {
         let buffs = self.buffs;
         let guard = match buffs.special_quality_state() {
             SpecialQualityState::AdversarialGuard2 => 2,
@@ -202,8 +202,8 @@ impl Template {
     }
 }
 
-const CP: i32 = 2000;
-const DURABILITY: i32 = 100;
+const PLENTY_CP: i32 = 2000;
+const PLENTY_DURABILITY: i32 = 100;
 
 pub(super) const MOST_UNRELIABLE_LEVELS: usize = 5;
 

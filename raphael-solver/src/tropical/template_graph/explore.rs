@@ -1,7 +1,7 @@
 //! Turns the steps of a craft into nodes and edges.
 use super::{
-    Amounts, CP, Craft, DURABILITY, ReducedState, Template, UnreliableLevels, Weights,
-    actions::MergedStep, numbers, weigh, weights_at,
+    Amounts, Craft, PLENTY_CP, PLENTY_DURABILITY, ReducedState, Template, UnreliableLevels,
+    Weights, actions::MergedStep, numbers, weigh, weights_at,
 };
 use crate::tropical::polyfill;
 use raphael_sim::{Action, Combo, Effects, Settings};
@@ -41,8 +41,8 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
             // There is room for every cost. A repair cannot restore more than the real maximum allows,
             // see `polyfill::most_restored_units`.
             roomy: Settings {
-                max_cp: CP as u16 + polyfill::TRICKS_OF_THE_TRADE_CP,
-                max_durability: (DURABILITY as u16).saturating_add(
+                max_cp: PLENTY_CP as u16 + polyfill::TRICKS_OF_THE_TRADE_CP,
+                max_durability: (PLENTY_DURABILITY as u16).saturating_add(
                     polyfill::DURABILITY_UNIT * polyfill::most_restored_units(settings),
                 ),
                 max_progress: u16::MAX,

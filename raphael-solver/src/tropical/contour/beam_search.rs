@@ -71,9 +71,9 @@ impl<'a> BeamSearch<'a> {
     ) -> Result<Option<Solution>, SolverException> {
         self.pending = Pending::new(self.context.memory());
         let root_bound = self.quality_bound.root_bound();
-        while self.has_next_length() {
-            self.make_room_for_next_length(beam_width, best.as_ref());
-            let layer = self.next_length()?;
+        while self.has_next_layer() {
+            self.make_room_for_next_layer(beam_width, best.as_ref());
+            let layer = self.next_layer()?;
             let depth = layer.depth();
             let score_to_beat = self.score_to_beat(best.as_ref());
             let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;
@@ -86,16 +86,16 @@ impl<'a> BeamSearch<'a> {
         Ok(best)
     }
 
-    fn has_next_length(&self) -> bool {
+    fn has_next_layer(&self) -> bool {
         !self.pending.is_empty()
             || usize::from(self.pending.next_depth()) < self.search_queue.depths()
     }
 
-    fn make_room_for_next_length(&mut self, beam_width: NonZeroUsize, best: Option<&Solution>) {
-        while self.context.memory().left() + self.pending.advance_bytes()
+    fn make_room_for_next_layer(&mut self, beam_width: NonZeroUsize, best: Option<&Solution>) {
+        while self.context.memory().left() + self.pending.bytes_freed_by_advance()
             < self
                 .search_queue
-                .next_length_bytes(&self.pending, beam_width)
+                .next_layer_bytes(&self.pending, beam_width)
         {
             if self.free_memory(best).is_err() {
                 break;
@@ -103,7 +103,7 @@ impl<'a> BeamSearch<'a> {
         }
     }
 
-    fn next_length(&mut self) -> Result<QueuedLayer<Label>, SolverException> {
+    fn next_layer(&mut self) -> Result<QueuedLayer<Label>, SolverException> {
         if self.context.stop().is_set() {
             return Err(SolverException::Interrupted);
         }

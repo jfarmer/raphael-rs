@@ -65,7 +65,7 @@ impl<W: Copy> Packed<W> {
         &self,
         other: &Self,
         complete: Complete,
-        cells: C,
+        encoding: C,
     ) -> bool {
         let is_as_cheap = if complete.more_budget_helps() {
             self.cost <= other.cost
@@ -77,7 +77,7 @@ impl<W: Copy> Packed<W> {
             && self.needs <= other.needs
             && self.cover >= other.cover
             && (self.child.ends() || !other.child.ends())
-            && cells.is_at_least(self.weight, other.weight)
+            && encoding.is_at_least(self.weight, other.weight)
     }
 }
 
@@ -92,11 +92,11 @@ impl<W: Copy> Move<W> {
         &self,
         other: &Self,
         complete: Complete,
-        cells: C,
+        encoding: C,
     ) -> bool {
         self.as_slice().iter().all(|(a, _)| {
             let mut others = other.as_slice().iter();
-            others.any(|(b, _)| a.beats(b, complete, cells))
+            others.any(|(b, _)| a.beats(b, complete, encoding))
         })
     }
 }
@@ -105,7 +105,7 @@ impl<W: Copy> Move<W> {
 pub(crate) fn without_beaten<C: Encoding>(
     moves: &[Move<C::Weight>],
     complete: Complete,
-    cells: C,
+    encoding: C,
 ) -> Vec<Move<C::Weight>> {
     // The row that each move leads to first, and the index of the move.
     let mut by_child: Vec<_> = (moves.iter().zip(0..))
@@ -123,8 +123,8 @@ pub(crate) fn without_beaten<C: Encoding>(
         });
         others.any(|j| {
             j != i
-                && moves[j].beats(&moves[i], complete, cells)
-                && (j < i || !moves[i].beats(&moves[j], complete, cells))
+                && moves[j].beats(&moves[i], complete, encoding)
+                && (j < i || !moves[i].beats(&moves[j], complete, encoding))
         })
     };
     let mut kept = Vec::with_capacity(moves.len());
@@ -139,14 +139,14 @@ pub(crate) fn without_beaten<C: Encoding>(
 /// The moves of a node that the last one of `layers` has the budget for.
 pub(crate) fn possible_moves<'a, N, E>(
     graph: &'a Graph<N, E>,
-    limits: &'a [(Cost, Cover)],
+    costs_and_covers: &'a [(Cost, Cover)],
     node: NodeId,
     NodeLayers { shift, last }: NodeLayers,
 ) -> impl Iterator<Item = &'a Outcomes<(NodeId, EdgeId)>> + Clone {
     let most = i32::from(last - shift);
     graph.parts.moves.of(node).iter().filter(move |outcomes| {
         let mut edges = outcomes.as_slice().iter().map(|&(_, EdgeId(edge))| edge);
-        edges.all(|edge| limits[edge as usize].0.needs <= most)
+        edges.all(|edge| costs_and_covers[edge as usize].0.needs <= most)
     })
 }
 
@@ -156,8 +156,8 @@ pub(crate) struct Packing<N, E> {
     pub(crate) graph: Graph<N, E>,
     /// Every plan and table of a shape uses the same rows.
     pub(crate) rows: Arc<Rows<N>>,
-    /// Each edge's cost and cover. Stand-ins share the original limits.
-    pub(crate) limits: Arc<Buffer<(Cost, Cover)>>,
+    /// Stand-ins share the original ones.
+    pub(crate) costs_and_covers: Arc<Buffer<(Cost, Cover)>>,
     pub(crate) demand: u16,
 }
 
@@ -166,7 +166,7 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
         let moves = |node| {
             let from = self.rows.row_layers(node);
             let pack = move |outcome: (_, _)| (self.pack(from, outcome, |_| ()), outcome.1);
-            let moves = possible_moves(&self.graph, &self.limits, node, from);
+            let moves = possible_moves(&self.graph, &self.costs_and_covers, node, from);
             moves.map(move |outcomes| outcomes.map(pack))
         };
         Ok(Arc::new(self.list_moves(moves)?))
@@ -193,10 +193,14 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
         MoveList::concat(memory, &parts)
     }
 
-    /// The number of moves that a fill reads in one row for each amount of budget. A move with two
-    /// outcomes counts twice.
-    pub(crate) fn move_count_of(&self, node: NodeId) -> usize {
-        let moves = possible_moves(&self.graph, &self.limits, node, self.rows.row_layers(node));
+    /// What a fill reads in one row for each amount of budget.
+    pub(crate) fn outcome_count(&self, node: NodeId) -> usize {
+        let moves = possible_moves(
+            &self.graph,
+            &self.costs_and_covers,
+            node,
+            self.rows.row_layers(node),
+        );
         moves.map(|outcomes| outcomes.as_slice().len()).sum()
     }
 
@@ -213,7 +217,7 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
         weight: impl Fn(EdgeId) -> W,
     ) -> Vec<Move<W>> {
         let pack = |outcome: (NodeId, EdgeId)| (self.pack(from, outcome, &weight), outcome.1);
-        let moves = possible_moves(&self.graph, &self.limits, node, from);
+        let moves = possible_moves(&self.graph, &self.costs_and_covers, node, from);
         let is_single = |outcomes: &&Outcomes<_>| matches!(outcomes, Outcomes::Single(_));
         let single = moves.clone().filter(is_single);
         let moves = single.chain(moves.filter(|outcomes| !is_single(outcomes)));
@@ -230,7 +234,7 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
         (to, EdgeId(edge)): (NodeId, EdgeId),
         weight: impl Fn(EdgeId) -> W,
     ) -> Packed<W> {
-        let (cost, cover) = self.limits[edge as usize];
+        let (cost, cover) = self.costs_and_covers[edge as usize];
         let child = self.child(to);
         Packed {
             child: Child::new(

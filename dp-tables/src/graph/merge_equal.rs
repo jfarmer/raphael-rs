@@ -46,7 +46,7 @@ impl<N: Node, E> Graph<N, E> {
         // Equal moves become one.
         let find_moves = |node: usize, found: &mut Moves<_, _>| {
             for &outcomes in moves_of(node) {
-                found.push(
+                found.push_if_new(
                     outcomes
                         .map(|(NodeId(to), edge)| (NodeId(classes[to as usize]), self.edge(edge))),
                 );

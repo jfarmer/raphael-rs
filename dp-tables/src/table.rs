@@ -46,7 +46,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     fn empty_table(&self) -> Result<Table<N, C>, OutOfMemory> {
         let groups = self.layout.group_count(self.layers.count);
         Ok(Table {
-            cells: self.cells,
+            encoding: self.encoding,
             rows: Arc::clone(&self.rows),
             layout: Arc::clone(&self.layout),
             most_demand: self.most_demand,
@@ -107,7 +107,7 @@ impl<N: Node, C: Encoding> Reserved<N, C> {
 ///    lower than the ones it has. If the demand is higher, the position has no walk.
 #[derive(Debug)]
 pub struct Table<N, C: Encoding> {
-    cells: C,
+    encoding: C,
     rows: Arc<Rows<N>>,
     layout: Arc<Layout>,
     pub(crate) most_demand: usize,
@@ -145,7 +145,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
         let Some(cell) = self.cell_at(place, budget, demand) else {
             return Bound::Unknown;
         };
-        (self.cells.score(cell)).map_or(Bound::NoWalk, Bound::AtMost)
+        (self.encoding.score(cell)).map_or(Bound::NoWalk, Bound::AtMost)
     }
 
     #[inline]
@@ -188,8 +188,8 @@ impl<N: Node, C: Encoding> Table<N, C> {
         };
         let cell = self
             .cell_at(place, budget, demand)
-            .unwrap_or_else(|| self.cells.most());
-        self.cells.score(cell).unwrap_or(no_walk)
+            .unwrap_or_else(|| self.encoding.most());
+        self.encoding.score(cell).unwrap_or(no_walk)
     }
 
     /// Read eight independently addressed positions with the same conventions as [Self::bound_at].
@@ -222,17 +222,17 @@ impl<N: Node, C: Encoding> Table<N, C> {
         let is_same = place.shape == self.rows.shape;
         debug_assert!(is_same, "the place is from another shape");
         let empty = |above| Bounds {
-            cells: self.cells,
+            encoding: self.encoding,
             most_demand: self.most_demand,
             first: 0,
             row: &[],
             above,
         };
         let Ok(budget) = usize::try_from(budget) else {
-            return empty(self.cells.no_walk());
+            return empty(self.encoding.no_walk());
         };
         let Some(layer) = place.layers.layer(budget) else {
-            return empty(self.cells.most());
+            return empty(self.encoding.most());
         };
         self.assert_filled(layer, budget);
         let Layer {
@@ -245,7 +245,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
         Bounds {
             first: needed.lo(),
             row: &self.groups[group][first..][..needed.width()],
-            ..empty(self.cells.no_walk())
+            ..empty(self.encoding.no_walk())
         }
     }
 
@@ -267,7 +267,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
         Some(if demand.checked_sub(needed.lo())? < needed.width() {
             self.groups[group][index as usize * stored.width() + demand - stored.lo()]
         } else {
-            self.cells.no_walk()
+            self.encoding.no_walk()
         })
     }
 
@@ -364,7 +364,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
                 let cells = &mut cells[needed.lo() - stored.lo()..][..width];
                 let values = &layer[row as usize * width..][..width];
                 for (cell, &value) in cells.iter_mut().zip(values) {
-                    *cell = self.cells.better(*cell, value);
+                    *cell = self.encoding.better(*cell, value);
                 }
             });
     }
@@ -378,7 +378,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
 /// The bounds of the positions with one node and one budget, see `Table::row`.
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds<'a, C: Encoding> {
-    pub(crate) cells: C,
+    pub(crate) encoding: C,
     /// The demand of the root.
     pub(crate) most_demand: usize,
     /// The demand of the first cell in `row`.
@@ -395,9 +395,9 @@ impl<C: Encoding> Bounds<'_, C> {
         let demand = usize::try_from(demand).unwrap_or(0).min(self.most_demand);
         let cell = match demand.checked_sub(self.first) {
             Some(i) => self.row.get(i).copied().unwrap_or(self.above),
-            None => self.cells.most(),
+            None => self.encoding.most(),
         };
-        self.cells.score(cell).unwrap_or(no_walk)
+        self.encoding.score(cell).unwrap_or(no_walk)
     }
 
     /// Read eight demands in this row. Unknown lanes return the largest bound.
@@ -456,7 +456,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
 
     /// Free the memory of every budget above `budget`. This can also free the budgets up to it, if the
     /// table does not store them as the fill reads them. `extend_to` fills them again.
-    pub fn shorten_to(&mut self, budget: u16) {
+    pub fn free_above(&mut self, budget: u16) {
         let layers = self.plan.layers.up_to(budget);
         if layers >= self.table.filled {
             return;
@@ -536,7 +536,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
         let mut row = table.rows.row_in_fill_order(place) as usize;
         let layer = place.layers.layer(budget as usize);
         let mut layer = layer.expect("the bound is known");
-        let complete = plan.cells.complete();
+        let complete = plan.encoding.complete();
         let cell = |layer, row: usize, demand| {
             let place = table.rows.place(table.rows.nodes[row]);
             let place = place.expect("a node with a row has a place");
@@ -564,7 +564,8 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             demand = demand.saturating_sub(packed.cover.into());
             row = packed.child.row() as usize;
             let next = cell(layer, row, demand);
-            if plan.can_end(packed, layer, demand) && plan.cells.better(next, complete) == complete
+            if plan.can_end(packed, layer, demand)
+                && plan.encoding.better(next, complete) == complete
             {
                 return Ok(Walk::new(walk, &self.plan.rows.node_map));
             }

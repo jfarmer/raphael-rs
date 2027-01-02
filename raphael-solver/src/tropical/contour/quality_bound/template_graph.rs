@@ -87,7 +87,7 @@ impl PooledEdge {
 }
 
 /// The buffs do not use the bits from this one on.
-const LEVEL_BITS: u32 = 48;
+const BUFF_BITS: u32 = 48;
 
 #[derive(Clone, Copy, Debug)]
 struct Move {
@@ -99,13 +99,13 @@ struct Move {
 
 impl Move {
     fn key(buffs: Effects, [a, b]: [u8; 2]) -> u64 {
-        debug_assert!(buffs.into_bits() >> LEVEL_BITS == 0);
-        buffs.into_bits() | u64::from(a) << LEVEL_BITS | u64::from(b) << (LEVEL_BITS + 8)
+        debug_assert!(buffs.into_bits() >> BUFF_BITS == 0);
+        buffs.into_bits() | u64::from(a) << BUFF_BITS | u64::from(b) << (BUFF_BITS + 8)
     }
 
     fn outcomes(self) -> Outcomes<(Template, PooledEdge)> {
-        let buffs = Effects::from_bits(self.key & ((1 << LEVEL_BITS) - 1));
-        let [a, b] = [LEVEL_BITS, LEVEL_BITS + 8].map(|bits| (self.key >> bits) as u8);
+        let buffs = Effects::from_bits(self.key & ((1 << BUFF_BITS) - 1));
+        let [a, b] = [BUFF_BITS, BUFF_BITS + 8].map(|bits| (self.key >> bits) as u8);
         let to = |unreliable_level| Template {
             buffs,
             unreliable_level,
