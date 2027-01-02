@@ -32,6 +32,8 @@ mod table;
 #[cfg(test)]
 mod tests;
 
+use std::{error::Error, fmt};
+
 pub use atomic_flag::AtomicFlag;
 pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
 pub use graph::{
@@ -52,9 +54,25 @@ pub type X8 = [i32; 8];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interrupted;
 
+impl fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "interrupted")
+    }
+}
+
+impl Error for Interrupted {}
+
 /// A proof that a position has no complete walk. Only this crate can create one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoWalk(());
+
+impl fmt::Display for NoWalk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the position has no complete walk")
+    }
+}
+
+impl Error for NoWalk {}
 
 /// Why there is no table. The error of every stage converts to this type, so a solver needs one
 /// `match`.
@@ -66,6 +84,18 @@ pub enum BuildError {
     /// Another plan may still work.
     Refused(Refusal),
 }
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Interrupted => Interrupted.fmt(f),
+            Self::NoWalk(_) => write!(f, "the root has no complete walk"),
+            Self::Refused(refusal) => refusal.fmt(f),
+        }
+    }
+}
+
+impl Error for BuildError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -92,6 +122,33 @@ pub enum Refusal {
     TooLarge,
     OutOfMemory,
 }
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooManyNodes => write!(f, "the graph has more nodes than the limit"),
+            Self::InvalidRule { node } => write!(f, "the rule is invalid at node {node}"),
+            Self::WrongOrder { from, to } => write!(
+                f,
+                "a move from node {from} to node {to} does not lead to an earlier layer"
+            ),
+            Self::CheapCycle => write!(f, "a cycle gives budget back"),
+            Self::RefundWithExactBudget => write!(
+                f,
+                "the whole budget must be spent, but a move costs nothing or gives budget back"
+            ),
+            Self::KeyWithExactBudget => write!(
+                f,
+                "the whole budget must be spent, but the fill order adds an offset to it"
+            ),
+            Self::NoHeadroom => write!(f, "the scores are too large for the cells"),
+            Self::TooLarge => write!(f, "the graph or the table is too large"),
+            Self::OutOfMemory => memory::OutOfMemory.fmt(f),
+        }
+    }
+}
+
+impl Error for Refusal {}
 
 impl From<memory::OutOfMemory> for Refusal {
     fn from(memory::OutOfMemory: memory::OutOfMemory) -> Self {

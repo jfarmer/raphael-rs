@@ -1,6 +1,6 @@
 //! Exact prices for a growing set of cuts, by the dual simplex method.
 use super::{MaxPlus, Monomial};
-use std::num::TryFromIntError;
+use std::{error::Error, fmt, num::TryFromIntError};
 
 /// The least `level` such that some nonnegative prices satisfy all constraints added so far.
 ///
@@ -45,6 +45,17 @@ const LEVEL: usize = 0;
 /// No prices satisfy the constraints, or the numbers became too large.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unsolved;
+
+impl fmt::Display for Unsolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "no prices satisfy the constraints, or a number is too large"
+        )
+    }
+}
+
+impl Error for Unsolved {}
 
 impl From<TryFromIntError> for Unsolved {
     fn from(_: TryFromIntError) -> Self {

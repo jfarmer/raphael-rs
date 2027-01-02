@@ -3,6 +3,8 @@ use bytemuck::{Zeroable, allocation::try_zeroed_vec};
 use rayon::prelude::*;
 use std::{
     collections::TryReserveError,
+    error::Error,
+    fmt,
     hash::Hash,
     ops::{Deref, DerefMut, RangeBounds},
     sync::{
@@ -20,6 +22,14 @@ pub use counted_map::CountedMap;
 /// There is no memory, or the search needs more than its budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutOfMemory;
+
+impl fmt::Display for OutOfMemory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "out of memory")
+    }
+}
+
+impl Error for OutOfMemory {}
 
 impl From<TryReserveError> for OutOfMemory {
     fn from(_: TryReserveError) -> Self {
