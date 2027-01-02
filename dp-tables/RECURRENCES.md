@@ -92,7 +92,17 @@ tables. At the first length that works, the fastest finish wins.
 fn solve(&mut self, stats: &mut Statistics) -> Result<Solution, NoAnswer> {
     let mut previous = None;
     for steps in self.bound.candidate_lengths() {
-        let quality_bound = self.prepare_quality_bound(steps, previous, stats)?;
+        let mut quality_bound = self.context.cached_quality_bound();
+        if quality_bound.is_none() {
+            self.timing = self.bound_timing(steps, previous, stats)?;
+            if self.timing == BoundTiming::Now {
+                let bound = self.build_quality_bound(stats)?;
+                if previous.is_some_and(LabelCounts::stalled) && !bound.has_table() {
+                    return Err(Reason::SearchStalled.into());
+                }
+                quality_bound = Some(bound);
+            }
+        }
         if quality_bound.is_some_and(|bound| !bound.root_may_reach_max_quality()) {
             return Err(Reason::MaxQualityOutOfReach.into());
         }
@@ -102,8 +112,12 @@ fn solve(&mut self, stats: &mut Statistics) -> Result<Solution, NoAnswer> {
         }
         match self.fastest_finish(steps, quality_bound, stats)? {
             AtLength::Fastest(winner) => return Ok(winner),
-            AtLength::Stalled => return Err(Reason::SearchStalled.into()),
-            AtLength::Exhausted(counts) => previous = Some(counts),
+            AtLength::Exhausted(counts) => {
+                if counts.stalled() && self.context.cached_quality_bound().is_some() {
+                    return Err(Reason::SearchStalled.into());
+                }
+                previous = Some(counts);
+            }
         }
     }
     Err(Reason::NoLengthLeft.into())
@@ -268,7 +282,7 @@ fn solve(
     stats: &mut Statistics,
 ) -> Result<Option<Solution>, SolverException> {
     let quality = context.get_or_build_quality_bound(stats)?;
-    let mut search = BeamSearch::from_root(context, quality)?;
+    let mut search = BeamSearch::new(context, quality)?;
     let mut beam_width = search.initial_width();
     let mut best = None;
     while search.has_waiting_labels() {
@@ -294,9 +308,11 @@ pub fn run(
     while let Some(layer) = self.next_length(beam_width, best.as_ref())? {
         let depth = layer.depth();
         let score_to_beat = self.score_to_beat(best.as_ref());
-        let beam = self
-            .search_queue
-            .take_best(layer, beam_width, score_to_beat, root_bound)?;
+        let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;
+        let (beam, waiting) = labels.split(beam_width, self.context.memory())?;
+        self.search_queue.set_waiting(depth, waiting);
+        let beam = Arc::new(beam);
+        (self.search_queue).add_expanded(depth, Arc::clone(&beam))?;
         best = self.expand(&beam, depth, best, stats)?;
     }
     Ok(best)
@@ -698,11 +714,11 @@ impl<'g, N: Node, E, K> Budgeted<'g, N, E, K> {
 }
 
 impl<N: Node, E, K> Budgeted<'_, N, E, K, i32> {
-    pub fn max_plus<const EXACT: bool>(
+    pub fn max_plus<C: Completion>(
         self,
         rule: impl Fn(Alternatives<'_, N, E>, Budget, Demand,
                       fn(N, Remaining, Demand) -> Continuation<N>)
-                      -> Best<'_, Stop<EXACT>> + Sync,
+                      -> Best<'_, Stop<C>> + Sync,
     ) -> Result<Recurrence<N, E>, BuildError>;
 }
 

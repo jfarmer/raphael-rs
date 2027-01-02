@@ -53,9 +53,8 @@ fn random_settings(rng: &mut StdRng) -> SolverSettings {
 /// Whether `BuffClasses` excludes the progress and the quality of `s`.
 fn excluded(s: SolverSettings, requirement: Requirement) -> bool {
     let g = graph(s, requirement);
-    let check = BuffClasses::new(&g).prove_max_quality_unreachable(&AtomicFlag::new());
-    assert_ne!(check, MaxQualityCheck::Interrupted);
-    check == MaxQualityCheck::Impossible(Impossible(()))
+    let proof = BuffClasses::new(&g).prove_max_quality_unreachable(&AtomicFlag::new());
+    proof.unwrap().is_some()
 }
 
 /// The best quality of the macros with at most `steps` steps.
@@ -138,7 +137,7 @@ fn an_interrupted_check_excludes_nothing() {
     stop.set();
     assert_eq!(
         BuffClasses::new(&g).prove_max_quality_unreachable(&stop),
-        MaxQualityCheck::Interrupted
+        Err(SolverException::Interrupted)
     );
 }
 

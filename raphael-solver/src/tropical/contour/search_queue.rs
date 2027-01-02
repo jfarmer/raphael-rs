@@ -80,7 +80,7 @@ impl SortedLabels {
     }
 
     /// The choice does not depend on the order of labels with the same key.
-    fn split(
+    pub fn split(
         self,
         width: NonZeroUsize,
         memory: &MemoryBudget,
@@ -273,33 +273,32 @@ impl Expanded {
     fn add(
         &mut self,
         depth: u16,
-        sources: SortedLabels,
+        sources: Arc<SortedLabels>,
         memory: &MemoryBudget,
-    ) -> Result<Arc<SortedLabels>, OutOfMemory> {
-        let sources = Arc::new(sources);
+    ) -> Result<(), OutOfMemory> {
         self.last = (depth, Arc::clone(&sources));
         let row = usize::from(depth);
         grow(&mut self.rows, row)?;
         let row = &mut self.rows[row];
         if row.is_empty() {
-            *row = Arc::clone(&sources);
+            *row = sources;
         } else if !sources.is_empty() {
             // Only `last` shares a row, and it was replaced above.
             let row = Arc::get_mut(row).expect("no other owner");
             row.merge(&sources, memory)?;
         }
-        Ok(sources)
+        Ok(())
     }
 
-    fn free_first(&mut self) -> Option<()> {
+    fn free_first(&mut self) -> Result<(), OutOfMemory> {
         let (_, last) = &self.last;
         let mut rows = self.rows.iter_mut();
-        let row = rows.find(|row| !row.is_empty() && !Arc::ptr_eq(row, last))?;
-        *row = Arc::default();
-        Some(())
+        let row = rows.find(|row| !row.is_empty() && !Arc::ptr_eq(row, last));
+        *row.ok_or(OutOfMemory)? = Arc::default();
+        Ok(())
     }
 
-    fn free_before(&mut self, depth: u16) {
+    fn drop_before(&mut self, depth: u16) {
         let rows = self.rows.iter_mut().take(depth.into());
         for row in rows.filter(|row| !row.is_empty()) {
             *row = Arc::default();
@@ -322,9 +321,9 @@ impl SearchQueue {
         })
     }
 
-    /// In addition to the labels that `take_best` frees. It can need more if very many labels have
-    /// the rank of the last one within the width.
-    pub fn take_best_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {
+    /// For `merge_waiting`, `split` and `add_expanded`, in addition to the labels that they free.
+    /// `split` can need more if very many labels have the rank of the last one within the width.
+    pub fn next_length_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {
         const LABEL: usize = size_of::<Label>();
         let depth = usize::from(pending.next_depth());
         let mut counts = pending.next_counts();
@@ -353,9 +352,8 @@ impl SearchQueue {
         prune.max(split).max(merge)
     }
 
-    /// A later run can then expand labels that the forgotten ones dominate.
-    /// Return `None` if this would free no memory.
-    pub fn forget_expanded(&mut self) -> Option<()> {
+    /// A later run can then expand labels that the freed ones dominate.
+    pub fn free_expanded(&mut self) -> Result<(), OutOfMemory> {
         self.expanded.free_first()
     }
 
@@ -368,25 +366,33 @@ impl SearchQueue {
         self.waiting.len()
     }
 
-    pub fn take_best(
+    pub fn merge_waiting(
         &mut self,
         queued: QueuedLayer<Label>,
-        width: NonZeroUsize,
         score_to_beat: ScoreToBeat,
         root_bound: RootBound,
-    ) -> Result<Arc<SortedLabels>, OutOfMemory> {
-        let depth = queued.depth();
-        let row = usize::from(depth);
+    ) -> Result<SortedLabels, OutOfMemory> {
+        let row = usize::from(queued.depth());
         grow(&mut self.waiting, row)?;
         let waiting = std::mem::take(&mut self.waiting[row]);
-        let sources = into_sources(queued, waiting, score_to_beat, root_bound, &self.expanded)?;
-        let (sources, waiting) = sources.split(width, &self.memory)?;
-        self.waiting[row] = waiting;
+        into_sources(queued, waiting, score_to_beat, root_bound, &self.expanded)
+    }
+
+    pub fn set_waiting(&mut self, depth: u16, labels: SortedLabels) {
+        self.waiting[usize::from(depth)] = labels;
+    }
+
+    pub fn add_expanded(
+        &mut self,
+        depth: u16,
+        labels: Arc<SortedLabels>,
+    ) -> Result<(), OutOfMemory> {
         // A later run finds new labels of this depth only if labels of a shorter length wait.
-        if self.waiting[..row].iter().all(SortedLabels::is_empty) {
-            self.expanded.free_before(depth);
+        let mut shorter = self.waiting[..usize::from(depth)].iter();
+        if shorter.all(SortedLabels::is_empty) {
+            self.expanded.drop_before(depth);
         }
-        self.expanded.add(depth, sources, &self.memory)
+        self.expanded.add(depth, labels, &self.memory)
     }
 }
 

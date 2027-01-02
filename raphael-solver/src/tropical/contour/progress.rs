@@ -8,17 +8,16 @@ pub(super) struct Breakpoints {
     specialist: Vec<u16>,
 }
 
-fn gains_without_muscle_memory(
-    settings: CheckedSettings,
-    heart_and_soul_available: bool,
-) -> Vec<usize> {
-    let mut settings = *settings;
-    let sim = &mut settings.simulator_settings;
-    sim.max_progress = u16::MAX;
-    let effects = Effects::initial(sim)
+fn effects_without_muscle_memory(sim: &Settings) -> Effects {
+    Effects::initial(sim)
         .with_combo(Combo::None)
-        .with_heart_and_soul_available(heart_and_soul_available)
-        .with_stellar_steady_hand(u8::from(sim.stellar_steady_hand_charges != 0));
+        .with_heart_and_soul_available(false)
+        .with_stellar_steady_hand(u8::from(sim.stellar_steady_hand_charges != 0))
+}
+
+fn progress_gains(settings: CheckedSettings, effects: Effects) -> Vec<usize> {
+    let mut settings = *settings;
+    settings.simulator_settings.max_progress = u16::MAX;
     let mut gains = Vec::new();
     for combo in FULL_SEARCH_ACTIONS {
         for (durability, veneration) in [(5, 0), (5, 1), (100, 0), (100, 1)] {
@@ -60,7 +59,8 @@ impl Breakpoints {
         let sim = &settings.simulator_settings;
         let mut sums = vec![false; usize::from(sim.max_progress)];
         sums[0] = true;
-        for g in gains_without_muscle_memory(settings, false) {
+        let effects = effects_without_muscle_memory(sim);
+        for g in progress_gains(settings, effects) {
             for x in g..sums.len() {
                 sums[x] |= sums[x - g];
             }
@@ -69,7 +69,7 @@ impl Breakpoints {
         // An Intensive Synthesis can spend the single Heart and Soul.
         // Read from the ordinary row so we can add it at most once.
         let mut larger = sums.clone();
-        for g in gains_without_muscle_memory(settings, true) {
+        for g in progress_gains(settings, effects.with_heart_and_soul_available(true)) {
             for x in g..sums.len() {
                 larger[x] |= sums[x - g];
             }
@@ -114,14 +114,18 @@ mod tests {
         settings.simulator_settings.base_progress = 100;
         settings.simulator_settings.stellar_steady_hand_charges = 1;
         let settings = CheckedSettings::new(settings).unwrap();
-        let sorted = |heart_and_soul_available| {
-            let mut gains = gains_without_muscle_memory(settings, heart_and_soul_available);
+        let effects = effects_without_muscle_memory(&settings.simulator_settings);
+        let sorted = |effects| {
+            let mut gains = progress_gains(settings, effects);
             gains.sort_unstable();
             gains
         };
-        assert_eq!(sorted(false), [120, 150, 180, 225, 270, 360, 500, 540, 750]);
         assert_eq!(
-            sorted(true),
+            sorted(effects),
+            [120, 150, 180, 225, 270, 360, 500, 540, 750]
+        );
+        assert_eq!(
+            sorted(effects.with_heart_and_soul_available(true)),
             [120, 150, 180, 225, 270, 360, 400, 500, 540, 600, 750]
         );
     }

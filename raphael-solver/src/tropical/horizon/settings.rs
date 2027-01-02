@@ -59,7 +59,7 @@ impl HorizonSettings {
         WasteNotRule::new(&self.simulator_settings)
     }
 
-    pub(super) fn exclude_max_quality(self, _: Impossible) -> NoAnswer {
+    pub(super) fn no_answer(self, _: Impossible) -> NoAnswer {
         match self.budget {
             Budget::Full if self.required_quality() == self.max_quality() => {
                 SolverException::NoSolution.into()

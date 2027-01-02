@@ -11,17 +11,17 @@ pub(super) mod reward_in_steps;
 mod settings;
 
 use super::{
-    CellUpdates, CheckedSettings, CraftSettings, Solution, SolveContext, Statistics, TableCost,
+    CellUpdates, CheckedSettings, CraftSettings, Solution, SolveContext, Statistics,
     contour::quality_bound::{ColumnWidth, QualityBound},
     template_graph::Template,
 };
 use crate::{SolverException, actions::FULL_SEARCH_ACTIONS, utils::ScopedTimer};
 
-use dp_tables::{BuildError, Graph, Recurrence, Transition, done_if, memory::OutOfMemory};
+use dp_tables::{BuildError, Graph, Recurrence, Transition, done_if};
 use length::FixedLength;
 pub(super) use no_answer::{NoAnswer, Reason};
 use progress_bound::{ProgressGraph, ProgressInSteps};
-use reward_in_steps::{Edge, LayerBound, Requirement, RewardInSteps, Verdict};
+use reward_in_steps::{Edge, Requirement, RewardInSteps, Verdict};
 use settings::HorizonSettings;
 use std::cell::OnceCell;
 use std::num::NonZeroU8;
@@ -36,7 +36,6 @@ const UPDATES_PER_LABEL: u64 = 3_900;
 enum AtLength {
     Fastest(Solution),
     Exhausted(LabelCounts),
-    Stalled,
 }
 
 pub(super) type RewardRule =
@@ -72,7 +71,17 @@ impl<'a> HorizonSolver<'a> {
     fn solve(&mut self, stats: &mut Statistics) -> Result<Solution, NoAnswer> {
         let mut previous = None;
         for steps in self.bound.candidate_lengths() {
-            let quality_bound = self.prepare_quality_bound(steps, previous, stats)?;
+            let mut quality_bound = self.context.cached_quality_bound();
+            if quality_bound.is_none() {
+                self.timing = self.bound_timing(steps, previous, stats)?;
+                if self.timing == BoundTiming::Now {
+                    let bound = self.build_quality_bound(stats)?;
+                    if previous.is_some_and(LabelCounts::stalled) && !bound.has_table() {
+                        return Err(Reason::SearchStalled.into());
+                    }
+                    quality_bound = Some(bound);
+                }
+            }
             if quality_bound.is_some_and(|bound| !bound.root_may_reach_max_quality()) {
                 return Err(Reason::MaxQualityOutOfReach.into());
             }
@@ -82,8 +91,12 @@ impl<'a> HorizonSolver<'a> {
             }
             match self.fastest_finish(steps, quality_bound, stats)? {
                 AtLength::Fastest(winner) => return Ok(winner),
-                AtLength::Stalled => return Err(Reason::SearchStalled.into()),
-                AtLength::Exhausted(counts) => previous = Some(counts),
+                AtLength::Exhausted(counts) => {
+                    if counts.stalled() && self.context.cached_quality_bound().is_some() {
+                        return Err(Reason::SearchStalled.into());
+                    }
+                    previous = Some(counts);
+                }
             }
         }
         Err(Reason::NoLengthLeft.into())
@@ -96,11 +109,16 @@ impl<'a> HorizonSolver<'a> {
         stats: &mut Statistics,
     ) -> Result<AtLength, NoAnswer> {
         let context = self.context;
-        let mut search = FixedLength::from_root(self, steps, stats)?;
+        let mut search = FixedLength::new(self, steps, stats)?;
         let mut quality_bound = quality_bound;
         let mut fastest = None;
-        while let Some(parts) = search.next_layer(fastest)? {
-            let progress_bound = search.progress_bound(&parts, stats)?;
+        for steps_left in (1..=steps.get()).rev().filter_map(NonZeroU8::new) {
+            let parts = search.start_layer(steps_left, fastest)?;
+            let progress_bound = if search.needs_progress_bound(&parts, stats) {
+                search.get_or_build_progress_bound(stats)?
+            } else {
+                None
+            };
             for labels in parts {
                 fastest = search.expand(&labels, progress_bound, quality_bound, fastest, stats)?;
                 if fastest.is_none() && quality_bound.is_none() && search.is_expensive(stats)? {
@@ -115,7 +133,7 @@ impl<'a> HorizonSolver<'a> {
             }
             context.report(stats.expanded_labels);
         }
-        Ok(search.finish(fastest, quality_bound)?)
+        Ok(search.finish(fastest)?)
     }
 }
 
@@ -125,17 +143,63 @@ pub(super) fn shortest_at_max_quality(
 ) -> Result<Solution, NoAnswer> {
     let _timer = ScopedTimer::new("Tropical / Horizon");
     // Horizon still runs if max quality is required, because it can prove that there is no solution.
-    let settings = context.settings();
-    if settings.allow_non_max_quality_solutions
-        && quality_limit::max_quality_verdict(&settings) == Verdict::Impossible
+    let craft = context.settings();
+    if craft.allow_non_max_quality_solutions
+        && quality_limit::check_max_quality(&craft) == Verdict::Impossible
     {
         return Err(Reason::MaxQualityOutOfReach.into());
     }
-    HorizonSolver::with_reward_bound(context, stats)?.solve(stats)
+    let settings = HorizonSettings::new(craft);
+    let requirement = Requirement::select(&craft.simulator_settings);
+    let bound = build_price_bound(context, settings, requirement, stats);
+    let may_lack_progress = match &bound {
+        Ok(bound) => *bound.candidate_lengths.start() > DEFAULT_HORIZON,
+        Err(NoAnswer::GaveUp(_)) => true,
+        Err(NoAnswer::Failed(_)) => false,
+    };
+    let progress_graph = if requirement == Requirement::Quality && may_lack_progress {
+        let graph = ProgressGraph::explore(craft, context.memory(), context.stop());
+        reward_in_steps::optional(graph)?
+    } else {
+        None
+    };
+    if let Some(graph) = &progress_graph
+        && graph.check_progress(context.stop(), stats)? == Verdict::Impossible
+    {
+        return Err(SolverException::NoSolution.into());
+    }
+    HorizonSolver::new(context, settings, bound?, progress_graph).solve(stats)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+fn build_price_bound(
+    context: &SolveContext<'_>,
+    settings: HorizonSettings,
+    requirement: Requirement,
+    stats: &mut Statistics,
+) -> Result<RewardInSteps, NoAnswer> {
+    let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
+    // The search retries a failed estimate when it needs Contour's bound.
+    let is_contour_cheaper = |work| {
+        settings.allow_non_max_quality_solutions
+            && match context.plan_quality_table() {
+                Ok(table) => table.is_some_and(|table| table.work <= work),
+                Err(_) => true,
+            }
+    };
+    RewardInSteps::build(
+        settings,
+        requirement,
+        context.reward_rule(),
+        is_contour_cheaper,
+        context.memory(),
+        context.stop(),
+        stats,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoundTiming {
+    Now,
     BeforeLength,
     AfterEqualWork,
 }
@@ -160,10 +224,8 @@ fn quality_bound_is_due(
     if work <= CellUpdates::for_labels(small as u64) {
         return Ok(false);
     }
-    Ok(match context.quality_bound_cost()? {
-        TableCost::NoTable => true,
-        TableCost::Fill(table_work) => work >= table_work,
-    })
+    let table = context.plan_quality_table()?;
+    Ok(table.is_none_or(|table| work >= table.work))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -195,6 +257,29 @@ impl LabelCounts {
 }
 
 impl<'a> HorizonSolver<'a> {
+    fn new(
+        context: &'a SolveContext<'a>,
+        settings: HorizonSettings,
+        bound: RewardInSteps,
+        progress_graph: Option<ProgressGraph>,
+    ) -> Self {
+        let timing = if !settings.allow_non_max_quality_solutions {
+            BoundTiming::AfterEqualWork
+        } else if bound.contour_is_cheaper {
+            BoundTiming::Now
+        } else {
+            BoundTiming::BeforeLength
+        };
+        Self {
+            context,
+            settings,
+            bound,
+            timing,
+            progress_graph,
+            progress_bound: OnceCell::new(),
+        }
+    }
+
     fn check_length(
         &mut self,
         steps: NonZeroU8,
@@ -204,38 +289,40 @@ impl<'a> HorizonSolver<'a> {
             .check_length(steps, search_work(stats), self.context.stop(), stats)
     }
 
-    fn prepare_quality_bound(
-        &mut self,
+    fn bound_timing(
+        &self,
         steps: NonZeroU8,
         previous: Option<LabelCounts>,
-        stats: &mut Statistics,
-    ) -> Result<Option<&'a QualityBound>, NoAnswer> {
-        let context = self.context;
-        if let Some(bound) = context.cached_quality_bound() {
-            return Ok(Some(bound));
-        }
+        stats: &Statistics,
+    ) -> Result<BoundTiming, SolverException> {
         if !self.settings.allow_non_max_quality_solutions {
-            return Ok(None);
+            return Ok(BoundTiming::AfterEqualWork);
         }
-        let stalled = previous.is_some_and(LabelCounts::stalled);
-        if !stalled && !self.bound.stopped_early {
-            if self.timing == BoundTiming::AfterEqualWork
-                || !self.length_is_expensive(steps, previous, stats)?
-            {
-                return Ok(None);
-            }
-            // Wide columns seldom rule out max quality. Wait until the search justifies the cost.
-            if context.quality_bound_column_width()? == Some(ColumnWidth::Wide) {
-                self.timing = BoundTiming::AfterEqualWork;
-                return Ok(None);
-            }
+        if previous.is_some_and(LabelCounts::stalled) {
+            return Ok(BoundTiming::Now);
         }
-        let free = || self.bound.free_least_useful().ok_or(OutOfMemory);
-        let bound = context.build_quality_bound(free, stats)?;
-        if stalled && !bound.has_table() {
-            return Err(Reason::SearchStalled.into());
+        if self.timing != BoundTiming::BeforeLength
+            || !self.length_is_expensive(steps, previous, stats)?
+        {
+            return Ok(self.timing);
         }
-        Ok(Some(bound))
+        // Wide columns seldom rule out max quality. Wait until the search justifies the cost.
+        let table = self.context.plan_quality_table()?;
+        Ok(
+            if table.is_some_and(|table| table.width == ColumnWidth::Wide) {
+                BoundTiming::AfterEqualWork
+            } else {
+                BoundTiming::Now
+            },
+        )
+    }
+
+    fn build_quality_bound(
+        &mut self,
+        stats: &mut Statistics,
+    ) -> Result<&'a QualityBound, SolverException> {
+        let free = || self.bound.free_least_useful();
+        self.context.build_quality_bound(free, stats)
     }
 
     fn length_is_expensive(
@@ -255,116 +342,6 @@ impl<'a> HorizonSolver<'a> {
                 }
                 None => false,
             })
-    }
-
-    fn with_reward_bound(
-        context: &'a SolveContext<'a>,
-        stats: &mut Statistics,
-    ) -> Result<Self, NoAnswer> {
-        let craft = context.settings();
-        let settings = HorizonSettings::new(craft);
-        let requirement = Requirement::select(&craft.simulator_settings);
-        let bound = Self::price_bound(context, settings, requirement, stats);
-        let may_lack_progress = match &bound {
-            Ok(bound) => *bound.candidate_lengths.start() > DEFAULT_HORIZON,
-            Err(NoAnswer::GaveUp(_)) => true,
-            Err(NoAnswer::Failed(_)) => false,
-        };
-        let progress_graph = if requirement == Requirement::Quality && may_lack_progress {
-            Self::check_progress(context, stats)?
-        } else {
-            None
-        };
-        Ok(Self {
-            context,
-            settings,
-            bound: bound?,
-            timing: if settings.allow_non_max_quality_solutions {
-                BoundTiming::BeforeLength
-            } else {
-                BoundTiming::AfterEqualWork
-            },
-            progress_graph,
-            progress_bound: OnceCell::new(),
-        })
-    }
-
-    fn price_bound(
-        context: &SolveContext<'_>,
-        settings: HorizonSettings,
-        requirement: Requirement,
-        stats: &mut Statistics,
-    ) -> Result<RewardInSteps, NoAnswer> {
-        let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
-        let craft = context.settings();
-        // The search retries a failed estimate when it needs Contour's bound.
-        let contour_is_cheaper = |work| {
-            craft.allow_non_max_quality_solutions
-                && match context.quality_bound_cost() {
-                    Ok(TableCost::Fill(cost)) => cost <= work,
-                    Ok(TableCost::NoTable) => false,
-                    Err(_) => true,
-                }
-        };
-        RewardInSteps::build(
-            settings,
-            requirement,
-            context.reward_rule(),
-            contour_is_cheaper,
-            context.memory(),
-            context.stop(),
-            stats,
-        )
-    }
-
-    fn check_progress(
-        context: &SolveContext<'_>,
-        stats: &mut Statistics,
-    ) -> Result<Option<ProgressGraph>, SolverException> {
-        let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
-        let stop = context.stop();
-        let graph = reward_in_steps::optional(ProgressGraph::explore(
-            context.settings(),
-            context.memory(),
-            stop,
-        ))?;
-        if let Some(graph) = &graph
-            && reward_in_steps::optional(graph.check_progress(stop, stats))?
-                == Some(Verdict::Impossible)
-        {
-            return Err(SolverException::NoSolution);
-        }
-        Ok(graph)
-    }
-
-    fn progress_bound<'b>(
-        context: &SolveContext<'_>,
-        bound: LayerBound<'_>,
-        graph: &mut Option<ProgressGraph>,
-        progress_bound: &'b OnceCell<Option<ProgressInSteps>>,
-        incoming: usize,
-        stats: &mut Statistics,
-    ) -> Result<Option<&'b ProgressInSteps>, SolverException> {
-        if bound.requirement() != Requirement::Quality
-            || stats.expanded_labels + incoming <= 4 * bound.layer_size()
-        {
-            return Ok(None);
-        }
-        let table = match progress_bound.get() {
-            Some(table) => table,
-            None => {
-                let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
-                let stop = context.stop();
-                let graph = match graph.take() {
-                    Some(graph) => Ok(graph),
-                    None => ProgressGraph::explore(context.settings(), context.memory(), stop),
-                };
-                let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
-                let built = reward_in_steps::optional(built)?;
-                progress_bound.get_or_init(|| built)
-            }
-        };
-        Ok(table.as_ref())
     }
 }
 

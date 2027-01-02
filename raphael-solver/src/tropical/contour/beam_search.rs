@@ -1,6 +1,6 @@
 //! A beam search over the macro lengths. Labels outside the beam wait for the next run, which has
 //! a wider beam. The best macro is optimal when no label waits.
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use crate::{SolverException, actions::ActionCombo};
 
@@ -30,7 +30,7 @@ pub(super) struct BeamSearch<'a> {
 }
 
 impl<'a> BeamSearch<'a> {
-    pub fn from_root(
+    pub fn new(
         context: &'a SolveContext<'a>,
         quality_bound: &'a QualityBound,
     ) -> Result<Self, OutOfMemory> {
@@ -74,9 +74,11 @@ impl<'a> BeamSearch<'a> {
         while let Some(layer) = self.next_length(beam_width, best.as_ref())? {
             let depth = layer.depth();
             let score_to_beat = self.score_to_beat(best.as_ref());
-            let beam = self
-                .search_queue
-                .take_best(layer, beam_width, score_to_beat, root_bound)?;
+            let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;
+            let (beam, waiting) = labels.split(beam_width, self.context.memory())?;
+            self.search_queue.set_waiting(depth, waiting);
+            let beam = Arc::new(beam);
+            (self.search_queue).add_expanded(depth, Arc::clone(&beam))?;
             best = self.expand(&beam, depth, best, stats)?;
         }
         Ok(best)
@@ -194,20 +196,19 @@ impl<'a> BeamSearch<'a> {
         Ok(best)
     }
 
-    pub fn forget_expanded(&mut self) -> Option<()> {
-        self.search_queue.forget_expanded()
+    pub fn free_expanded(&mut self) -> Result<(), OutOfMemory> {
+        self.search_queue.free_expanded()
     }
 
     fn free_memory(&mut self, best: Option<&Solution>) -> Result<(), OutOfMemory> {
-        if self.forget_expanded().is_some() {
-            return Ok(());
-        }
-        // `best` can be better than when these labels were added.
+        // `best` can be better than when the labels were added.
         let score_to_beat = self.score_to_beat(best);
-        if (self.pending).retain(|label, depth| score_to_beat.eligible(label.upper, depth)) > 0 {
-            return Ok(());
-        }
-        self.pending.prune_once(self.quality_bound.root_bound())
+        self.free_expanded()
+            .or_else(|OutOfMemory| {
+                (self.pending)
+                    .free_except(|label, depth| score_to_beat.eligible(label.upper, depth))
+            })
+            .or_else(|OutOfMemory| (self.pending).prune_once(self.quality_bound.root_bound()))
     }
 
     fn next_length(
@@ -216,7 +217,7 @@ impl<'a> BeamSearch<'a> {
         best: Option<&Solution>,
     ) -> Result<Option<QueuedLayer<Label>>, SolverException> {
         let depth = self.pending.next_depth();
-        if !self.pending.waiting() && usize::from(depth) >= self.search_queue.depths() {
+        if self.pending.is_empty() && usize::from(depth) >= self.search_queue.depths() {
             return Ok(None);
         }
         if self.context.stop().is_set() {
@@ -228,7 +229,9 @@ impl<'a> BeamSearch<'a> {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
         while self.context.memory().left() + self.pending.advance_bytes()
-            < self.search_queue.take_best_bytes(&self.pending, beam_width)
+            < self
+                .search_queue
+                .next_length_bytes(&self.pending, beam_width)
         {
             if self.free_memory(best).is_err() {
                 break;
@@ -266,7 +269,7 @@ mod tests {
             .collect();
         let mut search = BeamSearch {
             search_queue: SearchQueue::with_waiting(labels, quality.root_bound()),
-            ..BeamSearch::from_root(&context, quality).unwrap()
+            ..BeamSearch::new(&context, quality).unwrap()
         };
         let mut stats = Statistics::default();
         for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
@@ -295,7 +298,7 @@ mod tests {
                 ..Label::root(&context, quality.root_bound())
             })
             .collect();
-        test(BeamSearch::from_root(&context, quality).unwrap(), labels);
+        test(BeamSearch::new(&context, quality).unwrap(), labels);
     }
 
     fn unbeatable(search: &BeamSearch<'_>) -> Solution {
@@ -343,10 +346,10 @@ mod tests {
                 assert!(search.pending.push(label).is_ok());
             }
             search.free_memory(None).unwrap();
-            assert!(search.pending.waiting(), "no label dominates another one");
+            assert!(!search.pending.is_empty(), "no label dominates another one");
             assert!(search.free_memory(None).is_err());
             search.free_memory(Some(&unbeatable(&search))).unwrap();
-            assert!(!search.pending.waiting());
+            assert!(search.pending.is_empty());
         });
     }
 

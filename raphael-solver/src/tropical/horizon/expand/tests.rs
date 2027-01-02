@@ -88,8 +88,9 @@ fn expansion_matches_the_simulator() {
             .prepare(11.try_into().unwrap(), &stop, &mut stats)
             .unwrap();
         let (mut kept, mut finished, mut possible, mut fewer) = (0, 0, 0, 0);
-        for remaining in (1..=11u8).rev() {
-            let bound = layers.next_layer(0).unwrap();
+        for steps_left in (1..=11).rev().filter_map(NonZeroU8::new) {
+            layers.steps_left = steps_left;
+            let bound = layers.current();
             for _ in 0..20 {
                 let mut labels = Vec::new();
                 for _ in 0..3 {
@@ -132,7 +133,7 @@ fn expansion_matches_the_simulator() {
                         let Some(after) = bound.after(action.steps().try_into().unwrap()) else {
                             continue;
                         };
-                        let is_last = action.steps() == remaining;
+                        let is_last = action.steps() == steps_left.get();
                         assert_eq!(matches!(after, Child::Last), is_last);
                         let Ok(state) = use_action_combo(&settings, label.state, action) else {
                             continue;
@@ -167,7 +168,7 @@ fn expansion_matches_the_simulator() {
                 let result: Vec<_> = (expansion.expand(&recorded).unwrap().iter())
                     .map(|v| (v.state, v.slow_steps, v.parent, v.action.unwrap()))
                     .collect();
-                assert_eq!(result, expected, "{requirement:?}, {remaining} steps left");
+                assert_eq!(result, expected, "{requirement:?}, {steps_left} steps left");
                 kept += result.len();
                 possible += labels.len() * FULL_SEARCH_ACTIONS.len();
             }

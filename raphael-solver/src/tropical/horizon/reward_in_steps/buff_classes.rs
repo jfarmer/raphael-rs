@@ -10,7 +10,7 @@ use super::{
     template_graph::{AFTER_NORMAL, TemplateGraph},
 };
 use crate::{
-    AtomicFlag,
+    AtomicFlag, SolverException,
     tropical::{
         polyfill::{PERFECTION_UNITS, Repair},
         template_graph::Template,
@@ -204,13 +204,6 @@ fn join(walk: Holdings, term: Holdings) -> Result<Holdings, Unsolved> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Impossible(());
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum MaxQualityCheck {
-    Impossible(Impossible),
-    Unknown,
-    Interrupted,
-}
-
 /// On a small graph, starting threads takes longer than the work.
 const CLASSES_PER_TASK: usize = 256;
 
@@ -266,13 +259,20 @@ impl<'a> BuffClasses<'a> {
         Self { graph, moves }
     }
 
-    pub(super) fn prove_max_quality_unreachable(&self, stop: &AtomicFlag) -> MaxQualityCheck {
+    pub(super) fn prove_max_quality_unreachable(
+        &self,
+        stop: &AtomicFlag,
+    ) -> Result<Option<Impossible>, SolverException> {
         // An error means that no prices satisfy the cuts or that a number does not fit. Neither
         // excludes max quality.
-        self.search(stop).unwrap_or(MaxQualityCheck::Unknown)
+        let proof = self.search(stop).unwrap_or(None);
+        if proof.is_none() && stop.is_set() {
+            return Err(SolverException::Interrupted);
+        }
+        Ok(proof)
     }
 
-    fn search(&self, stop: &AtomicFlag) -> Result<MaxQualityCheck, Unsolved> {
+    fn search(&self, stop: &AtomicFlag) -> Result<Option<Impossible>, Unsolved> {
         let model = &self.graph.model;
         let sim = &model.settings.simulator_settings;
         let (demand, reward) = model.terms.root(sim);
@@ -295,19 +295,19 @@ impl<'a> BuffClasses<'a> {
             let target = i64::from(reward) * i64::from(prices.denominator);
             // No prices give less than this level.
             if level / common >= target {
-                return Ok(MaxQualityCheck::Unknown);
+                return Ok(None);
             }
             match self.value(&prices)? {
                 Value::Finite(value, walk) => {
                     if add(value, prices.value(start)?)? < target {
-                        return Ok(MaxQualityCheck::Impossible(Impossible(())));
+                        return Ok(Some(Impossible(())));
                     }
                     cuts.bound(join(start, walk)?)?;
                 }
                 Value::Unbounded(walks) => {
                     for walk in walks {
                         if stop.is_set() {
-                            return Ok(MaxQualityCheck::Interrupted);
+                            return Ok(None);
                         }
                         // An earlier cut can already rule out this loop, and every cut makes the
                         // later ones slower.
@@ -318,7 +318,7 @@ impl<'a> BuffClasses<'a> {
                 }
             }
         }
-        Ok(MaxQualityCheck::Interrupted)
+        Ok(None)
     }
 
     fn value(&self, prices: &ClassPrices) -> Result<Value, Unsolved> {

@@ -141,9 +141,7 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
     }
     // Six tables of 33 layers fit in 203 layers. Six of 34 do not.
     for (end, oldest) in [(30, 0), (32, 0), (33, 1), (39, 1), (40, 2)] {
-        price_tables
-            .extend_to(end, &stop, &mut stats, |_| true)
-            .unwrap();
+        price_tables.extend_to(end, &stop, &mut stats).unwrap();
         assert!(price_tables.tables.iter().map(|t| t.price.cp).eq(oldest..6));
         for table in &price_tables.tables {
             assert_eq!(
@@ -154,7 +152,7 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
     }
 }
 
-// `next_layer` must keep every length that the layer reads, and `prepare` must fill the others
+// `drop_unused_prices` must keep every length that the layer reads, and `prepare` must fill the others
 // again.
 #[test]
 fn freed_lengths_do_not_change_the_bound() {
@@ -181,21 +179,26 @@ fn freed_lengths_do_not_change_the_bound() {
         for horizon in (14..=16).filter_map(NonZeroU8::new) {
             let mut expected = full.prepare(horizon, &stop, &mut stats).unwrap();
             let mut layers = freed.prepare(horizon, &stop, &mut stats).unwrap();
-            let mut left = horizon.get();
             let [price_tables, all] = [&layers.bound.price_tables, &expected.bound.price_tables];
             for (table, expected) in price_tables.tables.iter().zip(&all.tables) {
-                for k in 0..left {
+                for k in 0..horizon.get() {
                     let expected = values(&all.graph, expected, k);
                     assert_eq!(values(&price_tables.graph, table, k), expected);
                 }
             }
-            while let Some(expected) = expected.next_layer(0) {
-                let layer = layers.next_layer(usize::MAX).unwrap();
+            for steps_left in (1..=horizon.get()).rev().filter_map(NonZeroU8::new) {
+                expected.steps_left = steps_left;
+                let expected = expected.current();
+                layers.steps_left = steps_left;
+                layers.drop_unused_prices();
+                let layer = layers.current();
                 let price_tables = &layer.bound.price_tables;
                 for table in &price_tables.tables {
-                    assert_eq!(length_count(&price_tables.graph, table), left.into());
+                    assert_eq!(
+                        length_count(&price_tables.graph, table),
+                        steps_left.get().into()
+                    );
                 }
-                left -= 1;
                 for _ in 0..100 {
                     let state = SimulationState {
                         cp: rng.random_range(0..=sim.max_cp),
@@ -216,7 +219,6 @@ fn freed_lengths_do_not_change_the_bound() {
                     total += 1;
                 }
             }
-            assert!(layers.next_layer(usize::MAX).is_none());
         }
         assert!(live > total / 20 && live < total, "{live} of {total}");
     }
@@ -241,18 +243,15 @@ fn unread_lengths_are_freed_before_a_table() {
     let mut layers = bound
         .prepare(9.try_into().unwrap(), &stop, &mut stats)
         .unwrap();
-    for _ in 0..3 {
-        layers.next_layer(0).unwrap();
-    }
-    // Six steps are left after this layer, so it reads the lengths up to 6.
+    layers.steps_left = 7.try_into().unwrap();
     for sizes in [&[7, 7][..], &[7]] {
-        assert_eq!(layers.free_least_useful(), Some(()));
+        assert_eq!(layers.free_least_useful(), Ok(()));
         let price_tables = &layers.bound.price_tables;
         let counts = price_tables.tables.iter();
         let counts = counts.map(|table| length_count(&price_tables.graph, table));
         assert!(counts.eq(sizes.iter().copied()));
     }
-    assert_eq!(layers.free_least_useful(), None);
+    assert_eq!(layers.free_least_useful(), Err(OutOfMemory));
 }
 
 #[test]
@@ -680,7 +679,7 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         let mut bound = RewardInSteps {
             price_tables,
             spent_work: CellUpdates::default(),
-            stopped_early: false,
+            contour_is_cheaper: false,
             candidate_lengths: 1..=9,
         };
         let stop = AtomicFlag::new();
@@ -690,8 +689,9 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
             .unwrap();
         let (mut live, mut total) = (0, 0);
         // The last three layers have no room for every action.
-        for _ in 0..12 - 3 {
-            let layer = layers.next_layer(0).unwrap();
+        for steps_left in (4..=12).rev().filter_map(NonZeroU8::new) {
+            layers.steps_left = steps_left;
+            let layer = layers.current();
             for _ in 0..25 {
                 let mut state = SimulationState::new(&sim);
                 for _ in 0..rng.random_range(0..12) {
@@ -776,18 +776,17 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
         let check = bound.check_length(steps, CellUpdates(u64::MAX), &stop, &mut stats);
         assert!(check == Ok(Verdict::Unknown));
         let mut layers = bound.prepare(steps, &stop, &mut stats).ok().unwrap();
-        let mut layer = layers.next_layer(0).unwrap();
         let mut state = SimulationState::new(sim);
         for action in &actions[..actions.len() - 1] {
             state = use_action_combo(&s, state, *action).unwrap();
-            let Some(Child::Unfinished(child)) = layer.after(action.steps().try_into().unwrap())
+            let Some(Child::Unfinished(child)) =
+                layers.current().after(action.steps().try_into().unwrap())
             else {
                 unreachable!()
             };
             assert!(child.allows(state), "{actions:?} {action:?}");
-            for _ in 0..action.steps() {
-                layer = layers.next_layer(0).unwrap();
-            }
+            let steps_left = layers.steps_left.get() - action.steps();
+            layers.steps_left = steps_left.try_into().unwrap();
         }
     }
 }
@@ -807,7 +806,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         for steps in *bound.candidate_lengths.start()..=total {
             bound
                 .price_tables
-                .extend_all_to(steps, &stop, &mut stats)
+                .extend_to(steps, &stop, &mut stats)
                 .unwrap();
             let upper = |bound: &RewardInSteps| {
                 let price_tables = &bound.price_tables;
@@ -835,7 +834,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
                 } else {
                     assert_eq!(
                         check == Verdict::Impossible,
-                        bound.price_tables.excludes(steps)
+                        bound.price_tables.rules_out(steps)
                     );
                 }
             }
@@ -846,7 +845,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         let shorter = NonZeroU8::new(bound.candidate_lengths.start() - 1).unwrap();
         let price = Prices::default();
         bound.price_tables.tables = vec![build(&bound.price_tables.graph, price, shorter.get())];
-        if !bound.price_tables.excludes(shorter.get()) {
+        if !bound.price_tables.rules_out(shorter.get()) {
             let check = bound.check_length(shorter, CellUpdates(u64::MAX), &stop, &mut stats);
             assert!(check == Ok(Verdict::Impossible));
             excluded += 1;

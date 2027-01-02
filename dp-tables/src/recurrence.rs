@@ -176,35 +176,38 @@ impl Demand {
         Self(self.0.saturating_add(covered.into().max(0)))
     }
 
-    pub fn is_zero(self) -> Finish<false> {
+    pub fn is_zero(self) -> Finish<WithLeftovers> {
         Finish {
             covered: self.0,
             spent: 0,
             allowed: true,
+            completion: PhantomData,
         }
     }
 }
 
 /// A condition for finishing immediately after an outcome.
-pub struct Finish<const EXACT: bool> {
+pub struct Finish<C> {
     covered: i32,
     spent: i32,
     allowed: bool,
+    completion: PhantomData<C>,
 }
 
-impl BitAnd<Finish<false>> for EmptyBudget {
-    type Output = Finish<true>;
+impl BitAnd<Finish<WithLeftovers>> for EmptyBudget {
+    type Output = Finish<Exactly>;
 
-    fn bitand(self, condition: Finish<false>) -> Self::Output {
+    fn bitand(self, condition: Finish<WithLeftovers>) -> Self::Output {
         Finish {
             spent: self.0,
             covered: condition.covered,
             allowed: condition.allowed,
+            completion: PhantomData,
         }
     }
 }
 
-impl<const EXACT: bool> BitAnd<bool> for Finish<EXACT> {
+impl<C> BitAnd<bool> for Finish<C> {
     type Output = Self;
 
     fn bitand(self, allowed: bool) -> Self {
@@ -215,24 +218,24 @@ impl<const EXACT: bool> BitAnd<bool> for Finish<EXACT> {
     }
 }
 
-impl From<EmptyBudget> for Finish<true> {
+impl From<EmptyBudget> for Finish<Exactly> {
     fn from(empty: EmptyBudget) -> Self {
         empty & Demand(0).is_zero()
     }
 }
 
-impl From<bool> for Finish<false> {
+impl From<bool> for Finish<WithLeftovers> {
     fn from(allowed: bool) -> Self {
         Demand(0).is_zero() & allowed
     }
 }
 
 /// A zero additional score when the condition holds.
-pub struct Stop<const EXACT: bool>(Finish<EXACT>);
+pub struct Stop<C>(Finish<C>);
 
 /// End on this outcome when the remaining demand and any exact spending test are satisfied.
 /// With no demand, use `done_if(left.is_zero())` or a fixed condition such as `done_if(a.to == goal)`.
-pub fn done_if<const EXACT: bool>(finish: impl Into<Finish<EXACT>>) -> Stop<EXACT> {
+pub fn done_if<C>(finish: impl Into<Finish<C>>) -> Stop<C> {
     Stop(finish.into())
 }
 
@@ -253,12 +256,22 @@ impl Completion for One {
     const MODE: Complete = Complete::Whenever;
 }
 
-impl<const EXACT: bool> Completion for Stop<EXACT> {
-    const MODE: Complete = if EXACT {
-        Complete::Exactly
-    } else {
-        Complete::WithLeftovers
-    };
+/// The parameter of `Finish` and `Stop` for a rule that tests only the demand.
+pub enum WithLeftovers {}
+
+impl Completion for WithLeftovers {
+    const MODE: Complete = Complete::WithLeftovers;
+}
+
+/// The parameter of `Finish` and `Stop` for a rule that also tests for an empty budget.
+pub enum Exactly {}
+
+impl Completion for Exactly {
+    const MODE: Complete = Complete::Exactly;
+}
+
+impl<C: Completion> Completion for Stop<C> {
+    const MODE: Complete = C::MODE;
 }
 
 /// A reference to a later decision in the walk.
@@ -278,10 +291,10 @@ fn next<N>(child: N, left: Remaining, need: Demand) -> Continuation<N> {
     }
 }
 
-impl<N, const EXACT: bool> Add<Stop<EXACT>> for Continuation<N> {
-    type Output = Continuation<N, Stop<EXACT>>;
+impl<N, C> Add<Stop<C>> for Continuation<N> {
+    type Output = Continuation<N, Stop<C>>;
 
-    fn add(self, stop: Stop<EXACT>) -> Self::Output {
+    fn add(self, stop: Stop<C>) -> Self::Output {
         Continuation {
             child: self.child,
             cost: self.cost,
@@ -319,13 +332,14 @@ impl<N> Mul<Continuation<N>> for Reward {
     }
 }
 
-impl<N, const EXACT: bool> Mul<Continuation<N, Stop<EXACT>>> for Reward {
-    type Output = Term<N, Stop<EXACT>>;
+impl<N, C: Completion> Mul<Continuation<N, Stop<C>>> for Reward {
+    type Output = Term<N, Stop<C>>;
 
-    fn mul(self, next: Continuation<N, Stop<EXACT>>) -> Self::Output {
+    fn mul(self, next: Continuation<N, Stop<C>>) -> Self::Output {
         let Stop(test) = next.finish;
+        let exact = C::MODE == Complete::Exactly;
         let mut cost = next.cost;
-        if EXACT && !test.allowed {
+        if exact && !test.allowed {
             // Another move must spend at least one unit.
             cost = cost.needs(cost.spends.saturating_add(1));
         }
@@ -339,7 +353,7 @@ impl<N, const EXACT: bool> Mul<Continuation<N, Stop<EXACT>>> for Reward {
             child: next.child,
             cost,
             cover: Cover::new(next.covered, end),
-            valid: test.covered == next.covered && (!EXACT || test.spent == cost.spends),
+            valid: test.covered == next.covered && (!exact || test.spent == cost.spends),
             finish: PhantomData,
         }
     }
@@ -459,14 +473,14 @@ impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
 
 impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16> Budgeted<'_, N, E, K, i32> {
     /// Record the rule once per node, in parallel. The last argument constructs a continuation.
-    pub fn max_plus<const EXACT: bool>(
+    pub fn max_plus<C: Completion>(
         self,
         rule: impl Fn(
             Alternatives<'_, N, E>,
             Budget,
             Demand,
             fn(N, Remaining, Demand) -> Continuation<N>,
-        ) -> Best<'_, Stop<EXACT>>
+        ) -> Best<'_, Stop<C>>
         + Sync,
     ) -> Result<Recurrence<N, E>, BuildError> {
         let demand = self.demand;

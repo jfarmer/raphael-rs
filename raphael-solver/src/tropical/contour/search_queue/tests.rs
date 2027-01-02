@@ -63,7 +63,7 @@ fn a_queued_label_waits_for_its_depth() {
         });
         assert!(pending.push(label).is_ok());
         for step in 1..=steps {
-            assert!(pending.waiting());
+            assert!(!pending.is_empty());
             // Pruning keeps the depths of empty layers.
             pending.prune(RootBound::without_table(0)).unwrap();
             assert_eq!(pending.next_depth(), step - 1);
@@ -71,7 +71,7 @@ fn a_queued_label_waits_for_its_depth() {
             assert_eq!(depth, step - 1);
             assert_eq!(layer.count(), usize::from(step == steps));
         }
-        assert!(!pending.waiting());
+        assert!(pending.is_empty());
     }
 }
 
@@ -212,7 +212,7 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_dominate() {
         let mut expanded = Expanded::default();
         for (depth, part) in [(4, 1), (5, 2), (4, 0)] {
             let row = sources(depth, Some(part), &Expanded::default());
-            expanded.add(depth, row, &memory).unwrap();
+            expanded.add(depth, Arc::new(row), &memory).unwrap();
         }
         let left = sources(5, None, &expanded).joined();
         assert!(left.is_sorted_by_key(Label::key));
@@ -273,8 +273,8 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
             if let Some(row) = expanded.rows.get(3) {
                 remove_dominated(Sorted::new(&row.joined()), &mut sources, steps);
             }
-            let sources = SortedLabels::from_sorted(sources.to_vec());
-            let sources = expanded.add(3, sources, &memory).unwrap();
+            let sources = Arc::new(SortedLabels::from_sorted(sources.to_vec()));
+            expanded.add(3, Arc::clone(&sources), &memory).unwrap();
             let sources = sources.joined();
             assert_eq!(sources.iter().map(fields).collect::<Vec<_>>(), expected);
             dropped += total - sources.len();
@@ -282,9 +282,9 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
             assert_eq!(expanded.rows[3].len(), before.len());
             assert!(expanded.rows[3].joined().is_sorted_by_key(Label::key));
         }
-        expanded.free_before(3);
+        expanded.drop_before(3);
         assert_eq!(expanded.rows[3].len(), before.len());
-        expanded.free_before(4);
+        expanded.drop_before(4);
         assert_eq!(expanded.rows[3].len(), 0);
     }
     assert!(dropped > 0);
@@ -313,14 +313,14 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
         )
         .unwrap()
     };
-    let slow = || sources(3, 9, &Expanded::default());
+    let slow = || Arc::new(sources(3, 9, &Expanded::default()));
     let mut last = Expanded::default();
     last.add(3, slow(), &memory).unwrap();
     // The row is the same allocation as `last`.
-    assert!(last.free_first().is_none());
+    assert!(last.free_first().is_err());
     let mut row = Expanded::default();
     row.add(3, slow(), &memory).unwrap();
-    row.add(9, SortedLabels::default(), &memory).unwrap();
+    row.add(9, Arc::default(), &memory).unwrap();
     let mut freed = Expanded::default();
     freed.add(3, slow(), &memory).unwrap();
     // This copies the row, so it is not the same allocation as `last` any more.
@@ -378,7 +378,7 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
             let none = SortedLabels::default;
             let mut expanded = Expanded::default();
             let shorter = SortedLabels::new(shorter, root_bound);
-            expanded.add(3, shorter, &memory).unwrap();
+            expanded.add(3, Arc::new(shorter), &memory).unwrap();
             let left = sources(&first, none(), 0, &expanded);
             let width = NonZeroUsize::new(left.len() / 3).unwrap();
             let (waiting, rest) = left.split(width, &memory).unwrap();
@@ -389,9 +389,9 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
                 waiting.joined().iter().map(Label::rank).min()
                     >= rest.joined().iter().map(Label::rank).max()
             );
-            expanded.add(4, waiting, &memory).unwrap();
+            expanded.add(4, Arc::new(waiting), &memory).unwrap();
             let last = SortedLabels::new(last, root_bound);
-            expanded.add(3, last, &memory).unwrap();
+            expanded.add(3, Arc::new(last), &memory).unwrap();
 
             let all = [rest.joined(), second.clone()].concat();
             let expected = sources(&all, none(), 3, &expanded);
@@ -478,17 +478,14 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
     let mut queue = SearchQueue::with_waiting(vec![label(1, 9), label(5, 1)], root_bound);
     let mut advance = |depth, labels: &[Label], width| {
         let width = NonZeroUsize::new(width).unwrap();
-        let sources = queue
-            .take_best(
-                QueuedLayer::new(depth, labels.iter().copied()),
-                width,
-                ScoreToBeat::new(None, 0, 100),
-                root_bound,
-            )
-            .unwrap();
-        let labels: Vec<_> = (sources.joined().iter())
-            .map(|x| (x.cp, x.quality))
-            .collect();
+        let layer = QueuedLayer::new(depth, labels.iter().copied());
+        let score_to_beat = ScoreToBeat::new(None, 0, 100);
+        let labels = (queue.merge_waiting(layer, score_to_beat, root_bound)).unwrap();
+        let (beam, waiting) = labels.split(width, &MemoryBudget::unlimited()).unwrap();
+        queue.set_waiting(depth, waiting);
+        let beam = Arc::new(beam);
+        queue.add_expanded(depth, Arc::clone(&beam)).unwrap();
+        let labels: Vec<_> = (beam.joined().iter()).map(|x| (x.cp, x.quality)).collect();
         let kept: Vec<_> = (queue.expanded.rows.iter()).map(|row| row.len()).collect();
         (labels, kept)
     };

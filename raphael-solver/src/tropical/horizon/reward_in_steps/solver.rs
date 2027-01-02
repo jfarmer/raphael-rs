@@ -1,6 +1,6 @@
 //! The price tables, and how the bound is built from them.
 use super::{
-    buff_classes::{BuffClasses, MaxQualityCheck},
+    buff_classes::BuffClasses,
     prices::{NO_WALK, PriceDomain, Prices, Proposal, RootCuts, UNIT},
     remaining_steps::RemainingLayers,
     state::{Requirement, Resources, Term, budget, held, optional_perfection, perfection_index},
@@ -13,7 +13,7 @@ use crate::tropical::{
     template_graph::Template,
 };
 use crate::{AtomicFlag, SolverException};
-use dp_tables::memory::MemoryBudget;
+use dp_tables::memory::{MemoryBudget, OutOfMemory};
 use dp_tables::{Bounds, BuildError, Growing, Points, Position, Refusal, Shape};
 use raphael_sim::{Effects, SimulationState};
 use std::{num::NonZeroU8, ops::RangeInclusive};
@@ -119,11 +119,11 @@ impl PriceTables {
         self.plan.price_limit(end).max(self.least_tables)
     }
 
-    fn full(&self, end: u8) -> bool {
+    fn is_full(&self, end: u8) -> bool {
         self.tables.len() >= self.limit(end)
     }
 
-    fn excludes(&self, k: u8) -> bool {
+    fn rules_out(&self, k: u8) -> bool {
         (self.tables.iter()).any(|table| self.root.upper(table, k) < self.root.target)
     }
 
@@ -217,23 +217,31 @@ impl PriceTables {
         }
     }
 
-    fn drop_oldest(&mut self) -> Option<()> {
-        (self.tables.len() > 1).then(|| {
-            self.tables.remove(0);
-        })
+    /// The oldest table has zero prices and excludes the fewest states.
+    fn free_oldest(&mut self) -> Result<(), OutOfMemory> {
+        if self.tables.len() <= 1 {
+            return Err(OutOfMemory);
+        }
+        self.tables.remove(0);
+        Ok(())
     }
 
-    fn extend_all_to(
+    fn drop_excess(&mut self, end: u8) {
+        let excess = self.tables.len().saturating_sub(self.limit(end));
+        self.tables.drain(..excess);
+    }
+
+    fn extend_to(
         &mut self,
         end: u8,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<(), BuildError> {
+        self.drop_excess(end);
         loop {
-            match self.extend_to(end, stop, stats, |_| true) {
-                Err(error @ BuildError::Refused(Refusal::OutOfMemory)) => {
-                    self.drop_oldest().ok_or(error)?;
-                }
+            let mut tables = self.tables.iter_mut().rev();
+            match tables.try_for_each(|table| table.extend(end, stop, stats)) {
+                Err(BuildError::Refused(Refusal::OutOfMemory)) => self.free_oldest()?,
                 result => return result,
             }
         }
@@ -245,36 +253,14 @@ impl PriceTables {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Verdict, BuildError> {
-        let root = self.root;
-        let mut ceiling = i32::MAX;
-        self.extend_to(k, stop, stats, |table| {
-            ceiling = ceiling.min(root.upper(table, k));
-            ceiling >= root.target
-        })?;
-        Ok(if ceiling >= root.target {
-            Verdict::Unknown
-        } else {
-            Verdict::Impossible
-        })
-    }
-
-    // The oldest table has zero prices and excludes the fewest states, so drop it first.
-    fn extend_to(
-        &mut self,
-        end: u8,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
-        mut more: impl FnMut(&PriceTable) -> bool,
-    ) -> Result<(), BuildError> {
-        let excess = self.tables.len().saturating_sub(self.limit(end));
-        self.tables.drain(..excess);
+        self.drop_excess(k);
         for table in self.tables.iter_mut().rev() {
-            table.extend(end, stop, stats)?;
-            if !more(table) {
-                break;
+            table.extend(k, stop, stats)?;
+            if self.root.upper(table, k) < self.root.target {
+                return Ok(Verdict::Impossible);
             }
         }
-        Ok(())
+        Ok(Verdict::Unknown)
     }
 }
 
@@ -394,28 +380,17 @@ pub enum Verdict {
     Unknown,
 }
 
-fn check_max_quality(
-    settings: HorizonSettings,
-    graph: &TemplateGraph,
-    stop: &AtomicFlag,
-) -> Result<(), NoAnswer> {
-    match BuffClasses::new(graph).prove_max_quality_unreachable(stop) {
-        MaxQualityCheck::Impossible(proof) => Err(settings.exclude_max_quality(proof)),
-        MaxQualityCheck::Interrupted => Err(SolverException::Interrupted.into()),
-        MaxQualityCheck::Unknown => Ok(()),
-    }
-}
-
 pub struct RewardInSteps {
     pub(super) price_tables: PriceTables,
     pub(super) spent_work: CellUpdates,
-    pub stopped_early: bool,
+    /// Filling Contour's table takes no more work than filling these tables did.
+    pub contour_is_cheaper: bool,
     pub candidate_lengths: RangeInclusive<u8>,
 }
 
 impl RewardInSteps {
-    pub fn free_least_useful(&mut self) -> Option<()> {
-        self.price_tables.drop_oldest()
+    pub fn free_least_useful(&mut self) -> Result<(), OutOfMemory> {
+        self.price_tables.free_oldest()
     }
 
     pub fn candidate_lengths(&self) -> impl Iterator<Item = NonZeroU8> + use<> {
@@ -434,7 +409,7 @@ impl RewardInSteps {
         settings: HorizonSettings,
         requirement: Requirement,
         reward_in_exact_steps: RewardRule,
-        enough: impl Fn(CellUpdates) -> bool,
+        is_contour_cheaper: impl Fn(CellUpdates) -> bool,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
         stats: &mut Statistics,
@@ -444,20 +419,14 @@ impl RewardInSteps {
         let plan = PricePlan::for_shape(&graph.exact).ok_or(Reason::NoBound)?;
         let mut horizon = DEFAULT_HORIZON;
         let mut price_tables = PriceTables::new(graph, plan)?;
-        let mut price = Prices::default();
         let mut current = 1;
-        let mut stopped_early = false;
         let small_work = QualityBoundPlan::small_work(
             &settings.simulator_settings,
             price_tables.graph.change_count(),
         );
-        while !price_tables.full(current) {
-            let first_price = price_tables.tables.is_empty();
-            match price_tables.add(price) {
-                Ok(()) => {}
-                Err(BuildError::NoWalk(_) | BuildError::Refused(_)) if !first_price => break,
-                Err(error) => return Err(error.into()),
-            }
+        let mut first_round = true;
+        price_tables.add(Prices::default())?;
+        let contour_is_cheaper = loop {
             while price_tables.check_length(current, stop, stats)? == Verdict::Impossible {
                 current += 1;
                 if current > horizon {
@@ -465,18 +434,25 @@ impl RewardInSteps {
                 }
             }
             let work = price_tables.filled_work();
-            if work > small_work && enough(work) {
-                stopped_early = true;
-                break;
+            if work > small_work && is_contour_cheaper(work) {
+                break true;
             }
             let Some(proposal) = price_tables.propose(&mut RootCuts::new(current)) else {
-                break;
+                break false;
             };
-            price = proposal.price;
-            if first_price {
-                check_max_quality(settings, &price_tables.graph, stop)?;
+            if first_round
+                && let Some(proof) =
+                    BuffClasses::new(&price_tables.graph).prove_max_quality_unreachable(stop)?
+            {
+                return Err(settings.no_answer(proof));
             }
-        }
+            first_round = false;
+            if price_tables.is_full(current)
+                || optional(price_tables.add(proposal.price))?.is_none()
+            {
+                break false;
+            }
+        };
         let last_candidate_length = if horizon == DEFAULT_HORIZON {
             plan.extended_horizon(price_tables.tables.len())
         } else {
@@ -485,7 +461,7 @@ impl RewardInSteps {
         Ok(Self {
             price_tables,
             spent_work: CellUpdates::default(),
-            stopped_early,
+            contour_is_cheaper,
             candidate_lengths: current..=last_candidate_length,
         })
     }
@@ -506,11 +482,11 @@ impl RewardInSteps {
             return Ok(Verdict::Unknown);
         }
         price_tables.least_tables = LARGE_SEARCH_PRICES;
-        if optional(price_tables.extend_all_to(k, stop, stats))?.is_none() {
+        if optional(price_tables.extend_to(k, stop, stats))?.is_none() {
             return Ok(Verdict::Unknown);
         }
         let mut cuts = RootCuts::new(k);
-        while !price_tables.excludes(k) {
+        while !price_tables.rules_out(k) {
             if !affordable(self.spent_work) {
                 return Ok(Verdict::Unknown);
             }
@@ -533,10 +509,10 @@ impl RewardInSteps {
     ) -> Result<RemainingLayers<'_>, BuildError> {
         // The first action spends at least one step.
         self.price_tables
-            .extend_all_to(horizon.get() - 1, stop, stats)?;
+            .extend_to(horizon.get() - 1, stop, stats)?;
         Ok(RemainingLayers {
             bound: self,
-            remaining: horizon.get(),
+            steps_left: horizon,
         })
     }
 }

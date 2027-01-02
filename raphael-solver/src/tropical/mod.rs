@@ -58,11 +58,6 @@ impl CellUpdates {
     }
 }
 
-enum TableCost {
-    NoTable,
-    Fill(CellUpdates),
-}
-
 fn sort_key(fields: [u16; 4]) -> u64 {
     fields.iter().fold(0, |key, &x| key << 16 | u64::from(x))
 }

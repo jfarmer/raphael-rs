@@ -71,7 +71,7 @@ fn solve(
     stats: &mut Statistics,
 ) -> Result<Option<Solution>, SolverException> {
     let quality = context.get_or_build_quality_bound(stats)?;
-    let mut search = BeamSearch::from_root(context, quality)?;
+    let mut search = BeamSearch::new(context, quality)?;
     let mut beam_width = search.initial_width();
     let mut best = None;
     while search.has_waiting_labels() {
@@ -497,12 +497,12 @@ mod stellar {
                     continue;
                 };
                 for (first, forget) in (1..5).flat_map(|first| [(first, false), (first, true)]) {
-                    let mut search = BeamSearch::from_root(&context, quality).unwrap();
+                    let mut search = BeamSearch::new(&context, quality).unwrap();
                     let mut found = None;
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
                         found = search.run(width, found, &mut stats).unwrap();
-                        while forget && search.forget_expanded().is_some() {}
+                        while forget && search.free_expanded().is_ok() {}
                         let optimal =
                             (found.as_ref()).is_some_and(|x| x.score.rank(sim.max_quality) == best);
                         if !search.has_waiting_labels() {

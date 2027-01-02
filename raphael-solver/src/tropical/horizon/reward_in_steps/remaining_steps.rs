@@ -10,50 +10,50 @@ use crate::tropical::{
     bound_table::{BoundTable, Finished, FrozenBound},
     state_block::States,
 };
+use dp_tables::memory::OutOfMemory;
 use raphael_sim::{Effects, SimulationState};
 use std::num::NonZeroU8;
 use tropical_algebra::{MaxPlus, number::Number};
 use wide::{CmpGt, CmpLt, i32x8};
 
-/// The tables cover every length below `remaining`.
+/// The tables cover every length below `steps_left`.
 pub struct RemainingLayers<'a> {
     pub(super) bound: &'a mut RewardInSteps,
-    pub(super) remaining: u8,
+    pub(in crate::tropical::horizon) steps_left: NonZeroU8,
 }
 
 impl RemainingLayers<'_> {
-    pub fn free_least_useful(&mut self) -> Option<()> {
-        let bytes = self.bound.price_tables.bytes();
-        self.bound.price_tables.shorten_to(self.remaining);
-        if self.bound.price_tables.bytes() < bytes {
-            return Some(());
+    pub fn free_least_useful(&mut self) -> Result<(), OutOfMemory> {
+        let bytes = self.price_bytes();
+        self.drop_unused_prices();
+        if self.price_bytes() < bytes {
+            return Ok(());
         }
         self.bound.free_least_useful()
     }
 
-    /// Free what the later layers do not read if filling it again writes fewer bytes.
-    pub fn next_layer(&mut self, written_bytes: usize) -> Option<LayerBound<'_>> {
-        self.remaining = self.remaining.checked_sub(1)?;
-        if written_bytes > self.bound.price_tables.bytes() {
-            // A child of these labels has fewer than `remaining` steps left.
-            self.bound.price_tables.shorten_to(self.remaining);
-        }
-        Some(self.current())
+    pub fn price_bytes(&self) -> usize {
+        self.bound.price_tables.bytes()
+    }
+
+    pub fn drop_unused_prices(&mut self) {
+        let longest_child = self.steps_left.get() - 1;
+        self.bound.price_tables.shorten_to(longest_child);
     }
 
     pub fn current(&self) -> LayerBound<'_> {
         LayerBound {
             bound: self.bound,
-            remaining: NonZeroU8::MIN.saturating_add(self.remaining),
+            steps_left: self.steps_left,
         }
     }
 }
 
-/// `RewardInSteps::prepare` has extended the tables to every length below `remaining`.
+/// `RewardInSteps::prepare` has extended the tables to every length below `steps_left`.
 #[derive(Clone, Copy)]
 pub struct LayerBound<'a> {
     pub(super) bound: &'a RewardInSteps,
-    remaining: NonZeroU8,
+    steps_left: NonZeroU8,
 }
 
 pub enum Child<'a> {
@@ -82,7 +82,7 @@ impl<'a> LayerBound<'a> {
 
     #[inline]
     pub fn after(self, steps: NonZeroU8) -> Option<Child<'a>> {
-        let left = self.remaining.get().checked_sub(steps.get())?;
+        let left = self.steps_left.get().checked_sub(steps.get())?;
         Some(NonZeroU8::new(left).map_or(Child::Last, |steps_left| {
             Child::Unfinished(ChildBound {
                 bound: self.bound,

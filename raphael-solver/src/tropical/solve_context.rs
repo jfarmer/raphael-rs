@@ -6,8 +6,8 @@ use std::{
 use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
 use super::{
-    MEMORY, Statistics, TableCost,
-    contour::quality_bound::{ColumnWidth, QualityBound, QualityBoundPlan, QualityRule},
+    MEMORY, Statistics,
+    contour::quality_bound::{PlannedTable, QualityBound, QualityBoundPlan, QualityRule},
     horizon::RewardRule,
     polyfill::{MAX_STEP_CP, MAX_STEP_DURABILITY, ProgressCallback},
 };
@@ -180,35 +180,18 @@ impl<'a> SolveContext<'a> {
         self.quality_bound.get()
     }
 
-    fn take_plan(&self) -> Result<QualityBoundPlan, SolverException> {
+    fn take_or_make_plan(&self) -> Result<QualityBoundPlan, SolverException> {
         match self.planned.take() {
             Some(planned) => Ok(planned),
             None => QualityBoundPlan::new(self.settings, self.quality, &self.memory, self.stop),
         }
     }
 
-    fn read_plan<T>(
-        &self,
-        read: impl FnOnce(&QualityBoundPlan) -> T,
-    ) -> Result<T, SolverException> {
-        let planned = self.take_plan()?;
-        let value = read(&planned);
+    pub(super) fn plan_quality_table(&self) -> Result<Option<PlannedTable>, SolverException> {
+        let planned = self.take_or_make_plan()?;
+        let table = planned.table();
         self.planned.set(Some(planned));
-        Ok(value)
-    }
-
-    pub(super) fn quality_bound_cost(&self) -> Result<TableCost, SolverException> {
-        // The closure makes formal verification easier than a method path does.
-        #[expect(clippy::redundant_closure_for_method_calls)]
-        self.read_plan(|planned| planned.cost())
-    }
-
-    pub(super) fn quality_bound_column_width(
-        &self,
-    ) -> Result<Option<ColumnWidth>, SolverException> {
-        // The closure makes formal verification easier than a method path does.
-        #[expect(clippy::redundant_closure_for_method_calls)]
-        self.read_plan(|planned| planned.column_width())
+        Ok(table)
     }
 
     pub(super) fn get_or_build_quality_bound(
@@ -218,7 +201,7 @@ impl<'a> SolveContext<'a> {
         let quality_bound = match self.quality_bound.get() {
             Some(quality_bound) => quality_bound,
             None => {
-                let planned = self.take_plan()?;
+                let planned = self.take_or_make_plan()?;
                 let built = QualityBound::build(planned, self.stop, stats)?;
                 self.quality_bound.get_or_init(|| built)
             }
@@ -234,9 +217,7 @@ impl<'a> SolveContext<'a> {
         free: impl FnMut() -> Result<(), OutOfMemory>,
         stats: &mut Statistics,
     ) -> Result<&QualityBound, SolverException> {
-        // The closure makes formal verification easier than a method path does.
-        #[expect(clippy::redundant_closure_for_method_calls)]
-        let bytes = self.read_plan(|planned| planned.fill_bytes())?;
+        let bytes = self.plan_quality_table()?.map_or(0, |table| table.bytes);
         self.memory.make_room(bytes, free)?;
         self.get_or_build_quality_bound(stats)
     }
@@ -273,14 +254,17 @@ impl<'a> SolveContext<'a> {
 
     #[cfg(test)]
     pub(super) fn without_memory(self) -> Self {
-        let planned = self.take_plan().unwrap().without_memory();
+        let planned = self.take_or_make_plan().unwrap().without_memory();
         self.planned.set(Some(planned));
         self
     }
 
     #[cfg(test)]
     pub(super) fn with_wide_columns(self) -> Self {
-        let planned = self.take_plan().unwrap().with_wide_columns(self.stop);
+        let planned = self
+            .take_or_make_plan()
+            .unwrap()
+            .with_wide_columns(self.stop);
         self.planned.set(Some(planned));
         self
     }

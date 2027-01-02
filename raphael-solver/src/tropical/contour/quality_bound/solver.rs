@@ -5,7 +5,7 @@ use super::{
     table::{Frozen, QualityRule, Table, TablePlan},
 };
 use crate::tropical::{
-    CellUpdates, CraftSettings, Statistics, TABLE_BYTES, TableCost, bound_table::BoundTable,
+    CellUpdates, CraftSettings, Statistics, TABLE_BYTES, bound_table::BoundTable,
 };
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
@@ -18,6 +18,13 @@ pub(in crate::tropical) struct QualityBoundPlan {
     quality: QualityRule,
     memory: MemoryBudget,
     first: Selection<TablePlan>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::tropical) struct PlannedTable {
+    pub(in crate::tropical) work: CellUpdates,
+    pub(in crate::tropical) width: ColumnWidth,
+    pub(in crate::tropical) bytes: usize,
 }
 
 impl QualityBoundPlan {
@@ -41,11 +48,12 @@ impl QualityBoundPlan {
         self.settings
     }
 
-    pub(in crate::tropical) fn cost(&self) -> TableCost {
-        match &self.first.accepted {
-            Some(planned) => TableCost::Fill(CellUpdates(planned.estimate().updates)),
-            None => TableCost::NoTable,
-        }
+    pub(in crate::tropical) fn table(&self) -> Option<PlannedTable> {
+        self.first.accepted.as_ref().map(|planned| PlannedTable {
+            work: CellUpdates(planned.estimate().updates),
+            width: planned.width,
+            bytes: planned.estimate().reserve_bytes,
+        })
     }
 
     /// Horizon's graph has a similar size but merges nodes that differ only in their charges, so
@@ -54,16 +62,6 @@ impl QualityBoundPlan {
         let layers = i32::from(sim.max_cp) / CP_STEP;
         let charges = sim.stellar_steady_hand_charges.max(1);
         CellUpdates(moves as u64 * u64::from(charges) * most_columns(sim) * layers as u64)
-    }
-
-    pub(in crate::tropical) fn fill_bytes(&self) -> usize {
-        let accepted = self.first.accepted.as_ref();
-        accepted.map_or(0, |planned| planned.estimate().reserve_bytes)
-    }
-
-    pub(in crate::tropical) fn column_width(&self) -> Option<ColumnWidth> {
-        let accepted = self.first.accepted.as_ref();
-        accepted.map(|planned| planned.width)
     }
 
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {

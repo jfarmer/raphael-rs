@@ -46,7 +46,7 @@ fn repair_price(sim: &Settings) -> Option<u16> {
     price.min()?.try_into().ok()
 }
 
-pub(super) fn max_quality_verdict(settings: &CraftSettings) -> Verdict {
+pub(super) fn check_max_quality(settings: &CraftSettings) -> Verdict {
     let sim = &settings.simulator_settings;
     // The table has no prices for these actions.
     if sim.is_action_allowed::<TrainedEye>() || sim.stellar_steady_hand_charges > 0 {

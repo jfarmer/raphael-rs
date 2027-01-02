@@ -352,8 +352,8 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.layers[0].group_counts()
     }
 
-    pub fn waiting(&self) -> bool {
-        self.count() > 0
+    pub fn is_empty(&self) -> bool {
+        self.count() == 0
     }
 
     pub fn next_depth(&self) -> u16 {
@@ -375,14 +375,23 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.count() > self.limit
     }
 
-    /// Return the number of removed labels.
-    pub fn retain(&mut self, keep: impl Fn(&L, u16) -> bool + Sync) -> usize {
-        let before = self.count();
+    pub fn retain(&mut self, keep: impl Fn(&L, u16) -> bool + Sync) {
         for (layer, depth) in self.layers.iter_mut().zip(self.next_depth..) {
             layer.retain(|label| keep(label, depth));
         }
         self.shrink_index();
-        before - self.count()
+    }
+
+    pub fn free_except(
+        &mut self,
+        keep: impl Fn(&L, u16) -> bool + Sync,
+    ) -> Result<(), OutOfMemory> {
+        let before = self.count();
+        self.retain(keep);
+        if self.count() == before {
+            return Err(OutOfMemory);
+        }
+        Ok(())
     }
 
     fn shrink_index(&mut self) {

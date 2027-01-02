@@ -203,16 +203,15 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     let mut bound =
         RewardInSteps::without_contour(horizon, Requirement::Quality, &stop, &mut stats).unwrap();
     let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let TableCost::Fill(CellUpdates(work)) = context.quality_bound_cost().unwrap() else {
-        panic!("a table should fit")
-    };
+    let table = context.plan_quality_table().unwrap();
+    let CellUpdates(work) = table.expect("a table should fit").work;
     let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
     assert!(enough > 1);
     let mut is_due = |bound: &mut RewardInSteps, expanded_labels| {
-        let mut layers = bound
+        let layers = bound
             .prepare(5.try_into().unwrap(), &stop, &mut stats)
             .unwrap();
-        let layer = layers.next_layer(0).unwrap();
+        let layer = layers.current();
         let stats = Statistics {
             expanded_labels,
             ..Statistics::default()
@@ -259,19 +258,13 @@ fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wid
     let s = max_quality_out_of_reach();
     let stop = AtomicFlag::new();
     let context = || SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let prepare = |context: SolveContext<'_>, expanded| {
+    let timing = |context: SolveContext<'_>, expanded| {
         let mut stats = Statistics::default();
         let settings = HorizonSettings::new(context.settings());
         let requirement = Requirement::select(&s.simulator_settings);
-        let mut solver = HorizonSolver {
-            context: &context,
-            settings,
-            bound: RewardInSteps::without_contour(settings, requirement, &stop, &mut stats)
-                .unwrap(),
-            timing: BoundTiming::BeforeLength,
-            progress_graph: None,
-            progress_bound: OnceCell::new(),
-        };
+        let bound =
+            RewardInSteps::without_contour(settings, requirement, &stop, &mut stats).unwrap();
+        let mut solver = HorizonSolver::new(&context, settings, bound, None);
         let previous = LabelCounts {
             expanded,
             one_fewer: expanded / 10,
@@ -279,17 +272,19 @@ fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wid
         };
         assert!(!previous.stalled());
         let first = NonZeroU8::new(*solver.bound.candidate_lengths.start()).unwrap();
-        let bound = solver.prepare_quality_bound(first, Some(previous), &mut stats);
-        let bound = bound.unwrap();
-        assert!(bound.is_none_or(|bound| !bound.root_may_reach_max_quality()));
-        (
-            bound.is_some(),
-            solver.timing == BoundTiming::AfterEqualWork,
-        )
+        let timing = solver.bound_timing(first, Some(previous), &stats).unwrap();
+        if timing == BoundTiming::Now {
+            let bound = solver.build_quality_bound(&mut stats).unwrap();
+            assert!(!bound.root_may_reach_max_quality());
+        }
+        timing
     };
-    assert_eq!(prepare(context(), 100), (false, false));
-    assert_eq!(prepare(context(), 1000), (true, false));
-    assert_eq!(prepare(context().with_wide_columns(), 1000), (false, true));
+    assert_eq!(timing(context(), 100), BoundTiming::BeforeLength);
+    assert_eq!(timing(context(), 1000), BoundTiming::Now);
+    assert_eq!(
+        timing(context().with_wide_columns(), 1000),
+        BoundTiming::AfterEqualWork
+    );
 }
 
 #[test]

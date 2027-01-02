@@ -1,10 +1,14 @@
 //! Bounds on the progress of a craft with exact durability and effects. The graph leaves out
 //! quality, which only removes constraints.
-use super::{DEFAULT_HORIZON, NODE_LIMIT, reward_in_steps::Verdict};
+use super::{
+    DEFAULT_HORIZON, NODE_LIMIT,
+    reward_in_steps::{Verdict, optional},
+};
 use crate::{
-    AtomicFlag,
+    AtomicFlag, SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     tropical::{CraftSettings, Statistics, TABLE_BYTES, polyfill},
+    utils::ScopedTimer,
 };
 use dp_tables::{
     Bound, BuildError, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scratch, Table,
@@ -105,6 +109,7 @@ impl ProgressGraph {
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
         const CP: u16 = 2000;
+        let _timer = ScopedTimer::new("Tropical / Horizon / Progress Graph");
         let root = Node::new(SimulationState::new(&craft.simulator_settings));
         let mut settings = **craft;
         settings.simulator_settings.max_progress = u16::MAX;
@@ -149,14 +154,18 @@ impl ProgressGraph {
         &self,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<Verdict, BuildError> {
+    ) -> Result<Verdict, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
         let Self { settings, graph } = self;
         let craft = CpTerms::craft(&settings.simulator_settings);
         let scratch = Scratch {
             bytes: TABLE_BYTES,
             stop,
         };
-        let answer = graph.may_have_walk(craft, &scratch, |_, edge, _| CpTerms::action(edge))?;
+        let answer = graph.may_have_walk(craft, &scratch, |_, edge, _| CpTerms::action(edge));
+        let Some(answer) = optional(answer)? else {
+            return Ok(Verdict::Unknown);
+        };
         // `may_have_walk` can stop before it has computed all of these.
         let values = graph.node_count() * (usize::from(settings.max_cp()) + 1);
         stats.bound_values = stats.bound_values.saturating_add(values);
