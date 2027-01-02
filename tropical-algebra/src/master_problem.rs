@@ -1,48 +1,51 @@
-//! Exact prices for a growing set of cuts, by the dual simplex method.
+//! The master problem of Kelley's cutting-plane method, solved exactly by the dual simplex method.
 use super::{MaxPlus, Monomial};
 use std::{error::Error, fmt, num::TryFromIntError};
 
-/// The least `level` such that some nonnegative prices satisfy all constraints added so far.
+/// The least `objective` such that some nonnegative multipliers satisfy all cuts so far.
 ///
-/// The variables are `level`, the prices and the slack of each constraint. All are nonnegative. The
+/// The variables are `objective`, the multipliers and the slack of each cut. All are nonnegative. The
 /// free variables are zero at the current solution, and the others are affine functions of them.
 #[derive(Clone, Debug)]
-pub struct Simplex<const N: usize> {
+pub struct MasterProblem<const N: usize> {
     denominator: i64,
     free: Vec<usize>,
     /// For each variable, the coefficients of the free variables and then the constant.
     rows: Vec<Vec<i64>>,
 }
 
-/// The least level and the prices that attain it. All are over `denominator`, which is positive.
+/// The least objective and the multipliers that attain it. All are over `denominator`, which is
+/// positive.
 #[derive(Clone, Copy, Debug)]
-pub struct Solution<const N: usize> {
-    pub level: i64,
-    pub prices: [i64; N],
+pub struct MasterSolution<const N: usize> {
+    pub objective: i64,
+    pub multipliers: [i64; N],
     pub denominator: i64,
 }
 
-impl<const N: usize> Solution<N> {
-    fn value(&self, term: Monomial<N>) -> i128 {
-        let prices = self.prices.map(i128::from);
-        term.widen::<i128>().eval(prices, self.denominator.into()).0
+impl<const N: usize> MasterSolution<N> {
+    fn value(&self, cut: Monomial<N>) -> i128 {
+        let multipliers = self.multipliers.map(i128::from);
+        cut.widen::<i128>()
+            .eval(multipliers, self.denominator.into())
+            .0
     }
 
-    /// Whether the value of `term` is below the level at these prices.
-    pub fn is_slack(&self, term: Monomial<N>) -> bool {
-        self.value(term) < self.level.into()
+    /// Whether the value of an optimality cut is below the objective.
+    pub fn is_slack(&self, cut: Monomial<N>) -> bool {
+        self.value(cut) < self.objective.into()
     }
 
-    /// Whether `Simplex::forbid` would change these prices, because the value of `term` is positive.
-    pub fn is_positive(&self, term: Monomial<N>) -> bool {
-        self.value(term) > 0
+    /// Whether the value of a feasibility cut is positive, so adding it would change this solution.
+    pub fn violates(&self, cut: Monomial<N>) -> bool {
+        self.value(cut) > 0
     }
 }
 
-/// The variable `level`. The prices follow it.
-const LEVEL: usize = 0;
+/// The variable `objective`. The multipliers follow it.
+const OBJECTIVE: usize = 0;
 
-/// No prices satisfy the constraints, or the numbers became too large.
+/// No multipliers satisfy the cuts, or the numbers became too large.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unsolved;
 
@@ -50,7 +53,7 @@ impl fmt::Display for Unsolved {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "no prices satisfy the constraints, or a number is too large"
+            "no multipliers satisfy the cuts, or a number is too large"
         )
     }
 }
@@ -63,13 +66,13 @@ impl From<TryFromIntError> for Unsolved {
     }
 }
 
-impl<const N: usize> Default for Simplex<N> {
+impl<const N: usize> Default for MasterProblem<N> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<const N: usize> Simplex<N> {
+impl<const N: usize> MasterProblem<N> {
     /// The column of the constants. The columns before it are in the order of `free`.
     const CONSTANT: usize = N + 1;
 
@@ -82,56 +85,54 @@ impl<const N: usize> Simplex<N> {
         }
     }
 
-    pub fn solution(&self) -> Solution<N> {
-        Solution {
-            level: self.rows[LEVEL][Self::CONSTANT],
-            prices: std::array::from_fn(|i| self.rows[LEVEL + 1 + i][Self::CONSTANT]),
+    pub fn solution(&self) -> MasterSolution<N> {
+        MasterSolution {
+            objective: self.rows[OBJECTIVE][Self::CONSTANT],
+            multipliers: std::array::from_fn(|i| self.rows[OBJECTIVE + 1 + i][Self::CONSTANT]),
             denominator: self.denominator,
         }
     }
 
-    /// Require that the value of `term` is at most the level. After an error, the simplex must not
-    /// be used again.
-    pub fn bound(&mut self, term: Monomial<N>) -> Result<(), Unsolved> {
-        self.require(1, term)
+    /// Require that the value of `walk` is at most the objective.
+    pub fn with_optimality_cut(self, walk: Monomial<N>) -> Result<Self, Unsolved> {
+        self.with_cut(1, walk)
     }
 
-    /// Require that the value of `term` is not positive. After an error, the simplex must not be
-    /// used again.
-    pub fn forbid(&mut self, term: Monomial<N>) -> Result<(), Unsolved> {
-        self.require(0, term)
+    /// Require that the value of `cycle` is not positive.
+    pub fn with_feasibility_cut(self, cycle: Monomial<N>) -> Result<Self, Unsolved> {
+        self.with_cut(0, cycle)
     }
 
-    /// Require that the value of `term` is at most `coefficient` times the level.
-    fn require(&mut self, coefficient: i128, term: Monomial<N>) -> Result<(), Unsolved> {
+    /// Require that the value of `cut` is at most `coefficient` times the objective.
+    fn with_cut(mut self, coefficient: i128, cut: Monomial<N>) -> Result<Self, Unsolved> {
         let slack = |j| {
             let constant = if j == Self::CONSTANT {
                 self.denominator
             } else {
                 0
             };
-            let prices = std::array::from_fn(|i| i128::from(self.rows[LEVEL + 1 + i][j]));
-            let MaxPlus(value) = term.widen::<i128>().eval(prices, constant.into());
-            i64::try_from(coefficient * i128::from(self.rows[LEVEL][j]) - value)
+            let multipliers = std::array::from_fn(|i| i128::from(self.rows[OBJECTIVE + 1 + i][j]));
+            let MaxPlus(value) = cut.widen::<i128>().eval(multipliers, constant.into());
+            i64::try_from(coefficient * i128::from(self.rows[OBJECTIVE][j]) - value)
         };
         let slack = (0..N + 2).map(slack).collect::<Result<_, _>>()?;
         self.rows.push(slack);
         // Bland's rule prevents cycles: always take the first candidate.
         while let Some(leaving) = self.rows.iter().position(|row| row[Self::CONSTANT] < 0) {
-            let (row, level) = (&self.rows[leaving], &self.rows[LEVEL]);
-            // Choose the free variable that raises the level least.
+            let (row, objective) = (&self.rows[leaving], &self.rows[OBJECTIVE]);
+            // Choose the free variable that raises the objective least.
             let product = |a: i64, b: i64| i128::from(a) * i128::from(b);
             let entering = (0..Self::CONSTANT)
                 .filter(|&j| row[j] > 0)
                 .min_by(|&a, &b| {
-                    product(level[a], row[b])
-                        .cmp(&product(level[b], row[a]))
+                    product(objective[a], row[b])
+                        .cmp(&product(objective[b], row[a]))
                         .then(self.free[a].cmp(&self.free[b]))
                 })
                 .ok_or(Unsolved)?;
             self.pivot(leaving, entering)?;
         }
-        Ok(())
+        Ok(self)
     }
 
     /// Make the variable `leaving` free in place of the one in `column`.

@@ -88,7 +88,7 @@ fn a_required_quality_out_of_reach_has_no_solution() {
         s.allow_non_max_quality_solutions = !strict;
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let requirement = Requirement::select(&s.simulator_settings);
-        let bound = RewardInSteps::without_contour(&context, requirement);
+        let bound = LagrangianBound::without_contour(&context, requirement);
         for error in [bound.err(), shortest_at_max_quality(&context).err()] {
             match error {
                 Some(NoAnswer::GaveUp(Reason::MaxQualityOutOfReach)) => assert!(solvable),
@@ -118,7 +118,7 @@ fn an_invalid_recurrence_is_reported() {
 fn an_exclusion_for_a_lowered_budget_is_not_an_answer() {
     // 150 uses of Basic Synthesis finish the craft, but the lowered durability allows fewer.
     // Without Groundwork, no length that Horizon tries has enough progress even for free, so
-    // `RewardInSteps::build` would stop before `BuffClasses` checks max quality.
+    // `LagrangianBound::build` would stop before `BuffClasses` checks max quality.
     let mut s = settings(&[Action::BasicSynthesis, Action::Groundwork]);
     s.allow_non_max_quality_solutions = false;
     let sim = &mut s.simulator_settings;
@@ -210,14 +210,14 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     s.simulator_settings.max_cp = 200;
     let stop = AtomicFlag::new();
     let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut bound = RewardInSteps::without_contour(&context, Requirement::Quality).unwrap();
+    let mut bound = LagrangianBound::without_contour(&context, Requirement::Quality).unwrap();
     let estimate = context.estimate_quality_table().unwrap();
     let CellUpdates(work) = estimate.expect("a table should fit").work;
     let enough = work.div_ceil(UPDATES_PER_LABEL);
     assert!(enough > 1);
-    let is_due = |bound: &mut RewardInSteps, expanded_labels| {
+    let is_due = |bound: &mut LagrangianBound, expanded_labels| {
         let layers = bound.prepare(&context, 5.try_into().unwrap()).unwrap();
-        let layer = layers.current();
+        let layer = layers.layer_bound();
         let work = CellUpdates::for_labels(expanded_labels).saturating_add(layer.spent_work());
         quality_bound_is_due(&context, layer.layer_size(), work).unwrap()
     };
@@ -225,9 +225,9 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     assert!(is_due(&mut bound, enough));
     // The tables that `check_length` adds count too. The best prices for a longer length are not
     // those that `build` chose.
-    let length = (bound.candidate_lengths.start() + 4).try_into().unwrap();
+    let length = (bound.first_length() + 4).try_into().unwrap();
     bound
-        .check_length(&context, length, CellUpdates(u64::MAX))
+        .run_cutting_planes(&context, length, CellUpdates(u64::MAX))
         .unwrap();
     assert!(is_due(&mut bound, enough - 1));
 }
@@ -258,7 +258,7 @@ fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wid
     let timing = |context: SolveContext<'_>, expanded| {
         let settings = HorizonSettings::new(context.settings());
         let requirement = Requirement::select(&s.simulator_settings);
-        let bound = RewardInSteps::without_contour(&context, requirement).unwrap();
+        let bound = LagrangianBound::without_contour(&context, requirement).unwrap();
         let mut solver = HorizonSolver::new(&context, settings, bound, None);
         let previous = LabelCounts {
             expanded,
@@ -266,7 +266,7 @@ fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wid
             two_fewer: expanded / 100,
         };
         assert!(!previous.stalled());
-        let first = NonZeroU8::new(*solver.bound.candidate_lengths.start()).unwrap();
+        let first = NonZeroU8::new(solver.bound.first_length()).unwrap();
         let timing = solver.bound_timing(first, Some(previous)).unwrap();
         if timing == BoundTiming::Now {
             let bound = solver.build_quality_bound().unwrap();

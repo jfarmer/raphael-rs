@@ -1,7 +1,7 @@
-//! A graph for tables that count steps. What a step is worth can differ from table to table, so each
-//! edge keeps the `ResourceChange` of every step that it stands for.
+//! The graph of the subproblems. The reduced reward of a step differs between them, so each edge keeps
+//! the `ResourceChange` of every step that it stands for.
 use super::{
-    prices::Prices,
+    multipliers::Multipliers,
     state::{Requirement, ResourceChange, Terms},
 };
 use crate::tropical::{
@@ -109,7 +109,7 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
         });
         changes.push((index as u32, ResourceChange::new(step, terms)));
     });
-    // `BuffClasses` looks at the changes in the order of the actions.
+    // `StateSpaceRelaxation` looks at the changes in the order of the actions.
     changes.sort_by_key(|&(edge, _)| edge);
     changes.dedup();
     let mut found = changes.chunk_by(|(a, _), (b, _)| a == b);
@@ -181,7 +181,7 @@ pub(super) struct TemplateGraph {
     pub(super) graph: Graph<Template, Edge>,
     pub(super) changes: Buffer<ResourceChange>,
     pub(super) exact: Shape<Template, Edge>,
-    /// A state without Waste Not has every move at the same price, so its value bounds both.
+    /// A state without Waste Not has every move at the same multipliers, so its value bounds both.
     pub(super) free_durability: Shape<Template, Edge>,
     /// The memory of these fields without the `NodeMap`.
     pub(super) bytes: usize,
@@ -199,7 +199,7 @@ impl TemplateGraph {
         let model = Model::new(settings, requirement);
         let demand = u16::try_from(model.terms.missing_at_start(sim).demand)
             .map_err(|_| Refusal::TooLarge)?;
-        // A wait pays for these. `Prices::perfection` counts what Trained Perfection saves.
+        // A wait pays for these. `Multipliers::value_of_perfection` counts what Trained Perfection saves.
         let paid = [
             Action::Observe,
             Action::MasterMend,
@@ -244,8 +244,8 @@ impl TemplateGraph {
         })
     }
 
-    pub(super) fn for_prices(&self, price: Prices) -> &Shape<Template, Edge> {
-        if price.durability == 0 {
+    pub(super) fn shape_for(&self, multipliers: Multipliers) -> &Shape<Template, Edge> {
+        if multipliers.durability_is_free() {
             &self.free_durability
         } else {
             &self.exact
@@ -294,8 +294,8 @@ pub(super) struct Places {
 
 impl Places {
     #[inline]
-    pub(super) fn for_prices(self, price: Prices) -> Place {
-        if price.durability == 0 {
+    pub(super) fn place_for(self, multipliers: Multipliers) -> Place {
+        if multipliers.durability_is_free() {
             self.free_durability
         } else {
             self.exact

@@ -2,11 +2,10 @@
 use super::{
     AtLength, BoundTiming, HorizonSolver, LabelCounts, NoAnswer,
     expand::{CHUNK, Expansion, PART, into_parts},
+    lagrangian_bound::{Requirement, SolvedLengths, optional},
     pareto_front::Label,
     progress_bound::{ProgressGraph, ProgressInSteps},
-    quality_bound_is_due,
-    reward_in_steps::{RemainingLayers, Requirement, optional},
-    search_work,
+    quality_bound_is_due, search_work,
     settings::HorizonSettings,
 };
 use crate::{
@@ -31,7 +30,7 @@ pub(super) struct FixedLength<'a> {
     context: &'a SolveContext<'a>,
     settings: HorizonSettings,
     timing: BoundTiming,
-    layers: RemainingLayers<'a>,
+    solved_lengths: SolvedLengths<'a>,
     progress_graph: &'a mut Option<ProgressGraph>,
     progress_bound: &'a OnceCell<Option<ProgressInSteps>>,
     frontier: Frontier,
@@ -54,7 +53,7 @@ impl<'a> FixedLength<'a> {
         solver: &'a mut HorizonSolver<'_>,
         steps: NonZeroU8,
     ) -> Result<Self, NoAnswer> {
-        let layers = (solver.bound).prepare(solver.context, steps)?;
+        let solved_lengths = (solver.bound).prepare(solver.context, steps)?;
         let frontier = Frontier::new(solver.settings, solver.context.memory())?;
         solver.context.count_generated(1);
         Ok(Self {
@@ -62,7 +61,7 @@ impl<'a> FixedLength<'a> {
             context: solver.context,
             settings: solver.settings,
             timing: solver.timing,
-            layers,
+            solved_lengths,
             progress_graph: &mut solver.progress_graph,
             progress_bound: &solver.progress_bound,
             frontier,
@@ -70,13 +69,13 @@ impl<'a> FixedLength<'a> {
     }
 
     pub(super) fn set_steps_left(&mut self, steps_left: NonZeroU8) {
-        self.layers.steps_left = steps_left;
+        self.solved_lengths.shorten_to(steps_left);
     }
 
     pub(super) fn make_room_for_next_layer(&mut self, fastest: Option<Label>) {
-        let refill_is_cheap = self.layers.price_bytes() < self.frontier.written_bytes;
+        let refill_is_cheap = self.solved_lengths.bytes() < self.frontier.written_bytes;
         if refill_is_cheap {
-            self.layers.drop_unused_lengths();
+            self.solved_lengths.free_unused_lengths();
         }
         while self.context.memory().left() + self.frontier.pending.bytes_freed_by_advance()
             < self.frontier.next_layer_bytes()
@@ -99,7 +98,7 @@ impl<'a> FixedLength<'a> {
     }
 
     pub(super) fn needs_progress_bound(&self, parts: &[Buffer<Label>]) -> bool {
-        let bound = self.layers.current();
+        let bound = self.solved_lengths.layer_bound();
         bound.requirement() == Requirement::Quality
             && self.context.expanded_labels() + count(parts) > 4 * bound.layer_size()
     }
@@ -141,7 +140,7 @@ impl<'a> FixedLength<'a> {
         })?;
         let expansion = Expansion {
             settings: self.settings,
-            bound: self.layers.current(),
+            bound: self.solved_lengths.layer_bound(),
             quality_bound,
             progress_bound,
         };
@@ -194,15 +193,15 @@ impl<'a> FixedLength<'a> {
     }
 
     fn free_memory(&mut self, fastest: Option<Label>) -> Result<(), OutOfMemory> {
-        (self.layers.free_least_useful())
-            .or_else(|OutOfMemory| self.frontier.free_slower(fastest))
-            .or_else(|OutOfMemory| {
-                (self.frontier.pending).prune_once(self.settings.waste_not_rule())
-            })
+        (self
+            .solved_lengths
+            .free_unused_lengths_or_oldest_subproblem())
+        .or_else(|OutOfMemory| self.frontier.free_slower(fastest))
+        .or_else(|OutOfMemory| (self.frontier.pending).prune_once(self.settings.waste_not_rule()))
     }
 
     pub(super) fn needs_quality_bound(&self) -> Result<bool, SolverException> {
-        let bound = self.layers.current();
+        let bound = self.solved_lengths.layer_bound();
         let work = search_work(self.context).saturating_add(bound.spent_work());
         Ok(self.frontier.pending.exceeds_limit()
             || self.timing == BoundTiming::AfterEqualWork

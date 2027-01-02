@@ -2,11 +2,11 @@
 //! actions are legal, and the bounds can only rule out macros. If Horizon gives up at a length,
 //! Contour solves the whole craft from the start.
 mod expand;
+mod lagrangian_bound;
 mod length;
 mod no_answer;
 mod pareto_front;
 mod progress_bound;
-pub(super) mod reward_in_steps;
 mod settings;
 
 use super::{
@@ -18,10 +18,10 @@ use super::{
 use crate::{SolverException, actions::FULL_SEARCH_ACTIONS, utils::ScopedTimer};
 
 use dp_tables::{BuildError, Graph, Recurrence, Transition, done_if};
+use lagrangian_bound::{Edge, LagrangianBound, Requirement};
 use length::FixedLength;
 pub(super) use no_answer::{NoAnswer, Reason};
 use progress_bound::{ProgressGraph, ProgressInSteps};
-use reward_in_steps::{Edge, Requirement, RewardInSteps};
 use settings::HorizonSettings;
 use std::cell::OnceCell;
 use std::num::NonZeroU8;
@@ -38,15 +38,15 @@ pub(super) fn shortest_at_max_quality(context: &SolveContext<'_>) -> Result<Solu
     let craft = context.settings();
     let settings = HorizonSettings::new(craft);
     let requirement = Requirement::select(&craft.simulator_settings);
-    let bound = build_price_bound(context, settings, requirement);
+    let bound = build_bound(context, settings, requirement);
     let may_lack_progress = match &bound {
-        Ok(bound) => *bound.candidate_lengths.start() > DEFAULT_HORIZON,
+        Ok(bound) => bound.first_length() > DEFAULT_HORIZON,
         Err(NoAnswer::GaveUp(_)) => true,
         Err(NoAnswer::Failed(_)) => false,
     };
     let progress_graph = if requirement == Requirement::Quality && may_lack_progress {
         let graph = ProgressGraph::explore(craft, context.memory(), context.stop());
-        reward_in_steps::optional(graph)?
+        lagrangian_bound::optional(graph)?
     } else {
         None
     };
@@ -58,27 +58,29 @@ pub(super) fn shortest_at_max_quality(context: &SolveContext<'_>) -> Result<Solu
     HorizonSolver::new(context, settings, bound?, progress_graph).solve()
 }
 
-fn build_price_bound(
+fn build_bound(
     context: &SolveContext<'_>,
     settings: HorizonSettings,
     requirement: Requirement,
-) -> Result<RewardInSteps, NoAnswer> {
+) -> Result<LagrangianBound, NoAnswer> {
     let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
     let is_contour_cheaper = |work| {
         Ok(settings.allow_non_max_quality_solutions
             && (context.estimate_quality_table()?).is_some_and(|estimate| estimate.work <= work))
     };
-    RewardInSteps::build(context, settings, requirement, is_contour_cheaper).inspect_err(|error| {
-        if let NoAnswer::GaveUp(Reason::NoTable(BuildError::Invalid(invalid))) = error {
-            report_invalid(*invalid);
-        }
-    })
+    LagrangianBound::build(context, settings, requirement, is_contour_cheaper).inspect_err(
+        |error| {
+            if let NoAnswer::GaveUp(Reason::NoTable(BuildError::Invalid(invalid))) = error {
+                report_invalid(*invalid);
+            }
+        },
+    )
 }
 
 struct HorizonSolver<'a> {
     context: &'a SolveContext<'a>,
     settings: HorizonSettings,
-    bound: RewardInSteps,
+    bound: LagrangianBound,
     timing: BoundTiming,
     progress_graph: Option<ProgressGraph>,
     progress_bound: OnceCell<Option<ProgressInSteps>>,
@@ -88,7 +90,7 @@ impl<'a> HorizonSolver<'a> {
     fn new(
         context: &'a SolveContext<'a>,
         settings: HorizonSettings,
-        bound: RewardInSteps,
+        bound: LagrangianBound,
         progress_graph: Option<ProgressGraph>,
     ) -> Self {
         Self {
@@ -141,7 +143,7 @@ impl<'a> HorizonSolver<'a> {
         if !self.settings.allow_non_max_quality_solutions {
             return Ok(BoundTiming::AfterEqualWork);
         }
-        if self.bound.contour_is_cheaper || previous.is_some_and(LabelCounts::stalled) {
+        if self.bound.contour_is_cheaper() || previous.is_some_and(LabelCounts::stalled) {
             return Ok(BoundTiming::Now);
         }
         if self.timing != BoundTiming::Undecided || !self.length_is_expensive(steps, previous)? {
@@ -164,7 +166,7 @@ impl<'a> HorizonSolver<'a> {
         previous: Option<LabelCounts>,
     ) -> Result<bool, SolverException> {
         const MISSES: u8 = 4;
-        let first = *self.bound.candidate_lengths.start();
+        let first = self.bound.first_length();
         Ok(steps.get() - first >= MISSES
             || self.context.expanded_labels() > self.bound.layer_size()
             || match previous {
@@ -177,13 +179,13 @@ impl<'a> HorizonSolver<'a> {
     }
 
     fn build_quality_bound(&mut self) -> Result<&'a QualityBound, SolverException> {
-        let free = || self.bound.free_least_useful();
+        let free = || self.bound.free_oldest_subproblem();
         self.context.build_quality_bound(free)
     }
 
     fn check_length(&mut self, steps: NonZeroU8) -> Result<Verdict, SolverException> {
         self.bound
-            .check_length(self.context, steps, search_work(self.context))
+            .run_cutting_planes(self.context, steps, search_work(self.context))
     }
 
     fn fastest_finish(&mut self, steps: NonZeroU8) -> Result<AtLength, NoAnswer> {

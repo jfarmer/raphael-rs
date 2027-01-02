@@ -4,7 +4,7 @@ use crate::{
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     tropical::{
         horizon::{
-            reward_in_steps::{
+            lagrangian_bound::{
                 Requirement,
                 template_graph::{self, tests::graph},
             },
@@ -50,10 +50,10 @@ fn random_settings(rng: &mut StdRng) -> SolverSettings {
     s
 }
 
-/// Whether `BuffClasses` excludes the progress and the quality of `s`.
+/// Whether `StateSpaceRelaxation` excludes the progress and the quality of `s`.
 fn excluded(s: SolverSettings, requirement: Requirement) -> bool {
     let g = graph(s, requirement);
-    let proof = BuffClasses::new(&g).prove_max_quality_unreachable(&AtomicFlag::new());
+    let proof = StateSpaceRelaxation::new(&g).prove_max_quality_unreachable(&AtomicFlag::new());
     proof.unwrap().is_some()
 }
 
@@ -136,7 +136,7 @@ fn an_interrupted_check_excludes_nothing() {
     let stop = AtomicFlag::new();
     stop.set();
     assert_eq!(
-        BuffClasses::new(&g).prove_max_quality_unreachable(&stop),
+        StateSpaceRelaxation::new(&g).prove_max_quality_unreachable(&stop),
         Err(SolverException::Interrupted)
     );
 }
@@ -155,10 +155,13 @@ fn adversarial_mode_has_the_moves_of_normal_mode() {
             let g = graph(s, requirement);
             pairs += template_graph::tests::pairs(&g);
             let keys = Partition::new(&g).keys;
-            let moves = BuffClasses::new(&g).moves.into_iter().map(|moves| {
-                let moves = moves.into_iter().map(|m| (keys[m.child], m.term));
-                moves.collect::<Vec<_>>()
-            });
+            let moves = StateSpaceRelaxation::new(&g)
+                .moves
+                .into_iter()
+                .map(|moves| {
+                    let moves = moves.into_iter().map(|m| (keys[m.child], m.change));
+                    moves.collect::<Vec<_>>()
+                });
             std::iter::zip(keys.clone(), moves).collect::<FxHashMap<_, _>>()
         });
         assert_eq!(normal.len(), adversarial.len());
@@ -177,33 +180,35 @@ fn fewer_moves_do_not_lower_the_value() {
     let (mut finite, mut fewer) = (0, 0);
     for _ in 0..40 {
         let g = graph(random_settings(&mut rng), Requirement::Progress);
-        let kept = BuffClasses::new(&g);
+        let kept = StateSpaceRelaxation::new(&g);
         let partition = Partition::new(&g);
         let moves = partition.moves().into_iter().map(Iterator::collect);
         let moves = moves.collect();
-        let all = BuffClasses { graph: &g, moves };
-        let count = |classes: &BuffClasses| classes.moves.iter().map(Vec::len).sum::<usize>();
+        let all = StateSpaceRelaxation { graph: &g, moves };
+        let count =
+            |classes: &StateSpaceRelaxation| classes.moves.iter().map(Vec::len).sum::<usize>();
         fewer += usize::from(count(&kept) < count(&all));
         for _ in 0..8 {
             // CP, durability, gain, three charges and three buffs.
             let highest = [90, 900, 60, 3000, 3000, 3000, 900, 300, 300];
-            let prices = ClassPrices {
+            let multipliers = ExactMultipliers {
                 values: highest.map(|highest| rng.random_range(0..=highest)),
                 denominator: 3,
             };
-            let [expected, value] = [&all, &kept].map(|c| match c.value(&prices).unwrap() {
-                Value::Finite(value, walk) => {
-                    assert_eq!(value, prices.value(walk).unwrap());
-                    Some(value)
-                }
-                Value::Unbounded(walks) => {
-                    assert!(!walks.is_empty());
-                    for walk in walks {
-                        assert!(prices.value(walk).unwrap() > 0);
+            let [expected, value] =
+                [&all, &kept].map(|c| match c.solve_subproblem(&multipliers).unwrap() {
+                    LongestWalk::Finite { value, walk } => {
+                        assert_eq!(value, multipliers.value(walk).unwrap());
+                        Some(value)
                     }
-                    None
-                }
-            });
+                    LongestWalk::Unbounded { cycles } => {
+                        assert!(!cycles.is_empty());
+                        for walk in cycles {
+                            assert!(multipliers.value(walk).unwrap() > 0);
+                        }
+                        None
+                    }
+                });
             // An unbounded value is above every other one.
             let above = value.is_none_or(|value| expected.is_some_and(|e| value >= e));
             assert!(above, "{value:?} {expected:?}");
@@ -214,56 +219,76 @@ fn fewer_moves_do_not_lower_the_value() {
 }
 
 #[test]
-fn a_loop_that_breaks_even_is_bounded() {
+fn a_cycle_that_breaks_even_is_bounded() {
     let g = graph(settings(&[]), Requirement::Progress);
     let gain = Move {
         child: 0,
-        term: Holdings::new(10, [0; 9]) / CP.powi(7),
+        change: Holdings::new(10, [0; 9]) / CP.powi(7),
     };
-    let classes = BuffClasses {
+    let classes = StateSpaceRelaxation {
         graph: &g,
         moves: vec![vec![gain]],
     };
-    let value = |price| {
-        let prices = ClassPrices::new([price, 0, 0, 0, 0, 0, 0, 0, 0], 7);
-        classes.value(&prices.unwrap()).unwrap()
+    let longest_walk = |cp| {
+        let multipliers = ExactMultipliers {
+            values: [cp, 0, 0, 0, 0, 0, 0, 0, 0],
+            denominator: 7,
+        };
+        classes.solve_subproblem(&multipliers).unwrap()
     };
-    assert!(matches!(value(10), Value::Finite(0, _)));
-    assert!(matches!(value(9), Value::Unbounded(walks) if walks == [gain.term]));
+    assert!(matches!(
+        longest_walk(10),
+        LongestWalk::Finite { value: 0, .. }
+    ));
+    assert!(
+        matches!(longest_walk(9), LongestWalk::Unbounded { cycles } if cycles == [gain.change])
+    );
 }
 
 #[test]
-fn every_loop_is_found_once() {
+fn every_cycle_is_found_once() {
     let to = |child, cp| {
-        let term = CP.powi(cp);
-        Some(Move { child, term })
+        let change = CP.powi(cp);
+        Some(Move { child, change })
     };
-    // Classes 0 and 4 lead to the loop of 1 and 2, and class 3 is a loop of its own.
+    // Classes 0 and 4 lead to the cycle of 1 and 2, and class 3 is a cycle of its own.
     let best = [to(1, 1), to(2, 2), to(1, 3), to(3, 4), to(2, 5), None];
-    assert_eq!(find_loops(&best).unwrap(), [CP.powi(5), CP.powi(4)]);
-    assert!(find_loops(&[to(1, 1), None]).unwrap().is_empty());
+    assert_eq!(find_cycles(&best).unwrap(), [CP.powi(5), CP.powi(4)]);
+    assert!(find_cycles(&[to(1, 1), None]).unwrap().is_empty());
 }
 
 #[test]
 fn numbers_that_do_not_fit_are_errors() {
     let limit = i64::from(u32::MAX);
-    assert!(ClassPrices::new([limit; 9], limit + 1).is_err());
-    assert!(ClassPrices::new([limit + 1; 9], limit).is_err());
-    let prices = ClassPrices::new([limit; 9], limit).unwrap();
+    for (multiplier, denominator) in [(limit, limit + 1), (limit + 1, limit)] {
+        let solution = MasterSolution {
+            objective: 0,
+            multipliers: [multiplier; 9],
+            denominator,
+        };
+        assert!(ExactMultipliers::in_lowest_terms(&solution).is_err());
+    }
+    let multipliers = ExactMultipliers {
+        values: [u32::MAX; 9],
+        denominator: u32::MAX,
+    };
     let g = graph(settings(&[]), Requirement::Progress);
     // Class 0 leads to class 1, which leads to class 2. The value of class 0 is the first sum
     // that does not fit.
-    for (coefficient, price_fits) in [(i32::MAX, true), (i32::MIN, false)] {
-        let term = Holdings::new(coefficient, [0; 9]);
-        assert!(prices.value(term).is_ok());
-        assert_eq!(prices.value(term * CP.powi(-1)).is_ok(), price_fits);
-        assert!(mul(term, term).is_err());
-        let to = |child| vec![Move { child, term }];
-        let classes = BuffClasses {
+    for (coefficient, sum_fits) in [(i32::MAX, true), (i32::MIN, false)] {
+        let change = Holdings::new(coefficient, [0; 9]);
+        assert!(multipliers.value(change).is_ok());
+        assert_eq!(multipliers.value(change * CP.powi(-1)).is_ok(), sum_fits);
+        assert!(mul(change, change).is_err());
+        let to = |child| vec![Move { child, change }];
+        let classes = StateSpaceRelaxation {
             graph: &g,
             moves: vec![to(1), to(2), Vec::new()],
         };
-        assert_eq!(classes.value(&prices).is_err(), coefficient > 0);
+        assert_eq!(
+            classes.solve_subproblem(&multipliers).is_err(),
+            coefficient > 0
+        );
     }
 }
 

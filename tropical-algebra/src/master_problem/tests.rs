@@ -2,11 +2,11 @@ use super::*;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, PartialOrd, Ord)]
-struct PriceCut {
+struct EnumeratedCut {
     q: i64,
     g: [i64; 4],
 }
-impl From<Monomial<4>> for PriceCut {
+impl From<Monomial<4>> for EnumeratedCut {
     fn from(term: Monomial<4>) -> Self {
         Self {
             q: i64::from(term.coefficient),
@@ -14,7 +14,7 @@ impl From<Monomial<4>> for PriceCut {
         }
     }
 }
-impl PriceCut {
+impl EnumeratedCut {
     fn minus(self, b: Self) -> Self {
         Self {
             q: self.q - b.q,
@@ -42,15 +42,15 @@ fn cross(a: [i64; 4], b: [i64; 4], c: [i64; 4]) -> [i64; 4] {
     ]
 }
 
-/// Solves the same problem as `Simplex` by trying all vertices.
+/// Solves the same problem as `MasterProblem` by trying all vertices.
 struct Enumeration {
     // Require each inequality g·p <= 0.
-    inequalities: Vec<PriceCut>,
+    inequalities: Vec<EnumeratedCut>,
 }
 impl Enumeration {
     // Minimize max(0, max(cuts)). Inside the cell of one active cut this
     // objective is affine. Four independent planes define a vertex.
-    fn lower(&self, cuts: &[PriceCut]) -> (i64, i64) {
+    fn lower(&self, cuts: &[EnumeratedCut]) -> (i64, i64) {
         let mut best = (i64::MAX, 1);
         let mut faces = self.inequalities.clone();
         for &c in cuts {
@@ -108,55 +108,56 @@ impl Enumeration {
 }
 
 #[test]
-fn the_level_matches_an_enumeration_of_all_vertices() {
+fn the_objective_matches_an_enumeration_of_all_vertices() {
     let mut rng = StdRng::seed_from_u64(0);
     let mut positive = 0;
     for _ in 0..2000 {
         let mut domain = Enumeration {
             inequalities: (0..4)
-                .map(|i| PriceCut::from(Monomial::variable(i).powi(-1)))
+                .map(|i| EnumeratedCut::from(Monomial::variable(i).powi(-1)))
                 .collect(),
         };
-        let mut simplex = Simplex::<4>::new();
-        let mut cuts = vec![PriceCut::default()];
+        let mut master = MasterProblem::<4>::new();
+        let mut cuts = vec![EnumeratedCut::default()];
         for _ in 0..rng.random_range(1..=8) {
             let powers = std::array::from_fn(|_| rng.random_range(-9..=9));
             if rng.random_bool(0.5) {
-                // Prices of zero satisfy a constraint without a reward.
+                // Multipliers of zero satisfy a cut without a reward.
                 let walk = Monomial::new(0, powers);
-                simplex.forbid(walk).unwrap();
+                master = master.with_feasibility_cut(walk).unwrap();
                 domain.inequalities.push(walk.into());
             } else {
                 let cut = Monomial::new(rng.random_range(-20..=50), powers);
-                simplex.bound(cut).unwrap();
+                master = master.with_optimality_cut(cut).unwrap();
                 cuts.push(cut.into());
             }
-            let Solution {
-                level,
-                prices,
+            let MasterSolution {
+                objective,
+                multipliers,
                 denominator,
-            } = simplex.solution();
-            assert!(prices.iter().all(|&price| price >= 0));
+            } = master.solution();
+            assert!(multipliers.iter().all(|&multiplier| multiplier >= 0));
             assert!(
                 domain
                     .inequalities
                     .iter()
-                    .all(|l| l.eval(prices, denominator) <= 0)
+                    .all(|l| l.eval(multipliers, denominator) <= 0)
             );
             assert!(
                 cuts.iter()
-                    .all(|cut| cut.eval(prices, denominator) <= level)
+                    .all(|cut| cut.eval(multipliers, denominator) <= objective)
             );
             let (expected, scale) = domain.lower(&cuts);
-            assert_eq!(level * scale, expected * denominator);
-            positive += usize::from(level > 0);
+            assert_eq!(objective * scale, expected * denominator);
+            positive += usize::from(objective > 0);
         }
     }
     assert!(positive > 1000, "{positive}");
 }
 
 #[test]
-fn a_loop_that_gains_for_nothing_has_no_prices() {
-    let mut simplex = Simplex::<2>::new();
-    assert_eq!(simplex.forbid(Monomial::new(1, [0, 1])), Err(Unsolved));
+fn a_cycle_that_gains_for_nothing_has_no_multipliers() {
+    let gain = Monomial::new(1, [0, 1]);
+    let master = MasterProblem::<2>::new().with_feasibility_cut(gain);
+    assert_eq!(master.err(), Some(Unsolved));
 }

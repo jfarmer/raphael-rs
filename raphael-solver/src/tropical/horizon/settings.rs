@@ -1,5 +1,5 @@
 use super::{
-    CheckedSettings, CraftSettings, MAX_HORIZON, NoAnswer, Reason, reward_in_steps::Impossible,
+    CheckedSettings, CraftSettings, MAX_HORIZON, NoAnswer, Reason, lagrangian_bound::Unreachable,
 };
 use crate::SolverException;
 use raphael_sim::{Action, Settings};
@@ -59,7 +59,7 @@ impl HorizonSettings {
         WasteNotRule::new(&self.simulator_settings)
     }
 
-    pub(super) fn no_answer(self, _: Impossible) -> NoAnswer {
+    pub(super) fn no_answer(self, _: Unreachable) -> NoAnswer {
         match self.budget {
             Budget::Full if self.required_quality() == self.max_quality() => {
                 SolverException::NoSolution.into()

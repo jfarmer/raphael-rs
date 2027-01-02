@@ -1,10 +1,10 @@
-//! An upper bound on the reward over all lengths, from prices alone.
+//! An upper bound on the reward over all lengths, by the cutting-plane method on merged states.
 //!
 //! States that differ only in the turns left of Waste Not, Innovation or Veneration, or only in
 //! whether Poor can hit, form a class. A class has the moves of all its states, so every legal
-//! macro is a walk through the classes, apart from repairs. The term of a move is what a state
+//! macro is a walk through the classes, apart from repairs. The change of a move is what a state
 //! holds after it divided by what it held before. Unused resources have nonnegative value, so the
-//! value at any prices is an upper bound.
+//! longest walk at any multipliers at which no repair gains anything is an upper bound.
 use super::{
     state::{Missing, ResourceChange, budget},
     template_graph::{AFTER_NORMAL, TemplateGraph},
@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tropical_algebra::{
     Monomial,
-    simplex::{Simplex, Solution, Unsolved},
+    master_problem::{MasterProblem, MasterSolution, Unsolved},
 };
 
 /// The coefficient is the reward. The variables are in the order of the constants below.
@@ -41,7 +41,7 @@ const VENERATION: Holdings = Holdings::variable(8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Move {
     child: usize,
-    term: Holdings,
+    change: Holdings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,7 +139,7 @@ impl<'a> Partition<'a> {
                     let turns = before * child.turns;
                     edge.changes(changes).iter().map(move |change| Move {
                         child: child.class,
-                        term: holdings(change, edge.toward_demand) * turns,
+                        change: holdings(change, edge.toward_demand) * turns,
                     })
                 })
             })
@@ -165,28 +165,29 @@ fn holdings(change: &ResourceChange, gain: u16) -> Holdings {
 
 /// With a `u32` denominator, the product with an `i32` always fits in an `i64`.
 #[derive(Clone, Copy)]
-struct ClassPrices {
+struct ExactMultipliers {
     values: [u32; 9],
     denominator: u32,
 }
 
-impl ClassPrices {
-    fn new(values: [i64; 9], denominator: i64) -> Result<Self, Unsolved> {
-        let mut prices = Self {
+impl ExactMultipliers {
+    fn in_lowest_terms(solution: &MasterSolution<9>) -> Result<Self, Unsolved> {
+        let common = (solution.multipliers.into_iter()).fold(solution.denominator, gcd);
+        let mut multipliers = Self {
             values: [0; 9],
-            denominator: u32::try_from(denominator)?,
+            denominator: u32::try_from(solution.denominator / common)?,
         };
-        for (price, value) in prices.values.iter_mut().zip(values) {
-            *price = u32::try_from(value)?;
+        for (value, numerator) in multipliers.values.iter_mut().zip(solution.multipliers) {
+            *value = u32::try_from(numerator / common)?;
         }
-        Ok(prices)
+        Ok(multipliers)
     }
 
-    /// The value of `term` times the denominator.
-    fn value(&self, term: Holdings) -> Result<i64, Unsolved> {
-        let mut value = i64::from(term.coefficient) * i64::from(self.denominator);
-        for (power, price) in term.powers.into_iter().zip(self.values) {
-            value = add(value, i64::from(power) * i64::from(price))?;
+    /// The value of `holdings` times the denominator.
+    fn value(&self, holdings: Holdings) -> Result<i64, Unsolved> {
+        let mut value = i64::from(holdings.coefficient) * i64::from(self.denominator);
+        for (power, multiplier) in holdings.powers.into_iter().zip(self.values) {
+            value = add(value, i64::from(power) * i64::from(multiplier))?;
         }
         Ok(value)
     }
@@ -200,29 +201,30 @@ fn mul(a: Holdings, b: Holdings) -> Result<Holdings, Unsolved> {
     a.checked_mul(b).ok_or(Unsolved)
 }
 
-/// A proof for macros of any length, with the settings of the graph.
+/// A proof that no macro of any length reaches max quality with the settings of the graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Impossible(());
+pub struct Unreachable(());
 
 /// On a small graph, starting threads takes longer than the work.
 const CLASSES_PER_TASK: usize = 256;
 
 /// The memory budget does not count the classes. `NODE_LIMIT` keeps them small.
-pub(super) struct BuffClasses<'a> {
+pub(super) struct StateSpaceRelaxation<'a> {
     graph: &'a TemplateGraph,
     moves: Vec<Vec<Move>>,
 }
 
-impl<'a> BuffClasses<'a> {
+impl<'a> StateSpaceRelaxation<'a> {
     pub(super) fn new(graph: &'a TemplateGraph) -> Self {
         let partition = Partition::new(graph);
         let keys = &partition.keys;
         let free = |child| Move {
             child,
-            term: Holdings::ONE,
+            change: Holdings::ONE,
         };
-        let dominates =
-            |a: &Move, b: &Move| keys[a.child].includes(keys[b.child]) && a.term.dominates(b.term);
+        let dominates = |a: &Move, b: &Move| {
+            keys[a.child].includes(keys[b.child]) && a.change.dominates(b.change)
+        };
         let keep = |(class, moves)| {
             let mut kept = Vec::new();
             // The nodes of a class have similar moves in the same order, so continue each search
@@ -262,8 +264,8 @@ impl<'a> BuffClasses<'a> {
     pub(super) fn prove_max_quality_unreachable(
         &self,
         stop: &AtomicFlag,
-    ) -> Result<Option<Impossible>, SolverException> {
-        // An error means that no prices satisfy the cuts or that a number does not fit. Neither
+    ) -> Result<Option<Unreachable>, SolverException> {
+        // An error means that no multipliers satisfy the cuts or that a number does not fit. Neither
         // excludes max quality.
         let proof = self.search(stop).unwrap_or(None);
         if proof.is_none() && stop.is_set() {
@@ -272,47 +274,42 @@ impl<'a> BuffClasses<'a> {
         Ok(proof)
     }
 
-    fn search(&self, stop: &AtomicFlag) -> Result<Option<Impossible>, Unsolved> {
+    fn search(&self, stop: &AtomicFlag) -> Result<Option<Unreachable>, Unsolved> {
         let model = &self.graph.model;
         let sim = &model.settings.simulator_settings;
         let Missing { demand, reward } = model.terms.missing_at_start(sim);
-        let mut cuts = Simplex::new();
-        // The graph has no moves for repairs, so `value` is an upper bound only if no repair gains
-        // anything at the prices.
+        let mut master = MasterProblem::new();
+        // The graph has no moves for repairs, so the dual function is an upper bound only if no repair
+        // gains anything at the multipliers.
         for repair in Repair::options(sim).into_iter().flatten() {
-            cuts.forbid(DURABILITY.powi(repair.units) / CP.powi(repair.cp))?;
+            let repair = DURABILITY.powi(repair.units) / CP.powi(repair.cp);
+            master = master.with_feasibility_cut(repair)?;
         }
         let start = start(sim) / GAIN.powi(demand);
-        // The cuts only propose prices. Only a result of `value` can exclude max quality.
         while !stop.is_set() {
-            let Solution {
-                level,
-                prices,
-                denominator,
-            } = cuts.solution();
-            let common = prices.into_iter().fold(denominator, gcd);
-            let prices = ClassPrices::new(prices.map(|x| x / common), denominator / common)?;
-            let target = i64::from(reward) * i64::from(prices.denominator);
-            // No prices give less than this level.
-            if level / common >= target {
+            let solution = master.solution();
+            let least = i128::from(reward) * i128::from(solution.denominator);
+            if i128::from(solution.objective) >= least {
                 return Ok(None);
             }
-            match self.value(&prices)? {
-                Value::Finite(value, walk) => {
-                    if add(value, prices.value(start)?)? < target {
-                        return Ok(Some(Impossible(())));
+            let multipliers = ExactMultipliers::in_lowest_terms(&solution)?;
+            match self.solve_subproblem(&multipliers)? {
+                LongestWalk::Finite { value, walk } => {
+                    let dual_function = add(value, multipliers.value(start)?)?;
+                    if dual_function < i64::from(reward) * i64::from(multipliers.denominator) {
+                        return Ok(Some(Unreachable(())));
                     }
-                    cuts.bound(mul(start, walk)?)?;
+                    master = master.with_optimality_cut(mul(start, walk)?)?;
                 }
-                Value::Unbounded(walks) => {
-                    for walk in walks {
+                LongestWalk::Unbounded { cycles } => {
+                    for cycle in cycles {
                         if stop.is_set() {
                             return Ok(None);
                         }
-                        // An earlier cut can already rule out this loop, and every cut makes the
+                        // An earlier cut can already rule out this cycle, and every cut makes the
                         // later ones slower.
-                        if cuts.solution().is_positive(walk) {
-                            cuts.forbid(walk)?;
+                        if master.solution().violates(cycle) {
+                            master = master.with_feasibility_cut(cycle)?;
                         }
                     }
                 }
@@ -321,13 +318,14 @@ impl<'a> BuffClasses<'a> {
         Ok(None)
     }
 
-    fn value(&self, prices: &ClassPrices) -> Result<Value, Unsolved> {
+    /// The longest walk from the first class, by value iteration.
+    fn solve_subproblem(&self, multipliers: &ExactMultipliers) -> Result<LongestWalk, Unsolved> {
         let weights = self
             .moves
             .par_iter()
             .with_min_len(CLASSES_PER_TASK)
             .map(|moves| {
-                let weigh = |m: &Move| Ok((m.child, prices.value(m.term)?));
+                let weigh = |m: &Move| Ok((m.child, multipliers.value(m.change)?));
                 moves.iter().map(weigh).collect()
             })
             .collect::<Result<Vec<Vec<(usize, i64)>>, Unsolved>>()?;
@@ -349,28 +347,37 @@ impl<'a> BuffClasses<'a> {
             if !changed {
                 break;
             }
-            let loops = find_loops(&best)?;
-            if !loops.is_empty() {
-                return Ok(Value::Unbounded(loops));
+            let cycles = find_cycles(&best)?;
+            if !cycles.is_empty() {
+                return Ok(LongestWalk::Unbounded { cycles });
             }
         }
         let (mut class, mut walk) = (0, Holdings::ONE);
         while let Some(m) = best[class] {
-            walk = mul(walk, m.term)?;
+            walk = mul(walk, m.change)?;
             class = m.child;
         }
-        Ok(Value::Finite(values[0], walk))
+        Ok(LongestWalk::Finite {
+            value: values[0],
+            walk,
+        })
     }
 }
 
-enum Value {
-    /// The value times the denominator of the prices, and the monomial of a walk that attains it.
-    Finite(i64, Holdings),
-    Unbounded(Vec<Holdings>),
+/// Without a limit on the steps, a cycle that gains value makes the walk unbounded.
+enum LongestWalk {
+    /// The value is times the denominator of the multipliers.
+    Finite {
+        value: i64,
+        walk: Holdings,
+    },
+    Unbounded {
+        cycles: Vec<Holdings>,
+    },
 }
 
-fn find_loops(best: &[Option<Move>]) -> Result<Vec<Holdings>, Unsolved> {
-    let mut loops = Vec::new();
+fn find_cycles(best: &[Option<Move>]) -> Result<Vec<Holdings>, Unsolved> {
+    let mut cycles = Vec::new();
     // For each class, the start of the walk that reached it first.
     let mut reached_from = vec![None; best.len()];
     for start in 0..best.len() {
@@ -379,22 +386,22 @@ fn find_loops(best: &[Option<Move>]) -> Result<Vec<Holdings>, Unsolved> {
             reached_from[end] = Some(start);
             end = best[end].map_or(end, |m| m.child);
         }
-        // An earlier walk has found the loop if it reached this class.
+        // An earlier walk has found the cycle if it reached this class.
         if reached_from[end] != Some(start) {
             continue;
         }
         let mut walk = Holdings::ONE;
         let mut class = end;
         while let Some(m) = best[class] {
-            walk = mul(walk, m.term)?;
+            walk = mul(walk, m.change)?;
             class = m.child;
             if class == end {
-                loops.push(walk);
+                cycles.push(walk);
                 break;
             }
         }
     }
-    Ok(loops)
+    Ok(cycles)
 }
 
 fn start(sim: &Settings) -> Holdings {

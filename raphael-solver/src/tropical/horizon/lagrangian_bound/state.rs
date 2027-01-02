@@ -1,4 +1,4 @@
-//! How a craft looks to the price tables, and what a state can still spend.
+//! How a craft looks to the subproblems, and what a state can still spend.
 use crate::tropical::{
     horizon::DEFAULT_HORIZON,
     polyfill::PERFECTION_UNITS,
@@ -65,7 +65,7 @@ impl Terms {
         }
     }
 
-    /// CP, durability and unused actions have prices, so a lookup adds what they are worth.
+    /// CP, durability and unused actions have multipliers, so a lookup adds what they are worth.
     pub fn reduce(self, craft: &Craft) -> ReducedState {
         let mut buffs = craft.buffs;
         let progress_left = craft.progress_left - self.muscle_memory(buffs);

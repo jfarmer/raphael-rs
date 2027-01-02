@@ -3,17 +3,16 @@ use crate::tropical::{
     CheckedSettings, ProgressReporter,
     bound_table::FrozenBound,
     horizon::{
-        pareto_front::Label,
-        reward_in_steps::{
-            price_table::{PriceTable, Root},
-            prices::{NO_WALK, PriceDomain, UNIT, tests::solution},
-            remaining_steps::Child,
-            state::{Missing, Term, optional_perfection},
+        lagrangian_bound::{
+            multipliers::{Cut, DualDomain, NO_WALK, UNIT, tests::solution},
+            state::{Missing, optional_perfection},
+            subproblem::{Root, Subproblem},
             template_graph::{
                 AFTER_NORMAL, Edge, UNRELIABLE_LEVELS,
                 tests::{graph, pairs},
             },
         },
+        pareto_front::Label,
     },
     shared_action::SharedAction,
     state_block::StateBlock,
@@ -29,7 +28,7 @@ use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use raphael_sim::{Action, ActionMask, Effects, SimulationState};
 use rustc_hash::FxHashMap;
 
-impl RewardInSteps {
+impl LagrangianBound {
     pub(in crate::tropical::horizon) fn without_contour(
         context: &SolveContext<'_>,
         requirement: Requirement,
@@ -39,13 +38,13 @@ impl RewardInSteps {
     }
 }
 
-fn build(g: &TemplateGraph, price: Prices, end: u8) -> PriceTable {
+fn solve(g: &TemplateGraph, multipliers: Multipliers, length: u8) -> Subproblem {
     let stop = AtomicFlag::new();
     let context =
         SolveContext::new(*g.model.settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut table = PriceTable::new(g, price).unwrap();
-    table.extend(&context, end).unwrap();
-    table
+    let mut subproblem = Subproblem::new(g, multipliers).unwrap();
+    subproblem.solve_to(&context, length).unwrap();
+    subproblem
 }
 
 fn craft_root(g: &TemplateGraph) -> Root {
@@ -60,12 +59,12 @@ fn craft_root(g: &TemplateGraph) -> Root {
 }
 
 /// The values of length `k` for every node and every demand.
-fn values(g: &TemplateGraph, table: &PriceTable, k: u8) -> Vec<i32> {
+fn values(g: &TemplateGraph, subproblem: &Subproblem, k: u8) -> Vec<i32> {
     let demands = 0..=craft_root(g).demand;
     let nodes = g.graph.nodes().map(|(node, _)| {
         let node = g.graph.find(node).unwrap();
-        let place = g.for_prices(table.price).place(node).unwrap();
-        let bounds = table.table.table().row(place, k.into());
+        let place = g.shape_for(subproblem.multipliers).place(node).unwrap();
+        let bounds = subproblem.table.table().row(place, k.into());
         demands
             .clone()
             .map(move |demand| bounds.bound(demand, NO_WALK))
@@ -73,24 +72,24 @@ fn values(g: &TemplateGraph, table: &PriceTable, k: u8) -> Vec<i32> {
     nodes.flatten().collect()
 }
 
-fn length_count(g: &TemplateGraph, table: &PriceTable) -> usize {
-    table.table.filled_cells() / g.for_prices(table.price).cells_per_budget()
+fn length_count(g: &TemplateGraph, subproblem: &Subproblem) -> usize {
+    subproblem.table.filled_cells() / g.shape_for(subproblem.multipliers).cells_per_budget()
 }
 
 #[test]
-fn price_plan_accounts_for_length_zero_and_keeps_the_last_table() {
-    assert!(PricePlan::new(30).is_none());
-    for (layers, tables, last) in [
+fn limits_account_for_length_zero_and_keep_the_last_subproblem() {
+    assert!(SubproblemLimits::for_lengths(30).is_none());
+    for (lengths, subproblems, last) in [
         (31, 1, 30),
         (50, 1, 49),
         (62, 2, 60),
         (93, 3, 45),
         (203, 6, 39),
     ] {
-        let plan = PricePlan::new(layers).unwrap();
-        assert_eq!(plan.table_limit(30), tables);
-        assert_eq!(plan.extended_horizon(tables), last);
-        assert!(plan.table_limit(last) >= (tables - 1).max(1));
+        let limits = SubproblemLimits::for_lengths(lengths).unwrap();
+        assert_eq!(limits.subproblems_at(30), subproblems);
+        assert_eq!(limits.horizon_with(subproblems), last);
+        assert!(limits.subproblems_at(last) >= (subproblems - 1).max(1));
     }
 }
 
@@ -107,45 +106,45 @@ fn continue_after_every_initial_length_is_excluded() {
     for progress in [120, 3600] {
         s.simulator_settings.max_progress = progress;
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let bound = RewardInSteps::without_contour(&context, Requirement::Progress).unwrap();
+        let bound = LagrangianBound::without_contour(&context, Requirement::Progress).unwrap();
         if progress == 120 {
-            assert_eq!(*bound.candidate_lengths.start(), 2);
+            assert_eq!(bound.first_length(), 2);
         } else {
             // Thirty Basic Syntheses leave no step for quality.
-            assert!(*bound.candidate_lengths.start() > DEFAULT_HORIZON);
+            assert!(bound.first_length() > DEFAULT_HORIZON);
             assert!(!bound.candidate_lengths.is_empty());
         }
     }
 }
 
 #[test]
-fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
+fn drop_the_oldest_subproblem_only_when_a_length_needs_its_memory() {
     let s = settings(&[Action::BasicSynthesis]);
     let g = graph(s, Requirement::Progress);
     let stop = AtomicFlag::new();
     let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let price = |cp| Prices {
-        cp,
-        ..Prices::default()
-    };
-    let mut price_tables = PriceTables::new(g, PricePlan::new(203).unwrap()).unwrap();
+    let multipliers = |cp| Multipliers::unchecked([cp, 0, 0, 0]);
+    let mut dual = LagrangianDual::new(g, SubproblemLimits::for_lengths(203).unwrap()).unwrap();
     for cp in 0..6 {
-        price_tables.add(price(cp)).unwrap();
+        dual.add_subproblem(multipliers(cp)).unwrap();
     }
-    // Six tables of 33 layers fit in 203 layers. Six of 34 do not.
+    // Six subproblems of 33 lengths fit in 203 lengths. Six of 34 do not.
     for (end, oldest) in [(30, 0), (32, 0), (33, 1), (39, 1), (40, 2)] {
-        price_tables.extend_to(&context, end).unwrap();
-        assert!(price_tables.tables.iter().map(|t| t.price.cp).eq(oldest..6));
-        for table in &price_tables.tables {
-            assert_eq!(
-                length_count(&price_tables.graph, table),
-                usize::from(end) + 1
-            );
+        dual.solve_subproblems_freeing_oldest(&context, end)
+            .unwrap();
+        assert!(
+            dual.subproblems
+                .iter()
+                .map(|t| t.multipliers)
+                .eq((oldest..6).map(multipliers))
+        );
+        for subproblem in &dual.subproblems {
+            assert_eq!(length_count(&dual.graph, subproblem), usize::from(end) + 1);
         }
     }
 }
 
-// `drop_unused_lengths` must keep every length that the layer reads, and `prepare` must fill the others
+// `free_unused_lengths` must keep every length that the layer reads, and `prepare` must fill the others
 // again.
 #[test]
 fn freed_lengths_do_not_change_the_bound() {
@@ -163,29 +162,29 @@ fn freed_lengths_do_not_change_the_bound() {
         s.simulator_settings.adversarial = adversarial;
         let sim = s.simulator_settings;
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut freed = RewardInSteps::without_contour(&context, requirement).unwrap();
-        let mut full = RewardInSteps::without_contour(&context, requirement).unwrap();
+        let mut freed = LagrangianBound::without_contour(&context, requirement).unwrap();
+        let mut full = LagrangianBound::without_contour(&context, requirement).unwrap();
         let (mut live, mut total) = (0, 0);
         for horizon in (14..=16).filter_map(NonZeroU8::new) {
             let mut expected = full.prepare(&context, horizon).unwrap();
             let mut layers = freed.prepare(&context, horizon).unwrap();
-            let [price_tables, all] = [&layers.bound.price_tables, &expected.bound.price_tables];
-            for (table, expected) in price_tables.tables.iter().zip(&all.tables) {
+            let [dual, all] = [&layers.bound.dual, &expected.bound.dual];
+            for (subproblem, expected) in dual.subproblems.iter().zip(&all.subproblems) {
                 for k in 0..horizon.get() {
                     let expected = values(&all.graph, expected, k);
-                    assert_eq!(values(&price_tables.graph, table, k), expected);
+                    assert_eq!(values(&dual.graph, subproblem, k), expected);
                 }
             }
             for steps_left in (1..=horizon.get()).rev().filter_map(NonZeroU8::new) {
-                expected.steps_left = steps_left;
-                let expected = expected.current();
-                layers.steps_left = steps_left;
-                layers.drop_unused_lengths();
-                let layer = layers.current();
-                let price_tables = &layer.bound.price_tables;
-                for table in &price_tables.tables {
+                expected.shorten_to(steps_left);
+                let expected = expected.layer_bound();
+                layers.shorten_to(steps_left);
+                layers.free_unused_lengths();
+                let layer = layers.layer_bound();
+                let dual = &layer.bound.dual;
+                for subproblem in &dual.subproblems {
                     assert_eq!(
-                        length_count(&price_tables.graph, table),
+                        length_count(&dual.graph, subproblem),
                         steps_left.get().into()
                     );
                 }
@@ -215,40 +214,40 @@ fn freed_lengths_do_not_change_the_bound() {
 }
 
 #[test]
-fn unread_lengths_are_freed_before_a_table() {
+fn unused_lengths_are_freed_before_a_subproblem() {
     let mut s = settings(&[]);
     s.simulator_settings.allowed_actions = ActionMask::all();
     let stop = AtomicFlag::new();
     let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut bound = RewardInSteps::without_contour(&context, Requirement::Quality).unwrap();
-    let tables = [0, 100].map(|cp| {
-        let price = Prices {
-            cp,
-            ..Prices::default()
-        };
-        build(&bound.price_tables.graph, price, 8)
+    let mut bound = LagrangianBound::without_contour(&context, Requirement::Quality).unwrap();
+    let subproblems = [0, 100].map(|cp| {
+        let multipliers = Multipliers::unchecked([cp, 0, 0, 0]);
+        solve(&bound.dual.graph, multipliers, 8)
     });
-    bound.price_tables.tables = tables.into();
+    bound.dual.subproblems = subproblems.into();
     let mut layers = bound.prepare(&context, 9.try_into().unwrap()).unwrap();
-    layers.steps_left = 7.try_into().unwrap();
+    layers.shorten_to(7.try_into().unwrap());
     for sizes in [&[7, 7][..], &[7]] {
-        assert_eq!(layers.free_least_useful(), Ok(()));
-        let price_tables = &layers.bound.price_tables;
-        let counts = price_tables.tables.iter();
-        let counts = counts.map(|table| length_count(&price_tables.graph, table));
+        assert_eq!(layers.free_unused_lengths_or_oldest_subproblem(), Ok(()));
+        let dual = &layers.bound.dual;
+        let counts = dual.subproblems.iter();
+        let counts = counts.map(|subproblem| length_count(&dual.graph, subproblem));
         assert!(counts.eq(sizes.iter().copied()));
     }
-    assert_eq!(layers.free_least_useful(), Err(OutOfMemory));
+    assert_eq!(
+        layers.free_unused_lengths_or_oldest_subproblem(),
+        Err(OutOfMemory)
+    );
 }
 
 #[test]
-fn tables_of_every_length_fit_in_the_plan() {
-    for layers in 31..=800 {
-        let plan = PricePlan::new(layers).unwrap();
-        for end in 0..=plan.extended_horizon(plan.table_limit(30)) {
+fn subproblems_of_every_length_fit_in_the_limits() {
+    for lengths in 31..=800 {
+        let limits = SubproblemLimits::for_lengths(lengths).unwrap();
+        for end in 0..=limits.horizon_with(limits.subproblems_at(30)) {
             assert!(
-                plan.table_limit(end) * (usize::from(end) + 1) <= layers,
-                "{layers} {end}"
+                limits.subproblems_at(end) * (usize::from(end) + 1) <= lengths,
+                "{lengths} {end}"
             );
         }
     }
@@ -273,23 +272,17 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
         (adversarial, Requirement::Progress, true),
         (prudent, Requirement::Progress, false),
     ] {
-        let priced = Prices {
-            cp: 100,
-            durability: 0,
-            wait: 50,
-            heart_and_soul: 70,
-        };
-        for price in [Prices::default(), priced] {
+        for multipliers in [Multipliers::ZERO, Multipliers::unchecked([100, 0, 50, 70])] {
             let g = graph(s, requirement);
             let root = craft_root(&g);
-            let shared = build(&g, price, 6);
+            let shared = solve(&g, multipliers, 6);
             let mut without = graph(s, requirement);
             without.free_durability = without.exact.stand_in(|node| *node).unwrap();
-            let full = build(&without, price, 6);
+            let full = solve(&without, multipliers, 6);
             let mut equal = true;
             for k in 0..=6 {
-                let [shared, full] =
-                    [(&g, &shared), (&without, &full)].map(|(g, table)| values(g, table, k));
+                let [shared, full] = [(&g, &shared), (&without, &full)]
+                    .map(|(g, subproblem)| values(g, subproblem, k));
                 for (a, b) in shared.iter().zip(&full) {
                     assert!(a >= b, "{k}");
                     equal &= a == b;
@@ -297,43 +290,45 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
             }
             assert_eq!(equal, exact);
             for (k, demand) in (1..=6).flat_map(|k| (0..=root.demand).map(move |d| (k, d))) {
-                let a = shared.witness(&g, Root { demand, ..root }, k);
+                let a = shared.cut_of_longest_walk(&g, Root { demand, ..root }, k);
                 let full_root = Root {
                     demand,
                     ..craft_root(&without)
                 };
-                assert_eq!(a, full.witness(&without, full_root, k), "{k} {demand}");
+                assert_eq!(
+                    a,
+                    full.cut_of_longest_walk(&without, full_root, k),
+                    "{k} {demand}"
+                );
             }
         }
     }
 }
 
 #[test]
-fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
+fn perfection_gives_both_cuts_in_order_even_at_a_tie() {
     // Basic Touch, a credited wait and Groundwork.
-    let path = Term::new(100, [-36, -6, 1, 0]);
+    let path = Cut::new(100, [-36, -6, 1, 0]);
     let alternatives = path * optional_perfection();
     assert!(
         alternatives
             .into_iter()
-            .eq([path, Term::new(100, [-36, -2, 0, 0])])
+            .eq([path, Cut::new(100, [-36, -2, 0, 0])])
     );
     let settings = settings(&[Action::BasicSynthesis, Action::TrainedPerfection]);
     let g = graph(settings, Requirement::Progress);
     let mut state = SimulationState::new(&settings.simulator_settings);
     state.effects.set_manipulation(3);
     for wait in [5, 12, 20] {
-        let price = Prices {
-            cp: 1,
-            durability: 3,
-            wait,
-            ..Prices::default()
-        };
-        let best = alternatives.eval(price.coordinates(), UNIT);
-        assert_eq!(best.0, UNIT * 100 - 36 - 18 + wait.max(12));
-        assert_eq!(best, price.value(path) * price.perfection(state.effects));
+        let multipliers = Multipliers::unchecked([1, 3, wait, 0]);
+        let best = alternatives.eval(multipliers.coordinates(), UNIT).0;
+        assert_eq!(best, UNIT * 100 - 36 - 18 + wait.max(12));
+        assert_eq!(
+            best,
+            multipliers.value(path) + multipliers.value_of_perfection(state.effects)
+        );
 
-        let table = PriceTable::new(&g, price).unwrap();
+        let subproblem = Subproblem::new(&g, multipliers).unwrap();
         // Two remaining steps allow only one more Manipulation tick.
         let expected = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
         for (available, active, bonus) in [
@@ -344,22 +339,18 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             let mut state = state;
             state.effects.set_trained_perfection_available(available);
             state.effects.set_trained_perfection_active(active);
-            let credit = table.credit(state.into(), state.effects, 2);
-            assert_eq!(credit.0, expected + bonus);
+            let value = subproblem.value_of_resources(state.into(), state.effects, 2);
+            assert_eq!(value, expected + bonus);
         }
     }
 }
 
 #[test]
-fn credit_counts_only_effects_that_the_state_has() {
+fn resources_include_only_effects_that_the_state_has() {
     let settings = settings(&[Action::BasicSynthesis]);
     let g = graph(settings, Requirement::Progress);
-    let price = Prices {
-        durability: 3,
-        heart_and_soul: 7,
-        ..Prices::default()
-    };
-    let table = PriceTable::new(&g, price).unwrap();
+    let multipliers = Multipliers::unchecked([0, 3, 0, 7]);
+    let subproblem = Subproblem::new(&g, multipliers).unwrap();
     let mut state = SimulationState::new(&settings.simulator_settings);
     state.durability = 0;
     // A state may overdraw its durability by one unit.
@@ -371,17 +362,18 @@ fn credit_counts_only_effects_that_the_state_has() {
     ] {
         state.effects.set_manipulation(manipulation);
         state.effects.set_heart_and_soul_available(heart_and_soul);
-        assert_eq!(table.credit(state.into(), state.effects, k).0, expected);
+        let value = subproblem.value_of_resources(state.into(), state.effects, k);
+        assert_eq!(value, expected);
     }
 }
 
 /// Compute every value again from the changes of each move.
-fn scalar_check(table: &PriceTable, g: &TemplateGraph) {
+fn scalar_check(subproblem: &Subproblem, g: &TemplateGraph) {
     let width = craft_root(g).demand as usize + 1;
     let ids: FxHashMap<Template, usize> =
         (g.graph.nodes().map(|(&node, _)| node)).zip(0..).collect();
-    let lengths: Vec<_> = (0..=6).map(|k| values(g, table, k)).collect();
-    let x = table.price;
+    let lengths: Vec<_> = (0..=6).map(|k| values(g, subproblem, k)).collect();
+    let [cp, durability, wait, heart_and_soul] = subproblem.multipliers.coordinates();
     for (k, demand) in (0..=6_usize).flat_map(|k| (0..width).map(move |demand| (k, demand))) {
         let after = |(child, edge): (&Template, &Edge)| {
             let steps = usize::from(edge.steps);
@@ -397,10 +389,10 @@ fn scalar_check(table: &PriceTable, g: &TemplateGraph) {
             };
             let changes = edge.changes(&g.changes).iter().map(|change| {
                 UNIT * change.reward
-                    + x.cp * i32::from(change.cp)
-                    + x.durability * i32::from(change.durability)
-                    + x.wait * i32::from(change.waits)
-                    + x.heart_and_soul * i32::from(change.heart_and_soul)
+                    + cp * i32::from(change.cp)
+                    + durability * i32::from(change.durability)
+                    + wait * i32::from(change.waits)
+                    + heart_and_soul * i32::from(change.heart_and_soul)
             });
             Some(value + changes.max().unwrap() - UNIT * edge.value_below_first_outcome())
         };
@@ -420,7 +412,7 @@ fn scalar_check(table: &PriceTable, g: &TemplateGraph) {
 }
 
 #[test]
-fn tables_match_the_changes_one_at_a_time_and_attaining_walks() {
+fn subproblems_match_the_changes_one_at_a_time_and_attaining_walks() {
     use Action::*;
     let mut s = settings(&[
         Groundwork,
@@ -442,22 +434,22 @@ fn tables_match_the_changes_one_at_a_time_and_attaining_walks() {
         s.simulator_settings.adversarial = adversarial;
         let g = graph(s, Requirement::Progress);
         assert_eq!(pairs(&g) > 0, adversarial);
-        let x = PriceDomain::new(&s.simulator_settings)
+        let x = DualDomain::new(&s.simulator_settings)
             .unwrap()
-            .prices(solution([cp, 4000, 0, 0], UNIT))
+            .nearest_multipliers(&solution([cp, 4000, 0, 0], UNIT))
             .unwrap();
-        let table = build(&g, x, 6);
-        scalar_check(&table, &g);
+        let subproblem = solve(&g, x, 6);
+        scalar_check(&subproblem, &g);
         let stop = AtomicFlag::new();
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut delayed = PriceTable::new(&g, x).unwrap();
+        let mut delayed = Subproblem::new(&g, x).unwrap();
         let mut used = 0;
         for k in [1, 1, 4, 2, 6] {
             used = used.max(k + 1);
-            delayed.extend(&context, k).unwrap();
+            delayed.solve_to(&context, k).unwrap();
             assert_eq!(length_count(&g, &delayed), used.into());
             for k in 0..used {
-                assert_eq!(values(&g, &delayed, k), values(&g, &table, k));
+                assert_eq!(values(&g, &delayed, k), values(&g, &subproblem, k));
             }
             assert_eq!(
                 context.statistics().bound_values,
@@ -467,18 +459,18 @@ fn tables_match_the_changes_one_at_a_time_and_attaining_walks() {
         let root = craft_root(&g);
         for (k, demand) in (1..=6).flat_map(|k| (0..=root.demand).map(move |d| (k, d))) {
             let root = Root { demand, ..root };
-            let cut = table.witness(&g, root, k);
-            assert_eq!(cut.is_some(), root.upper(&table, k) != NO_WALK);
+            let cut = subproblem.cut_of_longest_walk(&g, root, k);
+            assert_eq!(cut.is_some(), subproblem.dual_function(root, k) != NO_WALK);
         }
     }
 }
 
 // For each reachable prefix and exact suffix length, maximize raw quality by
-// enumeration. Every tested price must cover this value by itself.
+// enumeration. All tested multipliers must cover this value by themselves.
 struct Check<'a> {
     settings: SolverSettings,
     g: &'a TemplateGraph,
-    tables: &'a [PriceTable],
+    subproblems: &'a [Subproblem],
     verified: usize,
 }
 
@@ -514,11 +506,11 @@ impl Check<'_> {
                 let places = self.g.find(state.effects, unreliable_level).unwrap();
                 let missing = (i32::from(q) - i32::from(state.quality) - more).max(0);
                 let Missing { demand, reward } = model.terms.missing(demand.max(0), missing);
-                for table in self.tables {
+                for subproblem in self.subproblems {
                     assert!(
-                        table.upper(state, k, places, demand) >= reward * UNIT,
+                        subproblem.completion_bound(state, k, places, demand) >= reward * UNIT,
                         "{k} {state:?} {quality} {unreliable_level} {:?}",
-                        table.price
+                        subproblem.multipliers
                     );
                 }
             }
@@ -529,7 +521,7 @@ impl Check<'_> {
 }
 
 #[test]
-fn no_price_excludes_a_real_suffix() {
+fn no_multipliers_exclude_a_real_suffix() {
     use Action::*;
     for (d, backload, actions) in [
         (
@@ -619,8 +611,8 @@ fn no_price_excludes_a_real_suffix() {
         {
             s.simulator_settings.adversarial = adversarial;
             let g = graph(s, requirement);
-            let domain = PriceDomain::new(&s.simulator_settings).unwrap();
-            let prices = [
+            let domain = DualDomain::new(&s.simulator_settings).unwrap();
+            let multipliers = [
                 [0, 0, 0, 0],
                 [0, 70, 0, 0],
                 [9, 110, 5, 0],
@@ -628,11 +620,12 @@ fn no_price_excludes_a_real_suffix() {
                 [1, 5, 500, 5000],
                 [0, 0, 0, 5000],
             ];
-            let tables = prices.map(|x| build(&g, domain.prices(solution(x, 1)).unwrap(), 5));
+            let subproblems = multipliers
+                .map(|x| solve(&g, domain.nearest_multipliers(&solution(x, 1)).unwrap(), 5));
             let mut check = Check {
                 settings: s,
                 g: &g,
-                tables: &tables,
+                subproblems: &subproblems,
                 verified: 0,
             };
             for k in 1..=5 {
@@ -644,7 +637,7 @@ fn no_price_excludes_a_real_suffix() {
 }
 
 #[test]
-fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
+fn upper_agrees_with_every_subproblem_when_heart_and_soul_has_a_multiplier() {
     let mut rng = StdRng::seed_from_u64(0);
     let mut s = settings(&[]);
     s.simulator_settings.allowed_actions = ActionMask::all();
@@ -660,18 +653,18 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         let sim = s.simulator_settings;
         let checked = CheckedSettings::new(s).unwrap();
         let g = graph(s, requirement);
-        let domain = PriceDomain::new(&sim).unwrap();
-        let tables = [[0, 60, 20, 90], [5, 0, 10, 0], [1, 5, 10, 50]].map(|x| {
-            let price = domain.prices(solution(x, 1)).unwrap();
-            build(&g, price, 8)
+        let domain = DualDomain::new(&sim).unwrap();
+        let subproblems = [[0, 60, 20, 90], [5, 0, 10, 0], [1, 5, 10, 50]].map(|x| {
+            let multipliers = domain.nearest_multipliers(&solution(x, 1)).unwrap();
+            solve(&g, multipliers, 8)
         });
-        let mut price_tables = PriceTables::new(g, PricePlan::new(203).unwrap()).unwrap();
-        price_tables.tables = tables.into();
-        let mut bound = RewardInSteps {
-            price_tables,
+        let mut dual = LagrangianDual::new(g, SubproblemLimits::for_lengths(203).unwrap()).unwrap();
+        dual.subproblems = subproblems.into();
+        let mut bound = LagrangianBound {
+            dual,
             spent_work: CellUpdates::default(),
-            contour_is_cheaper: false,
             candidate_lengths: 1..=9,
+            stopped: Stopped::GapClosed,
         };
         let stop = AtomicFlag::new();
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
@@ -679,8 +672,8 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         let (mut live, mut total) = (0, 0);
         // The last three layers have no room for every action.
         for steps_left in (4..=12).rev().filter_map(NonZeroU8::new) {
-            layers.steps_left = steps_left;
-            let layer = layers.current();
+            layers.shorten_to(steps_left);
+            let layer = layers.layer_bound();
             for _ in 0..25 {
                 let mut state = SimulationState::new(&sim);
                 for _ in 0..rng.random_range(0..12) {
@@ -757,29 +750,30 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
         let steps = actions.iter().map(|a| a.steps()).sum::<u8>();
         let steps = NonZeroU8::new(steps).unwrap();
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut bound = RewardInSteps::without_contour(&context, requirement).unwrap();
+        let mut bound = LagrangianBound::without_contour(&context, requirement).unwrap();
         assert!(bound.candidate_lengths.contains(&steps.get()));
-        // Also check the tables that this adds.
-        let check = bound.check_length(&context, steps, CellUpdates(u64::MAX));
+        // Also check the subproblems that this adds.
+        let check = bound.run_cutting_planes(&context, steps, CellUpdates(u64::MAX));
         assert!(check == Ok(Verdict::Unknown));
         let mut layers = bound.prepare(&context, steps).ok().unwrap();
         let mut state = SimulationState::new(sim);
         for action in &actions[..actions.len() - 1] {
             state = use_action_combo(&s, state, *action).unwrap();
-            let Some(Child::Unfinished(child)) =
-                layers.current().after(action.steps().try_into().unwrap())
+            let Some(Child::Unfinished(child)) = layers
+                .layer_bound()
+                .after(action.steps().try_into().unwrap())
             else {
                 unreachable!()
             };
             assert!(child.allows(state), "{actions:?} {action:?}");
-            let steps_left = layers.steps_left.get() - action.steps();
-            layers.steps_left = steps_left.try_into().unwrap();
+            let steps_left = child.steps_left();
+            layers.shorten_to(steps_left);
         }
     }
 }
 
 #[test]
-fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
+fn chosen_multipliers_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
     let stop = AtomicFlag::new();
     let mut rng = StdRng::seed_from_u64(0);
     let (mut lowered, mut excluded) = (0, 0);
@@ -787,46 +781,49 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         let (s, actions) = crate::tropical::horizon::tests::random_craft(&mut rng, 12);
         let total = actions.iter().map(|a| a.steps()).sum::<u8>();
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut bound = RewardInSteps::without_contour(&context, requirement).unwrap();
-        for steps in *bound.candidate_lengths.start()..=total {
-            bound.price_tables.extend_to(&context, steps).unwrap();
-            let upper = |bound: &RewardInSteps| {
-                let price_tables = &bound.price_tables;
-                let tables = price_tables.tables.iter();
-                tables
-                    .map(|table| price_tables.root.upper(table, steps))
+        let mut bound = LagrangianBound::without_contour(&context, requirement).unwrap();
+        for steps in bound.first_length()..=total {
+            bound
+                .dual
+                .solve_subproblems_freeing_oldest(&context, steps)
+                .unwrap();
+            let upper = |bound: &LagrangianBound| {
+                let dual = &bound.dual;
+                let subproblems = dual.subproblems.iter();
+                subproblems
+                    .map(|subproblem| subproblem.dual_function(dual.root, steps))
                     .min()
             };
-            let (before, count) = (upper(&bound), bound.price_tables.tables.len());
-            let work = bound.price_tables.table_work(steps);
+            let (before, count) = (upper(&bound), bound.dual.subproblems.len());
+            let work = bound.dual.subproblem_work(steps);
             let length = NonZeroU8::new(steps).unwrap();
-            for tables in [0, 20] {
-                let limit = CellUpdates(bound.spent_work.0 + tables * work.0 + work.0 - 1);
-                let check = bound.check_length(&context, length, limit).unwrap();
+            for affordable in [0, 20] {
+                let limit = CellUpdates(bound.spent_work.0 + affordable * work.0 + work.0 - 1);
+                let check = bound.run_cutting_planes(&context, length, limit).unwrap();
                 assert!(bound.spent_work <= limit);
-                assert!(bound.price_tables.tables.len() <= count.max(LARGE_SEARCH_TABLES));
+                assert!(bound.dual.subproblems.len() <= count.max(LEAST_SUBPROBLEMS_IN_SEARCH));
                 assert!(steps < total || check == Verdict::Unknown, "{actions:?}");
-                if tables == 0 {
+                if affordable == 0 {
                     assert_eq!(
-                        (upper(&bound), bound.price_tables.tables.len()),
+                        (upper(&bound), bound.dual.subproblems.len()),
                         (before, count)
                     );
                 } else {
                     assert_eq!(
                         check == Verdict::Impossible,
-                        bound.price_tables.rules_out(steps)
+                        bound.dual.at_length(steps).rules_out()
                     );
                 }
             }
             assert!(upper(&bound) <= before);
             lowered += usize::from(upper(&bound) < before);
         }
-        // `build` excluded this length. Keep only a table that does not exclude it.
-        let shorter = NonZeroU8::new(bound.candidate_lengths.start() - 1).unwrap();
-        let price = Prices::default();
-        bound.price_tables.tables = vec![build(&bound.price_tables.graph, price, shorter.get())];
-        if !bound.price_tables.rules_out(shorter.get()) {
-            let check = bound.check_length(&context, shorter, CellUpdates(u64::MAX));
+        // `build` excluded this length. Keep only a subproblem that does not exclude it.
+        let shorter = NonZeroU8::new(bound.first_length() - 1).unwrap();
+        let subproblem = solve(&bound.dual.graph, Multipliers::ZERO, shorter.get());
+        bound.dual.subproblems = vec![subproblem];
+        if !bound.dual.at_length(shorter.get()).rules_out() {
+            let check = bound.run_cutting_planes(&context, shorter, CellUpdates(u64::MAX));
             assert!(check == Ok(Verdict::Impossible));
             excluded += 1;
         }

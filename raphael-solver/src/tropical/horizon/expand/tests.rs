@@ -5,7 +5,7 @@ use crate::{
     tropical::{
         ProgressReporter, SolveContext,
         horizon::{
-            reward_in_steps::{Requirement, RewardInSteps},
+            lagrangian_bound::{LagrangianBound, Requirement},
             settings::WasteNotRule,
         },
         layer::{QueuedLayer, pruned},
@@ -82,12 +82,12 @@ fn expansion_matches_the_simulator() {
         let stop = AtomicFlag::new();
         let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let settings = HorizonSettings::new(context.settings());
-        let mut bound = RewardInSteps::without_contour(&context, requirement).unwrap();
+        let mut bound = LagrangianBound::without_contour(&context, requirement).unwrap();
         let mut layers = bound.prepare(&context, 11.try_into().unwrap()).unwrap();
         let (mut kept, mut finished, mut possible, mut fewer) = (0, 0, 0, 0);
         for steps_left in (1..=11).rev().filter_map(NonZeroU8::new) {
-            layers.steps_left = steps_left;
-            let bound = layers.current();
+            layers.shorten_to(steps_left);
+            let bound = layers.layer_bound();
             for _ in 0..20 {
                 let mut labels = Vec::new();
                 for _ in 0..3 {

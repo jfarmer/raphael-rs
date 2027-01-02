@@ -1,9 +1,9 @@
 //! Expand the labels of one layer in parts.
 use super::{
     LabelCounts,
+    lagrangian_bound::{Child, CompletionBound, Frozen, LayerBound},
     pareto_front::Label,
     progress_bound::ProgressInSteps,
-    reward_in_steps::{Child, ChildBound, Frozen, LayerBound},
     settings::HorizonSettings,
 };
 use crate::tropical::{
@@ -67,7 +67,7 @@ pub(super) struct Expansion<'a> {
 }
 
 impl Expansion<'_> {
-    fn progress_allows(&self, bound: ChildBound<'_>, state: SimulationState) -> bool {
+    fn progress_allows(&self, bound: CompletionBound<'_>, state: SimulationState) -> bool {
         self.progress_bound
             .is_none_or(|b| b.allows(state, bound.steps_left().get()))
     }
@@ -105,7 +105,7 @@ impl Expansion<'_> {
         &self,
         labels: &[Label],
         states: States,
-        bound: ChildBound<'_>,
+        bound: CompletionBound<'_>,
         frozen: Option<&Frozen<'_>>,
     ) -> usize {
         let Some(frozen) = frozen else {
