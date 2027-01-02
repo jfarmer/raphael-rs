@@ -1,5 +1,5 @@
-//! The graph of the subproblems. The reduced reward of a step differs between them, so each edge keeps
-//! the `ResourceChange` of every step that it stands for.
+//! The graph of the subproblems. The reduced reward of a step differs between them, so each edge
+//! keeps the `ResourceChange` of every step that it stands for.
 use super::{
     multipliers::Multipliers,
     state::{Requirement, ResourceChange, Terms},
@@ -199,7 +199,8 @@ impl TemplateGraph {
         let model = Model::new(settings, requirement);
         let demand = u16::try_from(model.terms.missing_at_start(sim).demand)
             .map_err(|_| Refusal::TooLarge)?;
-        // A wait pays for these. `Multipliers::value_of_perfection` counts what Trained Perfection saves.
+        // A wait pays for these. `Multipliers::value_of_perfection` counts what Trained Perfection
+        // saves.
         let paid = [
             Action::Observe,
             Action::MasterMend,

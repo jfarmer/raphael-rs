@@ -47,7 +47,8 @@ struct Cut {
 }
 
 /// The prices of the next table, or `None` if there are no more. The solver finds the prices with the
-/// least bound over all cuts with `tropical_algebra::master_problem`. This example has a fixed list.
+/// least bound over all cuts with `tropical_algebra::master_problem`. This example has a fixed
+/// list.
 fn better_prices(cuts: &[Cut]) -> Option<Prices> {
     let list = [(5, 0), (10, 10), (5, 30)];
     let &(cp, durability) = list.get(cuts.len() - 1)?;

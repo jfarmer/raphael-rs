@@ -22,8 +22,8 @@ const MOST_VALUE_OF_RESOURCES: i32 = -NO_WALK / 4;
 /// What a walk earns and what it leaves of each relaxed resource.
 pub(super) type Cut = Term;
 
-/// In units of `1 / UNIT` reward points. Only `DualDomain` chooses multipliers other than zero, because
-/// others may not give an upper bound.
+/// In units of `1 / UNIT` reward points. Only `DualDomain` chooses multipliers other than zero,
+/// because others may not give an upper bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Multipliers {
     cp: i32,
@@ -106,12 +106,12 @@ impl DualDomain {
     }
 
     /// Outside adversarial mode, each cut is a lower bound on the dual function.
-    pub(super) fn solve_master_problem(&self, cuts: &[Cut]) -> Result<MasterSolution<4>, Unsolved> {
+    pub(super) fn master_problem(&self, cuts: &[Cut]) -> Result<MasterProblem<4>, Unsolved> {
         let mut master = self.repairs_gain_nothing.clone();
         for &cut in cuts {
             master = master.with_optimality_cut(cut)?;
         }
-        Ok(master.solution())
+        Ok(master)
     }
 
     /// `None` if a multiplier is too large for the subproblem.
@@ -194,8 +194,9 @@ pub(super) mod tests {
         let s = settings(&[]);
         let domain = DualDomain::new(&s.simulator_settings).unwrap();
         let solution = domain
-            .solve_master_problem(&[Cut::new(100, [-2, 0, 0, 0]), Cut::new(80, [1, 0, 0, 0])])
-            .unwrap();
+            .master_problem(&[Cut::new(100, [-2, 0, 0, 0]), Cut::new(80, [1, 0, 0, 0])])
+            .unwrap()
+            .solution();
         assert_eq!(3 * solution.objective, 260 * solution.denominator);
         let multipliers = domain.nearest_multipliers(&solution).unwrap();
         assert_eq!(multipliers.cp, (20 * UNIT + 1) / 3);
@@ -207,8 +208,9 @@ pub(super) mod tests {
         let domain = DualDomain::new(&s.simulator_settings).unwrap();
         // One walk uses Heart and Soul three times, and one never does.
         let solution = domain
-            .solve_master_problem(&[Cut::new(100, [0, 0, 0, -2]), Cut::new(40, [0, 0, 0, 1])])
-            .unwrap();
+            .master_problem(&[Cut::new(100, [0, 0, 0, -2]), Cut::new(40, [0, 0, 0, 1])])
+            .unwrap()
+            .solution();
         assert_eq!(solution.objective, 60 * solution.denominator);
         let multipliers = domain.nearest_multipliers(&solution).unwrap();
         assert_eq!(multipliers.heart_and_soul, 20 * UNIT);

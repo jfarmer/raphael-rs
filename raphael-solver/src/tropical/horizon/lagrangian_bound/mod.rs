@@ -1,7 +1,7 @@
-//! An upper bound on what a craft can still reach in a number of steps. It is the Lagrangian relaxation
-//! of CP, durability, waits and Heart and Soul: a multiplier for each replaces its limit. Any legal
-//! suffix maps to a walk that covers both deficits, so the best walk is an upper bound at all
-//! multipliers in the `DualDomain`.
+//! An upper bound on what a craft can still reach in a number of steps. It is the Lagrangian
+//! relaxation of CP, durability, waits and Heart and Soul: a multiplier for each replaces its limit.
+//! Any legal suffix maps to a walk that covers both deficits, so the best walk is an upper bound at
+//! all multipliers in the `DualDomain`.
 mod completion_bound;
 mod dual;
 mod multipliers;
@@ -38,7 +38,7 @@ pub struct LagrangianBound {
     stopped: Stopped,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Stopped {
     /// Filling Contour's table takes no more work than solving these subproblems did.
     ContourIsCheaper,
@@ -96,7 +96,6 @@ impl LagrangianBound {
                 break Stopped::NoMoreSubproblems;
             }
         };
-        log::debug!("Horizon's bound: {stopped:?}");
         Ok(Self {
             candidate_lengths: lengths.range(dual.subproblems.len()),
             dual,
@@ -196,7 +195,7 @@ impl CandidateLengths {
             if self.extended_to.is_some() {
                 return Err(Reason::NoLengthLeft);
             }
-            // The search cannot use a bound that excludes every length, so continue at the next one.
+            // The search cannot use a bound that excludes every length.
             let longer = self.limits.longer_horizon();
             self.extended_to = Some(longer.ok_or(Reason::NoLengthLeft)?);
         }

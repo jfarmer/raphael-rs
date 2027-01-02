@@ -89,7 +89,6 @@ impl Subproblem {
         walk + self.value_of_resources(state.into(), state.effects, length)
     }
 
-    /// The value of the dual function at these multipliers.
     pub(super) fn dual_function(&self, root: Root, length: u8) -> i32 {
         self.completion_bound(root.state, length, root.places, root.demand)
     }

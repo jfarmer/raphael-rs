@@ -265,8 +265,8 @@ impl<'a> StateSpaceRelaxation<'a> {
         &self,
         stop: &AtomicFlag,
     ) -> Result<Option<Unreachable>, SolverException> {
-        // An error means that no multipliers satisfy the cuts or that a number does not fit. Neither
-        // excludes max quality.
+        // An error means that no multipliers satisfy the cuts or that a number does not fit.
+        // Neither excludes max quality.
         let proof = self.search(stop).unwrap_or(None);
         if proof.is_none() && stop.is_set() {
             return Err(SolverException::Interrupted);
@@ -279,8 +279,8 @@ impl<'a> StateSpaceRelaxation<'a> {
         let sim = &model.settings.simulator_settings;
         let Missing { demand, reward } = model.terms.missing_at_start(sim);
         let mut master = MasterProblem::new();
-        // The graph has no moves for repairs, so the dual function is an upper bound only if no repair
-        // gains anything at the multipliers.
+        // The graph has no moves for repairs, so the dual function is an upper bound only if no
+        // repair gains anything at the multipliers.
         for repair in Repair::options(sim).into_iter().flatten() {
             let repair = DURABILITY.powi(repair.units) / CP.powi(repair.cp);
             master = master.with_feasibility_cut(repair)?;

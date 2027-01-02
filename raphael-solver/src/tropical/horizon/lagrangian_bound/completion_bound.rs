@@ -37,12 +37,11 @@ impl<'a> SolvedLengths<'a> {
     pub fn shorten_to(&mut self, steps_left: NonZeroU8) {
         assert!(
             steps_left <= self.steps_left,
-            "longer lengths may not be solved"
+            "a length above `steps_left` may be freed"
         );
         self.steps_left = steps_left;
     }
 
-    /// Includes the graph.
     pub fn bytes(&self) -> usize {
         self.bound.dual.bytes()
     }

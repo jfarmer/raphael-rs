@@ -1,4 +1,5 @@
-//! The Lagrangian dual: the multipliers with the least upper bound, by Kelley's cutting-plane method.
+//! The Lagrangian dual: the multipliers with the least upper bound, by Kelley's cutting-plane
+//! method.
 use super::{
     multipliers::{Cut, DualDomain, Multipliers, UNIT},
     state::Missing,
@@ -177,9 +178,10 @@ impl DualAtLength<'_> {
     pub(super) fn solve_master(&mut self) -> MasterOutcome {
         self.add_cuts();
         let domain = &self.dual.domain;
-        let Ok(solution) = domain.solve_master_problem(&self.cuts) else {
+        let Ok(master) = domain.master_problem(&self.cuts) else {
             return MasterOutcome::NoNewMultipliers;
         };
+        let solution = master.solution();
         if self.gap_is_closed(&solution) {
             return MasterOutcome::GapClosed;
         }

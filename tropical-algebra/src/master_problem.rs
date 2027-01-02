@@ -4,8 +4,8 @@ use std::{error::Error, fmt, num::TryFromIntError};
 
 /// The least `objective` such that some nonnegative multipliers satisfy all cuts so far.
 ///
-/// The variables are `objective`, the multipliers and the slack of each cut. All are nonnegative. The
-/// free variables are zero at the current solution, and the others are affine functions of them.
+/// The variables are `objective`, the multipliers and the slack of each cut. All are nonnegative.
+/// The free variables are zero at the current solution, and the others are affine functions of them.
 #[derive(Clone, Debug)]
 pub struct MasterProblem<const N: usize> {
     denominator: i64,

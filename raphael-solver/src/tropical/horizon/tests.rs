@@ -118,7 +118,7 @@ fn an_invalid_recurrence_is_reported() {
 fn an_exclusion_for_a_lowered_budget_is_not_an_answer() {
     // 150 uses of Basic Synthesis finish the craft, but the lowered durability allows fewer.
     // Without Groundwork, no length that Horizon tries has enough progress even for free, so
-    // `LagrangianBound::build` would stop before `BuffClasses` checks max quality.
+    // `LagrangianBound::build` would stop before `StateSpaceRelaxation` checks max quality.
     let mut s = settings(&[Action::BasicSynthesis, Action::Groundwork]);
     s.allow_non_max_quality_solutions = false;
     let sim = &mut s.simulator_settings;
@@ -223,8 +223,8 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     };
     assert!(!is_due(&mut bound, enough - 1));
     assert!(is_due(&mut bound, enough));
-    // The subproblems that `run_cutting_planes` adds count too. The best multipliers for a longer length
-    // are not those that `build` chose.
+    // The subproblems that `run_cutting_planes` adds count too. The best multipliers for a longer
+    // length are not those that `build` chose.
     let length = (bound.first_length() + 4).try_into().unwrap();
     bound
         .run_cutting_planes(&context, length, CellUpdates(u64::MAX))

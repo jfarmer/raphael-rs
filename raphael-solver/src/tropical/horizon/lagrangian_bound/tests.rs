@@ -144,8 +144,8 @@ fn drop_the_oldest_subproblem_only_when_a_length_needs_its_memory() {
     }
 }
 
-// `free_unused_lengths` must keep every length that the layer reads, and `prepare` must fill the others
-// again.
+// `free_unused_lengths` must keep every length that the layer reads, and `prepare` must fill the
+// others again.
 #[test]
 fn freed_lengths_do_not_change_the_bound() {
     let mut rng = StdRng::seed_from_u64(0);
