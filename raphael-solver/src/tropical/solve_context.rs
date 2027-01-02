@@ -36,6 +36,39 @@ impl CheckedSettings {
     }
 }
 
+impl Deref for CheckedSettings {
+    type Target = SolverSettings;
+
+    fn deref(&self) -> &SolverSettings {
+        &self.0
+    }
+}
+
+/// `quality_increase` multiplies the base quality by up to 300 * 500 * 2 in a `u32`.
+const MAX_BASE_QUALITY: u16 = (u32::MAX / (300 * 500 * 2)) as u16;
+// The error message and the documentation give this number.
+const _: () = assert!(MAX_BASE_QUALITY == 14_316);
+
+fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {
+    let sim = &settings.simulator_settings;
+    let requirement = if sim.max_progress == 0 {
+        "a recipe that needs progress"
+    } else if !(1..=100).contains(&sim.job_level) {
+        "a job level from 1 to 100"
+    } else if sim.base_progress == 0 {
+        "a base progress of at least 1"
+    } else if !(1..=MAX_BASE_QUALITY).contains(&sim.base_quality) {
+        "a base quality from 1 to 14316"
+    } else if sim.max_durability == 0 {
+        "a durability of at least 1"
+    } else {
+        return Ok(());
+    };
+    Err(SolverException::UnsupportedSettings(format!(
+        "The Tropical solver requires {requirement}."
+    )))
+}
+
 /// The settings of the craft, with all of its CP and durability.
 #[derive(Clone, Copy)]
 pub(super) struct CraftSettings(CheckedSettings);
@@ -52,19 +85,6 @@ impl CraftSettings {
         sim.max_cp = sim.max_cp.min(u16::from(steps) * MAX_STEP_CP);
         sim.max_durability = (sim.max_durability).min((u16::from(steps) + 1) * MAX_STEP_DURABILITY);
         settings
-    }
-}
-
-/// `quality_increase` multiplies the base quality by up to 300 * 500 * 2 in a `u32`.
-const MAX_BASE_QUALITY: u16 = (u32::MAX / (300 * 500 * 2)) as u16;
-// The error message and the documentation give this number.
-const _: () = assert!(MAX_BASE_QUALITY == 14_316);
-
-impl Deref for CheckedSettings {
-    type Target = SolverSettings;
-
-    fn deref(&self) -> &SolverSettings {
-        &self.0
     }
 }
 
@@ -332,24 +352,4 @@ fn zero_target_matches_enumeration() {
             &SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap(),
         );
     }
-}
-
-fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {
-    let sim = &settings.simulator_settings;
-    let requirement = if sim.max_progress == 0 {
-        "a recipe that needs progress"
-    } else if !(1..=100).contains(&sim.job_level) {
-        "a job level from 1 to 100"
-    } else if sim.base_progress == 0 {
-        "a base progress of at least 1"
-    } else if !(1..=MAX_BASE_QUALITY).contains(&sim.base_quality) {
-        "a base quality from 1 to 14316"
-    } else if sim.max_durability == 0 {
-        "a durability of at least 1"
-    } else {
-        return Ok(());
-    };
-    Err(SolverException::UnsupportedSettings(format!(
-        "The Tropical solver requires {requirement}."
-    )))
 }
