@@ -6,7 +6,7 @@
 //! holds after it divided by what it held before. Unused resources have nonnegative value, so the
 //! value at any prices is an upper bound.
 use super::{
-    state::{ResourceChange, budget},
+    state::{Projection, ResourceChange, budget},
     template_graph::{AFTER_NORMAL, TemplateGraph},
 };
 use crate::{
@@ -275,7 +275,7 @@ impl<'a> BuffClasses<'a> {
     fn search(&self, stop: &AtomicFlag) -> Result<Option<Impossible>, Unsolved> {
         let model = &self.graph.model;
         let sim = &model.settings.simulator_settings;
-        let (demand, reward) = model.terms.root(sim);
+        let Projection { demand, reward } = model.terms.root(sim);
         let mut cuts = Simplex::new();
         // The graph has no moves for repairs, so `value` is an upper bound only if no repair gains
         // anything at the prices.

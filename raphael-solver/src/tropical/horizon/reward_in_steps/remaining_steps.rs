@@ -2,7 +2,7 @@
 use super::{
     prices::UNIT,
     solver::RewardInSteps,
-    state::{Requirement, Resources},
+    state::{Projection, Requirement, Resources},
     template_graph::{AFTER_NORMAL, AFTER_POOR, Places, TemplateGraph, UNRELIABLE_LEVELS},
 };
 use crate::tropical::{
@@ -163,7 +163,8 @@ impl FrozenBound for Frozen<'_> {
         let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
         let resources = Resources::from(states);
         self.nodes.least(&states, |places, earned| {
-            let (demand, reward) = (model.terms).project(progress, (quality - earned).at_least(0));
+            let Projection { demand, reward } =
+                (model.terms).project(progress, (quality - earned).at_least(0));
             let demand = demand.to_array();
             let target = reward * UNIT;
             let mut excess = i32x8::MAX;
@@ -204,7 +205,7 @@ impl ChildBound<'_> {
         let k = self.steps_left.get();
         let model = &self.bound.price_tables.graph.model;
         let progress = model.progress_needed(state.effects) - i32::from(state.progress);
-        let (demand, reward) = model.terms.project(
+        let Projection { demand, reward } = model.terms.project(
             progress.max(0),
             (i32::from(model.settings.max_quality()) - earned).max(0),
         );

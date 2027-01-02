@@ -3,7 +3,10 @@ use super::{
     buff_classes::BuffClasses,
     prices::{NO_WALK, PriceDomain, Prices, Proposal, RootCuts, UNIT},
     remaining_steps::RemainingLayers,
-    state::{Requirement, Resources, Term, budget, held, optional_perfection, perfection_index},
+    state::{
+        Projection, Requirement, Resources, Term, budget, held, optional_perfection,
+        perfection_index,
+    },
     template_graph::{AFTER_NORMAL, Edge, Places, TemplateGraph},
 };
 use crate::tropical::{
@@ -97,7 +100,7 @@ impl PriceTables {
     fn new(graph: TemplateGraph, plan: PricePlan) -> Result<Self, NoAnswer> {
         let model = &graph.model;
         let sim = &model.settings.simulator_settings;
-        let (demand, reward) = model.terms.root(sim);
+        let Projection { demand, reward } = model.terms.root(sim);
         Ok(Self {
             root: Root {
                 state: SimulationState::new(sim),

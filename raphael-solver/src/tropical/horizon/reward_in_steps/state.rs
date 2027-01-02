@@ -33,6 +33,18 @@ impl Requirement {
 }
 
 #[derive(Clone, Copy)]
+pub struct Roles<N> {
+    needs: N,
+    reward: N,
+}
+
+#[derive(Clone, Copy)]
+pub struct Projection<N> {
+    pub demand: N,
+    pub reward: N,
+}
+
+#[derive(Clone, Copy)]
 pub struct Terms {
     pub requirement: Requirement,
     /// The needs of a reduced state that are one unit of demand.
@@ -68,7 +80,7 @@ impl Terms {
         if buffs.great_strides() > 0 {
             buffs.set_great_strides(GreatStrides::EFFECT_SET_MASK.great_strides());
         }
-        let (needs, reward) = self.needs_and_reward(progress_left, craft.quality_left);
+        let Roles { needs, reward } = self.roles(progress_left, craft.quality_left);
         ReducedState {
             buffs,
             budget: craft.steps_left,
@@ -86,22 +98,28 @@ impl Terms {
     }
 
     #[inline]
-    pub fn needs_and_reward<N: Number>(self, progress: N, quality: N) -> (N, N) {
-        let (amount, reward) = match self.requirement {
+    fn roles<N: Number>(self, progress: N, quality: N) -> Roles<N> {
+        let (required, reward) = match self.requirement {
             Requirement::Progress => (progress, quality),
             Requirement::Quality => (quality, progress),
         };
-        (amount * 20, reward)
+        Roles {
+            needs: required * 20,
+            reward,
+        }
     }
 
     /// Rounding each gain up covers the rounded sum, so no demand is too high.
     #[inline]
-    pub fn project<N: Number>(self, progress: N, quality: N) -> (N, N) {
-        let (needs, reward) = self.needs_and_reward(progress, quality);
-        ((needs + (self.base - 1)).quotient(self.base), reward)
+    pub fn project<N: Number>(self, progress: N, quality: N) -> Projection<N> {
+        let Roles { needs, reward } = self.roles(progress, quality);
+        Projection {
+            demand: (needs + (self.base - 1)).quotient(self.base),
+            reward,
+        }
     }
 
-    pub fn root(self, sim: &Settings) -> (i32, i32) {
+    pub fn root(self, sim: &Settings) -> Projection<i32> {
         self.project(sim.max_progress.into(), sim.max_quality.into())
     }
 
@@ -146,7 +164,6 @@ impl ResourceChange {
         let change = &step.changes[0];
         let more = |amount: fn(Effects) -> i16| amount(step.after) - amount(step.before);
         let progress = terms.muscle_memory(step.after) - change.progress_left;
-        let (_, reward) = terms.needs_and_reward(progress, change.quality);
         // With `backload_progress`, progress also takes Quick Innovation away. That is not a use.
         let quick_innovation = if change.progress_left < 0 {
             0
@@ -154,7 +171,7 @@ impl ResourceChange {
             more(|e| e.quick_innovation_available().into())
         };
         Self {
-            reward,
+            reward: terms.roles(progress, change.quality).reward,
             cp: change.cp as i16,
             durability: change.durability as i16,
             waits: 0,
@@ -281,7 +298,7 @@ mod tests {
                 let terms = Terms::new(&sim, requirement);
                 for amount in 0..=2 * u32::from(u16::MAX) {
                     let expected = (amount * 20).div_ceil(3 * u32::from(base)) as i32;
-                    let (demand, reward) = match requirement {
+                    let Projection { demand, reward } = match requirement {
                         Requirement::Progress => terms.project(amount as i32, 5),
                         Requirement::Quality => terms.project(5, amount as i32),
                     };
