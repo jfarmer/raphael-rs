@@ -1,5 +1,5 @@
 //! The choice of the tightest table that fits.
-use super::table::{Merged, QualityRule, TablePlan, accepted};
+use super::table::{Merged, QualityRule, TablePlan, record_refusal};
 use crate::{
     AtomicFlag,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS},
@@ -73,12 +73,18 @@ pub(super) fn select<T>(
     let setup = setup(settings);
     let mut refusals = Vec::new();
     let merged = Merged::new(&setup, memory, stop, quality);
-    if let Some(merged) = accepted(merged, &mut refusals)? {
+    if let Some(merged) = record_refusal(merged, &mut refusals)? {
         for (step, width) in widths(settings) {
             let needs_step = step * i32::from(settings.base_progress);
-            let table =
-                merged.whole_table(needs_step, width, bytes, stop, &mut refusals, &mut accept);
-            if let Some(table) = accepted(table, &mut refusals)?.flatten() {
+            let table = merged.first_accepted_table(
+                needs_step,
+                width,
+                bytes,
+                stop,
+                &mut refusals,
+                &mut accept,
+            );
+            if let Some(table) = record_refusal(table, &mut refusals)?.flatten() {
                 return Ok(Selection {
                     accepted: Some(table),
                     refusals,

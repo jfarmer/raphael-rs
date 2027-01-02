@@ -76,8 +76,8 @@ impl<'g> Merged<'g> {
         })
     }
 
-    /// The first table shares no cells.
-    pub(super) fn whole_table<T>(
+    /// The first table that is tried shares no cells.
+    pub(super) fn first_accepted_table<T>(
         &self,
         needs_step: i32,
         width: ColumnWidth,
@@ -119,7 +119,7 @@ impl<'g> Merged<'g> {
                 cells,
                 estimate,
             };
-            if let Some(accepted) = accepted(accept(planned), refusals)? {
+            if let Some(accepted) = record_refusal(accept(planned), refusals)? {
                 return Ok(Some(accepted));
             }
         }
@@ -127,7 +127,7 @@ impl<'g> Merged<'g> {
     }
 }
 
-pub(super) fn accepted<T>(
+pub(super) fn record_refusal<T>(
     result: Result<T, BuildError>,
     refusals: &mut Vec<Refusal>,
 ) -> Result<Option<T>, BuildError> {

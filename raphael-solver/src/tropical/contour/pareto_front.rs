@@ -22,7 +22,7 @@ pub(super) fn skip_below(labels: &[Label], key: Key) -> &[Label] {
     &labels[near.partition_point(|a| a.key() < key)..]
 }
 
-/// The keys in the calls of `below` and `run` must increase.
+/// The keys in the calls of `take_below` and `take_run` must increase.
 struct Cursor<'a> {
     labels: &'a [Label],
     start: usize,
@@ -36,18 +36,18 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    fn until(&mut self, end: usize) -> Range<u32> {
+    fn take_until(&mut self, end: usize) -> Range<u32> {
         let start = std::mem::replace(&mut self.start, end);
         start as u32..end as u32
     }
 
-    fn below(&mut self, key: Key) -> Range<u32> {
+    fn take_below(&mut self, key: Key) -> Range<u32> {
         let rest = skip_below(&self.labels[self.start..], key);
-        self.until(self.labels.len() - rest.len())
+        self.take_until(self.labels.len() - rest.len())
     }
 
-    fn run(&mut self, key: Key) -> &'a [Label] {
-        self.below(key);
+    fn take_run(&mut self, key: Key) -> &'a [Label] {
+        self.take_below(key);
         let rest = &self.labels[self.start..];
         let run = &rest[..rest.iter().take_while(|a| a.key() == key).count()];
         self.start += run.len();
@@ -149,8 +149,12 @@ pub(super) fn undominated(
     let mut kept = ParetoFront::new();
     let mut added = ParetoFront::new();
     for (key, run) in runs.iter() {
-        left.extend(waiting.below(key));
-        let (old, shorter, same) = (waiting.run(key), shorter.run(key), same.run(key));
+        left.extend(waiting.take_below(key));
+        let (old, shorter, same) = (
+            waiting.take_run(key),
+            shorter.take_run(key),
+            same.take_run(key),
+        );
         if run.len() == 1 && old.is_empty() && shorter.is_empty() && same.is_empty() {
             left.push(new_start + run[0].index);
             continue;
@@ -188,7 +192,7 @@ pub(super) fn undominated(
             left.truncate(end);
         }
     }
-    left.extend(waiting.until(waiting.labels.len()));
+    left.extend(waiting.take_until(waiting.labels.len()));
     Ok(left)
 }
 

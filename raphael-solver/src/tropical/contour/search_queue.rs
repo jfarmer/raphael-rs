@@ -210,7 +210,7 @@ fn merge_group(
     Ok(merged)
 }
 
-fn into_sources(
+fn merge_undominated(
     queued: QueuedLayer<Label>,
     waiting: SortedLabels,
     score_to_beat: ScoreToBeat,
@@ -328,8 +328,9 @@ impl SearchQueue {
         })
     }
 
-    /// For `merge_waiting`, `split` and `add_expanded`, in addition to the labels that they free.
-    /// `split` can need more if very many labels have the rank of the last one within the width.
+    /// For `merge_undominated`, `split` and `add_expanded`, in addition to the labels that they
+    /// free. `split` can need more if very many labels have the rank of the last one within the
+    /// width.
     pub fn next_length_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {
         const LABEL: usize = size_of::<Label>();
         let depth = usize::from(pending.next_depth());
@@ -360,7 +361,7 @@ impl SearchQueue {
     }
 
     /// A later run can then expand labels that the freed ones dominate.
-    pub fn free_expanded(&mut self) -> Result<(), OutOfMemory> {
+    pub fn free_first_expanded(&mut self) -> Result<(), OutOfMemory> {
         self.expanded.free_first()
     }
 
@@ -373,7 +374,7 @@ impl SearchQueue {
         self.waiting.len()
     }
 
-    pub fn merge_waiting(
+    pub fn merge_undominated(
         &mut self,
         queued: QueuedLayer<Label>,
         score_to_beat: ScoreToBeat,
@@ -382,7 +383,7 @@ impl SearchQueue {
         let row = usize::from(queued.depth());
         grow(&mut self.waiting, row)?;
         let waiting = std::mem::take(&mut self.waiting[row]);
-        into_sources(queued, waiting, score_to_beat, root_bound, &self.expanded)
+        merge_undominated(queued, waiting, score_to_beat, root_bound, &self.expanded)
     }
 
     pub fn set_waiting(&mut self, depth: u16, labels: SortedLabels) {

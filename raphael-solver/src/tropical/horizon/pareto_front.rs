@@ -42,7 +42,7 @@ impl PendingLabel for Label {
     /// The table has fewer than 16/7 places for each label, of 9 bytes each.
     const INDEX_BYTES: usize = 3 * size_of::<u32>() + 1 + (16 * 9_usize).div_ceil(7);
 
-    fn prune(
+    fn undominated(
         labels: SameDepth<'_, Self>,
         rule: WasteNotRule,
         memory: &MemoryBudget,

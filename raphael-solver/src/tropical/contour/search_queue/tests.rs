@@ -106,7 +106,7 @@ fn groups_give_the_same_sources_as_one_sort() {
         }
         let score_to_beat = ScoreToBeat::new(None, 4, 1000);
         let queued = QueuedLayer::new(1, labels.iter().copied());
-        let sources = into_sources(
+        let sources = merge_undominated(
             queued,
             SortedLabels::default(),
             score_to_beat,
@@ -194,13 +194,13 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_dominate() {
     let root_bound = RootBound::without_table(1000);
     let memory = MemoryBudget::unlimited();
     let score_to_beat = ScoreToBeat::new(None, 0, 1000);
-    // `into_sources` uses several threads only for the second count.
+    // `merge_undominated` uses several threads only for the second count.
     for count in [2_000_u32, 100_000] {
         let sources = |depth, part: Option<u32>, expanded: &Expanded| {
             let labels = (0..count)
                 .filter(|i| part.is_none_or(|part| i % 4 == part))
                 .map(label);
-            into_sources(
+            merge_undominated(
                 QueuedLayer::new(depth, labels),
                 SortedLabels::default(),
                 score_to_beat,
@@ -304,7 +304,7 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
             action: None,
         });
         let queued = QueuedLayer::new(depth, [label]);
-        into_sources(
+        merge_undominated(
             queued,
             SortedLabels::default(),
             score_to_beat,
@@ -341,7 +341,7 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
     let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     let memory = MemoryBudget::unlimited();
     let score_to_beat = |floor| ScoreToBeat::new(None, floor, 1000);
-    // `into_sources` uses several threads only for the second count.
+    // `merge_undominated` uses several threads only for the second count.
     for (count, spread, repeats) in [(200, 2, 100), (40_000, 40, 2)] {
         for (root_bound, _) in [10, 5]
             .map(|upper| RootBound::from_root(10, Some(upper)).unwrap())
@@ -372,7 +372,8 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
             };
             let sources = |labels: &[Label], waiting, floor, expanded: &Expanded| {
                 let queued = QueuedLayer::new(4, labels.iter().copied());
-                into_sources(queued, waiting, score_to_beat(floor), root_bound, expanded).unwrap()
+                merge_undominated(queued, waiting, score_to_beat(floor), root_bound, expanded)
+                    .unwrap()
             };
             let [shorter, first, last, second] = std::array::from_fn(|_| labels());
             let none = SortedLabels::default;
@@ -483,7 +484,7 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
         let width = NonZeroUsize::new(width).unwrap();
         let layer = QueuedLayer::new(depth, labels.iter().copied());
         let score_to_beat = ScoreToBeat::new(None, 0, 100);
-        let labels = (queue.merge_waiting(layer, score_to_beat, root_bound)).unwrap();
+        let labels = (queue.merge_undominated(layer, score_to_beat, root_bound)).unwrap();
         let Split { beam, waiting } = labels.split(width, &MemoryBudget::unlimited()).unwrap();
         queue.set_waiting(depth, waiting);
         let beam = Arc::new(beam);

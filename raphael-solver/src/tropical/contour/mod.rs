@@ -139,7 +139,7 @@ impl PendingLabel for Label {
 
     const INDEX_BYTES: usize = size_of::<SortEntry>() + size_of::<u32>();
 
-    fn prune(
+    fn undominated(
         labels: SameDepth<'_, Self>,
         root_bound: RootBound,
         memory: &MemoryBudget,
@@ -502,7 +502,7 @@ mod stellar {
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
                         found = search.run(width, found, &mut stats).unwrap();
-                        while forget && search.free_expanded().is_ok() {}
+                        while forget && search.free_first_expanded().is_ok() {}
                         let optimal =
                             (found.as_ref()).is_some_and(|x| x.score.rank(sim.max_quality) == best);
                         if !search.has_waiting_labels() {

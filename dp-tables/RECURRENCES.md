@@ -308,7 +308,7 @@ pub fn run(
         let layer = self.next_length()?;
         let depth = layer.depth();
         let score_to_beat = self.score_to_beat(best.as_ref());
-        let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;
+        let labels = (self.search_queue).merge_undominated(layer, score_to_beat, root_bound)?;
         let Split { beam, waiting } = labels.split(beam_width, self.context.memory())?;
         self.search_queue.set_waiting(depth, waiting);
         let beam = Arc::new(beam);

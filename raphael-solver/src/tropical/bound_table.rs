@@ -64,7 +64,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
             if let Some(change) = shared.change()
                 && let Some(frozen) = &change.frozen
             {
-                check(
+                bound_and_drop_children(
                     settings,
                     &mut blocks,
                     index,
@@ -98,7 +98,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
 }
 
 #[inline]
-fn check<F: FrozenBound>(
+fn bound_and_drop_children<F: FrozenBound>(
     settings: &CheckedSettings,
     blocks: &mut [StateBlock],
     index: usize,
@@ -159,7 +159,7 @@ mod tests {
     constant_table!(DropFinished, Finished::Drop);
 
     #[test]
-    fn check_drops_at_the_exact_limits() {
+    fn children_are_dropped_at_the_exact_limits() {
         check_limits(KeepFinished);
         check_limits(DropFinished);
     }
@@ -209,7 +209,7 @@ mod tests {
             let before = blocks[0].kept;
             let frozen = change.frozen.as_ref().unwrap();
             let mut uppers = [i32x8::ZERO];
-            check(
+            bound_and_drop_children(
                 &settings,
                 &mut blocks,
                 index,

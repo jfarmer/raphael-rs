@@ -43,7 +43,7 @@ pub(super) trait PendingLabel: Copy {
         self.state().effects
     }
 
-    /// Must be equal for labels that `prune` compares.
+    /// Must be equal for labels that `undominated` compares.
     fn group_effects(&self) -> Effects {
         self.effects()
     }
@@ -52,11 +52,11 @@ pub(super) trait PendingLabel: Copy {
 
     type Rule: Copy + Sync;
 
-    /// The most bytes that `prune` takes from `memory` for each label.
+    /// The most bytes that `undominated` takes from `memory` for each label.
     const INDEX_BYTES: usize;
 
     /// Return the indices of the labels that are not dominated, in sorted order.
-    fn prune(
+    fn undominated(
         labels: SameDepth<'_, Self>,
         rule: Self::Rule,
         memory: &MemoryBudget,
@@ -221,7 +221,7 @@ impl<L: PendingLabel + Send> Layer<L> {
         let groups = self.map_groups([(); GROUPS], threads, |group, ()| {
             let group = group.take();
             let memory = group.memory();
-            let kept = L::prune(SameDepth(&group), rule, memory)?;
+            let kept = L::undominated(SameDepth(&group), rule, memory)?;
             let label = |&i: &u32| *group.get(i as usize);
             let parts = kept.chunks(part);
             parts
@@ -234,7 +234,7 @@ impl<L: PendingLabel + Send> Layer<L> {
     fn prune_in_place(&mut self, rule: L::Rule, memory: &MemoryBudget) -> Result<(), OutOfMemory> {
         let threads = Threads::for_labels(self.count());
         self.map_groups([(); GROUPS], threads, |group, ()| {
-            let indices = L::prune(SameDepth(group), rule, memory)?;
+            let indices = L::undominated(SameDepth(group), rule, memory)?;
             let mut kept = memory.buffer(group.count())?;
             kept.resize(group.count(), false);
             for &i in &indices {
@@ -452,6 +452,6 @@ pub(super) fn pruned<L: PendingLabel>(labels: Vec<L>, rule: L::Rule) -> Vec<L> {
     let mut list = ChunkList::new(&memory);
     (labels.iter()).for_each(|&label| list.push_or_grow(label).unwrap());
     let memory = MemoryBudget::new(labels.len().max(16) * L::INDEX_BYTES);
-    let kept = L::prune(SameDepth(&list), rule, &memory).unwrap();
+    let kept = L::undominated(SameDepth(&list), rule, &memory).unwrap();
     kept.iter().map(|&i| labels[i as usize]).collect()
 }

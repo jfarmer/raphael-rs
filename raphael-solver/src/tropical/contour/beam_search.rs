@@ -76,7 +76,7 @@ impl<'a> BeamSearch<'a> {
             let layer = self.next_length()?;
             let depth = layer.depth();
             let score_to_beat = self.score_to_beat(best.as_ref());
-            let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;
+            let labels = (self.search_queue).merge_undominated(layer, score_to_beat, root_bound)?;
             let Split { beam, waiting } = labels.split(beam_width, self.context.memory())?;
             self.search_queue.set_waiting(depth, waiting);
             let beam = Arc::new(beam);
@@ -198,14 +198,14 @@ impl<'a> BeamSearch<'a> {
         Ok(best)
     }
 
-    pub fn free_expanded(&mut self) -> Result<(), OutOfMemory> {
-        self.search_queue.free_expanded()
+    pub fn free_first_expanded(&mut self) -> Result<(), OutOfMemory> {
+        self.search_queue.free_first_expanded()
     }
 
     fn free_memory(&mut self, best: Option<&Solution>) -> Result<(), OutOfMemory> {
         // `best` can be better than when the labels were added.
         let score_to_beat = self.score_to_beat(best);
-        self.free_expanded()
+        self.free_first_expanded()
             .or_else(|OutOfMemory| {
                 (self.pending)
                     .free_except(|label, depth| score_to_beat.eligible(label.upper, depth))
