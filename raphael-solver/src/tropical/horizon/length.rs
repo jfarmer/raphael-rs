@@ -206,7 +206,7 @@ impl<'a> FixedLength<'a> {
             })
     }
 
-    pub(super) fn is_expensive(&self, stats: &Statistics) -> Result<bool, SolverException> {
+    pub(super) fn needs_quality_bound(&self, stats: &Statistics) -> Result<bool, SolverException> {
         let bound = self.layers.current();
         let work = search_work(stats).saturating_add(bound.spent_work());
         Ok(self.frontier.pending.exceeds_limit()

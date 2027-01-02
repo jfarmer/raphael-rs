@@ -86,7 +86,7 @@ pub(super) fn best_at_any_length(
     stats: &mut Statistics,
 ) -> Result<Solution, SolverException> {
     let _timer = ScopedTimer::new("Tropical / Contour");
-    context.drop_bound_if_out_of_memory();
+    context.drop_bound_that_ran_out_of_memory();
     let best = solve(context, stats)?;
     if context.stop().is_set() {
         return Err(SolverException::Interrupted);

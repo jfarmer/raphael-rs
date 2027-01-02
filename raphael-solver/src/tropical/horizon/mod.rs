@@ -124,7 +124,10 @@ impl<'a> HorizonSolver<'a> {
             };
             for labels in parts {
                 fastest = search.expand(&labels, progress_bound, quality_bound, fastest, stats)?;
-                if fastest.is_none() && quality_bound.is_none() && search.is_expensive(stats)? {
+                if fastest.is_none()
+                    && quality_bound.is_none()
+                    && search.needs_quality_bound(stats)?
+                {
                     let bound = search.build_quality_bound(stats)?;
                     if !bound.root_may_reach_max_quality() {
                         return Err(Reason::MaxQualityOutOfReach.into());
@@ -181,13 +184,9 @@ fn build_price_bound(
     stats: &mut Statistics,
 ) -> Result<RewardInSteps, NoAnswer> {
     let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
-    // The search retries a failed estimate when it needs Contour's bound.
     let is_contour_cheaper = |work| {
-        settings.allow_non_max_quality_solutions
-            && match context.plan_quality_table() {
-                Ok(table) => table.is_some_and(|table| table.work <= work),
-                Err(_) => true,
-            }
+        Ok(settings.allow_non_max_quality_solutions
+            && (context.plan_quality_table()?).is_some_and(|table| table.work <= work))
     };
     RewardInSteps::build(
         settings,
@@ -203,7 +202,7 @@ fn build_price_bound(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoundTiming {
     Now,
-    BeforeLength,
+    Undecided,
     AfterEqualWork,
 }
 
@@ -266,18 +265,11 @@ impl<'a> HorizonSolver<'a> {
         bound: RewardInSteps,
         progress_graph: Option<ProgressGraph>,
     ) -> Self {
-        let timing = if !settings.allow_non_max_quality_solutions {
-            BoundTiming::AfterEqualWork
-        } else if bound.contour_is_cheaper {
-            BoundTiming::Now
-        } else {
-            BoundTiming::BeforeLength
-        };
         Self {
             context,
             settings,
             bound,
-            timing,
+            timing: BoundTiming::Undecided,
             progress_graph,
             progress_bound: OnceCell::new(),
         }
@@ -301,10 +293,10 @@ impl<'a> HorizonSolver<'a> {
         if !self.settings.allow_non_max_quality_solutions {
             return Ok(BoundTiming::AfterEqualWork);
         }
-        if previous.is_some_and(LabelCounts::stalled) {
+        if self.bound.contour_is_cheaper || previous.is_some_and(LabelCounts::stalled) {
             return Ok(BoundTiming::Now);
         }
-        if self.timing != BoundTiming::BeforeLength
+        if self.timing != BoundTiming::Undecided
             || !self.length_is_expensive(steps, previous, stats)?
         {
             return Ok(self.timing);

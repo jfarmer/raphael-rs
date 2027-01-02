@@ -223,7 +223,7 @@ impl<'a> SolveContext<'a> {
     }
 
     /// Let Contour retry a failed allocation once Horizon has released its tables.
-    pub(super) fn drop_bound_if_out_of_memory(&mut self) {
+    pub(super) fn drop_bound_that_ran_out_of_memory(&mut self) {
         let planned = self.planned.get_mut();
         if planned
             .as_ref()

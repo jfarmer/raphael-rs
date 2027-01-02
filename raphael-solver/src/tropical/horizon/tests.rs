@@ -279,7 +279,7 @@ fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wid
         }
         timing
     };
-    assert_eq!(timing(context(), 100), BoundTiming::BeforeLength);
+    assert_eq!(timing(context(), 100), BoundTiming::Undecided);
     assert_eq!(timing(context(), 1000), BoundTiming::Now);
     assert_eq!(
         timing(context().with_wide_columns(), 1000),

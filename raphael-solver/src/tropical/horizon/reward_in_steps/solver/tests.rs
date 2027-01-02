@@ -38,7 +38,7 @@ impl RewardInSteps {
             settings,
             requirement,
             reward_in_exact_steps,
-            |_| false,
+            |_| Ok(false),
             &MemoryBudget::unlimited(),
             stop,
             stats,

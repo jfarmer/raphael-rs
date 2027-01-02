@@ -409,7 +409,7 @@ impl RewardInSteps {
         settings: HorizonSettings,
         requirement: Requirement,
         reward_in_exact_steps: RewardRule,
-        is_contour_cheaper: impl Fn(CellUpdates) -> bool,
+        is_contour_cheaper: impl Fn(CellUpdates) -> Result<bool, SolverException>,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
         stats: &mut Statistics,
@@ -434,7 +434,7 @@ impl RewardInSteps {
                 }
             }
             let work = price_tables.filled_work();
-            if work > small_work && is_contour_cheaper(work) {
+            if work > small_work && is_contour_cheaper(work)? {
                 break true;
             }
             let Some(proposal) = price_tables.propose(&mut RootCuts::new(current)) else {
