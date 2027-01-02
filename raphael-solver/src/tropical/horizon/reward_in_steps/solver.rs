@@ -12,7 +12,9 @@ use super::{
 use crate::tropical::{
     CellUpdates, Statistics, TABLE_BYTES,
     contour::quality_bound::QualityBoundPlan,
-    horizon::{DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, NoAnswer, Reason, RewardRule},
+    horizon::{
+        DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, NoAnswer, Reason, RewardRule, Verdict,
+    },
     template_graph::Template,
 };
 use crate::{AtomicFlag, SolverException};
@@ -130,7 +132,8 @@ impl PriceTables {
         (self.tables.iter()).any(|table| self.root.upper(table, k) < self.root.target)
     }
 
-    /// Return `None` if a new table would lower the bound of the root by at most `TOLERANCE`.
+    /// Return `None` if there are no new prices or if they would lower the bound of the root by at
+    /// most `TOLERANCE`.
     fn propose(&mut self, cuts: &mut RootCuts) -> Option<Proposal> {
         let length = cuts.length;
         for table in &mut self.tables {
@@ -375,12 +378,6 @@ impl PriceTable {
         );
         Some(term)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verdict {
-    Impossible,
-    Unknown,
 }
 
 pub struct RewardInSteps {

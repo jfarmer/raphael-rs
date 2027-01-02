@@ -92,25 +92,23 @@ tables. At the first length that works, the fastest finish wins.
 fn solve(&mut self, stats: &mut Statistics) -> Result<Solution, NoAnswer> {
     let mut previous = None;
     for steps in self.bound.candidate_lengths() {
-        let mut quality_bound = self.context.cached_quality_bound();
-        if quality_bound.is_none() {
+        if self.context.cached_quality_bound().is_none() {
             self.timing = self.bound_timing(steps, previous, stats)?;
             if self.timing == BoundTiming::Now {
                 let bound = self.build_quality_bound(stats)?;
+                if !bound.root_may_reach_max_quality() {
+                    return Err(Reason::MaxQualityOutOfReach.into());
+                }
                 if previous.is_some_and(LabelCounts::stalled) && !bound.has_table() {
                     return Err(Reason::SearchStalled.into());
                 }
-                quality_bound = Some(bound);
             }
-        }
-        if quality_bound.is_some_and(|bound| !bound.root_may_reach_max_quality()) {
-            return Err(Reason::MaxQualityOutOfReach.into());
         }
         if self.check_length(steps, stats)? == Verdict::Impossible {
             previous = None;
             continue;
         }
-        match self.fastest_finish(steps, quality_bound, stats)? {
+        match self.fastest_finish(steps, stats)? {
             AtLength::Fastest(winner) => return Ok(winner),
             AtLength::Exhausted(counts) => {
                 if counts.stalled() && self.context.cached_quality_bound().is_some() {

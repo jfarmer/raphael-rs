@@ -1,9 +1,6 @@
 //! Bounds on the progress of a craft with exact durability and effects. The graph leaves out
 //! quality, which only removes constraints.
-use super::{
-    DEFAULT_HORIZON, NODE_LIMIT,
-    reward_in_steps::{Verdict, optional},
-};
+use super::{DEFAULT_HORIZON, NODE_LIMIT, Verdict, reward_in_steps::optional};
 use crate::{
     AtomicFlag, SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},

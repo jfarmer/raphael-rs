@@ -146,7 +146,8 @@ impl Expansion<'_> {
             Child::Unfinished(_) if state.is_final(sim) => false,
             Child::Unfinished(bound) => {
                 debug_assert!(upper.is_none() || bound.allows(state));
-                (upper.is_some() || bound.allows(state))
+                let passed_block_check = upper.is_some();
+                (passed_block_check || bound.allows(state))
                     && self.progress_allows(bound, state)
                     && self
                         .quality_bound

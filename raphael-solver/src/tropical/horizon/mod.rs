@@ -21,7 +21,7 @@ use dp_tables::{BuildError, Graph, Recurrence, Transition, done_if};
 use length::FixedLength;
 pub(super) use no_answer::{NoAnswer, Reason};
 use progress_bound::{ProgressGraph, ProgressInSteps};
-use reward_in_steps::{Edge, Requirement, RewardInSteps, Verdict};
+use reward_in_steps::{Edge, Requirement, RewardInSteps};
 use settings::HorizonSettings;
 use std::cell::OnceCell;
 use std::num::NonZeroU8;
@@ -36,6 +36,12 @@ const UPDATES_PER_LABEL: u64 = 3_900;
 enum AtLength {
     Fastest(Solution),
     Exhausted(LabelCounts),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Impossible,
+    Unknown,
 }
 
 pub(super) type RewardRule =
@@ -71,25 +77,23 @@ impl<'a> HorizonSolver<'a> {
     fn solve(&mut self, stats: &mut Statistics) -> Result<Solution, NoAnswer> {
         let mut previous = None;
         for steps in self.bound.candidate_lengths() {
-            let mut quality_bound = self.context.cached_quality_bound();
-            if quality_bound.is_none() {
+            if self.context.cached_quality_bound().is_none() {
                 self.timing = self.bound_timing(steps, previous, stats)?;
                 if self.timing == BoundTiming::Now {
                     let bound = self.build_quality_bound(stats)?;
+                    if !bound.root_may_reach_max_quality() {
+                        return Err(Reason::MaxQualityOutOfReach.into());
+                    }
                     if previous.is_some_and(LabelCounts::stalled) && !bound.has_table() {
                         return Err(Reason::SearchStalled.into());
                     }
-                    quality_bound = Some(bound);
                 }
-            }
-            if quality_bound.is_some_and(|bound| !bound.root_may_reach_max_quality()) {
-                return Err(Reason::MaxQualityOutOfReach.into());
             }
             if self.check_length(steps, stats)? == Verdict::Impossible {
                 previous = None;
                 continue;
             }
-            match self.fastest_finish(steps, quality_bound, stats)? {
+            match self.fastest_finish(steps, stats)? {
                 AtLength::Fastest(winner) => return Ok(winner),
                 AtLength::Exhausted(counts) => {
                     if counts.stalled() && self.context.cached_quality_bound().is_some() {
@@ -105,12 +109,11 @@ impl<'a> HorizonSolver<'a> {
     fn fastest_finish(
         &mut self,
         steps: NonZeroU8,
-        quality_bound: Option<&QualityBound>,
         stats: &mut Statistics,
     ) -> Result<AtLength, NoAnswer> {
         let context = self.context;
+        let mut quality_bound = context.cached_quality_bound();
         let mut search = FixedLength::new(self, steps, stats)?;
-        let mut quality_bound = quality_bound;
         let mut fastest = None;
         for steps_left in (1..=steps.get()).rev().filter_map(NonZeroU8::new) {
             let parts = search.start_layer(steps_left, fastest)?;

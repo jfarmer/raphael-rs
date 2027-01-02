@@ -4,7 +4,7 @@
 //! adversarial mode a touch gains at most as much as with Normal, so the bound holds there too.
 mod table;
 
-use super::{CraftSettings, reward_in_steps::Verdict};
+use super::{CraftSettings, Verdict};
 use crate::tropical::polyfill::Repair;
 use raphael_sim::{HeartAndSoul, QuickInnovation, Settings, TrainedEye};
 use table::LIMITS;
