@@ -1,6 +1,8 @@
-"""bench.py <part> <output>: runs one complete paired A/B/A' round (base, new, again) over
-`items.json` (each craft on a fresh page, run 0 cold + run 1 warm) and `warm.json` (shared page
-pre-warmed with 20 crafts) in headless Chrome with 4 WASM threads.
+"""bench.py <part> <output>: runs 1 of 12 parallel GitHub Actions jobs (3 shards x 4 samples).
+Each shard has 25 crafts (5 from each of the 5 KLP buckets). Every runner runs paired A/B/A'
+(`base`, `new`, `again`) in headless Chrome with 4 WASM threads:
+  - Single-craft pages: all 25 crafts in the shard (cold run=0; plus run=1 warm for hard/heavy/handoff).
+  - Pre-warmed shared page: 20 mixed normal+adversarial warm-up crafts followed by the shard's <=0.6s crafts.
 bench.py trial <version>: solves four trial crafts with one version.
 """
 import http.server
@@ -29,6 +31,8 @@ TRIAL = [
     "649,70,696,999,832,1127,100,1,0,0,0,0",
 ]
 LIMIT = 120
+SAMPLES_PER_SHARD = 4
+SKIP_SINGLE_RUN1 = {"klp_fast (2-40ms)", "klp_medium (40-150ms)"}
 
 logs, replies = {}, {}
 
@@ -113,6 +117,7 @@ def page(port, version, crafts, again):
                         seconds=None,
                         bytes=None,
                         stats=None,
+                        logs=None,
                     )
                 if reply["end"] == "done":
                     return
@@ -179,10 +184,14 @@ def trial(version):
 
 
 def main(part, output):
-    items = json.loads((HERE / "items.json").read_text())
-    warm = json.loads((HERE / "warm.json").read_text())
+    shard = part // SAMPLES_PER_SHARD
+    sample = part % SAMPLES_PER_SHARD
+    all_items = json.loads((HERE / "items.json").read_text())
+    items = [x for x in all_items if x["shard"] == shard]
+    warmup = json.loads((HERE / "warm.json").read_text())["warmup"]
+
     port = start_server()
-    machine = dict(cpu=cpu(), cpus=os.cpu_count(), part=part)
+    machine = dict(cpu=cpu(), cpus=os.cpu_count(), part=part, shard=shard, sample=sample)
     # Discard the first Chrome start on this runner.
     list(solve(port, "base", TRIAL[:1], again=1))
 
@@ -190,21 +199,23 @@ def main(part, output):
     random.Random(1000 + part).shuffle(order)
 
     with open(output, "w") as out:
-        # 1. Single-craft pages (each gets run=0 cold + run=1 warm on same page).
+        # 1. Single-craft pages (cold run=0; plus run=1 warm for hard/heavy/handoff).
         for step, idx in enumerate(order):
             item = items[idx]
+            again = 0 if item["bucket"] in SKIP_SINGLE_RUN1 else 10
             rot = (part + idx) % len(VERSIONS)
             v_order = VERSIONS[rot:] + VERSIONS[:rot]
             for pos, version in enumerate(v_order):
                 start = time.monotonic()
                 total = 0.0
-                for x in solve(port, version, [item["craft"]], again=10):
+                for x in solve(port, version, [item["craft"]], again=again):
                     out.write(
                         json.dumps(
                             dict(
                                 kind="single",
                                 bucket=item["bucket"],
                                 mode=item["mode"],
+                                subtag=item["subtag"],
                                 position=pos,
                                 crafts=1,
                                 **x,
@@ -216,15 +227,21 @@ def main(part, output):
                     out.flush()
                     total += x["seconds"] or 0.0
                 print(
-                    f"single {step + 1}/{len(order)} {version:6} {item['bucket']:20}: {total:.3f}s ({time.monotonic() - start:.2f}s wall)",
+                    f"single {step + 1}/{len(order)} {version:6} {item['bucket']:22}: {total:.3f}s ({time.monotonic() - start:.2f}s wall)",
                     flush=True,
                 )
 
-        # 2. Pre-warmed shared page (20 warm-up crafts followed by the 15 <=0.6s crafts).
-        warm_crafts = list(warm["crafts"])
+        # 2. Pre-warmed shared page: 20 mixed normal+adv warm-up crafts + shard's <=0.6s crafts.
+        warm_items = [
+            x
+            for x in items
+            if x["bucket"] != "klp_heavy (0.6-3.5s)" and x["gh_s"] <= 0.65
+        ]
+        warm_crafts = [x["craft"] for x in warm_items]
         random.Random(2000 + part).shuffle(warm_crafts)
-        warm_list = list(warm["warmup"]) + warm_crafts
-        rot = part % len(VERSIONS)
+        warm_list = list(warmup) + warm_crafts
+        # Exact position balance across 12 runners: (shard + sample) % 3 hits 0, 1, 2 four times each.
+        rot = (shard + sample) % len(VERSIONS)
         v_order = VERSIONS[rot:] + VERSIONS[:rot]
         for pos, version in enumerate(v_order):
             start = time.monotonic()
@@ -236,7 +253,7 @@ def main(part, output):
                             kind="warm",
                             position=pos,
                             crafts=len(warm_list),
-                            warmup=len(warm["warmup"]),
+                            warmup=len(warmup),
                             **x,
                             **machine,
                         )

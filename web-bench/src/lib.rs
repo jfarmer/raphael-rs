@@ -14,6 +14,21 @@ pub use wasm_bindgen_rayon::init_thread_pool;
 static RESULT: Mutex<String> = Mutex::new(String::new());
 static INTERRUPT: OnceLock<AtomicFlag> = OnceLock::new();
 
+struct Log(Mutex<Vec<String>>);
+static LOG: Log = Log(Mutex::new(Vec::new()));
+
+impl log::Log for Log {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            self.0.lock().unwrap().push(record.args().to_string());
+        }
+    }
+    fn flush(&self) {}
+}
+
 /// Starts a solve on the thread pool. `craft` is a value from `items.json`.
 #[wasm_bindgen]
 pub fn start(craft: &str) {
@@ -47,6 +62,10 @@ pub fn start(craft: &str) {
     };
     let interrupt = INTERRUPT.get_or_init(AtomicFlag::new).clone();
     RESULT.lock().unwrap().clear();
+    LOG.0.lock().unwrap().clear();
+    if log::set_logger(&LOG).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
     rayon::spawn(move || {
         let timer = Instant::now();
         let mut solver = Solver::new(
@@ -67,12 +86,15 @@ pub fn start(craft: &str) {
             }
             Err(error) => format!("{error:?}").replace(';', ","),
         };
-        *RESULT.lock().unwrap() = format!("{answer};{seconds};{:?}", solver.runtime_stats());
+        *RESULT.lock().unwrap() = format!(
+            "{answer};{seconds};{:?};{:?}",
+            solver.runtime_stats(),
+            LOG.0.lock().unwrap()
+        );
     });
 }
 
-/// The answer (quality, steps, macro duration and actions, or the error), the solve time in seconds
-/// and the statistics of the solver, or an empty string.
+/// The answer, solve time in seconds, runtime stats, and info logs (phase timers & handoff reason).
 #[wasm_bindgen]
 pub fn result() -> String {
     RESULT.try_lock().map(|x| x.clone()).unwrap_or_default()

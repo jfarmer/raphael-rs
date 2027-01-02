@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 stock = []
 
 [dependencies]
+log = "0.4"
 raphael-sim = { path = "../raphael-sim" }
 raphael-solver = { path = "../raphael-solver" }
 rayon = "1"

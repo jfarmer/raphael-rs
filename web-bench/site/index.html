@@ -28,14 +28,21 @@
           if (await (await fetch(`/crashed?id=${id}`)).text() === "1") { end = "crashed"; break; }
         }
       }
-      const [answer, seconds, stats] = result ? result.split(";") : [null, null, null];
+      let answer = null, seconds = null, stats = null, logs = null;
+      if (result) {
+        const parts = result.split(";");
+        answer = parts[0];
+        seconds = Number(parts[1]);
+        stats = parts[2];
+        try { logs = JSON.parse(parts.slice(3).join(";")); } catch { logs = []; }
+      }
       // The memory never shrinks, so on a page with several crafts it is the most that any craft so far has needed.
-      await post({ index, run, end, answer, seconds: seconds && Number(seconds), bytes: memory.buffer.byteLength, stats });
+      await post({ index, run, end, answer, seconds, bytes: memory.buffer.byteLength, stats, logs });
       if (end !== "finished") break;
-      if (run === 0 && Number(seconds) < again) { run = 1; } else { run = 0; index += 1; }
+      if (run === 0 && seconds < again) { run = 1; } else { run = 0; index += 1; }
     }
     if (index === crafts.length) await post({ end: "done" });
   } catch (error) {
-    await post({ index, run, end: `error: ${error}`, answer: null, seconds: null, bytes: memory?.buffer.byteLength ?? null, stats: null });
+    await post({ index, run, end: `error: ${error}`, answer: null, seconds: null, bytes: memory?.buffer.byteLength ?? null, stats: null, logs: null });
   }
 </script>
