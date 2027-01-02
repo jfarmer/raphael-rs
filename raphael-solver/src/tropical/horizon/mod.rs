@@ -6,7 +6,6 @@ mod length;
 mod no_answer;
 mod pareto_front;
 mod progress_bound;
-mod quality_limit;
 pub(super) mod reward_in_steps;
 mod settings;
 
@@ -36,13 +35,7 @@ const UPDATES_PER_LABEL: u64 = 3_900;
 
 pub(super) fn shortest_at_max_quality(context: &SolveContext<'_>) -> Result<Solution, NoAnswer> {
     let _timer = ScopedTimer::new("Tropical / Horizon");
-    // Horizon still runs if max quality is required, because it can prove that there is no solution.
     let craft = context.settings();
-    if craft.allow_non_max_quality_solutions
-        && quality_limit::check_max_quality(&craft) == Verdict::Impossible
-    {
-        return Err(Reason::MaxQualityOutOfReach.into());
-    }
     let settings = HorizonSettings::new(craft);
     let requirement = Requirement::select(&craft.simulator_settings);
     let bound = build_price_bound(context, settings, requirement);
