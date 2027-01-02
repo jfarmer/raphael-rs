@@ -39,7 +39,7 @@ pub struct Roles<N> {
 }
 
 #[derive(Clone, Copy)]
-pub struct Projection<N> {
+pub struct Missing<N> {
     pub demand: N,
     pub reward: N,
 }
@@ -111,16 +111,16 @@ impl Terms {
 
     /// Rounding each gain up covers the rounded sum, so no demand is too high.
     #[inline]
-    pub fn project<N: Number>(self, progress: N, quality: N) -> Projection<N> {
+    pub fn missing<N: Number>(self, progress: N, quality: N) -> Missing<N> {
         let Roles { needs, reward } = self.roles(progress, quality);
-        Projection {
+        Missing {
             demand: (needs + (self.base - 1)).quotient(self.base),
             reward,
         }
     }
 
-    pub fn root(self, sim: &Settings) -> Projection<i32> {
-        self.project(sim.max_progress.into(), sim.max_quality.into())
+    pub fn missing_at_start(self, sim: &Settings) -> Missing<i32> {
+        self.missing(sim.max_progress.into(), sim.max_quality.into())
     }
 
     #[inline]
@@ -298,9 +298,9 @@ mod tests {
                 let terms = Terms::new(&sim, requirement);
                 for amount in 0..=2 * u32::from(u16::MAX) {
                     let expected = (amount * 20).div_ceil(3 * u32::from(base)) as i32;
-                    let Projection { demand, reward } = match requirement {
-                        Requirement::Progress => terms.project(amount as i32, 5),
-                        Requirement::Quality => terms.project(5, amount as i32),
+                    let Missing { demand, reward } = match requirement {
+                        Requirement::Progress => terms.missing(amount as i32, 5),
+                        Requirement::Quality => terms.missing(5, amount as i32),
                     };
                     assert_eq!((demand, reward), (expected, 5));
                 }

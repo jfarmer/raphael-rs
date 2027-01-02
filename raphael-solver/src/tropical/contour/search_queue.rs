@@ -40,7 +40,7 @@ impl SearchQueue {
         self.waiting.len()
     }
 
-    pub fn merge_undominated(
+    pub fn merge_waiting(
         &mut self,
         queued: QueuedLayer<Label>,
         score_to_beat: ScoreToBeat,
@@ -69,7 +69,7 @@ impl SearchQueue {
         self.expanded.add(depth, labels, &self.memory)
     }
 
-    /// For `merge_undominated`, `split` and `add_expanded`, in addition to the labels that they
+    /// For `merge_waiting`, `split` and `add_expanded`, in addition to the labels that they
     /// free. `split` can need more if very many labels have the rank of the last one within the
     /// width.
     pub fn next_length_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {

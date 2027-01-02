@@ -39,7 +39,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
             if let Some(change) = shared.change()
                 && let Some(frozen) = &change.frozen
             {
-                bound_and_drop_children(
+                filter_children(
                     settings,
                     &mut blocks,
                     index,
@@ -73,7 +73,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
 }
 
 #[inline]
-fn bound_and_drop_children<F: FrozenBound>(
+fn filter_children<F: FrozenBound>(
     settings: &CheckedSettings,
     blocks: &mut [StateBlock],
     index: usize,
@@ -209,7 +209,7 @@ mod tests {
             let before = blocks[0].kept;
             let frozen = change.frozen.as_ref().unwrap();
             let mut uppers = [i32x8::ZERO];
-            bound_and_drop_children(
+            filter_children(
                 &settings,
                 &mut blocks,
                 index,

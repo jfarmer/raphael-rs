@@ -197,7 +197,8 @@ impl TemplateGraph {
     ) -> Result<Self, BuildError> {
         let sim = &settings.simulator_settings;
         let model = Model::new(settings, requirement);
-        let demand = u16::try_from(model.terms.root(sim).demand).map_err(|_| Refusal::TooLarge)?;
+        let demand = u16::try_from(model.terms.missing_at_start(sim).demand)
+            .map_err(|_| Refusal::TooLarge)?;
         // A wait pays for these. `Prices::perfection` counts what Trained Perfection saves.
         let paid = [
             Action::Observe,

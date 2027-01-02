@@ -119,7 +119,7 @@ impl<'g> Merged<'g> {
                 cells,
                 estimate,
             };
-            if let Some(accepted) = record_refusal(accept(planned), refusals)? {
+            if let Some(accepted) = ok_or_record_refusal(accept(planned), refusals)? {
                 return Ok(Some(accepted));
             }
         }
@@ -127,7 +127,7 @@ impl<'g> Merged<'g> {
     }
 }
 
-pub(super) fn record_refusal<T>(
+pub(super) fn ok_or_record_refusal<T>(
     result: Result<T, BuildError>,
     refusals: &mut Vec<Refusal>,
 ) -> Result<Option<T>, BuildError> {

@@ -484,7 +484,7 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
         let width = NonZeroUsize::new(width).unwrap();
         let layer = QueuedLayer::new(depth, labels.iter().copied());
         let score_to_beat = ScoreToBeat::new(None, 0, 100);
-        let labels = (queue.merge_undominated(layer, score_to_beat, root_bound)).unwrap();
+        let labels = (queue.merge_waiting(layer, score_to_beat, root_bound)).unwrap();
         let Split { beam, waiting } = labels.split(width, &MemoryBudget::unlimited()).unwrap();
         queue.set_waiting(depth, waiting);
         let beam = Arc::new(beam);

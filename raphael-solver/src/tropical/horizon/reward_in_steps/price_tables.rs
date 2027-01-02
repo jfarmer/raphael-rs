@@ -2,7 +2,7 @@
 use super::{
     price_table::{PriceTable, Root},
     prices::{PriceDomain, Prices, Proposal, RootCuts, UNIT},
-    state::Projection,
+    state::Missing,
     template_graph::{AFTER_NORMAL, Edge, TemplateGraph},
 };
 use crate::AtomicFlag;
@@ -33,7 +33,7 @@ impl PriceTables {
     pub(super) fn new(graph: TemplateGraph, plan: PricePlan) -> Result<Self, NoAnswer> {
         let model = &graph.model;
         let sim = &model.settings.simulator_settings;
-        let Projection { demand, reward } = model.terms.root(sim);
+        let Missing { demand, reward } = model.terms.missing_at_start(sim);
         Ok(Self {
             root: Root {
                 state: SimulationState::new(sim),

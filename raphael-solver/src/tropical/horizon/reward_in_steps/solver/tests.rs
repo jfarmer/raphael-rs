@@ -9,7 +9,7 @@ use crate::tropical::{
             price_table::{PriceTable, Root},
             prices::{NO_WALK, PriceDomain, UNIT, tests::solution},
             remaining_steps::Child,
-            state::{Projection, Term, optional_perfection},
+            state::{Missing, Term, optional_perfection},
             template_graph::{
                 AFTER_NORMAL, Edge, UNRELIABLE_LEVELS,
                 tests::{graph, pairs},
@@ -58,7 +58,7 @@ fn build(g: &TemplateGraph, price: Prices, end: u8) -> PriceTable {
 
 fn craft_root(g: &TemplateGraph) -> Root {
     let sim = &g.model.settings.simulator_settings;
-    let Projection { demand, reward } = g.model.terms.root(sim);
+    let Missing { demand, reward } = g.model.terms.missing_at_start(sim);
     Root {
         state: SimulationState::new(sim),
         places: g.find(Effects::initial(sim), AFTER_NORMAL).unwrap(),
@@ -525,7 +525,7 @@ impl Check<'_> {
             for (unreliable_level, more) in [first, second] {
                 let places = self.g.find(state.effects, unreliable_level).unwrap();
                 let missing = (i32::from(q) - i32::from(state.quality) - more).max(0);
-                let Projection { demand, reward } = model.terms.project(demand.max(0), missing);
+                let Missing { demand, reward } = model.terms.missing(demand.max(0), missing);
                 for table in self.tables {
                     assert!(
                         table.upper(state, k, places, demand) >= reward * UNIT,
