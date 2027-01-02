@@ -184,7 +184,7 @@ impl<'a> FixedLength<'a> {
             stats.generated_labels += children.len();
             for mut child in children {
                 if child.state.progress >= self.settings.max_progress() {
-                    if fastest.is_none_or(|best| child.faster_than(&best)) {
+                    if fastest.is_none_or(|best| child.improves(&best)) {
                         fastest = Some(child);
                     }
                 } else if fastest.is_none_or(|best| child.may_improve(&best)) {

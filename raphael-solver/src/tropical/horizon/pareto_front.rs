@@ -122,7 +122,7 @@ impl Label {
     pub(super) fn may_improve(&self, best: &Self) -> bool {
         self.slow_steps < best.slow_steps
     }
-    pub(super) fn faster_than(&self, other: &Self) -> bool {
+    pub(super) fn improves(&self, other: &Self) -> bool {
         let score = |v: &Self| (v.slow_steps, Reverse(v.state.quality));
         score(self) < score(other)
     }
