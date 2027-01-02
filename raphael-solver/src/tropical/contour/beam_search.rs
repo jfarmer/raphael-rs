@@ -71,7 +71,9 @@ impl<'a> BeamSearch<'a> {
     ) -> Result<Option<Solution>, SolverException> {
         self.pending = Pending::new(self.context.memory());
         let root_bound = self.quality_bound.root_bound();
-        while let Some(layer) = self.next_length(beam_width, best.as_ref())? {
+        while self.has_next_length() {
+            self.make_room_for_next_length(beam_width, best.as_ref());
+            let layer = self.next_length()?;
             let depth = layer.depth();
             let score_to_beat = self.score_to_beat(best.as_ref());
             let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;
@@ -211,23 +213,12 @@ impl<'a> BeamSearch<'a> {
             .or_else(|OutOfMemory| (self.pending).prune_once(self.quality_bound.root_bound()))
     }
 
-    fn next_length(
-        &mut self,
-        beam_width: NonZeroUsize,
-        best: Option<&Solution>,
-    ) -> Result<Option<QueuedLayer<Label>>, SolverException> {
-        let depth = self.pending.next_depth();
-        if self.pending.is_empty() && usize::from(depth) >= self.search_queue.depths() {
-            return Ok(None);
-        }
-        if self.context.stop().is_set() {
-            return Err(SolverException::Interrupted);
-        }
-        // The longest action combo has 3 steps. Keep this check before `advance`. It makes formal
-        // verification easier, because the depth then cannot overflow in `advance`.
-        if depth > MAX_STEPS - 3 {
-            return Err(SolverException::SearchQueueCapacityExceeded);
-        }
+    fn has_next_length(&self) -> bool {
+        !self.pending.is_empty()
+            || usize::from(self.pending.next_depth()) < self.search_queue.depths()
+    }
+
+    fn make_room_for_next_length(&mut self, beam_width: NonZeroUsize, best: Option<&Solution>) {
         while self.context.memory().left() + self.pending.advance_bytes()
             < self
                 .search_queue
@@ -237,7 +228,18 @@ impl<'a> BeamSearch<'a> {
                 break;
             }
         }
-        Ok(Some(self.pending.advance()))
+    }
+
+    fn next_length(&mut self) -> Result<QueuedLayer<Label>, SolverException> {
+        if self.context.stop().is_set() {
+            return Err(SolverException::Interrupted);
+        }
+        // The longest action combo has 3 steps. Keep this check before `advance`. It makes formal
+        // verification easier, because the depth then cannot overflow in `advance`.
+        if self.pending.next_depth() > MAX_STEPS - 3 {
+            return Err(SolverException::SearchQueueCapacityExceeded);
+        }
+        Ok(self.pending.advance())
     }
 }
 

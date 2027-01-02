@@ -303,7 +303,9 @@ pub fn run(
 ) -> Result<Option<Solution>, SolverException> {
     self.pending = Pending::new(self.context.memory());
     let root_bound = self.quality_bound.root_bound();
-    while let Some(layer) = self.next_length(beam_width, best.as_ref())? {
+    while self.has_next_length() {
+        self.make_room_for_next_length(beam_width, best.as_ref());
+        let layer = self.next_length()?;
         let depth = layer.depth();
         let score_to_beat = self.score_to_beat(best.as_ref());
         let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;
