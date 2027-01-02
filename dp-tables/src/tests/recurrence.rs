@@ -217,7 +217,10 @@ fn a_rule_cannot_redirect_an_edge_or_test_another_position() {
                     a.gain * (value(child, b - 1, d.saturating_sub(1)) + done_if(test))
                 })
             });
-        assert_eq!(result.err(), Some(Refusal::InvalidRule { node: 0 }.into()));
+        assert_eq!(
+            result.err(),
+            Some(InvalidRecurrence::Rule { node: 0 }.into())
+        );
     }
 }
 
@@ -240,7 +243,7 @@ fn the_first_wrong_node_is_reported() {
                     a.gain * value(child, b - 1)
                 })
         });
-        let wrong = Refusal::InvalidRule { node: first };
+        let wrong = InvalidRecurrence::Rule { node: first };
         assert_eq!(rule.err(), Some(wrong.into()));
         let order = all(&graph).budget(3).max_plus(|moves, b, value| {
             one() + moves.best(|a| a.gain * value(a.to, b - i32::from(!is_wrong(a.to - 1))))
@@ -264,7 +267,10 @@ fn exact_completion_rejects_a_nonzero_offset() {
                 a.gain * (value(a.to, left, need) + done_if(left.is_zero() & need.is_zero()))
             })
         });
-    assert_eq!(result.err(), Some(Refusal::KeyWithExactBudget.into()));
+    assert_eq!(
+        result.err(),
+        Some(InvalidRecurrence::OffsetWithExactBudget.into())
+    );
 }
 
 #[test]

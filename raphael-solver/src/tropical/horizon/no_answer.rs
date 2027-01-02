@@ -11,6 +11,7 @@ pub(in crate::tropical) enum NoAnswer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::tropical) enum Reason {
     MaxQualityOutOfReach,
+    NoTable(BuildError),
     NoBound,
     SearchStalled,
     OutOfMemory,
@@ -48,7 +49,9 @@ impl From<BuildError> for NoAnswer {
         match error {
             BuildError::Interrupted => Self::Failed(SolverException::Interrupted),
             BuildError::Refused(Refusal::OutOfMemory) => Self::GaveUp(Reason::OutOfMemory),
-            BuildError::Refused(_) | BuildError::NoWalk(_) => Self::GaveUp(Reason::NoBound),
+            BuildError::Refused(_) | BuildError::NoWalk(_) | BuildError::Invalid(_) => {
+                Self::GaveUp(Reason::NoTable(error))
+            }
         }
     }
 }

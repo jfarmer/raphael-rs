@@ -62,6 +62,7 @@ pub enum BuildError {
     NoWalk(NoWalk),
     /// Another plan may still work.
     Refused(Refusal),
+    Invalid(InvalidRecurrence),
 }
 
 impl fmt::Display for BuildError {
@@ -70,6 +71,7 @@ impl fmt::Display for BuildError {
             Self::Interrupted => Interrupted.fmt(f),
             Self::NoWalk(_) => write!(f, "the root has no complete walk"),
             Self::Refused(refusal) => refusal.fmt(f),
+            Self::Invalid(error) => error.fmt(f),
         }
     }
 }
@@ -79,47 +81,45 @@ impl Error for BuildError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     TooManyNodes,
-    /// A rule used another outcome's reward, changed its destination, or tested a different position.
-    InvalidRule {
-        node: usize,
-    },
     /// A move does not lead to an earlier layer of the fill order. These are the places of its nodes in
     /// `Graph::nodes`.
     WrongOrder {
         from: usize,
         to: usize,
     },
-    /// `Graph::may_have_walk` found a cycle that gives budget back.
-    CheapCycle,
     /// The whole budget must be spent, but a move costs nothing or gives budget back.
     RefundWithExactBudget,
-    /// The whole budget must be spent, but the fill order adds an offset to it. The fill ends such a walk
-    /// in layer 0, which is budget 0 only if the offset is 0.
-    KeyWithExactBudget,
+    /// `Graph::may_have_walk` found a cycle that gives budget back.
+    CheapCycle,
     /// The scores are so large that the cell of a position without a walk could look like a score.
     NoHeadroom,
     TooLarge,
     OutOfMemory,
 }
 
+/// The recurrence itself is wrong, so no other plan works either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvalidRecurrence {
+    /// A rule used another outcome's reward, changed its destination, or tested a different position.
+    Rule { node: usize },
+    /// The whole budget must be spent, but the fill order adds an offset to it. The fill ends such a walk
+    /// in layer 0, which is budget 0 only if the offset is 0.
+    OffsetWithExactBudget,
+}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooManyNodes => write!(f, "the graph has more nodes than the limit"),
-            Self::InvalidRule { node } => write!(f, "the rule is invalid at node {node}"),
             Self::WrongOrder { from, to } => write!(
                 f,
                 "a move from node {from} to node {to} does not lead to an earlier layer"
             ),
-            Self::CheapCycle => write!(f, "a cycle gives budget back"),
             Self::RefundWithExactBudget => write!(
                 f,
                 "the whole budget must be spent, but a move costs nothing or gives budget back"
             ),
-            Self::KeyWithExactBudget => write!(
-                f,
-                "the whole budget must be spent, but the fill order adds an offset to it"
-            ),
+            Self::CheapCycle => write!(f, "a cycle gives budget back"),
             Self::NoHeadroom => write!(f, "the scores are too large for the cells"),
             Self::TooLarge => write!(f, "the graph or the table is too large"),
             Self::OutOfMemory => memory::OutOfMemory.fmt(f),
@@ -128,6 +128,20 @@ impl fmt::Display for Refusal {
 }
 
 impl Error for Refusal {}
+
+impl fmt::Display for InvalidRecurrence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rule { node } => write!(f, "the rule is invalid at node {node}"),
+            Self::OffsetWithExactBudget => write!(
+                f,
+                "the whole budget must be spent, but the fill order adds an offset to it"
+            ),
+        }
+    }
+}
+
+impl Error for InvalidRecurrence {}
 
 /// A proof that a position has no complete walk. Only this crate can create one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,5 +193,11 @@ impl From<NoWalk> for BuildError {
 impl From<Refusal> for BuildError {
     fn from(refusal: Refusal) -> Self {
         Self::Refused(refusal)
+    }
+}
+
+impl From<InvalidRecurrence> for BuildError {
+    fn from(error: InvalidRecurrence) -> Self {
+        Self::Invalid(error)
     }
 }

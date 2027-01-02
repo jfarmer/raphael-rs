@@ -12,7 +12,8 @@ mod template_graph;
 mod trace;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
-use horizon::NoAnswer;
+use dp_tables::{BuildError, InvalidRecurrence};
+use horizon::{NoAnswer, Reason};
 use polyfill::{ProgressCallback, SolutionCallback};
 use raphael_sim::{Action, SimulationState};
 use solve_context::{
@@ -82,6 +83,9 @@ impl<'a> TropicalSolver<'a> {
             Ok(solution) => solution,
             Err(NoAnswer::GaveUp(reason)) => {
                 log::info!("Horizon gave up: {reason:?}");
+                if let Reason::NoTable(BuildError::Invalid(error)) = reason {
+                    report_invalid(error);
+                }
                 contour::best_at_any_length(&mut context, stats)?
             }
             Err(NoAnswer::Failed(error)) => return Err(error),
@@ -113,6 +117,12 @@ impl From<dp_tables::memory::OutOfMemory> for SolverException {
     fn from(_: dp_tables::memory::OutOfMemory) -> Self {
         Self::OutOfMemory
     }
+}
+
+/// The solver also works without the table, so this stops only debug builds.
+fn report_invalid(error: InvalidRecurrence) {
+    log::error!("A recurrence is invalid: {error}");
+    debug_assert!(false, "a recurrence is invalid: {error}");
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]

@@ -6,6 +6,7 @@ use super::{
 };
 use crate::tropical::{
     bound_table::{Finished, FrozenBound},
+    report_invalid,
     state_block::States,
     template_graph::{
         Amounts, Craft, MOST_UNRELIABLE_LEVELS, ReducedState, Rounding, Setup, Template, UNCOUNTED,
@@ -135,6 +136,10 @@ pub(super) fn ok_or_record_refusal<T>(
         Ok(accepted) => Ok(Some(accepted)),
         Err(BuildError::Refused(refusal)) => {
             refusals.push(refusal);
+            Ok(None)
+        }
+        Err(BuildError::Invalid(error)) => {
+            report_invalid(error);
             Ok(None)
         }
         Err(error) => Err(error),

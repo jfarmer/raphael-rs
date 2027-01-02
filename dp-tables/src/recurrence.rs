@@ -39,7 +39,8 @@
 //! }
 //! ```
 use crate::{
-    BuildError, Complete, Cost, Cover, End, Graph, Node, Refusal, Scope, Scratch, Shape, Time,
+    BuildError, Complete, Cost, Cover, End, Graph, InvalidRecurrence, Node, Refusal, Scope,
+    Scratch, Shape, Time,
     graph::{EdgeId, NodeId, Outcomes, Parts, split_at_ends},
     memory::{Buffer, OutOfMemory},
     schedule::Schedule,
@@ -189,7 +190,7 @@ impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
             })
         });
         if let Some(node) = invalid {
-            return Err(Refusal::InvalidRule { node }.into());
+            return Err(InvalidRecurrence::Rule { node }.into());
         }
         let schedule = graph.schedule(self.scope, F::MODE, self.order, |EdgeId(i)| {
             records[i as usize].0
@@ -245,10 +246,12 @@ impl<N: Node, E: Send + Sync> Recurrence<N, E> {
 
     /// Round both the target and each contribution up in units of `step`.
     /// The lookup demand must use the same units.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `step` is not positive.
     pub fn layout_at(&self, step: i32, scratch: &Scratch<'_>) -> Result<Shape<N, E>, BuildError> {
-        if step <= 0 {
-            return Err(Refusal::TooLarge.into());
-        }
+        assert!(step > 0, "a unit of demand is at least 1");
         let units = |n: i32| u32::try_from(n).unwrap_or(0).div_ceil(step.unsigned_abs());
         let demand = u16::try_from(units(self.demand)).map_err(|_| Refusal::TooLarge)?;
         let limits = if step == 1 {

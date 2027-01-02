@@ -122,8 +122,8 @@ fn exception(error: BuildError) -> SolverException {
     match error {
         BuildError::Interrupted => SolverException::Interrupted,
         BuildError::NoWalk(_) => SolverException::NoSolution,
-        BuildError::Refused(refusal) => {
-            unreachable!("a refusal only leads to another table: {refusal:?}")
+        BuildError::Refused(_) | BuildError::Invalid(_) => {
+            unreachable!("the selection goes on without this table: {error:?}")
         }
     }
 }

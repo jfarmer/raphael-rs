@@ -4,6 +4,7 @@ use crate::{
     actions::{ActionCombo, use_action_combo},
     tropical::{ProgressReporter, contour, tests::settings},
 };
+use dp_tables::{BuildError, InvalidRecurrence};
 use rand::{SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use raphael_sim::{Action, ActionMask, SimulationState};
 use std::cmp::Reverse;
@@ -101,6 +102,28 @@ fn a_required_quality_out_of_reach_has_no_solution() {
             }
         }
     }
+}
+
+#[test]
+fn an_invalid_recurrence_is_the_reason_for_giving_up() {
+    let stop = AtomicFlag::new();
+    let context = SolveContext::with_bounds(
+        settings(&[Action::BasicSynthesis, Action::BasicTouch]),
+        &stop,
+        ProgressReporter::new(&|_| {}),
+        |_, _| Err(InvalidRecurrence::Rule { node: 0 }.into()),
+        |_, _, _| Err(InvalidRecurrence::Rule { node: 0 }.into()),
+    )
+    .unwrap();
+    let stats = &mut Statistics::default();
+    let error = shortest_at_max_quality(&context, stats).err();
+    assert!(
+        matches!(
+            error,
+            Some(NoAnswer::GaveUp(Reason::NoTable(BuildError::Invalid(_))))
+        ),
+        "{error:?}"
+    );
 }
 
 #[test]

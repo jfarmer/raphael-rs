@@ -11,6 +11,7 @@ use crate::tropical::{
     CellUpdates, Statistics,
     contour::quality_bound::QualityBoundPlan,
     horizon::{DEFAULT_HORIZON, HorizonSettings, NoAnswer, Reason, RewardRule, Verdict},
+    report_invalid,
 };
 use crate::{AtomicFlag, SolverException};
 use dp_tables::BuildError;
@@ -161,6 +162,10 @@ pub fn optional<T>(table: Result<T, BuildError>) -> Result<Option<T>, SolverExce
     match table {
         Ok(value) => Ok(Some(value)),
         Err(BuildError::NoWalk(_) | BuildError::Refused(_)) => Ok(None),
+        Err(BuildError::Invalid(error)) => {
+            report_invalid(error);
+            Ok(None)
+        }
         Err(BuildError::Interrupted) => Err(SolverException::Interrupted),
     }
 }

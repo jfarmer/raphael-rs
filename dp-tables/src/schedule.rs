@@ -1,6 +1,6 @@
 //! The order in which a table is filled, and the layers that each node needs.
 use crate::{
-    BuildError, Graph, Node, Refusal,
+    BuildError, Graph, InvalidRecurrence, Node, Refusal,
     graph::{EdgeId, NODES_PER_TASK, NodeId, Outcomes},
     memory::{Buffer, MemoryBudget, OutOfMemory},
 };
@@ -130,7 +130,7 @@ impl<N: Node, E: Send + Sync> Graph<N, E> {
             self.check_order(&shifts, &cost)?;
         }
         if complete == Complete::Exactly && !budget_order {
-            return Err(Refusal::KeyWithExactBudget.into());
+            return Err(InvalidRecurrence::OffsetWithExactBudget.into());
         }
         let (budget, shift) = match scope {
             Scope::FromRoot(budget) => (budget, shifts[0]),

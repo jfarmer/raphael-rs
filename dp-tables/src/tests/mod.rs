@@ -4,8 +4,8 @@ mod recurrence;
 
 use crate::{
     AtomicFlag, Bound, Bounds, BuildError, Capped, Complete, Cost, Cover, Encoding, End,
-    FourPoints, Graph, GraphBuilder, MayHaveWalk, MoveStorage, NoWalk, Node, Outcomes, Plan,
-    Points, Position, Refusal, Scope, Scratch, Shape, Table, Time, all,
+    FourPoints, Graph, GraphBuilder, InvalidRecurrence, MayHaveWalk, MoveStorage, NoWalk, Node,
+    Outcomes, Plan, Points, Position, Refusal, Scope, Scratch, Shape, Table, Time, all,
     buffers::Buffers,
     graph::{EdgeId, NodeId, merge_equal::split, read_edges},
     memory::MemoryBudget,
@@ -178,7 +178,10 @@ fn an_exact_budget_refuses_a_key() {
         costed.err()
     };
     assert_eq!(costs(|_| 0), None);
-    assert_eq!(costs(|_| 1), Some(Refusal::KeyWithExactBudget.into()));
+    assert_eq!(
+        costs(|_| 1),
+        Some(InvalidRecurrence::OffsetWithExactBudget.into())
+    );
 }
 
 /// The refusal names the first move that does not lead to an earlier time.

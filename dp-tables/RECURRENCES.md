@@ -742,7 +742,7 @@ impl<N, E> Shape<N, E> {
   the entire budget. It works even when a node has no outgoing moves.
 - The planner checks that the child and edge match the current outcome
   and that the stop test agrees with the continuation. An inconsistent
-  rule returns `Refusal::InvalidRule { node }`.
+  rule returns `InvalidRecurrence::Rule { node }`.
 - `moves.best` visits every outcome of the current node once. Its
   closure cannot filter or introduce transitions. Express those choices
   when building the graph.
