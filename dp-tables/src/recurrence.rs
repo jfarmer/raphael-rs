@@ -548,7 +548,7 @@ impl<N: Node, E: Send + Sync> Recurrence<N, E> {
         if step <= 0 {
             return Err(Refusal::TooLarge.into());
         }
-        let units = |n: i32| (n.max(0) as u32).div_ceil(step as u32);
+        let units = |n: i32| u32::try_from(n).unwrap_or(0).div_ceil(step.unsigned_abs());
         let demand = u16::try_from(units(self.demand)).map_err(|_| Refusal::TooLarge)?;
         let limits = if step == 1 {
             Arc::clone(&self.limits)

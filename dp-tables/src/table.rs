@@ -527,16 +527,15 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             Bound::NoWalk => return Err(NoWalk(())),
             Bound::Unknown => panic!("the table does not have the node with budget {budget}"),
         }
-        let most = plan.most_demand;
+        let mut demand = usize::try_from(demand).unwrap_or(0);
         assert!(
-            demand <= most as i32,
+            demand <= plan.most_demand,
             "the demand is above the one of the root"
         );
         let place = table.rows.find(&node).expect("the bound is known");
         let mut row = table.rows.row_in_fill_order(place) as usize;
         let layer = place.layers.layer(budget as usize);
         let mut layer = layer.expect("the bound is known");
-        let mut demand = demand.max(0) as usize;
         let complete = plan.cells.complete();
         let cell = |layer, row: usize, demand| {
             let place = table.rows.place(table.rows.nodes[row]);

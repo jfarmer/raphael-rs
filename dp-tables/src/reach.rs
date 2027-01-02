@@ -80,7 +80,7 @@ impl<N: Node, E> Graph<N, E> {
         let merged = Merged::new(memory, rows, edges.len(), moves_of)?;
         // The tables of `reaches` are the peak of this function.
         drop((edges, spent, counted));
-        let demand = from.demand.max(0) as usize;
+        let demand = usize::try_from(from.demand).unwrap_or(0);
         let reaches = scratch.run(memory, |memory| {
             merged.reaches(demand, highest.into(), memory, scratch.stop)
         })?;
