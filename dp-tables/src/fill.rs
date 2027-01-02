@@ -14,7 +14,7 @@ use std::{ops::Range, sync::Arc};
 pub(crate) const TASK_CELLS: usize = 1024;
 
 #[derive(Debug)]
-pub(crate) enum Moves<W> {
+pub(crate) enum PackedMoves<W> {
     /// See `MoveStorage::Own`.
     Own(MoveList<W>),
     /// See `MoveStorage::SharedShape`.
@@ -124,7 +124,7 @@ impl<W: Copy> MoveList<W> {
     }
 }
 
-impl<W: Copy> Moves<W> {
+impl<W: Copy> PackedMoves<W> {
     /// The moves of `list` with the weights that `weight` gives to their edges.
     pub(crate) fn shared(
         memory: &MemoryBudget,
@@ -370,12 +370,12 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             cells: layer,
         };
         match &*self.moves {
-            Moves::Own(list) => self.fill_rows(&earlier, cells, |row| {
+            PackedMoves::Own(list) => self.fill_rows(&earlier, cells, |row| {
                 let [singles, pairs] = list.ranges(row);
                 let singles = list.singles[singles].iter().copied();
                 (singles, list.pairs[pairs].iter().copied())
             }),
-            Moves::Shared {
+            PackedMoves::Shared {
                 list,
                 singles: single_weights,
                 pairs: pair_weights,

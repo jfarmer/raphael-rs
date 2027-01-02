@@ -100,34 +100,34 @@ impl PriceTables {
         })
     }
 
-    /// Never replace the table that bounds the root best.
-    pub(super) fn replace(
+    pub(super) fn add_or_replace(
         &mut self,
         context: &SolveContext<'_>,
         proposal: &Proposal,
     ) -> Result<(), BuildError> {
-        let &Proposal {
-            length,
-            price,
-            lower,
-        } = proposal;
-        let mut added = PriceTable::new(&self.graph, price)?;
+        let mut added = PriceTable::new(&self.graph, proposal.price)?;
         // Drop the old table before filling the new one, which can then use its memory.
-        if self.tables.len() >= self.least_tables {
-            let indices = 0..self.tables.len();
-            let best = (indices.clone()).min_by_key(|&i| self.root.upper(&self.tables[i], length));
-            let mut others = indices.filter(|&i| Some(i) != best);
-            let slack = others.clone().find(|&i| {
-                let cuts = self.tables[i].cuts(&self.graph, self.root, length);
-                cuts.iter().all(|&cut| lower.is_slack(cut))
-            });
-            if let Some(dropped) = slack.or_else(|| others.next()) {
-                self.tables.remove(dropped);
-            }
+        if self.tables.len() >= self.least_tables
+            && let Some(index) = self.table_to_replace(proposal)
+        {
+            self.tables.remove(index);
         }
-        added.extend(context, length)?;
+        added.extend(context, proposal.length)?;
         self.tables.push(added);
         Ok(())
+    }
+
+    /// Never the table that bounds the root best.
+    fn table_to_replace(&mut self, proposal: &Proposal) -> Option<usize> {
+        let &Proposal { length, lower, .. } = proposal;
+        let indices = 0..self.tables.len();
+        let best = (indices.clone()).min_by_key(|&i| self.root.upper(&self.tables[i], length));
+        let mut others = indices.filter(|&i| Some(i) != best);
+        let slack = others.clone().find(|&i| {
+            let cuts = self.tables[i].cuts(&self.graph, self.root, length);
+            cuts.iter().all(|&cut| lower.is_slack(cut))
+        });
+        slack.or_else(|| others.next())
     }
 
     pub(super) fn add(&mut self, price: Prices) -> Result<(), BuildError> {

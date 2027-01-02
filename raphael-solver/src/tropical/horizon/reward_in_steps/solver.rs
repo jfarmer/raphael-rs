@@ -120,7 +120,7 @@ impl RewardInSteps {
                 return Ok(Verdict::Unknown);
             };
             self.spent_work.0 += work.0;
-            if optional(price_tables.replace(context, &proposal))?.is_none() {
+            if optional(price_tables.add_or_replace(context, &proposal))?.is_none() {
                 return Ok(Verdict::Unknown);
             }
         }

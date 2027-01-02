@@ -1,37 +1,30 @@
 use super::*;
-use crate::SolverSettings;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::{
     ProgressReporter,
     bound_table::FrozenBound,
-    contour::quality_with_cp_and_durability,
     state_block::{StateBlock, States},
     tests::settings,
 };
+use crate::{AtomicFlag, SolverSettings};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use raphael_sim::*;
 use wide::i32x8;
 
 impl QualityBoundPlan {
     /// A plan for the first table with wide columns.
-    pub(in crate::tropical) fn with_wide_columns(self, stop: &AtomicFlag) -> Self {
-        let first = select(
-            self.settings,
-            self.quality,
-            &self.memory,
-            stop,
-            |planned| match planned.width {
-                ColumnWidth::Narrow => Err(Refusal::TooLarge.into()),
-                ColumnWidth::Wide => Ok(planned),
-            },
-        )
+    pub(in crate::tropical) fn with_wide_columns(context: &SolveContext<'_>) -> Self {
+        let selection = select(context, |planned| match planned.width {
+            ColumnWidth::Narrow => Err(Refusal::TooLarge.into()),
+            ColumnWidth::Wide => Ok(planned),
+        })
         .unwrap();
-        assert!(first.accepted.is_some());
-        Self { first, ..self }
+        assert!(selection.accepted.is_some());
+        Self { selection }
     }
 
     pub(in crate::tropical) fn without_memory(mut self) -> Self {
-        self.first.refusals.push(Refusal::OutOfMemory);
+        self.selection.refusals.push(Refusal::OutOfMemory);
         self
     }
 }
@@ -42,18 +35,13 @@ pub(in crate::tropical::contour) fn for_each_table(
     mut check: impl FnMut(&Table),
 ) {
     let stop = AtomicFlag::new();
+    let context = SolveContext::new(*settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut tables = 0;
-    let selection = select(
-        CraftSettings::new(*settings).unwrap(),
-        quality_with_cp_and_durability,
-        &MemoryBudget::unlimited(),
-        &stop,
-        |planned| {
-            check(&planned.fill(&stop)?);
-            tables += 1;
-            Err::<(), _>(Refusal::TooLarge.into())
-        },
-    );
+    let selection = select(&context, |planned| {
+        check(&planned.fill(&stop)?);
+        tables += 1;
+        Err::<(), _>(Refusal::TooLarge.into())
+    });
     assert_eq!(selection.unwrap().refusals.len(), tables);
     assert!(tables >= 9);
 }
@@ -244,11 +232,10 @@ mod suffixes {
 #[test]
 fn cancellation_stops_planning() {
     let stop = AtomicFlag::new();
+    let settings = settings(&[Action::BasicSynthesis]);
+    let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     stop.set();
-    let settings = CraftSettings::new(settings(&[Action::BasicSynthesis])).unwrap();
-    let memory = MemoryBudget::unlimited();
-    let error =
-        QualityBoundPlan::new(settings, quality_with_cp_and_durability, &memory, &stop).err();
+    let error = QualityBoundPlan::new(&context).err();
     assert_eq!(error, Some(SolverException::Interrupted));
 }
 
@@ -294,10 +281,9 @@ fn every_charge_but_one_adds_work() {
 #[test]
 fn a_table_that_does_not_fit_in_memory_is_replaced() {
     let settings = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
-    let settings = CraftSettings::new(settings).unwrap();
     let stop = AtomicFlag::new();
+    let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut full = 2;
-    let memory = MemoryBudget::unlimited();
     let fill = |planned: TablePlan| {
         if full > 0 {
             full -= 1;
@@ -305,8 +291,7 @@ fn a_table_that_does_not_fit_in_memory_is_replaced() {
         }
         planned.fill(&stop)
     };
-    let quality = quality_with_cp_and_durability;
-    let selection = select(settings, quality, &memory, &stop, fill).unwrap();
+    let selection = select(&context, fill).unwrap();
     assert!(selection.accepted.is_some());
     assert_eq!(selection.refusals, [Refusal::OutOfMemory; 2]);
 }
@@ -325,14 +310,9 @@ fn scalar_and_frozen_lookups_agree() {
         sim.adversarial = adversarial;
         let sim = s.simulator_settings;
         let stop = AtomicFlag::new();
-        let planned = QualityBoundPlan::new(
-            CraftSettings::new(s).unwrap(),
-            quality_with_cp_and_durability,
-            &MemoryBudget::unlimited(),
-            &stop,
-        )
-        .unwrap();
-        let table = planned.first.accepted.unwrap().fill(&stop).unwrap();
+        let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let planned = QualityBoundPlan::new(&context).unwrap();
+        let table = planned.selection.accepted.unwrap().fill(&stop).unwrap();
         for _ in 0..2000 {
             let mut state = SimulationState::new(&sim);
             for _ in 0..rng.random_range(0..12) {

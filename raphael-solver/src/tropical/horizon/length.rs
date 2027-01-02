@@ -69,18 +69,14 @@ impl<'a> FixedLength<'a> {
         })
     }
 
-    pub(super) fn start_layer(
-        &mut self,
-        steps_left: NonZeroU8,
-        fastest: Option<Label>,
-    ) -> Result<Vec<Buffer<Label>>, SolverException> {
+    pub(super) fn set_steps_left(&mut self, steps_left: NonZeroU8) {
         self.layers.steps_left = steps_left;
+    }
+
+    pub(super) fn make_room_for_next_layer(&mut self, fastest: Option<Label>) {
         let refill_is_cheap = self.layers.price_bytes() < self.frontier.written_bytes;
         if refill_is_cheap {
             self.layers.drop_unused_lengths();
-        }
-        if self.context.stop().is_set() {
-            return Err(SolverException::Interrupted);
         }
         while self.context.memory().left() + self.frontier.pending.bytes_freed_by_advance()
             < self.frontier.next_layer_bytes()
@@ -88,6 +84,12 @@ impl<'a> FixedLength<'a> {
             if self.free_memory(fastest).is_err() {
                 break;
             }
+        }
+    }
+
+    pub(super) fn next_layer(&mut self) -> Result<Vec<Buffer<Label>>, SolverException> {
+        if self.context.stop().is_set() {
+            return Err(SolverException::Interrupted);
         }
         let (_, layer) = self.frontier.pending.advance().into_depth_and_layer();
         let layer = layer.prune(self.settings.waste_not_rule(), PART)?;

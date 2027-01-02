@@ -4,7 +4,7 @@ use crate::{
     actions::{ActionCombo, use_action_combo},
     tropical::{ProgressReporter, contour, tests::settings},
 };
-use dp_tables::{BuildError, InvalidRecurrence};
+use dp_tables::InvalidRecurrence;
 use rand::{SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use raphael_sim::{Action, ActionMask, SimulationState};
 use std::cmp::Reverse;
@@ -100,7 +100,8 @@ fn a_required_quality_out_of_reach_has_no_solution() {
 }
 
 #[test]
-fn an_invalid_recurrence_is_the_reason_for_giving_up() {
+#[should_panic(expected = "a recurrence is invalid")]
+fn an_invalid_recurrence_is_reported() {
     let stop = AtomicFlag::new();
     let context = SolveContext::with_bounds(
         settings(&[Action::BasicSynthesis, Action::BasicTouch]),
@@ -110,14 +111,7 @@ fn an_invalid_recurrence_is_the_reason_for_giving_up() {
         |_, _, _| Err(InvalidRecurrence::Rule { node: 0 }.into()),
     )
     .unwrap();
-    let error = shortest_at_max_quality(&context).err();
-    assert!(
-        matches!(
-            error,
-            Some(NoAnswer::GaveUp(Reason::NoTable(BuildError::Invalid(_))))
-        ),
-        "{error:?}"
-    );
+    let _ = shortest_at_max_quality(&context);
 }
 
 #[test]
@@ -217,8 +211,8 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     let stop = AtomicFlag::new();
     let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut bound = RewardInSteps::without_contour(&context, Requirement::Quality).unwrap();
-    let table = context.plan_quality_table().unwrap();
-    let CellUpdates(work) = table.expect("a table should fit").work;
+    let estimate = context.estimate_quality_table().unwrap();
+    let CellUpdates(work) = estimate.expect("a table should fit").work;
     let enough = work.div_ceil(UPDATES_PER_LABEL);
     assert!(enough > 1);
     let is_due = |bound: &mut RewardInSteps, expanded_labels| {

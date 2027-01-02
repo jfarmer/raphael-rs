@@ -2,7 +2,7 @@
 use crate::{
     Complete, Encoding, Node, Outcomes,
     buffers::{Window, highest_costs},
-    fill::Moves,
+    fill::PackedMoves,
     graph::NodeMap,
     layout::Layout,
     memory::{Buffer, MemoryBudget, OutOfMemory},
@@ -20,7 +20,7 @@ use std::{
 pub struct Plan<N, C: Encoding> {
     pub(crate) encoding: C,
     pub(crate) complete: Complete,
-    pub(crate) moves: Arc<Moves<C::Weight>>,
+    pub(crate) moves: Arc<PackedMoves<C::Weight>>,
     pub(crate) rows: Arc<Rows<N>>,
     pub(crate) layers: Layers,
     pub(crate) layout: Arc<Layout>,

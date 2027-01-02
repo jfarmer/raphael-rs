@@ -2,58 +2,42 @@
 use super::{
     select::{self, ColumnWidth, Selection, most_columns},
     state::CP_STEP,
-    table::{Frozen, QualityRule, Table, TablePlan},
+    table::{Frozen, Table, TablePlan},
 };
-use crate::tropical::{
-    CellUpdates, CraftSettings, SolveContext, TABLE_BYTES, bound_table::BoundTable,
-};
+use crate::SolverException;
+use crate::tropical::{CellUpdates, SolveContext, TABLE_BYTES, bound_table::BoundTable};
 use crate::utils::ScopedTimer;
-use crate::{AtomicFlag, SolverException};
-use dp_tables::{BuildError, Refusal, memory::MemoryBudget};
+use dp_tables::{BuildError, Refusal};
 use raphael_sim::{Effects, Settings, SimulationState};
 use std::num::NonZeroU8;
 
 pub(in crate::tropical) struct QualityBoundPlan {
-    settings: CraftSettings,
-    quality: QualityRule,
-    memory: MemoryBudget,
-    first: Selection<TablePlan>,
+    selection: Selection<TablePlan>,
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::tropical) struct PlannedTable {
+pub(in crate::tropical) struct TableEstimate {
     pub(in crate::tropical) work: CellUpdates,
     pub(in crate::tropical) width: ColumnWidth,
     pub(in crate::tropical) bytes: usize,
 }
 
 impl QualityBoundPlan {
-    pub(in crate::tropical) fn new(
-        settings: CraftSettings,
-        quality: QualityRule,
-        memory: &MemoryBudget,
-        stop: &AtomicFlag,
-    ) -> Result<Self, SolverException> {
+    pub(in crate::tropical) fn new(context: &SolveContext<'_>) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
-        let first = select(settings, quality, memory, stop, Ok)?;
-        Ok(Self {
-            settings,
-            quality,
-            memory: memory.clone(),
-            first,
-        })
+        let selection = select(context, Ok)?;
+        Ok(Self { selection })
     }
 
-    fn settings(&self) -> CraftSettings {
-        self.settings
-    }
-
-    pub(in crate::tropical) fn table(&self) -> Option<PlannedTable> {
-        self.first.accepted.as_ref().map(|planned| PlannedTable {
-            work: CellUpdates(planned.estimate().updates),
-            width: planned.width,
-            bytes: planned.estimate().reserve_bytes,
-        })
+    pub(in crate::tropical) fn estimate(&self) -> Option<TableEstimate> {
+        self.selection
+            .accepted
+            .as_ref()
+            .map(|planned| TableEstimate {
+                work: CellUpdates(planned.estimate().updates),
+                width: planned.width,
+                bytes: planned.estimate().reserve_bytes,
+            })
     }
 
     /// Horizon's graph has a similar size but merges nodes that differ only in their charges, so
@@ -65,7 +49,7 @@ impl QualityBoundPlan {
     }
 
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
-        self.first.refusals.contains(&Refusal::OutOfMemory)
+        self.selection.refusals.contains(&Refusal::OutOfMemory)
     }
 
     fn build(self, context: &SolveContext<'_>) -> Result<Selection<Table>, SolverException> {
@@ -75,7 +59,7 @@ impl QualityBoundPlan {
             context.count_bound_values(cells);
             Ok(table)
         };
-        let Selection { accepted, refusals } = self.first;
+        let Selection { accepted, refusals } = self.selection;
         let Some(planned) = accepted else {
             return Ok(Selection {
                 accepted: None,
@@ -88,31 +72,22 @@ impl QualityBoundPlan {
                 refusals,
             }),
             // There was not enough memory for this table. Fill the first one that fits.
-            Err(BuildError::Refused(_)) => select(
-                self.settings,
-                self.quality,
-                &self.memory,
-                context.stop(),
-                fill,
-            ),
+            Err(BuildError::Refused(_)) => select(context, fill),
             Err(error) => Err(exception(error)),
         }
     }
 }
 
 fn select<T>(
-    settings: CraftSettings,
-    quality: QualityRule,
-    memory: &MemoryBudget,
-    stop: &AtomicFlag,
+    context: &SolveContext<'_>,
     accept: impl FnMut(TablePlan) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, SolverException> {
     select::select(
-        &settings.simulator_settings,
+        &context.settings().simulator_settings,
         TABLE_BYTES,
-        memory,
-        stop,
-        quality,
+        context.memory(),
+        context.stop(),
+        context.quality_rule(),
         accept,
     )
     .map_err(exception)
@@ -178,7 +153,7 @@ impl QualityBound {
         context: &SolveContext<'_>,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
-        let sim = planned.settings().simulator_settings;
+        let sim = context.settings().simulator_settings;
         let Selection {
             accepted: table,
             refusals,

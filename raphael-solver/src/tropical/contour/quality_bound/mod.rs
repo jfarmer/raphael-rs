@@ -9,7 +9,7 @@ mod template_graph;
 
 pub(in crate::tropical) use select::ColumnWidth;
 pub(super) use solver::RootBound;
-pub(in crate::tropical) use solver::{PlannedTable, QualityBound, QualityBoundPlan};
+pub(in crate::tropical) use solver::{QualityBound, QualityBoundPlan, TableEstimate};
 pub(super) use table::Frozen;
 pub(in crate::tropical) use table::QualityRule;
 

@@ -12,8 +12,8 @@ mod template_graph;
 mod trace;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
-use dp_tables::{BuildError, InvalidRecurrence};
-use horizon::{NoAnswer, Reason};
+use dp_tables::InvalidRecurrence;
+use horizon::NoAnswer;
 use polyfill::{ProgressCallback, SolutionCallback};
 use raphael_sim::{Action, SimulationState};
 use solve_context::{
@@ -92,12 +92,9 @@ impl<'a> TropicalSolver<'a> {
 
 fn find_winner(context: &mut SolveContext<'_>) -> Result<Solution, SolverException> {
     match horizon::shortest_at_max_quality(context) {
-        Ok(solution) => Ok(solution),
+        Ok(winner) => Ok(winner),
         Err(NoAnswer::GaveUp(reason)) => {
             log::info!("Horizon gave up: {reason:?}");
-            if let Reason::NoTable(BuildError::Invalid(error)) = reason {
-                report_invalid(error);
-            }
             contour::best_at_any_length(context)
         }
         Err(NoAnswer::Failed(error)) => Err(error),

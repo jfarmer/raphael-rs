@@ -7,7 +7,7 @@ use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
 use super::{
     MEMORY, Statistics,
-    contour::quality_bound::{PlannedTable, QualityBound, QualityBoundPlan, QualityRule},
+    contour::quality_bound::{QualityBound, QualityBoundPlan, QualityRule, TableEstimate},
     horizon::RewardRule,
     polyfill::{MAX_STEP_CP, MAX_STEP_DURABILITY, ProgressCallback},
 };
@@ -113,7 +113,6 @@ impl<'a> ProgressReporter<'a> {
     }
 }
 
-/// The settings of one solve and the quality bound that both searches share.
 pub(super) struct SolveContext<'a> {
     settings: CraftSettings,
     memory: MemoryBudget,
@@ -182,6 +181,10 @@ impl<'a> SolveContext<'a> {
         self.reward
     }
 
+    pub(super) fn quality_rule(&self) -> QualityRule {
+        self.quality
+    }
+
     pub(super) fn settings(&self) -> CraftSettings {
         self.settings
     }
@@ -234,15 +237,15 @@ impl<'a> SolveContext<'a> {
     fn take_or_make_plan(&self) -> Result<QualityBoundPlan, SolverException> {
         match self.planned.take() {
             Some(planned) => Ok(planned),
-            None => QualityBoundPlan::new(self.settings, self.quality, &self.memory, self.stop),
+            None => QualityBoundPlan::new(self),
         }
     }
 
-    pub(super) fn plan_quality_table(&self) -> Result<Option<PlannedTable>, SolverException> {
+    pub(super) fn estimate_quality_table(&self) -> Result<Option<TableEstimate>, SolverException> {
         let planned = self.take_or_make_plan()?;
-        let table = planned.table();
+        let estimate = planned.estimate();
         self.planned.set(Some(planned));
-        Ok(table)
+        Ok(estimate)
     }
 
     pub(super) fn get_or_build_quality_bound(&self) -> Result<&QualityBound, SolverException> {
@@ -264,8 +267,9 @@ impl<'a> SolveContext<'a> {
         &self,
         free: impl FnMut() -> Result<(), OutOfMemory>,
     ) -> Result<&QualityBound, SolverException> {
-        let bytes = self.plan_quality_table()?.map_or(0, |table| table.bytes);
-        self.memory.make_room(bytes, free)?;
+        if let Some(estimate) = self.estimate_quality_table()? {
+            self.memory.make_room(estimate.bytes, free)?;
+        }
         self.get_or_build_quality_bound()
     }
 
@@ -308,10 +312,7 @@ impl<'a> SolveContext<'a> {
 
     #[cfg(test)]
     pub(super) fn with_wide_columns(self) -> Self {
-        let planned = self
-            .take_or_make_plan()
-            .unwrap()
-            .with_wide_columns(self.stop);
+        let planned = QualityBoundPlan::with_wide_columns(&self);
         self.planned.set(Some(planned));
         self
     }

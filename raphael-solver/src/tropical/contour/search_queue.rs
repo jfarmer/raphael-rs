@@ -40,16 +40,62 @@ impl SearchQueue {
         self.waiting.len()
     }
 
-    pub fn merge_waiting(
-        &mut self,
+    pub fn take_waiting(&mut self, depth: u16) -> Result<SortedLabels, OutOfMemory> {
+        let row = usize::from(depth);
+        grow(&mut self.waiting, row)?;
+        Ok(std::mem::take(&mut self.waiting[row]))
+    }
+
+    pub fn merge_undominated(
+        &self,
         queued: QueuedLayer<Label>,
+        waiting: SortedLabels,
         score_to_beat: ScoreToBeat,
         root_bound: RootBound,
     ) -> Result<SortedLabels, OutOfMemory> {
-        let row = usize::from(queued.depth());
-        grow(&mut self.waiting, row)?;
-        let waiting = std::mem::take(&mut self.waiting[row]);
-        merge_undominated(queued, waiting, score_to_beat, root_bound, &self.expanded)
+        let (depth, mut layer) = queued.into_depth_and_layer();
+        let threads = Threads::for_labels(layer.count() + waiting.len());
+        layer.retain(|label| score_to_beat.eligible(label.upper, depth));
+        let (last_depth, last) = &self.expanded.last;
+        let last = (last_depth + 1 == depth).then_some(&**last);
+        let row = |depth| self.expanded.rows.get(usize::from(depth)).map(|row| &**row);
+        // If the row was freed, `last` still has the labels that this run expanded.
+        let shorter = (depth.checked_sub(1).and_then(row))
+            .filter(|row| !row.is_empty())
+            .or(last);
+        let same = row(depth);
+        let mut waiting = waiting.groups;
+        let older = std::array::from_fn(|i| {
+            let expanded = [last, same, shorter].map(|labels| {
+                labels.map_or_else(Sorted::default, |labels| Sorted::new(&labels.groups[i]))
+            });
+            (std::mem::take(&mut waiting[i]), expanded)
+        });
+        // The waiting labels were already compared with each other and with the older expanded ones.
+        let groups =
+            layer.map_groups(older, threads, |new, (mut old, [last, same, shorter])| {
+                let new = new.take();
+                let memory = new.memory();
+                old.retain(|label| score_to_beat.eligible(label.upper, depth));
+                remove_dominated(last, &mut old, Steps::Fewer);
+                if new.count() == 0 {
+                    old.shrink_to_fit();
+                    return Ok(old);
+                }
+                let older = Older {
+                    waiting: Sorted::new(&old),
+                    same,
+                    shorter,
+                };
+                let left = undominated(&new, older, root_bound, memory)?;
+                let labels = memory.collect(left.iter().map(|&i| {
+                    let i = i as usize;
+                    *(old.get(i)).unwrap_or_else(|| new.get(i - old.len()))
+                }))?;
+                debug_assert!(labels.is_sorted_by_key(Label::key));
+                Ok(labels)
+            })?;
+        Ok(SortedLabels { groups })
     }
 
     pub fn set_waiting(&mut self, depth: u16, labels: SortedLabels) {
@@ -69,7 +115,7 @@ impl SearchQueue {
         self.expanded.add(depth, labels, &self.memory)
     }
 
-    /// For `merge_waiting`, `split` and `add_expanded`, in addition to the labels that they
+    /// For `merge_undominated`, `split` and `add_expanded`, in addition to the labels that they
     /// free. `split` can need more if very many labels have the rank of the last one within the
     /// width.
     pub fn next_layer_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {
@@ -108,6 +154,7 @@ impl SearchQueue {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 struct Expanded {
     rows: Vec<Arc<SortedLabels>>,
     last: (u16, Arc<SortedLabels>),
@@ -157,57 +204,6 @@ fn grow<T: Default>(rows: &mut Vec<T>, row: usize) -> Result<(), OutOfMemory> {
         rows.push(T::default());
     }
     Ok(())
-}
-
-fn merge_undominated(
-    queued: QueuedLayer<Label>,
-    waiting: SortedLabels,
-    score_to_beat: ScoreToBeat,
-    root_bound: RootBound,
-    expanded: &Expanded,
-) -> Result<SortedLabels, OutOfMemory> {
-    let (depth, mut layer) = queued.into_depth_and_layer();
-    let threads = Threads::for_labels(layer.count() + waiting.len());
-    layer.retain(|label| score_to_beat.eligible(label.upper, depth));
-    let (last_depth, last) = &expanded.last;
-    let last = (last_depth + 1 == depth).then_some(&**last);
-    let row = |depth| expanded.rows.get(usize::from(depth)).map(|row| &**row);
-    // If the row was freed, `last` still has the labels that this run expanded.
-    let shorter = (depth.checked_sub(1).and_then(row))
-        .filter(|row| !row.is_empty())
-        .or(last);
-    let same = row(depth);
-    let mut waiting = waiting.groups;
-    let older = std::array::from_fn(|i| {
-        let expanded = [last, same, shorter].map(|labels| {
-            labels.map_or_else(Sorted::default, |labels| Sorted::new(&labels.groups[i]))
-        });
-        (std::mem::take(&mut waiting[i]), expanded)
-    });
-    // The waiting labels were already compared with each other and with the older expanded ones.
-    let groups = layer.map_groups(older, threads, |new, (mut old, [last, same, shorter])| {
-        let new = new.take();
-        let memory = new.memory();
-        old.retain(|label| score_to_beat.eligible(label.upper, depth));
-        remove_dominated(last, &mut old, Steps::Fewer);
-        if new.count() == 0 {
-            old.shrink_to_fit();
-            return Ok(old);
-        }
-        let older = Older {
-            waiting: Sorted::new(&old),
-            same,
-            shorter,
-        };
-        let left = undominated(&new, older, root_bound, memory)?;
-        let labels = memory.collect(left.iter().map(|&i| {
-            let i = i as usize;
-            *(old.get(i)).unwrap_or_else(|| new.get(i - old.len()))
-        }))?;
-        debug_assert!(labels.is_sorted_by_key(Label::key));
-        Ok(labels)
-    })?;
-    Ok(SortedLabels { groups })
 }
 
 fn remove_dominated(dominating: Sorted<'_>, labels: &mut Buffer<Label>, steps: Steps) {

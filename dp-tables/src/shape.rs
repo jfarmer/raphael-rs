@@ -3,7 +3,7 @@
 use crate::{
     AtomicFlag, BuildError, Complete, Cost, Encoding, NoWalk, Node, Plan, Refusal, Scope,
     buffers::{highest_costs, long_reads},
-    fill::{MoveList, Moves, TASK_CELLS},
+    fill::{MoveList, PackedMoves, TASK_CELLS},
     graph::{EdgeId, KnownNode, NODES_PER_TASK, NodeId, Outcomes, Parts},
     layout::{Layout, Strip},
     memory::{Buffer, MemoryBudget, OutOfMemory},
@@ -230,10 +230,10 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             return Err(Refusal::NoHeadroom.into());
         }
         let moves = match &self.shared_moves {
-            Some(list) => Moves::shared(memory, list, weight)?,
+            Some(list) => PackedMoves::shared(memory, list, weight)?,
             None => {
                 let moves = |node| without_beaten(&moves_of(node), self.complete, encoding);
-                Moves::Own(packing.list_moves(moves)?)
+                PackedMoves::Own(packing.list_moves(moves)?)
             }
         };
         Ok(Plan {

@@ -45,6 +45,14 @@ impl SearchQueue {
     }
 }
 
+fn with_expanded(expanded: &Expanded) -> SearchQueue {
+    SearchQueue {
+        waiting: Vec::new(),
+        expanded: expanded.clone(),
+        memory: MemoryBudget::unlimited(),
+    }
+}
+
 #[test]
 fn a_queued_label_waits_for_its_depth() {
     let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
@@ -106,15 +114,10 @@ fn groups_give_the_same_sources_as_one_sort() {
         }
         let score_to_beat = ScoreToBeat::new(None, 4, 1000);
         let queued = QueuedLayer::new(1, labels.iter().copied());
-        let sources = merge_undominated(
-            queued,
-            SortedLabels::default(),
-            score_to_beat,
-            root_bound,
-            &Expanded::default(),
-        )
-        .unwrap()
-        .joined();
+        let sources = with_expanded(&Expanded::default())
+            .merge_undominated(queued, SortedLabels::default(), score_to_beat, root_bound)
+            .unwrap()
+            .joined();
         assert!(sources.is_sorted_by_key(Label::key));
         labels.retain(|label| label.upper >= 4);
         let eligible = labels.len();
@@ -200,14 +203,14 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_dominate() {
             let labels = (0..count)
                 .filter(|i| part.is_none_or(|part| i % 4 == part))
                 .map(label);
-            merge_undominated(
-                QueuedLayer::new(depth, labels),
-                SortedLabels::default(),
-                score_to_beat,
-                root_bound,
-                expanded,
-            )
-            .unwrap()
+            with_expanded(expanded)
+                .merge_undominated(
+                    QueuedLayer::new(depth, labels),
+                    SortedLabels::default(),
+                    score_to_beat,
+                    root_bound,
+                )
+                .unwrap()
         };
         let mut expanded = Expanded::default();
         for (depth, part) in [(4, 1), (5, 2), (4, 0)] {
@@ -304,14 +307,14 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
             action: None,
         });
         let queued = QueuedLayer::new(depth, [label]);
-        merge_undominated(
-            queued,
-            SortedLabels::default(),
-            score_to_beat,
-            RootBound::without_table(100),
-            expanded,
-        )
-        .unwrap()
+        with_expanded(expanded)
+            .merge_undominated(
+                queued,
+                SortedLabels::default(),
+                score_to_beat,
+                RootBound::without_table(100),
+            )
+            .unwrap()
     };
     let slow = || Arc::new(sources(3, 9, &Expanded::default()));
     let mut last = Expanded::default();
@@ -372,7 +375,8 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
             };
             let sources = |labels: &[Label], waiting, floor, expanded: &Expanded| {
                 let queued = QueuedLayer::new(4, labels.iter().copied());
-                merge_undominated(queued, waiting, score_to_beat(floor), root_bound, expanded)
+                with_expanded(expanded)
+                    .merge_undominated(queued, waiting, score_to_beat(floor), root_bound)
                     .unwrap()
             };
             let [shorter, first, last, second] = std::array::from_fn(|_| labels());
@@ -484,7 +488,8 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
         let width = NonZeroUsize::new(width).unwrap();
         let layer = QueuedLayer::new(depth, labels.iter().copied());
         let score_to_beat = ScoreToBeat::new(None, 0, 100);
-        let labels = (queue.merge_waiting(layer, score_to_beat, root_bound)).unwrap();
+        let waiting = queue.take_waiting(depth).unwrap();
+        let labels = (queue.merge_undominated(layer, waiting, score_to_beat, root_bound)).unwrap();
         let Split { beam, waiting } = labels.split(width, &MemoryBudget::unlimited()).unwrap();
         queue.set_waiting(depth, waiting);
         let beam = Arc::new(beam);

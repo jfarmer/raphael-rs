@@ -13,6 +13,7 @@ mod settings;
 use super::{
     CellUpdates, CheckedSettings, CraftSettings, Solution, SolveContext,
     contour::quality_bound::{ColumnWidth, QualityBound},
+    report_invalid,
     template_graph::Template,
 };
 use crate::{SolverException, actions::FULL_SEARCH_ACTIONS, utils::ScopedTimer};
@@ -72,9 +73,13 @@ fn build_price_bound(
     let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
     let is_contour_cheaper = |work| {
         Ok(settings.allow_non_max_quality_solutions
-            && (context.plan_quality_table()?).is_some_and(|table| table.work <= work))
+            && (context.estimate_quality_table()?).is_some_and(|estimate| estimate.work <= work))
     };
-    RewardInSteps::build(context, settings, requirement, is_contour_cheaper)
+    RewardInSteps::build(context, settings, requirement, is_contour_cheaper).inspect_err(|error| {
+        if let NoAnswer::GaveUp(Reason::NoTable(BuildError::Invalid(invalid))) = error {
+            report_invalid(*invalid);
+        }
+    })
 }
 
 struct HorizonSolver<'a> {
@@ -150,9 +155,9 @@ impl<'a> HorizonSolver<'a> {
             return Ok(self.timing);
         }
         // Wide columns seldom rule out max quality. Wait until the search justifies the cost.
-        let table = self.context.plan_quality_table()?;
+        let estimate = self.context.estimate_quality_table()?;
         Ok(
-            if table.is_some_and(|table| table.width == ColumnWidth::Wide) {
+            if estimate.is_some_and(|estimate| estimate.width == ColumnWidth::Wide) {
                 BoundTiming::AfterEqualWork
             } else {
                 BoundTiming::Now
@@ -194,7 +199,9 @@ impl<'a> HorizonSolver<'a> {
         let mut search = FixedLength::new(self, steps)?;
         let mut fastest = None;
         for steps_left in (1..=steps.get()).rev().filter_map(NonZeroU8::new) {
-            let parts = search.start_layer(steps_left, fastest)?;
+            search.set_steps_left(steps_left);
+            search.make_room_for_next_layer(fastest);
+            let parts = search.next_layer()?;
             let progress_bound = if search.needs_progress_bound(&parts) {
                 search.get_or_build_progress_bound()?
             } else {
@@ -284,8 +291,8 @@ fn quality_bound_is_due(
     if work <= CellUpdates::for_labels(small as u64) {
         return Ok(false);
     }
-    let table = context.plan_quality_table()?;
-    Ok(table.is_none_or(|table| work >= table.work))
+    let estimate = context.estimate_quality_table()?;
+    Ok(estimate.is_none_or(|estimate| work >= estimate.work))
 }
 
 pub(super) type RewardRule =

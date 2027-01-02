@@ -71,12 +71,9 @@ let actions = context.replay(winner?)?;
 ```rust
 fn find_winner(context: &mut SolveContext<'_>) -> Result<Solution, SolverException> {
     match horizon::shortest_at_max_quality(context) {
-        Ok(solution) => Ok(solution),
+        Ok(winner) => Ok(winner),
         Err(NoAnswer::GaveUp(reason)) => {
             log::info!("Horizon gave up: {reason:?}");
-            if let Reason::NoTable(BuildError::Invalid(error)) = reason {
-                report_invalid(error);
-            }
             contour::best_at_any_length(context)
         }
         Err(NoAnswer::Failed(error)) => Err(error),
@@ -214,11 +211,11 @@ lookup. One place can be reused across prices within its layout.
 
 ```rust
 let row = table.row(place, steps_left);
-let scores = row.upper8(progress_left, NO_WALK);
+let cells = row.cells_x8(progress_left);
 ```
 
-The solver uses `row.cells_x8(progress_left)` when it can also do the
-arithmetic on the raw `Points` representation. It adds the credit for
+`cells_x8` returns the raw `Points` cells, so the solver can do
+arithmetic on them. It adds the credit for
 remaining resources, keeps the tightest bound across prices and stops
 as soon as every lane is excluded. A place from the wrong layout can
 give a wrong answer. The inner loop checks identity in debug builds.
@@ -312,8 +309,14 @@ pub fn run(
         self.make_room_for_next_layer(beam_width, best.as_ref());
         let layer = self.next_layer()?;
         let depth = layer.depth();
+        let waiting = self.search_queue.take_waiting(depth)?;
         let score_to_beat = self.score_to_beat(best.as_ref());
-        let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;
+        let labels = (self.search_queue).merge_undominated(
+            layer,
+            waiting,
+            score_to_beat,
+            root_bound,
+        )?;
         let Split { beam, waiting } = labels.split(beam_width, self.context.memory())?;
         self.search_queue.set_waiting(depth, waiting);
         let beam = Arc::new(beam);
@@ -734,7 +737,7 @@ impl<N: Node, E> Recurrence<N, E> {
 }
 
 impl<N, E> Shape<N, E> {
-    pub fn earns<C: Encoding>(&self, cells: C, score: impl Fn(&E) -> C::Score + Sync)
+    pub fn earns<C: Encoding>(&self, encoding: C, score: impl Fn(&E) -> C::Score + Sync)
         -> Result<Plan<N, C>, BuildError>;
 }
 ```
