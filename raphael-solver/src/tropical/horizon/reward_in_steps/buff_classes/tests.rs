@@ -257,7 +257,7 @@ fn numbers_that_do_not_fit_are_errors() {
         let term = Holdings::new(coefficient, [0; 9]);
         assert!(prices.value(term).is_ok());
         assert_eq!(prices.value(term * CP.powi(-1)).is_ok(), price_fits);
-        assert!(join(term, term).is_err());
+        assert!(mul(term, term).is_err());
         let to = |child| vec![Move { child, term }];
         let classes = BuffClasses {
             graph: &g,

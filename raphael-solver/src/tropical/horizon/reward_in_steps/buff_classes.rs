@@ -196,8 +196,8 @@ fn add(a: i64, b: i64) -> Result<i64, Unsolved> {
     a.checked_add(b).ok_or(Unsolved)
 }
 
-fn join(walk: Holdings, term: Holdings) -> Result<Holdings, Unsolved> {
-    walk.checked_mul(term).ok_or(Unsolved)
+fn mul(a: Holdings, b: Holdings) -> Result<Holdings, Unsolved> {
+    a.checked_mul(b).ok_or(Unsolved)
 }
 
 /// A proof for macros of any length, with the settings of the graph.
@@ -302,7 +302,7 @@ impl<'a> BuffClasses<'a> {
                     if add(value, prices.value(start)?)? < target {
                         return Ok(Some(Impossible(())));
                     }
-                    cuts.bound(join(start, walk)?)?;
+                    cuts.bound(mul(start, walk)?)?;
                 }
                 Value::Unbounded(walks) => {
                     for walk in walks {
@@ -356,7 +356,7 @@ impl<'a> BuffClasses<'a> {
         }
         let (mut class, mut walk) = (0, Holdings::ONE);
         while let Some(m) = best[class] {
-            walk = join(walk, m.term)?;
+            walk = mul(walk, m.term)?;
             class = m.child;
         }
         Ok(Value::Finite(values[0], walk))
@@ -386,7 +386,7 @@ fn find_loops(best: &[Option<Move>]) -> Result<Vec<Holdings>, Unsolved> {
         let mut walk = Holdings::ONE;
         let mut class = end;
         while let Some(m) = best[class] {
-            walk = join(walk, m.term)?;
+            walk = mul(walk, m.term)?;
             class = m.child;
             if class == end {
                 loops.push(walk);
