@@ -178,7 +178,7 @@ fn check_expansion(adversarial: bool) {
     };
     let stop = AtomicFlag::new();
     let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let breakpoints = Breakpoints::new(*context.settings());
+    let breakpoints = Breakpoints::new(context.settings());
     let quality_bound = context.get_or_build_quality_bound().unwrap();
     assert!(quality_bound.has_table());
     let (mut kept, mut finished, mut possible) = (0, 0, 0);
@@ -231,7 +231,7 @@ fn check_expansion(adversarial: bool) {
         };
         let score_to_beat = ScoreToBeat::new(Some(&best), 0, sim.max_quality);
         let expansion = Expansion::new(
-            *context.settings(),
+            context.settings(),
             &breakpoints,
             quality_bound,
             depth,

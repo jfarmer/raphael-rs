@@ -7,10 +7,10 @@ use super::{
         optional_perfection, perfection_index,
     },
 };
-use crate::tropical::{SolveContext, template_graph::Template};
+use crate::{AtomicFlag, tropical::template_graph::Template};
 use dp_tables::{Bounds, BuildError, Growing, Points, Position};
 use raphael_sim::{Effects, SimulationState};
-use tropical_algebra::{MaxPlus, number::Number};
+use tropical_algebra::{MaxPlus, lagrangian::LagrangianSubproblem, number::Number};
 
 pub(super) struct Subproblem {
     pub(super) multipliers: Multipliers,
@@ -48,13 +48,14 @@ impl Subproblem {
 
     pub(super) fn solve_to(
         &mut self,
-        context: &SolveContext<'_>,
         length: u8,
+        stop: &AtomicFlag,
+        bound_values: &mut usize,
     ) -> Result<(), BuildError> {
         let filled = self.table.filled_cells();
-        let result = self.table.extend_to(length.into(), context.stop());
+        let result = self.table.extend_to(length.into(), stop);
         let added = self.table.filled_cells() - filled;
-        context.count_bound_values(added);
+        *bound_values = bound_values.saturating_add(added);
         result
     }
 
@@ -137,6 +138,30 @@ impl Subproblem {
             self.dual_function(root, length).into()
         );
         Some(cut)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Query<'a> {
+    pub(super) graph: &'a TemplateGraph,
+    pub(super) root: Root,
+    pub(super) length: u8,
+}
+
+impl LagrangianSubproblem<4> for Subproblem {
+    type Query<'a> = Query<'a>;
+    type Multipliers = Multipliers;
+
+    fn multipliers(&self) -> Multipliers {
+        self.multipliers
+    }
+
+    fn dual_value(&self, query: Query<'_>) -> i32 {
+        self.dual_function(query.root, query.length)
+    }
+
+    fn cuts(&mut self, query: Query<'_>) -> &[Cut] {
+        self.cuts(query.graph, query.root, query.length)
     }
 }
 

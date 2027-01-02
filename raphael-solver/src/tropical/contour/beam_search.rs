@@ -37,7 +37,7 @@ impl<'a> BeamSearch<'a> {
         Ok(Self {
             context,
             quality_bound,
-            breakpoints: Breakpoints::new(*context.settings()),
+            breakpoints: Breakpoints::new(context.settings()),
             search_queue: SearchQueue::new(
                 Label::root(context, quality_bound.root_bound()),
                 memory,
@@ -157,7 +157,7 @@ impl<'a> BeamSearch<'a> {
                 return Err(SolverException::Interrupted);
             }
             let expansion = Expansion::new(
-                *self.context.settings(),
+                self.context.settings(),
                 &self.breakpoints,
                 self.quality_bound,
                 depth,

@@ -1,18 +1,19 @@
 use super::*;
 use crate::tropical::{
-    CheckedSettings, ProgressReporter,
+    CheckedSettings, ProgressReporter, SolveContext,
     bound_table::FrozenBound,
     horizon::{
         DEFAULT_HORIZON,
         lagrangian_bound::{
             cutting_planes::{Cut, DualDomain, Multipliers, NO_WALK, tests::solution},
             steps::{
-                optional_perfection,
+                Edge, optional_perfection,
                 tests::{graph, pairs},
             },
             subproblem::{Root, Subproblem},
         },
         pareto_front::Label,
+        tests::prepare_without_contour,
     },
     shared_action::SharedAction,
     state_block::StateBlock,
@@ -28,21 +29,10 @@ use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use raphael_sim::{Action, ActionMask, SimulationState};
 use rustc_hash::FxHashMap;
 
-impl LagrangianBound {
-    pub(in crate::tropical::horizon) fn without_contour(
-        context: &SolveContext<'_>,
-        requirement: Requirement,
-    ) -> Result<Self, NoAnswer> {
-        let settings = HorizonSettings::new(context.settings());
-        Self::build(context, settings, requirement, |_| Ok(false))
-    }
-}
-
 fn solve(g: &TemplateGraph, multipliers: Multipliers, length: u8) -> Subproblem {
     let stop = AtomicFlag::new();
-    let context = SolveContext::new(*g.settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut subproblem = Subproblem::new(g, multipliers).unwrap();
-    subproblem.solve_to(&context, length).unwrap();
+    subproblem.solve_to(length, &stop, &mut 0).unwrap();
     subproblem
 }
 
@@ -94,13 +84,13 @@ fn continue_after_every_initial_length_is_excluded() {
     for progress in [120, 3600] {
         s.simulator_settings.max_progress = progress;
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let bound = LagrangianBound::without_contour(&context, Requirement::Progress).unwrap();
+        let prepared = prepare_without_contour(&context, Requirement::Progress).unwrap();
         if progress == 120 {
-            assert_eq!(bound.first_length(), 2);
+            assert_eq!(*prepared.candidate_lengths.start(), 2);
         } else {
             // Thirty Basic Syntheses leave no step for quality.
-            assert!(bound.first_length() > DEFAULT_HORIZON);
-            assert!(!bound.candidate_lengths.is_empty());
+            assert!(*prepared.candidate_lengths.start() > DEFAULT_HORIZON);
+            assert!(!prepared.candidate_lengths.is_empty());
         }
     }
 }
@@ -110,7 +100,6 @@ fn drop_the_oldest_subproblem_only_when_a_length_needs_its_memory() {
     let s = settings(&[Action::BasicSynthesis]);
     let g = graph(s, Requirement::Progress);
     let stop = AtomicFlag::new();
-    let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let multipliers = |cp| Multipliers::unchecked([cp, 0, 0, 0]);
     let mut planes = CuttingPlanes::new(g, SubproblemLimits::for_lengths(203).unwrap()).unwrap();
     for cp in 0..6 {
@@ -118,15 +107,16 @@ fn drop_the_oldest_subproblem_only_when_a_length_needs_its_memory() {
     }
     // Six subproblems of 33 lengths fit in 203 lengths. Six of 34 do not.
     for (end, oldest) in [(30, 0), (32, 0), (33, 1), (39, 1), (40, 2)] {
-        planes.solve_all_freeing_oldest(&context, end).unwrap();
+        planes.solve_all_freeing_oldest(end, &stop).unwrap();
         assert!(
             planes
-                .subproblems
+                .relaxation
+                .subproblems()
                 .iter()
                 .map(|t| t.multipliers)
                 .eq((oldest..6).map(multipliers))
         );
-        for subproblem in &planes.subproblems {
+        for subproblem in planes.relaxation.subproblems() {
             assert_eq!(
                 length_count(&planes.graph, subproblem),
                 usize::from(end) + 1
@@ -153,14 +143,23 @@ fn freed_lengths_do_not_change_the_bound() {
         s.simulator_settings.adversarial = adversarial;
         let sim = s.simulator_settings;
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut freed = LagrangianBound::without_contour(&context, requirement).unwrap();
-        let mut full = LagrangianBound::without_contour(&context, requirement).unwrap();
+        let mut freed = prepare_without_contour(&context, requirement)
+            .unwrap()
+            .bound;
+        let mut full = prepare_without_contour(&context, requirement)
+            .unwrap()
+            .bound;
         let (mut live, mut total) = (0, 0);
         for horizon in (14..=16).filter_map(NonZeroU8::new) {
-            let mut expected = full.completion_bounds(&context, horizon).unwrap();
-            let mut layers = freed.completion_bounds(&context, horizon).unwrap();
-            let [planes, all] = [&layers.bound.planes, &expected.bound.planes];
-            for (subproblem, expected) in planes.subproblems.iter().zip(&all.subproblems) {
+            let mut expected = full.completion_bounds(horizon).unwrap();
+            let mut layers = freed.completion_bounds(horizon).unwrap();
+            let [planes, all] = [&*layers.planes, &*expected.planes];
+            for (subproblem, expected) in planes
+                .relaxation
+                .subproblems()
+                .iter()
+                .zip(all.relaxation.subproblems())
+            {
                 for k in 0..horizon.get() {
                     let expected = values(&all.graph, expected, k);
                     assert_eq!(values(&planes.graph, subproblem, k), expected);
@@ -172,8 +171,8 @@ fn freed_lengths_do_not_change_the_bound() {
                 layers.shorten_to(steps_left);
                 layers.free_unused_lengths();
                 let layer = layers.layer_bound();
-                let planes = &layer.bound.planes;
-                for subproblem in &planes.subproblems {
+                let planes = layer.planes;
+                for subproblem in planes.relaxation.subproblems() {
                     assert_eq!(
                         length_count(&planes.graph, subproblem),
                         steps_left.get().into()
@@ -209,21 +208,27 @@ fn unused_lengths_are_freed_before_a_subproblem() {
     let mut s = settings(&[]);
     s.simulator_settings.allowed_actions = ActionMask::all();
     let stop = AtomicFlag::new();
-    let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut bound = LagrangianBound::without_contour(&context, Requirement::Quality).unwrap();
-    let subproblems = [0, 100].map(|cp| {
+    let mut bound = MacroLagrangian::new(
+        CheckedSettings::new(s).unwrap(),
+        Requirement::Quality,
+        &MemoryBudget::unlimited(),
+        stop,
+    )
+    .unwrap();
+    bound.planes.relaxation.keep_newest(0);
+    for cp in [0, 100] {
         let multipliers = Multipliers::unchecked([cp, 0, 0, 0]);
-        solve(&bound.planes.graph, multipliers, 8)
-    });
-    bound.planes.subproblems = subproblems.into();
-    let mut layers = bound
-        .completion_bounds(&context, 9.try_into().unwrap())
-        .unwrap();
+        bound
+            .planes
+            .relaxation
+            .push(solve(&bound.planes.graph, multipliers, 8));
+    }
+    let mut layers = bound.completion_bounds(9.try_into().unwrap()).unwrap();
     layers.shorten_to(7.try_into().unwrap());
     for sizes in [&[7, 7][..], &[7]] {
         assert_eq!(layers.free_unused_lengths_or_oldest_subproblem(), Ok(()));
-        let planes = &layers.bound.planes;
-        let counts = planes.subproblems.iter();
+        let planes = &layers.planes;
+        let counts = planes.relaxation.subproblems().iter();
         let counts = counts.map(|subproblem| length_count(&planes.graph, subproblem));
         assert!(counts.eq(sizes.iter().copied()));
     }
@@ -428,26 +433,22 @@ fn subproblems_match_the_changes_one_at_a_time_and_attaining_walks() {
         let g = graph(s, Requirement::Progress);
         assert_eq!(pairs(&g) > 0, adversarial);
         let x = DualDomain::new(&s.simulator_settings)
-            .unwrap()
             .nearest_multipliers(&solution([cp, 4000, 0, 0], UNIT))
             .unwrap();
         let subproblem = solve(&g, x, 6);
         scalar_check(&subproblem, &g);
         let stop = AtomicFlag::new();
-        let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let mut delayed = Subproblem::new(&g, x).unwrap();
         let mut used = 0;
+        let mut bound_values = 0;
         for k in [1, 1, 4, 2, 6] {
             used = used.max(k + 1);
-            delayed.solve_to(&context, k).unwrap();
+            delayed.solve_to(k, &stop, &mut bound_values).unwrap();
             assert_eq!(length_count(&g, &delayed), used.into());
             for k in 0..used {
                 assert_eq!(values(&g, &delayed, k), values(&g, &subproblem, k));
             }
-            assert_eq!(
-                context.statistics().bound_values,
-                delayed.table.filled_cells()
-            );
+            assert_eq!(bound_values, delayed.table.filled_cells());
         }
         let root = Root::new(&g);
         for (k, demand) in (1..=6).flat_map(|k| (0..=root.demand).map(move |d| (k, d))) {
@@ -604,7 +605,7 @@ fn no_multipliers_exclude_a_real_suffix() {
         {
             s.simulator_settings.adversarial = adversarial;
             let g = graph(s, requirement);
-            let domain = DualDomain::new(&s.simulator_settings).unwrap();
+            let domain = DualDomain::new(&s.simulator_settings);
             let multipliers = [
                 [0, 0, 0, 0],
                 [0, 70, 0, 0],
@@ -646,24 +647,21 @@ fn upper_agrees_with_every_subproblem_when_heart_and_soul_has_a_multiplier() {
         let sim = s.simulator_settings;
         let checked = CheckedSettings::new(s).unwrap();
         let g = graph(s, requirement);
-        let domain = DualDomain::new(&sim).unwrap();
+        let domain = DualDomain::new(&sim);
         let subproblems = [[0, 60, 20, 90], [5, 0, 10, 0], [1, 5, 10, 50]].map(|x| {
             let multipliers = domain.nearest_multipliers(&solution(x, 1)).unwrap();
             solve(&g, multipliers, 8)
         });
         let mut planes =
             CuttingPlanes::new(g, SubproblemLimits::for_lengths(203).unwrap()).unwrap();
-        planes.subproblems = subproblems.into();
-        let mut bound = LagrangianBound {
+        for subproblem in subproblems {
+            planes.relaxation.push(subproblem);
+        }
+        let mut bound = MacroLagrangian {
             planes,
-            candidate_lengths: 1..=9,
-            contour_is_cheaper: false,
+            stop: AtomicFlag::new(),
         };
-        let stop = AtomicFlag::new();
-        let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut layers = bound
-            .completion_bounds(&context, 12.try_into().unwrap())
-            .unwrap();
+        let mut layers = bound.completion_bounds(12.try_into().unwrap()).unwrap();
         let (mut live, mut total) = (0, 0);
         // The last three layers have no room for every action.
         for steps_left in (4..=12).rev().filter_map(NonZeroU8::new) {
@@ -745,12 +743,12 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
         let steps = actions.iter().map(|a| a.steps()).sum::<u8>();
         let steps = NonZeroU8::new(steps).unwrap();
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut bound = LagrangianBound::without_contour(&context, requirement).unwrap();
-        assert!(bound.candidate_lengths.contains(&steps.get()));
+        let mut prepared = prepare_without_contour(&context, requirement).unwrap();
+        assert!(prepared.candidate_lengths.contains(&steps.get()));
         // Also check the subproblems that this adds.
-        let check = bound.check_length(&context, steps, CellUpdates(u64::MAX));
+        let check = prepared.bound.check_length(steps, CellUpdates(u64::MAX));
         assert!(check == Ok(Verdict::Unknown));
-        let mut layers = bound.completion_bounds(&context, steps).ok().unwrap();
+        let mut layers = prepared.bound.completion_bounds(steps).ok().unwrap();
         let mut state = SimulationState::new(sim);
         for action in &actions[..actions.len() - 1] {
             state = use_action_combo(&s, state, *action).unwrap();
@@ -776,32 +774,31 @@ fn chosen_multipliers_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macr
         let (s, actions) = crate::tropical::horizon::tests::random_craft(&mut rng, 12);
         let total = actions.iter().map(|a| a.steps()).sum::<u8>();
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut bound = LagrangianBound::without_contour(&context, requirement).unwrap();
-        for steps in bound.first_length()..=total {
-            bound
-                .planes
-                .solve_all_freeing_oldest(&context, steps)
-                .unwrap();
-            let upper = |bound: &LagrangianBound| {
+        let mut prepared = prepare_without_contour(&context, requirement).unwrap();
+        let first_length = *prepared.candidate_lengths.start();
+        let bound = &mut prepared.bound;
+        for steps in first_length..=total {
+            bound.planes.solve_all_freeing_oldest(steps, &stop).unwrap();
+            let upper = |bound: &MacroLagrangian| {
                 let planes = &bound.planes;
-                let subproblems = planes.subproblems.iter();
+                let subproblems = planes.relaxation.subproblems().iter();
                 subproblems
                     .map(|subproblem| subproblem.dual_function(planes.root, steps))
                     .min()
             };
-            let (before, count) = (upper(&bound), bound.planes.subproblems.len());
+            let (before, count) = (upper(bound), bound.planes.relaxation.len());
             let work = bound.planes.subproblem_work(steps);
             let length = NonZeroU8::new(steps).unwrap();
             for affordable in [0, 20] {
                 let limit =
                     CellUpdates(bound.planes.spent_work.0 + affordable * work.0 + work.0 - 1);
-                let check = bound.check_length(&context, length, limit).unwrap();
+                let check = bound.check_length(length, limit).unwrap();
                 assert!(bound.planes.spent_work <= limit);
-                assert!(bound.planes.subproblems.len() <= count.max(3));
+                assert!(bound.planes.relaxation.len() <= count.max(3));
                 assert!(steps < total || check == Verdict::Unknown, "{actions:?}");
                 if affordable == 0 {
                     assert_eq!(
-                        (upper(&bound), bound.planes.subproblems.len()),
+                        (upper(bound), bound.planes.relaxation.len()),
                         (before, count)
                     );
                 } else {
@@ -811,15 +808,16 @@ fn chosen_multipliers_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macr
                     );
                 }
             }
-            assert!(upper(&bound) <= before);
-            lowered += usize::from(upper(&bound) < before);
+            assert!(upper(bound) <= before);
+            lowered += usize::from(upper(bound) < before);
         }
-        // `build` excluded this length. Keep only a subproblem that does not exclude it.
-        let shorter = NonZeroU8::new(bound.first_length() - 1).unwrap();
+        // Initial tightening excluded this length. Keep only a subproblem that does not exclude it.
+        let shorter = NonZeroU8::new(first_length - 1).unwrap();
         let subproblem = solve(&bound.planes.graph, Multipliers::ZERO, shorter.get());
-        bound.planes.subproblems = vec![subproblem];
+        bound.planes.relaxation.keep_newest(0);
+        bound.planes.relaxation.push(subproblem);
         if bound.planes.upper_bound(shorter.get()) >= bound.planes.root.target {
-            let check = bound.check_length(&context, shorter, CellUpdates(u64::MAX));
+            let check = bound.check_length(shorter, CellUpdates(u64::MAX));
             assert!(check == Ok(Verdict::Impossible));
             excluded += 1;
         }

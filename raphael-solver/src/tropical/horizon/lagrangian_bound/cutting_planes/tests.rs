@@ -30,7 +30,7 @@ pub(in crate::tropical::horizon::lagrangian_bound) fn solution(
 fn the_value_of_all_resources_is_limited() {
     let mut s = settings(&[]);
     s.simulator_settings.max_cp = 15_000;
-    let domain = DualDomain::new(&s.simulator_settings).unwrap();
+    let domain = DualDomain::new(&s.simulator_settings);
     let largest = i64::from(MOST_VALUE_OF_RESOURCES) / 15_000;
     let multipliers = |cp| domain.nearest_multipliers(&solution([cp, 0, 0, 0], UNIT));
     assert!(multipliers(largest).is_some());
@@ -40,8 +40,11 @@ fn the_value_of_all_resources_is_limited() {
 #[test]
 fn kink_between_opposite_marginal_costs() {
     let s = settings(&[]);
-    let domain = DualDomain::new(&s.simulator_settings).unwrap();
-    let solution = domain
+    let domain = DualDomain::new(&s.simulator_settings);
+    let relaxation =
+        LagrangianRelaxation::<4, ()>::new(DualDomain::feasibility_cuts(&s.simulator_settings))
+            .unwrap();
+    let solution = relaxation
         .master_problem(&[Cut::new(100, [-2, 0, 0, 0]), Cut::new(80, [1, 0, 0, 0])])
         .unwrap()
         .solution();
@@ -53,9 +56,12 @@ fn kink_between_opposite_marginal_costs() {
 #[test]
 fn kink_between_reuse_and_the_unused_credit() {
     let s = settings(&[Action::HeartAndSoul]);
-    let domain = DualDomain::new(&s.simulator_settings).unwrap();
+    let domain = DualDomain::new(&s.simulator_settings);
+    let relaxation =
+        LagrangianRelaxation::<4, ()>::new(DualDomain::feasibility_cuts(&s.simulator_settings))
+            .unwrap();
     // One walk uses Heart and Soul three times, and one never does.
-    let solution = domain
+    let solution = relaxation
         .master_problem(&[Cut::new(100, [0, 0, 0, -2]), Cut::new(40, [0, 0, 0, 1])])
         .unwrap()
         .solution();

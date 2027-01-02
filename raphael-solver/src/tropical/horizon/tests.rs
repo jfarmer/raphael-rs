@@ -67,6 +67,26 @@ fn exact_length_wait_and_overflow_match_unpruned_enumeration() {
     }
 }
 
+pub(super) fn prepare_without_contour(
+    context: &SolveContext<'_>,
+    requirement: Requirement,
+) -> Result<PreparedBound, NoAnswer> {
+    let mut bound = MacroLagrangian::new(
+        context.settings(),
+        requirement,
+        context.memory(),
+        context.stop().clone(),
+    )?;
+    let result = find_candidate_lengths(context, &mut bound, None);
+    context.count_bound_values(bound.take_bound_values());
+    let (candidate_lengths, contour_is_cheaper) = result?;
+    Ok(PreparedBound {
+        bound,
+        candidate_lengths,
+        contour_is_cheaper,
+    })
+}
+
 #[test]
 fn a_required_quality_out_of_reach_has_no_solution() {
     // The durability allows four actions, and each touch adds at most 200 quality.
@@ -88,7 +108,7 @@ fn a_required_quality_out_of_reach_has_no_solution() {
         s.allow_non_max_quality_solutions = !strict;
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let requirement = Requirement::select(&s.simulator_settings);
-        let bound = LagrangianBound::without_contour(&context, requirement);
+        let bound = prepare_without_contour(&context, requirement);
         for error in [bound.err(), shortest_at_max_quality(&context).err()] {
             match error {
                 Some(NoAnswer::GaveUp(Reason::MaxQualityOutOfReach)) => assert!(solvable),
@@ -102,23 +122,12 @@ fn a_required_quality_out_of_reach_has_no_solution() {
 #[test]
 #[should_panic(expected = "a recurrence is invalid")]
 fn an_invalid_recurrence_is_reported() {
-    let stop = AtomicFlag::new();
-    let context = SolveContext::with_bounds(
-        settings(&[Action::BasicSynthesis, Action::BasicTouch]),
-        &stop,
-        ProgressReporter::new(&|_| {}),
-        |_, _| Err(InvalidRecurrence::Rule { node: 0 }.into()),
-        |_, _, _| Err(InvalidRecurrence::Rule { node: 0 }.into()),
-    )
-    .unwrap();
-    let _ = shortest_at_max_quality(&context);
+    let _ = optional(Err::<(), _>(InvalidRecurrence::Rule { node: 0 }.into()));
 }
 
 #[test]
-fn an_exclusion_for_a_lowered_budget_is_not_an_answer() {
-    // 150 uses of Basic Synthesis finish the craft, but the lowered durability allows fewer.
-    // Without Groundwork, no length that Horizon tries has enough progress even for free, so
-    // `LagrangianBound::build` would stop before `StateSpaceRelaxation` checks max quality.
+fn a_budget_above_max_horizon_hands_off_to_contour() {
+    // Durability exceeds what `MAX_HORIZON` steps can spend, so Horizon hands off to Contour.
     let mut s = settings(&[Action::BasicSynthesis, Action::Groundwork]);
     s.allow_non_max_quality_solutions = false;
     let sim = &mut s.simulator_settings;
@@ -154,7 +163,7 @@ pub(in crate::tropical) fn check_enumeration(context: &SolveContext<'_>) {
     let s = context.settings();
     let sim = &s.simulator_settings;
     let mut best = None;
-    enumerate(**s, SimulationState::new(sim), 0, 0, &mut best);
+    enumerate(*s, SimulationState::new(sim), 0, 0, &mut best);
     let solution = shortest_at_max_quality(context).unwrap();
     let actions = context.replay(solution).unwrap();
     let state = SimulationState::from_macro(sim, &actions).unwrap();
@@ -210,28 +219,27 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     s.simulator_settings.max_cp = 200;
     let stop = AtomicFlag::new();
     let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut bound = LagrangianBound::without_contour(&context, Requirement::Quality).unwrap();
+    let mut prepared = prepare_without_contour(&context, Requirement::Quality).unwrap();
     let estimate = context.estimate_quality_table().unwrap();
     let CellUpdates(work) = estimate.expect("a table should fit").work;
     let enough = work.div_ceil(UPDATES_PER_LABEL);
     assert!(enough > 1);
-    let is_due = |bound: &mut LagrangianBound, expanded_labels| {
-        let layers = bound
-            .completion_bounds(&context, 5.try_into().unwrap())
-            .unwrap();
+    let is_due = |bound: &mut MacroLagrangian, expanded_labels| {
+        let layers = bound.completion_bounds(5.try_into().unwrap()).unwrap();
         let layer = layers.layer_bound();
         let work = CellUpdates::for_labels(expanded_labels).saturating_add(layer.spent_work());
         quality_bound_is_due(&context, layer.layer_size(), work).unwrap()
     };
-    assert!(!is_due(&mut bound, enough - 1));
-    assert!(is_due(&mut bound, enough));
+    assert!(!is_due(&mut prepared.bound, enough - 1));
+    assert!(is_due(&mut prepared.bound, enough));
     // The subproblems that `check_length` adds count too. The best multipliers for a longer
-    // length are not those that `build` chose.
-    let length = (bound.first_length() + 4).try_into().unwrap();
-    bound
-        .check_length(&context, length, CellUpdates(u64::MAX))
+    // length are not those that initial tightening chose.
+    let length = (*prepared.candidate_lengths.start() + 4).try_into().unwrap();
+    prepared
+        .bound
+        .check_length(length, CellUpdates(u64::MAX))
         .unwrap();
-    assert!(is_due(&mut bound, enough - 1));
+    assert!(is_due(&mut prepared.bound, enough - 1));
 }
 
 /// Max quality is out of reach, and a table of Contour's bound with columns of either width shows
@@ -258,17 +266,16 @@ fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wid
     let stop = AtomicFlag::new();
     let context = || SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let timing = |context: SolveContext<'_>, expanded| {
-        let settings = HorizonSettings::new(context.settings());
         let requirement = Requirement::select(&s.simulator_settings);
-        let bound = LagrangianBound::without_contour(&context, requirement).unwrap();
-        let mut solver = HorizonSolver::new(&context, settings, bound, None);
+        let prepared = prepare_without_contour(&context, requirement).unwrap();
+        let mut solver = HorizonSolver::new(&context, prepared, None);
         let previous = LabelCounts {
             expanded,
             one_fewer: expanded / 10,
             two_fewer: expanded / 100,
         };
         assert!(!previous.stalled());
-        let first = NonZeroU8::new(solver.bound.first_length()).unwrap();
+        let first = NonZeroU8::new(solver.first_length()).unwrap();
         let timing = solver.bound_timing(first, Some(previous)).unwrap();
         if timing == BoundTiming::Now {
             let bound = solver.build_quality_bound().unwrap();

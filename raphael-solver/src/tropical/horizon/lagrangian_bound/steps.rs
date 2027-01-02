@@ -3,7 +3,7 @@
 use super::cutting_planes::Multipliers;
 use crate::tropical::{
     CheckedSettings, TABLE_BYTES,
-    horizon::{DEFAULT_HORIZON, NODE_LIMIT, RewardRule},
+    horizon::{DEFAULT_HORIZON, MAX_HORIZON, NODE_LIMIT},
     polyfill::PERFECTION_UNITS,
     state_block::States,
     template_graph::{
@@ -13,7 +13,8 @@ use crate::tropical::{
 };
 use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS, utils::maximum_muscle_memory_utilization};
 use dp_tables::{
-    BuildError, Graph, GraphBuilder, MoveStorage, Outcomes, Place, Refusal, Scratch, Shape,
+    BuildError, Graph, GraphBuilder, MoveStorage, Outcomes, Place, Recurrence, Refusal, Scratch,
+    Shape, Transition, done_if,
     memory::{Buffer, MemoryBudget},
 };
 use raphael_sim::{Action, ActionImpl, Effects, GreatStrides, Settings, SimulationState};
@@ -423,7 +424,6 @@ impl TemplateGraph {
     pub(super) fn new(
         settings: CheckedSettings,
         requirement: Requirement,
-        reward_in_exact_steps: RewardRule,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
@@ -523,6 +523,23 @@ impl TemplateGraph {
             free_durability: self.free_durability.place(node)?,
         })
     }
+}
+
+fn reward_in_exact_steps(
+    graph: &Graph<Template, Edge>,
+    demand: u16,
+) -> Result<Recurrence<Template, Edge>, BuildError> {
+    dp_tables::all(graph)
+        .budget(MAX_HORIZON.into())
+        .demand(demand)
+        .max_plus(|actions, steps, demand_left, reward| {
+            actions.best(|Transition { to, edge, gain }| {
+                let steps = steps - edge.steps;
+                let demand_left = demand_left.saturating_sub(edge.toward_demand);
+                let can_stop = steps.is_zero() & demand_left.is_zero() & edge.can_end;
+                gain * (reward(to, steps, demand_left) + done_if(can_stop))
+            })
+        })
 }
 
 #[derive(Clone, Copy)]

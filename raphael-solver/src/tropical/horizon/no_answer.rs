@@ -12,7 +12,6 @@ pub(in crate::tropical) enum NoAnswer {
 pub(in crate::tropical) enum Reason {
     MaxQualityOutOfReach,
     NoTable(BuildError),
-    NoBound,
     SearchStalled,
     OutOfMemory,
     TooManyLabels,

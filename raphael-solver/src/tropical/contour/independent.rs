@@ -85,7 +85,12 @@ fn compare(sim: Settings) {
             }
             Err(e) => panic!("{e:?}"),
         };
-        assert_eq!(fixed, full, "fixed length {settings:?}");
+        let horizon_supported = sim.max_cp <= 15_000 && sim.max_durability <= 1_220;
+        if horizon_supported {
+            assert_eq!(fixed, full, "fixed length {settings:?}");
+        } else {
+            assert_eq!(fixed, None, "above horizon budget {settings:?}");
+        }
         for use_table in [false, true] {
             let context =
                 SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();

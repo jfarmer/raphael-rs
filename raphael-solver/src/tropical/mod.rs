@@ -16,9 +16,7 @@ use dp_tables::InvalidRecurrence;
 use horizon::NoAnswer;
 use polyfill::{ProgressCallback, SolutionCallback};
 use raphael_sim::{Action, SimulationState};
-use solve_context::{
-    CheckedSettings, CraftSettings, ProgressReporter, Score, Solution, SolveContext,
-};
+use solve_context::{CheckedSettings, ProgressReporter, Score, Solution, SolveContext};
 
 /// A web page cannot have more than 4 GiB. One tenth is for what the search does not count.
 const MEMORY: usize = ((1u64 << 32) / 10 * 9) as usize;
@@ -71,12 +69,10 @@ impl<'a> TropicalSolver<'a> {
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = Statistics::default();
         let _total_time = ScopedTimer::new("Tropical / Total Time");
-        let mut context = SolveContext::with_bounds(
+        let mut context = SolveContext::new(
             self.settings,
             &self.interrupt_signal,
             ProgressReporter::new(&*self.progress_callback),
-            horizon::reward_in_exact_steps,
-            contour::quality_with_cp_and_durability,
         )?;
         let winner = find_winner(&mut context);
         self.last_solve_runtime_stats = context.statistics();

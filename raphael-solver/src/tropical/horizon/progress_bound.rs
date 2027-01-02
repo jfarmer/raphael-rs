@@ -1,15 +1,15 @@
 //! Bounds on the progress of a craft with exact durability and effects. The graph leaves out
 //! quality, which only removes constraints.
-use super::{DEFAULT_HORIZON, NODE_LIMIT, Verdict, lagrangian_bound::optional};
+use super::{DEFAULT_HORIZON, NODE_LIMIT, Verdict, optional};
 use crate::{
-    AtomicFlag, SolverException,
+    SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
-    tropical::{CraftSettings, SolveContext, TABLE_BYTES, polyfill},
+    tropical::{CheckedSettings, SolveContext, TABLE_BYTES, polyfill},
     utils::ScopedTimer,
 };
 use dp_tables::{
     Bound, BuildError, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scratch, Table,
-    Transition, memory::MemoryBudget, one,
+    Transition, one,
 };
 use raphael_sim::{Action, Effects, Settings, SimulationState, SpecialQualityState};
 
@@ -95,24 +95,26 @@ impl StepTerms {
 }
 
 pub(super) struct ProgressGraph {
-    settings: CraftSettings,
+    settings: CheckedSettings,
     graph: Graph<Node, Edge>,
 }
 
 impl ProgressGraph {
-    pub(super) fn explore(
-        craft: CraftSettings,
-        memory: &MemoryBudget,
-        stop: &AtomicFlag,
-    ) -> Result<Self, BuildError> {
+    pub(super) fn explore(context: &SolveContext<'_>) -> Result<Self, BuildError> {
         const PLENTY_CP: u16 = 2000;
         let _timer = ScopedTimer::new("Tropical / Horizon / Progress Graph");
+        let craft = context.settings();
         let root = Node::new(SimulationState::new(&craft.simulator_settings));
-        let mut settings = **craft;
+        let mut settings = *craft;
         settings.simulator_settings.max_progress = u16::MAX;
         // The simulator limits CP to `max_cp`, so leave room for the CP that Tricks restores.
         settings.simulator_settings.max_cp = PLENTY_CP + polyfill::TRICKS_OF_THE_TRADE_CP;
-        let graph = Graph::explore(root, NODE_LIMIT, memory, stop, |node, out| {
+        let graph = Graph::explore(
+            root,
+            NODE_LIMIT,
+            context.memory(),
+            context.stop(),
+            |node, out| {
             if node == Node::END {
                 return;
             }
@@ -231,21 +233,21 @@ impl ProgressInSteps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SolverSettings;
+    use crate::{AtomicFlag, SolverSettings};
     use crate::tropical::{ProgressReporter, tests::settings};
     use Action::*;
 
     fn table(settings: SolverSettings) -> ProgressInSteps {
         let stop = AtomicFlag::new();
         let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let graph = ProgressGraph::explore(context.settings(), context.memory(), &stop).unwrap();
+        let graph = ProgressGraph::explore(&context).unwrap();
         ProgressInSteps::build(&context, &graph).unwrap()
     }
 
     fn verdict(settings: SolverSettings) -> Verdict {
         let stop = AtomicFlag::new();
         let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let graph = ProgressGraph::explore(context.settings(), context.memory(), &stop).unwrap();
+        let graph = ProgressGraph::explore(&context).unwrap();
         graph.check_progress(&context).unwrap()
     }
 

@@ -1,6 +1,7 @@
 //! Max-plus weights. A product concatenates walks, adding their rewards and signed balances. A sum
 //! takes the better reward. At prices `[x, y, ..] / m`, `q C^c D^d ..` has integer numerator
 //! `m*q + c*x + d*y + ..`.
+pub mod lagrangian;
 pub mod master_problem;
 pub mod number;
 pub mod pareto_front;

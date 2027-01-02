@@ -8,8 +8,7 @@ use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 use super::{
     MEMORY, Statistics,
     contour::quality_bound::{QualityBound, QualityBoundPlan, QualityRule, TableEstimate},
-    horizon::RewardRule,
-    polyfill::{MAX_STEP_CP, MAX_STEP_DURABILITY, ProgressCallback},
+    polyfill::ProgressCallback,
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use dp_tables::memory::{MemoryBudget, OutOfMemory};
@@ -69,38 +68,8 @@ fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {
     )))
 }
 
-/// The settings of the craft, with all of its CP and durability.
-#[derive(Clone, Copy)]
-pub(super) struct CraftSettings(CheckedSettings);
-
-impl CraftSettings {
-    #[cfg(test)]
-    pub(super) fn new(settings: SolverSettings) -> Result<Self, SolverException> {
-        CheckedSettings::new(settings).map(Self)
-    }
-
-    pub(super) fn for_steps(self, steps: u8) -> CheckedSettings {
-        let Self(mut settings) = self;
-        let sim = &mut settings.0.simulator_settings;
-        sim.max_cp = sim.max_cp.min(u16::from(steps) * MAX_STEP_CP);
-        sim.max_durability = (sim.max_durability).min((u16::from(steps) + 1) * MAX_STEP_DURABILITY);
-        settings
-    }
-}
-
-impl Deref for CraftSettings {
-    type Target = CheckedSettings;
-
-    fn deref(&self) -> &CheckedSettings {
-        &self.0
-    }
-}
-
 /// The caller's progress callback. It can set the stop flag, but it cannot change the search in any
 /// other way.
-///
-/// Aeneas cannot translate `dyn Fn`. Formal verification treats this type and its methods as
-/// opaque, so that it can translate `SolveContext`.
 pub(super) struct ProgressReporter<'a>(&'a ProgressCallback<'a>);
 
 impl<'a> ProgressReporter<'a> {
@@ -114,11 +83,10 @@ impl<'a> ProgressReporter<'a> {
 }
 
 pub(super) struct SolveContext<'a> {
-    settings: CraftSettings,
+    settings: CheckedSettings,
     memory: MemoryBudget,
     stop: &'a AtomicFlag,
     progress: ProgressReporter<'a>,
-    reward: RewardRule,
     quality: QualityRule,
     planned: Cell<Option<QualityBoundPlan>>,
     quality_bound: OnceCell<QualityBound>,
@@ -154,22 +122,20 @@ pub(super) struct Solution {
 }
 
 impl<'a> SolveContext<'a> {
-    pub(super) fn with_bounds(
+    pub(super) fn with_quality_rule(
         settings: SolverSettings,
         stop: &'a AtomicFlag,
         progress: ProgressReporter<'a>,
-        reward: RewardRule,
         quality: QualityRule,
     ) -> Result<Self, SolverException> {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
         }
         Ok(Self {
-            settings: CraftSettings(CheckedSettings::new(settings)?),
+            settings: CheckedSettings::new(settings)?,
             memory: MemoryBudget::new(MEMORY),
             stop,
             progress,
-            reward,
             quality,
             planned: Cell::new(None),
             quality_bound: OnceCell::new(),
@@ -177,15 +143,11 @@ impl<'a> SolveContext<'a> {
         })
     }
 
-    pub(super) fn reward_rule(&self) -> RewardRule {
-        self.reward
-    }
-
     pub(super) fn quality_rule(&self) -> QualityRule {
         self.quality
     }
 
-    pub(super) fn settings(&self) -> CraftSettings {
+    pub(super) fn settings(&self) -> CheckedSettings {
         self.settings
     }
 
@@ -288,17 +250,15 @@ impl<'a> SolveContext<'a> {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn new(
         settings: SolverSettings,
         stop: &'a AtomicFlag,
         progress: ProgressReporter<'a>,
     ) -> Result<Self, SolverException> {
-        Self::with_bounds(
+        Self::with_quality_rule(
             settings,
             stop,
             progress,
-            super::horizon::reward_in_exact_steps,
             super::contour::quality_with_cp_and_durability,
         )
     }
@@ -344,27 +304,6 @@ impl<'a> SolveContext<'a> {
             return Err(failed(format!("{score:?} became {replayed:?}")));
         }
         Ok(actions)
-    }
-}
-
-#[test]
-fn lowered_settings_give_the_same_macro_results() {
-    let mut settings = crate::tropical::tests::settings(&[]);
-    let sim = &mut settings.simulator_settings;
-    sim.allowed_actions = raphael_sim::ActionMask::all();
-    (sim.max_cp, sim.max_durability, sim.max_quality) = (u16::MAX, u16::MAX, u16::MAX);
-    let settings = CraftSettings::new(settings).unwrap();
-    for action in [Action::PreparatoryTouch, Action::ImmaculateMend] {
-        for steps in [1, 7, 60] {
-            let actions = vec![action; steps.into()];
-            let [before, after] = [*settings, settings.for_steps(steps)].map(|settings| {
-                let sim = &settings.simulator_settings;
-                let state = SimulationState::from_macro(sim, &actions).unwrap();
-                assert!(!state.is_final(sim));
-                (state.progress, state.quality, state.effects)
-            });
-            assert_eq!(before, after);
-        }
     }
 }
 

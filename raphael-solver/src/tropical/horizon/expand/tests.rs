@@ -5,8 +5,8 @@ use crate::{
     tropical::{
         ProgressReporter, SolveContext,
         horizon::{
-            lagrangian_bound::{LagrangianBound, Requirement},
-            settings::WasteNotRule,
+            lagrangian_bound::Requirement, pareto_front::WasteNotRule,
+            tests::prepare_without_contour,
         },
         layer::{QueuedLayer, pruned},
         tests::settings,
@@ -81,11 +81,9 @@ fn expansion_matches_the_simulator() {
         };
         let stop = AtomicFlag::new();
         let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let settings = HorizonSettings::new(context.settings());
-        let mut bound = LagrangianBound::without_contour(&context, requirement).unwrap();
-        let mut layers = bound
-            .completion_bounds(&context, 11.try_into().unwrap())
-            .unwrap();
+        let settings = context.settings();
+        let mut bound = prepare_without_contour(&context, requirement).unwrap().bound;
+        let mut layers = bound.completion_bounds(11.try_into().unwrap()).unwrap();
         let (mut kept, mut finished, mut possible, mut fewer) = (0, 0, 0, 0);
         for steps_left in (1..=11).rev().filter_map(NonZeroU8::new) {
             layers.shorten_to(steps_left);
@@ -121,7 +119,6 @@ fn expansion_matches_the_simulator() {
                     }));
                 }
                 let expansion = Expansion {
-                    settings,
                     bound,
                     quality_bound: None,
                     progress_bound: None,

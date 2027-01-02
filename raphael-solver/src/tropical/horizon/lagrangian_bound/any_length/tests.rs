@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    AtomicFlag, SolverException, SolverSettings,
+    AtomicFlag, SolverSettings,
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     tropical::{
         horizon::{
@@ -14,6 +14,7 @@ use crate::{
         tests::settings,
     },
 };
+use dp_tables::Interrupted;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use tropical_algebra::master_problem::MasterSolution;
 
@@ -137,10 +138,7 @@ fn an_interrupted_check_excludes_nothing() {
     let g = graph(settings(&[Action::BasicSynthesis]), Requirement::Progress);
     let stop = AtomicFlag::new();
     stop.set();
-    assert_eq!(
-        prove_max_quality_unreachable(&g, &stop),
-        Err(SolverException::Interrupted)
-    );
+    assert_eq!(prove_max_quality_unreachable(&g, &stop), Err(Interrupted));
 }
 
 #[test]

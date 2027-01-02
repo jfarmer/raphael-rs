@@ -1,5 +1,4 @@
 //! The labels of Horizon, and the removal of those that another label dominates.
-use super::settings::WasteNotRule;
 use crate::{
     actions::ActionCombo,
     tropical::{
@@ -10,10 +9,33 @@ use crate::{
     },
 };
 use dp_tables::memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory};
-use raphael_sim::{Effects, SimulationState};
+use raphael_sim::{Action, Effects, Settings, SimulationState};
 use rustc_hash::FxBuildHasher;
 use std::{cmp::Reverse, hash::BuildHasher};
 use tropical_algebra::Monomial;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WasteNotRule {
+    /// Waste Not prevents Prudent Touch and Prudent Synthesis. Basic Touch and Careful Synthesis
+    /// can replace them. They have the same effect, take less CP and, during Waste Not, the same
+    /// durability.
+    MoreIsBetter,
+    Equal,
+}
+
+impl WasteNotRule {
+    pub(super) fn new(sim: &Settings) -> Self {
+        let replaced =
+            |prudent, other| !sim.allowed_actions.has(prudent) || sim.allowed_actions.has(other);
+        if replaced(Action::PrudentTouch, Action::BasicTouch)
+            && replaced(Action::PrudentSynthesis, Action::CarefulSynthesis)
+        {
+            Self::MoreIsBetter
+        } else {
+            Self::Equal
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Label {

@@ -1,8 +1,6 @@
 use super::*;
 use crate::SolverSettings;
-use crate::tropical::{
-    horizon::reward_in_exact_steps, template_graph::check_buffs_to_play, tests::settings,
-};
+use crate::tropical::{template_graph::check_buffs_to_play, tests::settings};
 use raphael_sim::{ActionMask, Condition, SimulationState, SpecialQualityState};
 
 pub(in crate::tropical::horizon::lagrangian_bound) fn graph(
@@ -11,14 +9,7 @@ pub(in crate::tropical::horizon::lagrangian_bound) fn graph(
 ) -> TemplateGraph {
     let s = CheckedSettings::new(s).unwrap();
     let memory = MemoryBudget::unlimited();
-    TemplateGraph::new(
-        s,
-        requirement,
-        reward_in_exact_steps,
-        &memory,
-        &AtomicFlag::new(),
-    )
-    .unwrap()
+    TemplateGraph::new(s, requirement, &memory, &AtomicFlag::new()).unwrap()
 }
 
 /// The number of moves with two outcomes.
@@ -100,13 +91,7 @@ fn a_graph_with_too_many_columns_is_declined() {
         let s = CheckedSettings::new(s).unwrap();
         let memory = MemoryBudget::unlimited();
         let stop = AtomicFlag::new();
-        let g = TemplateGraph::new(
-            s,
-            Requirement::Quality,
-            reward_in_exact_steps,
-            &memory,
-            &stop,
-        );
+        let g = TemplateGraph::new(s, Requirement::Quality, &memory, &stop);
         assert_eq!(g.is_err(), declined, "{base_quality}");
     }
 }

@@ -2,16 +2,16 @@
 use super::{
     AtLength, BoundTiming, HorizonSolver, LabelCounts, NoAnswer,
     expand::{CHUNK, Expansion, PART, into_parts},
-    lagrangian_bound::{CompletionBounds, Requirement, optional},
-    pareto_front::Label,
+    lagrangian_bound::{CompletionBounds, Requirement},
+    optional,
+    pareto_front::{Label, WasteNotRule},
     progress_bound::{ProgressGraph, ProgressInSteps},
     quality_bound_is_due, search_work,
-    settings::HorizonSettings,
 };
 use crate::{
     SolverException,
     tropical::{
-        Score, Solution, SolveContext,
+        CheckedSettings, Score, Solution, SolveContext,
         bound_table::most_child_bytes,
         contour::quality_bound::QualityBound,
         layer::{Pending, copy_bytes},
@@ -28,7 +28,7 @@ use std::{cell::OnceCell, num::NonZeroU8};
 pub(super) struct FixedLength<'a> {
     steps: NonZeroU8,
     context: &'a SolveContext<'a>,
-    settings: HorizonSettings,
+    waste_not_rule: WasteNotRule,
     timing: BoundTiming,
     completion_bounds: CompletionBounds<'a>,
     progress_graph: &'a mut Option<ProgressGraph>,
@@ -53,13 +53,16 @@ impl<'a> FixedLength<'a> {
         solver: &'a mut HorizonSolver<'_>,
         steps: NonZeroU8,
     ) -> Result<Self, NoAnswer> {
-        let completion_bounds = (solver.bound).completion_bounds(solver.context, steps)?;
-        let frontier = Frontier::new(solver.settings, solver.context.memory())?;
-        solver.context.count_generated(1);
+        let context = solver.context;
+        let settings = context.settings();
+        let mut completion_bounds = solver.bound.completion_bounds(steps)?;
+        context.count_bound_values(completion_bounds.take_bound_values());
+        let frontier = Frontier::new(settings, context.memory())?;
+        context.count_generated(1);
         Ok(Self {
             steps,
-            context: solver.context,
-            settings: solver.settings,
+            context,
+            waste_not_rule: WasteNotRule::new(&settings.simulator_settings),
             timing: solver.timing,
             completion_bounds,
             progress_graph: &mut solver.progress_graph,
@@ -68,11 +71,13 @@ impl<'a> FixedLength<'a> {
         })
     }
 
-    pub(super) fn set_steps_left(&mut self, steps_left: NonZeroU8) {
-        self.completion_bounds.shorten_to(steps_left);
+    fn steps_left(&self) -> NonZeroU8 {
+        NonZeroU8::new(self.steps.get() - self.frontier.pending.next_depth() as u8)
+            .expect("next_depth stays below steps")
     }
 
     pub(super) fn make_room_for_next_layer(&mut self, fastest: Option<Label>) {
+        self.completion_bounds.shorten_to(self.steps_left());
         let refill_is_cheap = self.completion_bounds.bytes() < self.frontier.written_bytes;
         if refill_is_cheap {
             self.completion_bounds.free_unused_lengths();
@@ -91,7 +96,7 @@ impl<'a> FixedLength<'a> {
             return Err(SolverException::Interrupted);
         }
         let (_, layer) = self.frontier.pending.advance().into_depth_and_layer();
-        let layer = layer.prune(self.settings.waste_not_rule(), PART)?;
+        let layer = layer.prune(self.waste_not_rule, PART)?;
         let parts = into_parts(layer, self.context.memory())?;
         self.frontier.record_size(count(&parts));
         Ok(parts)
@@ -111,10 +116,9 @@ impl<'a> FixedLength<'a> {
             None => {
                 let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
                 let context = self.context;
-                let stop = context.stop();
                 let graph = match self.progress_graph.take() {
                     Some(graph) => Ok(graph),
-                    None => ProgressGraph::explore(context.settings(), context.memory(), stop),
+                    None => ProgressGraph::explore(context),
                 };
                 let built = graph.and_then(|graph| ProgressInSteps::build(context, &graph));
                 let built = optional(built)?;
@@ -139,7 +143,6 @@ impl<'a> FixedLength<'a> {
             self.free_memory(fastest)
         })?;
         let expansion = Expansion {
-            settings: self.settings,
             bound: self.completion_bounds.layer_bound(),
             quality_bound,
             progress_bound,
@@ -162,7 +165,7 @@ impl<'a> FixedLength<'a> {
             if let Some(best) = fastest {
                 (self.frontier.pending).retain(|v, _| v.may_improve(&best));
             }
-            (self.frontier.pending).prune(self.settings.waste_not_rule())?;
+            (self.frontier.pending).prune(self.waste_not_rule)?;
         }
         Ok(())
     }
@@ -172,12 +175,13 @@ impl<'a> FixedLength<'a> {
         children: Vec<(Vec<Label>, LabelCounts)>,
         mut fastest: Option<Label>,
     ) -> Result<Option<Label>, OutOfMemory> {
+        let max_progress = self.context.settings().max_progress();
         for (children, counts) in children {
             self.frontier.counts += counts;
             self.context.count_expanded(counts.expanded);
             self.context.count_generated(children.len());
             for mut child in children {
-                if child.state.progress >= self.settings.max_progress() {
+                if child.state.progress >= max_progress {
                     if fastest.is_none_or(|best| child.improves(&best)) {
                         fastest = Some(child);
                     }
@@ -197,7 +201,7 @@ impl<'a> FixedLength<'a> {
             .completion_bounds
             .free_unused_lengths_or_oldest_subproblem())
         .or_else(|OutOfMemory| self.frontier.free_slower(fastest))
-        .or_else(|OutOfMemory| (self.frontier.pending).prune_once(self.settings.waste_not_rule()))
+        .or_else(|OutOfMemory| (self.frontier.pending).prune_once(self.waste_not_rule))
     }
 
     pub(super) fn needs_quality_bound(&self) -> Result<bool, SolverException> {
@@ -227,7 +231,7 @@ impl<'a> FixedLength<'a> {
 }
 
 impl Frontier {
-    fn new(settings: HorizonSettings, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
+    fn new(settings: CheckedSettings, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
         let mut pending = Pending::new(memory);
         let root = Label {
             state: SimulationState::new(&settings.simulator_settings),
@@ -267,9 +271,7 @@ impl Frontier {
         labels: &[Label],
         expansion: &Expansion<'_>,
     ) -> Result<Vec<(Vec<Label>, LabelCounts)>, SolverException> {
-        // The closure simplifies formal verification of the trace.
-        #[expect(clippy::redundant_closure_for_method_calls)]
-        let input = self.trace.record(labels, |label| label.entry())?;
+        let input = self.trace.record(labels, Label::entry)?;
         let batches = input
             .par_chunks(CHUNK)
             .map(|chunk| Ok((expansion.expand(&chunk)?, expansion.count(chunk.labels()))));

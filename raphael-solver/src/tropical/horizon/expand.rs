@@ -4,9 +4,9 @@ use super::{
     lagrangian_bound::{Child, CompletionBound, Frozen, LayerBound},
     pareto_front::Label,
     progress_bound::ProgressInSteps,
-    settings::HorizonSettings,
 };
 use crate::tropical::{
+    CheckedSettings,
     bound_table::{self, BoundTable, FrozenBound},
     contour::QualityBound,
     layer::PrunedLayer,
@@ -60,7 +60,6 @@ fn concat(
 
 // Worker threads borrow the prepared bounds, never the SolveContext or its callback.
 pub(super) struct Expansion<'a> {
-    pub(super) settings: HorizonSettings,
     pub(super) bound: LayerBound<'a>,
     pub(super) quality_bound: Option<&'a QualityBound>,
     pub(super) progress_bound: Option<&'a ProgressInSteps>,
@@ -119,28 +118,30 @@ impl Expansion<'_> {
     }
 
     pub(super) fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, OutOfMemory> {
+        let settings = self.bound.settings();
         // An unfinished child cannot finish if its bound is negative.
         let min_upper = 0;
         bound_table::expand(
-            &self.settings,
+            &settings,
             labels,
             self.bound,
             min_upper,
-            |v, parent, shared, upper| self.child(v, parent, shared, upper),
+            |v, parent, shared, upper| self.child(&settings, v, parent, shared, upper),
         )
     }
 
     #[inline]
     fn child(
         &self,
+        settings: &CheckedSettings,
         v: &Label,
         parent: u32,
         shared: &SharedAction<Frozen<'_>>,
         upper: Option<i32>,
     ) -> Option<Label> {
-        let sim = &self.settings.simulator_settings;
+        let sim = &settings.simulator_settings;
         let child = self.bound.after(shared.steps())?;
-        let state = shared.apply(&self.settings, v.state)?;
+        let state = shared.apply(settings, v.state)?;
         let allowed = match child {
             Child::Last => state.progress >= sim.max_progress && state.quality >= sim.max_quality,
             Child::Unfinished(_) if state.is_final(sim) => false,

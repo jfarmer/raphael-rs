@@ -1,110 +1,131 @@
-//! An upper bound on the reward that a craft can still earn in a number of steps, by Lagrangian
-//! relaxation: a macro can use more CP, durability, waits and Heart and Soul than the craft has,
-//! but each unit costs reward.
+//! FFXIV crafting Lagrangian relaxation: relaxes CP, durability, waits and Heart & Soul with
+//! multipliers chosen by Kelley's cutting-plane method (`tropical_algebra::lagrangian`).
 mod any_length;
 mod cutting_planes;
 mod steps;
 mod subproblem;
 
-pub(super) use cutting_planes::Unreachable;
-pub(super) use steps::{Edge, Requirement};
+pub(super) use cutting_planes::{Multipliers, SubproblemLimits, Unreachable};
+pub(super) use steps::Requirement;
 
-use super::{HorizonSettings, NoAnswer, Reason, Verdict};
-use crate::SolverException;
-use crate::tropical::{
-    CellUpdates, SolveContext,
-    bound_table::{BoundTable, Finished, FrozenBound},
-    contour::quality_bound::QualityBoundPlan,
-    report_invalid,
-    state_block::States,
+use crate::{
+    AtomicFlag,
+    tropical::{
+        CellUpdates, CheckedSettings,
+        bound_table::{BoundTable, Finished, FrozenBound},
+        state_block::States,
+    },
 };
-use cutting_planes::{CuttingPlanes, Stopped, SubproblemLimits, UNIT};
-use dp_tables::{BuildError, memory::OutOfMemory};
+use cutting_planes::{CuttingPlanes, UNIT};
+use dp_tables::{
+    BuildError, Interrupted, Refusal,
+    memory::{MemoryBudget, OutOfMemory},
+};
 use raphael_sim::{Effects, SimulationState};
-use std::{num::NonZeroU8, ops::RangeInclusive};
+use std::num::NonZeroU8;
 use steps::{
     AFTER_NORMAL, AFTER_POOR, Missing, Places, Resources, TemplateGraph, UNRELIABLE_LEVELS,
 };
 use tropical_algebra::number::Number;
 use wide::{CmpGt, CmpLt, i32x8};
 
-pub struct LagrangianBound {
-    planes: CuttingPlanes,
-    candidate_lengths: RangeInclusive<u8>,
-    contour_is_cheaper: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Impossible,
+    Unknown,
 }
 
-impl LagrangianBound {
-    pub fn build(
-        context: &SolveContext<'_>,
-        settings: HorizonSettings,
+/// FFXIV craft relaxation built on `tropical_algebra::lagrangian::LagrangianRelaxation`.
+///
+/// Knows nothing about Horizon's search schedule, Contour, or `SolveContext`.
+pub struct MacroLagrangian {
+    planes: CuttingPlanes,
+    stop: AtomicFlag,
+}
+
+impl MacroLagrangian {
+    /// Build the relaxation for `settings` and seed it with the zero-multiplier baseline.
+    pub fn new(
+        settings: CheckedSettings,
         requirement: Requirement,
-        is_contour_cheaper: impl Fn(CellUpdates) -> Result<bool, SolverException>,
-    ) -> Result<Self, NoAnswer> {
-        let graph = TemplateGraph::new(
-            *settings,
-            requirement,
-            context.reward_rule(),
-            context.memory(),
-            context.stop(),
-        )?;
-        let limits = SubproblemLimits::new(&graph).ok_or(Reason::NoBound)?;
-        let small_work =
-            QualityBoundPlan::small_work(&settings.simulator_settings, graph.change_count());
-        let mut planes = CuttingPlanes::new(graph, limits)?;
-        let (candidate_lengths, stopped) =
-            planes.find_candidate_lengths(context, settings, |work| {
-                Ok(work > small_work && is_contour_cheaper(work)?)
-            })?;
-        Ok(Self {
-            planes,
-            candidate_lengths,
-            contour_is_cheaper: stopped == Stopped::ContourIsCheaper,
-        })
-    }
-
-    /// The new subproblems take at most `search_work` in the whole search.
-    pub fn check_length(
-        &mut self,
-        context: &SolveContext<'_>,
-        length: NonZeroU8,
-        search_work: CellUpdates,
-    ) -> Result<Verdict, SolverException> {
-        self.planes.check_length(context, length.get(), search_work)
-    }
-
-    pub fn completion_bounds(
-        &mut self,
-        context: &SolveContext<'_>,
-        length: NonZeroU8,
-    ) -> Result<CompletionBounds<'_>, BuildError> {
-        // The first action spends at least one step.
-        let longest_child = length.get() - 1;
-        (self.planes).solve_all_freeing_oldest(context, longest_child)?;
-        Ok(CompletionBounds {
-            bound: self,
-            steps_left: length,
-        })
-    }
-
-    pub fn first_length(&self) -> u8 {
-        *self.candidate_lengths.start()
-    }
-
-    pub fn candidate_lengths(&self) -> impl Iterator<Item = NonZeroU8> + use<> {
-        self.candidate_lengths.clone().filter_map(NonZeroU8::new)
-    }
-
-    pub fn contour_is_cheaper(&self) -> bool {
-        self.contour_is_cheaper
-    }
-
-    pub fn requirement(&self) -> Requirement {
-        self.planes.graph.roles.requirement
+        memory: &MemoryBudget,
+        stop: AtomicFlag,
+    ) -> Result<Self, BuildError> {
+        let graph = TemplateGraph::new(settings, requirement, memory, &stop)?;
+        let limits = SubproblemLimits::new(&graph).ok_or(Refusal::TooLarge)?;
+        let mut planes = CuttingPlanes::new(graph, limits).map_err(|_| Refusal::TooLarge)?;
+        planes.add_subproblem(Multipliers::ZERO)?;
+        Ok(Self { planes, stop })
     }
 
     pub fn layer_size(&self) -> usize {
         self.planes.graph.exact.cells_per_budget()
+    }
+
+    pub fn change_count(&self) -> usize {
+        self.planes.graph.change_count()
+    }
+
+    pub fn limits(&self) -> SubproblemLimits {
+        self.planes.limits
+    }
+
+    pub fn subproblem_count(&self) -> usize {
+        self.planes.relaxation.len()
+    }
+
+    pub fn solved_work(&self) -> CellUpdates {
+        self.planes.solved_work()
+    }
+
+    /// DP cells filled since the last call.
+    pub fn take_bound_values(&mut self) -> usize {
+        std::mem::take(&mut self.planes.bound_values)
+    }
+
+    /// Extend retained subproblems to `length` until one rules it out.
+    pub fn evaluate_length(&mut self, length: u8) -> Result<Verdict, BuildError> {
+        self.planes.solve_until_one_rules_out(length, &self.stop)
+    }
+
+    /// Propose the next multiplier vector for `length` via Kelley's master LP.
+    pub fn next_multipliers(&mut self, length: u8) -> Option<Multipliers> {
+        self.planes
+            .next_multipliers(length, &mut Vec::new())
+            .map(|(multipliers, _)| multipliers)
+    }
+
+    pub fn add_subproblem(&mut self, multipliers: Multipliers) -> Result<(), BuildError> {
+        self.planes.add_subproblem(multipliers)
+    }
+
+    /// Prove that no macro of any length reaches max quality (separate 9-resource relaxation).
+    pub fn prove_unreachable(&self) -> Result<Option<Unreachable>, Interrupted> {
+        cutting_planes::prove_max_quality_unreachable(&self.planes.graph, &self.stop)
+    }
+
+    /// The new subproblems take at most `work_limit` in the whole search.
+    pub fn check_length(
+        &mut self,
+        length: NonZeroU8,
+        work_limit: CellUpdates,
+    ) -> Result<Verdict, Interrupted> {
+        self.planes
+            .check_length(length.get(), &self.stop, work_limit)
+    }
+
+    pub fn completion_bounds(
+        &mut self,
+        length: NonZeroU8,
+    ) -> Result<CompletionBounds<'_>, BuildError> {
+        // The first action spends at least one step.
+        let longest_child = length.get() - 1;
+        self.planes
+            .solve_all_freeing_oldest(longest_child, &self.stop)?;
+        Ok(CompletionBounds {
+            planes: &mut self.planes,
+            steps_left: length,
+        })
     }
 
     pub fn free_oldest_subproblem(&mut self) -> Result<(), OutOfMemory> {
@@ -114,14 +135,18 @@ impl LagrangianBound {
 
 /// The subproblems are solved for every length below `steps_left`.
 pub struct CompletionBounds<'a> {
-    bound: &'a mut LagrangianBound,
+    planes: &'a mut CuttingPlanes,
     steps_left: NonZeroU8,
 }
 
 impl CompletionBounds<'_> {
+    pub fn take_bound_values(&mut self) -> usize {
+        std::mem::take(&mut self.planes.bound_values)
+    }
+
     pub fn layer_bound(&self) -> LayerBound<'_> {
         LayerBound {
-            bound: self.bound,
+            planes: self.planes,
             steps_left: self.steps_left,
         }
     }
@@ -135,12 +160,12 @@ impl CompletionBounds<'_> {
     }
 
     pub fn bytes(&self) -> usize {
-        self.bound.planes.bytes()
+        self.planes.bytes()
     }
 
     pub fn free_unused_lengths(&mut self) {
         let longest_child = self.steps_left.get() - 1;
-        self.bound.planes.free_lengths_above(longest_child);
+        self.planes.free_lengths_above(longest_child);
     }
 
     pub fn free_unused_lengths_or_oldest_subproblem(&mut self) -> Result<(), OutOfMemory> {
@@ -149,14 +174,14 @@ impl CompletionBounds<'_> {
         if self.bytes() < bytes {
             return Ok(());
         }
-        self.bound.free_oldest_subproblem()
+        self.planes.free_oldest_subproblem()
     }
 }
 
 /// For the children of the labels with `steps_left`.
 #[derive(Clone, Copy)]
 pub struct LayerBound<'a> {
-    bound: &'a LagrangianBound,
+    planes: &'a CuttingPlanes,
     steps_left: NonZeroU8,
 }
 
@@ -167,21 +192,25 @@ pub enum Child<'a> {
 
 #[derive(Clone, Copy)]
 pub struct CompletionBound<'a> {
-    bound: &'a LagrangianBound,
+    planes: &'a CuttingPlanes,
     steps_left: NonZeroU8,
 }
 
 impl<'a> LayerBound<'a> {
+    pub fn settings(self) -> CheckedSettings {
+        self.planes.graph.settings
+    }
+
     pub fn layer_size(self) -> usize {
-        self.bound.layer_size()
+        self.planes.graph.exact.cells_per_budget()
     }
 
     pub fn requirement(self) -> Requirement {
-        self.bound.requirement()
+        self.planes.graph.roles.requirement
     }
 
     pub fn spent_work(self) -> CellUpdates {
-        self.bound.planes.spent_work
+        self.planes.spent_work
     }
 
     #[inline]
@@ -189,7 +218,7 @@ impl<'a> LayerBound<'a> {
         let left = self.steps_left.get().checked_sub(steps.get())?;
         Some(NonZeroU8::new(left).map_or(Child::Last, |steps_left| {
             Child::Unfinished(CompletionBound {
-                bound: self.bound,
+                planes: self.planes,
                 steps_left,
             })
         }))
@@ -243,7 +272,7 @@ impl<'a> BoundTable for LayerBound<'a> {
         let Child::Unfinished(child) = self.after(steps)? else {
             return None;
         };
-        let graph = &self.bound.planes.graph;
+        let graph = &self.planes.graph;
         Some(Frozen {
             child,
             cases: Cases::find(graph, effects)?,
@@ -260,8 +289,8 @@ impl FrozenBound for Frozen<'_> {
     /// Negative if a subproblem excludes the state. In units of `1 / UNIT`.
     #[inline]
     fn upper(&self, states: States) -> i32x8 {
-        let CompletionBound { bound, steps_left } = self.child;
-        let graph = &bound.planes.graph;
+        let CompletionBound { planes, steps_left } = self.child;
+        let graph = &planes.graph;
         let length = steps_left.get();
         let quality = i32x8::splat(graph.settings.max_quality().into());
         let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
@@ -272,7 +301,7 @@ impl FrozenBound for Frozen<'_> {
             let demand = demand.to_array();
             let target = reward * UNIT;
             let mut excess = i32x8::MAX;
-            for subproblem in bound.planes.newest_first() {
+            for subproblem in planes.newest_first() {
                 let walks = subproblem.longest_walks(length, places).cells_x8(demand);
                 let held = subproblem.value_of_resources(resources, self.effects, length);
                 excess = excess.min(i32x8::new(walks) + held - target);
@@ -293,7 +322,7 @@ impl CompletionBound<'_> {
 
     #[inline]
     pub fn allows(self, state: SimulationState) -> bool {
-        let graph = &self.bound.planes.graph;
+        let graph = &self.planes.graph;
         let allows = |(unreliable_level, more): (u8, i32)| {
             (graph.find(state.effects, unreliable_level)).is_none_or(|places| {
                 self.places_allow(places, state, i32::from(state.quality) + more)
@@ -306,27 +335,15 @@ impl CompletionBound<'_> {
     #[inline]
     fn places_allow(self, places: Places, state: SimulationState, earned: i32) -> bool {
         let length = self.steps_left.get();
-        let graph = &self.bound.planes.graph;
+        let graph = &self.planes.graph;
         let progress = graph.progress_needed(state.effects) - i32::from(state.progress);
         let Missing { demand, reward } = graph.roles.missing(
             progress.max(0),
             (i32::from(graph.settings.max_quality()) - earned).max(0),
         );
-        (self.bound.planes.newest_first()).all(|subproblem| {
+        (self.planes.newest_first()).all(|subproblem| {
             subproblem.completion_bound(state, length, places, demand) >= reward * UNIT
         })
-    }
-}
-
-pub fn optional<T>(built: Result<T, BuildError>) -> Result<Option<T>, SolverException> {
-    match built {
-        Ok(value) => Ok(Some(value)),
-        Err(BuildError::NoWalk(_) | BuildError::Refused(_)) => Ok(None),
-        Err(BuildError::Invalid(error)) => {
-            report_invalid(error);
-            Ok(None)
-        }
-        Err(BuildError::Interrupted) => Err(SolverException::Interrupted),
     }
 }
 
