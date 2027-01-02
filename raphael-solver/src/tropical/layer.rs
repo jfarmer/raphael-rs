@@ -269,6 +269,12 @@ impl<L> PrunedLayer<L> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Slot {
+    layer: usize,
+    group: usize,
+}
+
 /// An action takes one to three steps, so labels wait in at most three layers.
 pub(super) struct Pending<L> {
     /// The depth of `layers[0]`. Each of the others is one deeper.
@@ -294,29 +300,30 @@ impl<L: PendingLabel + Send> Pending<L> {
         }
     }
 
-    fn place(label: &L) -> [usize; 2] {
+    fn slot(label: &L) -> Slot {
         let steps = label.action().map_or(1, ActionCombo::steps);
-        let group = EffectsKey::new(label.group_effects()).group();
-        [usize::from(steps) - 1, group]
+        Slot {
+            layer: usize::from(steps) - 1,
+            group: EffectsKey::new(label.group_effects()).group(),
+        }
     }
 
     /// If there is no memory for the label or for pruning it, return the label.
     #[inline]
     pub fn push(&mut self, label: L) -> Result<(), L> {
-        let [layer, group] = Self::place(&label);
-        if self.layers[layer].groups[group].is_full() && self.add_chunk([layer, group]).is_err() {
+        let slot = Self::slot(&label);
+        if self.layers[slot.layer].groups[slot.group].is_full() && self.add_chunk(slot).is_err() {
             return Err(label);
         }
-        self.layers[layer].groups[group].push(label);
+        self.layers[slot.layer].groups[slot.group].push(label);
         Ok(())
     }
 
     #[cold]
-    fn add_chunk(&mut self, [layer, group]: [usize; 2]) -> Result<(), OutOfMemory> {
+    fn add_chunk(&mut self, slot: Slot) -> Result<(), OutOfMemory> {
         let before = self.index.bytes();
-        self.index
-            .try_resize(self.index_bytes(Some([layer, group])))?;
-        let added = self.layers[layer].groups[group].add_chunk();
+        self.index.try_resize(self.index_bytes(Some(slot)))?;
+        let added = self.layers[slot.layer].groups[slot.group].add_chunk();
         if added.is_err() {
             self.index.try_resize(before)?;
         }
@@ -329,10 +336,10 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.layers.iter().map(|layer| layer.count()).sum()
     }
 
-    fn index_bytes(&self, grown: Option<[usize; 2]>) -> usize {
+    fn index_bytes(&self, grown: Option<Slot>) -> usize {
         let layers = self.layers.iter().enumerate().map(|(i, layer)| {
             let mut capacities = layer.capacities();
-            if let Some([layer, group]) = grown
+            if let Some(Slot { layer, group }) = grown
                 && layer == i
             {
                 capacities[group] = self.layers[layer].groups[group].next_capacity();
@@ -425,7 +432,7 @@ impl<L: PendingLabel + Send> QueuedLayer<L> {
     pub fn new(depth: u16, labels: impl IntoIterator<Item = L>) -> Self {
         let mut layer = Layer::new(&MemoryBudget::unlimited());
         for label in labels {
-            let [_, group] = Pending::place(&label);
+            let Slot { group, .. } = Pending::slot(&label);
             layer.groups[group].push_or_grow(label).unwrap();
         }
         Self { depth, layer }
