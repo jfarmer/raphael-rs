@@ -94,8 +94,10 @@ pub struct Budgeted<'g, N, E, K, D = ()> {
 }
 
 /// Symbolic remaining budget in a fill order. Its coefficient is always one.
+#[derive(Debug)]
 pub struct OrderBudget(());
 /// A fill layer, expressed as the remaining budget plus a node's offset.
+#[derive(Debug)]
 pub struct Layer(u16);
 
 impl Add<u16> for OrderBudget {
@@ -134,7 +136,7 @@ impl<'g, N: Node, E, K> Budgeted<'g, N, E, K> {
 }
 
 /// Symbolic budget at the start of a move.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Budget(i32);
 
 impl Budget {
@@ -146,7 +148,7 @@ impl Budget {
 }
 
 /// Symbolic budget after a spend.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Remaining(Cost);
 
 impl<T: Into<i32>> Sub<T> for Budget {
@@ -158,6 +160,7 @@ impl<T: Into<i32>> Sub<T> for Budget {
 }
 
 /// A test for exact spending. Combine with a demand test using `&`.
+#[derive(Debug)]
 pub struct EmptyBudget(i32);
 
 impl Remaining {
@@ -167,7 +170,7 @@ impl Remaining {
 }
 
 /// Demand after the recorded contribution to it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Demand(i32);
 
 impl Demand {
@@ -305,6 +308,7 @@ impl<N, C> Add<Stop<C>> for Continuation<N> {
 }
 
 /// The reward of the current outcome. Its value is supplied when scoring the table.
+#[derive(Debug)]
 pub struct Reward(EdgeId);
 
 /// One weighted continuation. There is no multiplication by a second reward.
@@ -360,6 +364,7 @@ impl<N, C: Completion> Mul<Continuation<N, Stop<C>>> for Reward {
 }
 
 /// One outcome of a move in the supplied graph.
+#[derive(Debug)]
 pub struct Transition<'a, N, E> {
     pub to: N,
     pub edge: &'a E,
@@ -417,6 +422,7 @@ impl<'a, N: Node, E> Alternatives<'a, N, E> {
 }
 
 /// A recorded rule. Budget ranges and move costs are shared by every demand resolution.
+#[derive(Debug)]
 pub struct Recurrence<N, E> {
     schedule: Schedule<N, E>,
     demand: i32,

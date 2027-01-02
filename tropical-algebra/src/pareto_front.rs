@@ -53,6 +53,7 @@ impl<const N: usize> Terms<N> {
 
 /// The terms that new ones are compared with. `push` does not remove the terms that the new one
 /// dominates.
+#[derive(Debug)]
 pub struct ParetoFront<const N: usize> {
     /// The lanes after the last term hold terms that were kept earlier. Each of them is still kept
     /// or is dominated by a kept term, so comparing with them does not change the result.

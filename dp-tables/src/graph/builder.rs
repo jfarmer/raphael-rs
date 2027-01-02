@@ -104,6 +104,7 @@ impl<N: Node, E: Counted> Found<N, E> {
 /// assert_eq!(graph.finish()?.node_count(), 20);
 /// # Ok::<_, dp_tables::BuildError>(())
 /// ```
+#[derive(Debug)]
 pub struct GraphBuilder<'s, N, E> {
     memory: MemoryBudget,
     stop: &'s AtomicFlag,
@@ -124,6 +125,7 @@ pub struct GraphBuilder<'s, N, E> {
 ///
 /// It borrows the graph and `expand` consumes it, so the moves of a node cannot be added twice or to
 /// another node. If it is dropped, the next batch has the same nodes.
+#[derive(Debug)]
 #[must_use]
 pub struct Batch<'a, 's, N, E> {
     graph: &'a mut GraphBuilder<'s, N, E>,

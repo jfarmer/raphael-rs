@@ -151,6 +151,7 @@ pub(crate) fn possible_moves<'a, N, E>(
 }
 
 /// The inputs for packing moves, available before we know which cells the table needs.
+#[derive(Debug)]
 pub(crate) struct Packing<N, E> {
     pub(crate) graph: Graph<N, E>,
     /// Every plan and table of a shape uses the same rows.

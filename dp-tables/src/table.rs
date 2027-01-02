@@ -105,6 +105,7 @@ impl<N: Node, C: Encoding> Reserved<N, C> {
 ///    root. A walk that covers more also covers less, so this bound is never too low.
 /// 4. If the table does not have the demand with this budget, the bound is unknown if the demand is
 ///    lower than the ones it has. If the demand is higher, the position has no walk.
+#[derive(Debug)]
 pub struct Table<N, C: Encoding> {
     cells: C,
     rows: Arc<Rows<N>>,
@@ -375,7 +376,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
 }
 
 /// The bounds of the positions with one node and one budget, see `Table::row`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Bounds<'a, C: Encoding> {
     pub(crate) cells: C,
     /// The demand of the root.

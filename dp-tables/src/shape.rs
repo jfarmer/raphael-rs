@@ -37,6 +37,7 @@ impl Cover {
 }
 
 /// The limits for work that is thrown away again. This does not limit the table.
+#[derive(Debug)]
 pub struct Scratch<'a> {
     /// Work that needs more returns `Refusal::TooLarge`. It returns `Refusal::OutOfMemory` if the
     /// `MemoryBudget` has less, or if an allocation fails.
@@ -180,6 +181,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
 }
 
 /// Everything about a table except what its moves are worth.
+#[derive(Debug)]
 pub struct Shape<N, E> {
     packing: Packing<N, E>,
     scope: Scope,

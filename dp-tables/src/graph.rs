@@ -59,6 +59,7 @@ pub(crate) fn unique_number() -> u32 {
 
 /// Where the nodes of a graph are. The graph and all of its tables share one map, which stays until
 /// the last of them is dropped.
+#[derive(Debug)]
 pub struct NodeMap<N> {
     ids: CountedMap<N, NodeId>,
     /// A different number for every graph.
@@ -109,6 +110,7 @@ pub struct KnownNode {
 }
 
 /// The moves that `Graph::explore` collects for one node.
+#[derive(Debug)]
 pub struct Moves<N, E>(Vec<Outcomes<(N, E)>>);
 
 impl<N: Node, E: PartialEq> Moves<N, E> {
@@ -161,10 +163,12 @@ impl Walk {
 /// stages after this one read it with closures, so one graph can serve several tables.
 ///
 /// The stages keep the graph. A clone shares its memory.
+#[derive(Debug)]
 pub struct Graph<N, E> {
     pub(crate) parts: Arc<Parts<N, E>>,
 }
 
+#[derive(Debug)]
 pub(crate) struct Parts<N, E> {
     /// The root is the first one.
     pub(crate) nodes: Buffer<N>,
@@ -176,6 +180,7 @@ pub(crate) struct Parts<N, E> {
 }
 
 /// The moves of each node, one node after the other.
+#[derive(Debug)]
 pub(crate) struct NodeMoves {
     /// The edges have the numbers from 0 in this order.
     all: Buffer<Outcomes<(NodeId, EdgeId)>>,

@@ -4,6 +4,7 @@ use super::{Buffer, Counted, MemoryBudget, OutOfMemory};
 /// buffer while it copies, and then up to half of the new one is unused.
 ///
 /// Only the last chunk can have room for more items, and no chunk is empty.
+#[derive(Debug)]
 pub struct ChunkList<T> {
     chunks: Vec<Buffer<T>>,
     /// The number of items in all chunks but the last.

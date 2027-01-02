@@ -53,6 +53,7 @@ impl FirstWrite {
 }
 
 /// A table that is not filled. A plan is cheap to clone, so a solver can keep several.
+#[derive(Debug)]
 pub struct Plan<N, C: Encoding> {
     pub(crate) cells: C,
     pub(crate) complete: Complete,

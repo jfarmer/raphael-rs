@@ -307,7 +307,7 @@ impl Waiting {
 }
 
 /// The layers of a table. A node with budget `b` is in layer `NodeLayers::shift + b`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Layers {
     pub(crate) count: usize,
     /// The shift of the root with `Scope::FromRoot`, and the largest one with `Scope::Everything`.
@@ -322,6 +322,7 @@ impl Layers {
 }
 
 /// The layers and row order shared by all demand resolutions.
+#[derive(Debug)]
 pub(crate) struct Schedule<N, E> {
     pub(crate) graph: Graph<N, E>,
     pub(crate) scope: Scope,

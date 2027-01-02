@@ -13,6 +13,7 @@ use std::{ops::Range, sync::Arc};
 /// for less would cost more than it saves.
 pub(crate) const TASK_CELLS: usize = 1024;
 
+#[derive(Debug)]
 pub(crate) enum Moves<W> {
     /// See `MoveStorage::Own`.
     Own(MoveList<W>),
@@ -27,6 +28,7 @@ pub(crate) enum Moves<W> {
 }
 
 /// The moves of all rows. The edges are in lists of their own, because the fill does not read them.
+#[derive(Debug)]
 pub(crate) struct MoveList<W> {
     singles: Buffer<Packed<W>>,
     single_edges: Buffer<EdgeId>,

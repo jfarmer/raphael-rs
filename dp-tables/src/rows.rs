@@ -21,6 +21,7 @@ pub struct Place {
 }
 
 /// The rows of a shape. All of its plans and tables use this.
+#[derive(Debug)]
 pub(crate) struct Rows<N> {
     pub(crate) node_map: Arc<NodeMap<N>>,
     /// Where each node is, or `None` if no walk in the scope reaches it.
