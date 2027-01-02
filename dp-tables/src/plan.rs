@@ -15,43 +15,6 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-/// What a table will take, before it has any memory.
-#[derive(Clone, Copy, Debug)]
-pub struct Estimate {
-    pub cells: usize,
-    /// The table after the fill, without `shared_bytes`.
-    pub own_bytes: usize,
-    /// What the clones of the plan and their tables also use, without the `NodeMap`. It is a part of
-    /// `Shape::bytes`, except for the list of layers if `Plan::share_budgets` made a new one.
-    pub shared_bytes: usize,
-    /// Everything during the fill: cells, moves, buffers and the shared parts.
-    pub peak_bytes: usize,
-    /// What `Plan::reserve` allocates.
-    pub reserve_bytes: usize,
-    /// The cells of each row times its moves.
-    pub updates: u64,
-    /// The most budget that a lookup adds because layers share cells.
-    pub budget_rounding: usize,
-}
-
-/// Who writes the first values to the memory of the cells.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum FirstWrite {
-    /// The operating system zeroes new memory when a thread first writes to it, so the threads that fill
-    /// the rows share that work.
-    System,
-    /// In WebAssembly the allocator would write the zeros, so the fill writes its own values instead.
-    Fill,
-}
-
-impl FirstWrite {
-    pub(crate) const DEFAULT: Self = if cfg!(target_family = "wasm") {
-        Self::Fill
-    } else {
-        Self::System
-    };
-}
-
 /// A table that is not filled. A plan is cheap to clone, so a solver can keep several.
 #[derive(Debug)]
 pub struct Plan<N, C: Encoding> {
@@ -221,4 +184,41 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             Complete::Whenever => true,
         }
     }
+}
+
+/// What a table will take, before it has any memory.
+#[derive(Clone, Copy, Debug)]
+pub struct Estimate {
+    pub cells: usize,
+    /// The table after the fill, without `shared_bytes`.
+    pub own_bytes: usize,
+    /// What the clones of the plan and their tables also use, without the `NodeMap`. It is a part of
+    /// `Shape::bytes`, except for the list of layers if `Plan::share_budgets` made a new one.
+    pub shared_bytes: usize,
+    /// Everything during the fill: cells, moves, buffers and the shared parts.
+    pub peak_bytes: usize,
+    /// What `Plan::reserve` allocates.
+    pub reserve_bytes: usize,
+    /// The cells of each row times its moves.
+    pub updates: u64,
+    /// The most budget that a lookup adds because layers share cells.
+    pub budget_rounding: usize,
+}
+
+/// Who writes the first values to the memory of the cells.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FirstWrite {
+    /// The operating system zeroes new memory when a thread first writes to it, so the threads that fill
+    /// the rows share that work.
+    System,
+    /// In WebAssembly the allocator would write the zeros, so the fill writes its own values instead.
+    Fill,
+}
+
+impl FirstWrite {
+    pub(crate) const DEFAULT: Self = if cfg!(target_family = "wasm") {
+        Self::Fill
+    } else {
+        Self::System
+    };
 }

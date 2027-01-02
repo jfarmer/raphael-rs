@@ -16,170 +16,6 @@ use crate::{
 use rayon::prelude::*;
 use std::{iter::repeat_n, num::NonZeroUsize, sync::Arc};
 
-/// Whether a walk can end with a move.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum End {
-    Allowed,
-    Forbidden,
-}
-
-/// How much of the demand a move covers.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cover {
-    pub(crate) demand: i32,
-    pub(crate) end: End,
-}
-
-impl Cover {
-    pub fn new(demand: i32, end: End) -> Self {
-        Self { demand, end }
-    }
-}
-
-/// The limits for work that is thrown away again. This does not limit the table.
-#[derive(Debug)]
-pub struct Scratch<'a> {
-    /// Work that needs more returns `Refusal::TooLarge`. It returns `Refusal::OutOfMemory` if the
-    /// `MemoryBudget` has less, or if an allocation fails.
-    pub bytes: usize,
-    pub stop: &'a AtomicFlag,
-}
-
-impl Scratch<'_> {
-    pub(crate) fn run<T>(
-        &self,
-        memory: &MemoryBudget,
-        work: impl FnOnce(&MemoryBudget) -> Result<T, BuildError>,
-    ) -> Result<T, BuildError> {
-        let part = memory.part(self.bytes);
-        work(&part).map_err(|error| match error {
-            BuildError::Refused(Refusal::OutOfMemory) if part.has_refused() => {
-                Refusal::TooLarge.into()
-            }
-            error => error,
-        })
-    }
-}
-
-impl<N: Node, E: Send + Sync> Schedule<N, E> {
-    pub(crate) fn layout(
-        &self,
-        demand: u16,
-        scratch: &Scratch<'_>,
-        limits: Arc<Buffer<(Cost, Cover)>>,
-    ) -> Result<Shape<N, E>, BuildError> {
-        debug_assert_eq!(limits.len(), self.graph.parts.edges.len());
-        let memory = self.memory();
-        let owners = memory.collect((0..self.graph.parts.nodes.len() as u32).map(NodeId))?;
-        let nodes = &self.graph.parts.node_map;
-        let rows = |order: &[NodeId]| {
-            let order = order.iter().copied();
-            Rows::new(memory, nodes, &owners, &self.node_layers, order)
-        };
-        let rows = match self.scope {
-            Scope::FromRoot(_) => rows(&self.fill_order(&limits)?)?,
-            Scope::Everything(_) => rows(&self.order)?,
-        };
-        let packing = Packing {
-            graph: self.graph.clone(),
-            rows: Arc::new(rows),
-            limits,
-            demand,
-        };
-        let layout = match (self.scope, self.complete) {
-            (Scope::Everything(_), _) | (_, Complete::Whenever) => packing.rows.layout(
-                memory,
-                repeat_n(Strip::up_to(demand.into()), self.layers.count),
-            )?,
-            (Scope::FromRoot(_), _) => {
-                let strips =
-                    scratch.run(memory, |memory| self.strips(&packing, memory, scratch.stop))?;
-                packing.rows.layout(memory, strips.into_iter())?
-            }
-        };
-        Ok(Shape {
-            packing,
-            layout: Arc::new(layout),
-            scope: self.scope,
-            complete: self.complete,
-            layers: self.layers,
-            owners,
-            shared_moves: None,
-        })
-    }
-
-    /// The nodes in the scope, in the order in which their rows are filled. Put the rows that expensive
-    /// moves read first.
-    fn fill_order(&self, limits: &[(Cost, Cover)]) -> Result<Buffer<NodeId>, OutOfMemory> {
-        let memory = self.memory();
-        let layers = |NodeId(node): NodeId| self.node_layers[node as usize];
-        let costs = |node: usize| {
-            let node = NodeId(node as u32);
-            let moves = layers(node).map(|from| {
-                let moves = possible_moves(&self.graph, limits, node, from);
-                let outcomes = moves.flat_map(Outcomes::as_slice);
-                outcomes.map(move |&(to, EdgeId(edge))| {
-                    let child = layers(to).expect("a possible move stays in the scope");
-                    (to.0, limits[edge as usize].0.layers_between(from, child))
-                })
-            });
-            moves.into_iter().flatten()
-        };
-        let count = self.node_layers.len();
-        // The costs of all nodes, those of the nodes in the scope, and the copy that `long_reads` sorts.
-        let _counted = memory.reserve(3 * count * size_of::<u16>())?;
-        let highest = highest_costs(count, costs);
-        let in_scope = self.order.iter().filter(|&&node| layers(node).is_some());
-        let mut reads = Vec::with_capacity(count);
-        reads.extend((in_scope.clone()).map(|&NodeId(node)| highest[node as usize]));
-        let is_long = long_reads(&reads);
-        let mut order = memory.buffer(reads.len())?;
-        for long in [true, false] {
-            let nodes = (in_scope.clone().enumerate()).filter(|&(row, _)| is_long(row) == long);
-            nodes.for_each(|(_, &node)| order.push(node));
-        }
-        Ok(order)
-    }
-
-    /// The demands of each layer that a walk from the root needs.
-    fn strips(
-        &self,
-        packing: &Packing<N, E>,
-        memory: &MemoryBudget,
-        stop: &AtomicFlag,
-    ) -> Result<Vec<Strip>, BuildError> {
-        let nodes = &packing.rows.nodes;
-        // Only the root reaches the last layer, so storage order puts it first as `Merged` requires.
-        let rows = &packing.rows.stored;
-        let counts = nodes.par_iter().with_min_len(NODES_PER_TASK);
-        let counts = counts.map(|&node| packing.move_count_of(node));
-        let groups = rows.iter().map(|&row| {
-            let NodeId(node) = nodes[row as usize];
-            let group = self.reach_groups[node as usize];
-            (most_cover::RowId(row as usize), group)
-        });
-        let moves_of = |most_cover::RowId(row)| {
-            let node = nodes[row];
-            let layers = packing.rows.row_layers(node);
-            let moves = possible_moves(&packing.graph, &packing.limits, node, layers);
-            let outcomes = moves.flat_map(Outcomes::as_slice);
-            outcomes.map(move |&outcome| {
-                let packed = packing.pack(layers, outcome, |_| ());
-                most_cover::Move {
-                    child: most_cover::RowId(packed.child.row() as usize),
-                    cover: packed.cover,
-                    cost: packed.cost,
-                    needs: packed.needs,
-                }
-            })
-        };
-        let merged = Merged::new(memory, groups, counts.sum(), moves_of)?;
-        let reach = Reach::new(&merged, self.layers.count - 1, memory, stop)?;
-        let strips = reach.strips(packing.demand.into());
-        strips.ok_or(BuildError::NoWalk(NoWalk(())))
-    }
-}
-
 /// Everything about a table except what its moves are worth.
 #[derive(Debug)]
 pub struct Shape<N, E> {
@@ -414,4 +250,168 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             memory: memory.clone(),
         })
     }
+}
+
+impl<N: Node, E: Send + Sync> Schedule<N, E> {
+    pub(crate) fn layout(
+        &self,
+        demand: u16,
+        scratch: &Scratch<'_>,
+        limits: Arc<Buffer<(Cost, Cover)>>,
+    ) -> Result<Shape<N, E>, BuildError> {
+        debug_assert_eq!(limits.len(), self.graph.parts.edges.len());
+        let memory = self.memory();
+        let owners = memory.collect((0..self.graph.parts.nodes.len() as u32).map(NodeId))?;
+        let nodes = &self.graph.parts.node_map;
+        let rows = |order: &[NodeId]| {
+            let order = order.iter().copied();
+            Rows::new(memory, nodes, &owners, &self.node_layers, order)
+        };
+        let rows = match self.scope {
+            Scope::FromRoot(_) => rows(&self.fill_order(&limits)?)?,
+            Scope::Everything(_) => rows(&self.order)?,
+        };
+        let packing = Packing {
+            graph: self.graph.clone(),
+            rows: Arc::new(rows),
+            limits,
+            demand,
+        };
+        let layout = match (self.scope, self.complete) {
+            (Scope::Everything(_), _) | (_, Complete::Whenever) => packing.rows.layout(
+                memory,
+                repeat_n(Strip::up_to(demand.into()), self.layers.count),
+            )?,
+            (Scope::FromRoot(_), _) => {
+                let strips =
+                    scratch.run(memory, |memory| self.strips(&packing, memory, scratch.stop))?;
+                packing.rows.layout(memory, strips.into_iter())?
+            }
+        };
+        Ok(Shape {
+            packing,
+            layout: Arc::new(layout),
+            scope: self.scope,
+            complete: self.complete,
+            layers: self.layers,
+            owners,
+            shared_moves: None,
+        })
+    }
+
+    /// The nodes in the scope, in the order in which their rows are filled. Put the rows that expensive
+    /// moves read first.
+    fn fill_order(&self, limits: &[(Cost, Cover)]) -> Result<Buffer<NodeId>, OutOfMemory> {
+        let memory = self.memory();
+        let layers = |NodeId(node): NodeId| self.node_layers[node as usize];
+        let costs = |node: usize| {
+            let node = NodeId(node as u32);
+            let moves = layers(node).map(|from| {
+                let moves = possible_moves(&self.graph, limits, node, from);
+                let outcomes = moves.flat_map(Outcomes::as_slice);
+                outcomes.map(move |&(to, EdgeId(edge))| {
+                    let child = layers(to).expect("a possible move stays in the scope");
+                    (to.0, limits[edge as usize].0.layers_between(from, child))
+                })
+            });
+            moves.into_iter().flatten()
+        };
+        let count = self.node_layers.len();
+        // The costs of all nodes, those of the nodes in the scope, and the copy that `long_reads` sorts.
+        let _counted = memory.reserve(3 * count * size_of::<u16>())?;
+        let highest = highest_costs(count, costs);
+        let in_scope = self.order.iter().filter(|&&node| layers(node).is_some());
+        let mut reads = Vec::with_capacity(count);
+        reads.extend((in_scope.clone()).map(|&NodeId(node)| highest[node as usize]));
+        let is_long = long_reads(&reads);
+        let mut order = memory.buffer(reads.len())?;
+        for long in [true, false] {
+            let nodes = (in_scope.clone().enumerate()).filter(|&(row, _)| is_long(row) == long);
+            nodes.for_each(|(_, &node)| order.push(node));
+        }
+        Ok(order)
+    }
+
+    /// The demands of each layer that a walk from the root needs.
+    fn strips(
+        &self,
+        packing: &Packing<N, E>,
+        memory: &MemoryBudget,
+        stop: &AtomicFlag,
+    ) -> Result<Vec<Strip>, BuildError> {
+        let nodes = &packing.rows.nodes;
+        // Only the root reaches the last layer, so storage order puts it first as `Merged` requires.
+        let rows = &packing.rows.stored;
+        let counts = nodes.par_iter().with_min_len(NODES_PER_TASK);
+        let counts = counts.map(|&node| packing.move_count_of(node));
+        let groups = rows.iter().map(|&row| {
+            let NodeId(node) = nodes[row as usize];
+            let group = self.reach_groups[node as usize];
+            (most_cover::RowId(row as usize), group)
+        });
+        let moves_of = |most_cover::RowId(row)| {
+            let node = nodes[row];
+            let layers = packing.rows.row_layers(node);
+            let moves = possible_moves(&packing.graph, &packing.limits, node, layers);
+            let outcomes = moves.flat_map(Outcomes::as_slice);
+            outcomes.map(move |&outcome| {
+                let packed = packing.pack(layers, outcome, |_| ());
+                most_cover::Move {
+                    child: most_cover::RowId(packed.child.row() as usize),
+                    cover: packed.cover,
+                    cost: packed.cost,
+                    needs: packed.needs,
+                }
+            })
+        };
+        let merged = Merged::new(memory, groups, counts.sum(), moves_of)?;
+        let reach = Reach::new(&merged, self.layers.count - 1, memory, stop)?;
+        let strips = reach.strips(packing.demand.into());
+        strips.ok_or(BuildError::NoWalk(NoWalk(())))
+    }
+}
+
+/// The limits for work that is thrown away again. This does not limit the table.
+#[derive(Debug)]
+pub struct Scratch<'a> {
+    /// Work that needs more returns `Refusal::TooLarge`. It returns `Refusal::OutOfMemory` if the
+    /// `MemoryBudget` has less, or if an allocation fails.
+    pub bytes: usize,
+    pub stop: &'a AtomicFlag,
+}
+
+impl Scratch<'_> {
+    pub(crate) fn run<T>(
+        &self,
+        memory: &MemoryBudget,
+        work: impl FnOnce(&MemoryBudget) -> Result<T, BuildError>,
+    ) -> Result<T, BuildError> {
+        let part = memory.part(self.bytes);
+        work(&part).map_err(|error| match error {
+            BuildError::Refused(Refusal::OutOfMemory) if part.has_refused() => {
+                Refusal::TooLarge.into()
+            }
+            error => error,
+        })
+    }
+}
+
+/// How much of the demand a move covers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cover {
+    pub(crate) demand: i32,
+    pub(crate) end: End,
+}
+
+impl Cover {
+    pub fn new(demand: i32, end: End) -> Self {
+        Self { demand, end }
+    }
+}
+
+/// Whether a walk can end with a move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Allowed,
+    Forbidden,
 }

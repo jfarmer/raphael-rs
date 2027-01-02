@@ -53,29 +53,6 @@ pub use table::{Bound, Bounds, Growing, Reserved, Table};
 
 pub type X8 = [i32; 8];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Interrupted;
-
-impl fmt::Display for Interrupted {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "interrupted")
-    }
-}
-
-impl Error for Interrupted {}
-
-/// A proof that a position has no complete walk. Only this crate can create one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NoWalk(());
-
-impl fmt::Display for NoWalk {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the position has no complete walk")
-    }
-}
-
-impl Error for NoWalk {}
-
 /// Why there is no table. The error of every stage converts to this type, so a solver needs one
 /// `match`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +128,29 @@ impl fmt::Display for Refusal {
 }
 
 impl Error for Refusal {}
+
+/// A proof that a position has no complete walk. Only this crate can create one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoWalk(());
+
+impl fmt::Display for NoWalk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the position has no complete walk")
+    }
+}
+
+impl Error for NoWalk {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interrupted;
+
+impl fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "interrupted")
+    }
+}
+
+impl Error for Interrupted {}
 
 impl From<memory::OutOfMemory> for Refusal {
     fn from(memory::OutOfMemory: memory::OutOfMemory) -> Self {

@@ -93,21 +93,6 @@ pub struct Budgeted<'g, N, E, K, D = ()> {
     demand: D,
 }
 
-/// Symbolic remaining budget in a fill order. Its coefficient is always one.
-#[derive(Debug)]
-pub struct OrderBudget(());
-/// A fill layer, expressed as the remaining budget plus a node's offset.
-#[derive(Debug)]
-pub struct Layer(u16);
-
-impl Add<u16> for OrderBudget {
-    type Output = Layer;
-
-    fn add(self, offset: u16) -> Layer {
-        Layer(offset)
-    }
-}
-
 impl<'g, N: Node, E, K> Budgeted<'g, N, E, K> {
     /// Return the remaining budget plus a node offset. Every outcome must lead to a
     /// strictly earlier layer, including after a refund. Exact spending requires zero offsets.
@@ -132,6 +117,163 @@ impl<'g, N: Node, E, K> Budgeted<'g, N, E, K> {
             order: self.order,
             demand: amount.into(),
         }
+    }
+}
+
+impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16> Budgeted<'_, N, E, K, i32> {
+    /// Record the rule once per node, in parallel. The last argument constructs a continuation.
+    pub fn max_plus<C: Completion>(
+        self,
+        rule: impl Fn(
+            Alternatives<'_, N, E>,
+            Budget,
+            Demand,
+            fn(N, Remaining, Demand) -> Continuation<N>,
+        ) -> Best<'_, Stop<C>>
+        + Sync,
+    ) -> Result<Recurrence<N, E>, BuildError> {
+        let demand = self.demand;
+        self.record(demand, |moves| rule(moves, Budget(0), Demand(0), next))
+    }
+}
+
+impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
+    /// Record a rule without a demand. Use `one() + moves.best(...)` to allow stopping anywhere.
+    pub fn max_plus<F: Completion>(
+        self,
+        rule: impl Fn(
+            Alternatives<'_, N, E>,
+            Budget,
+            fn(N, Remaining) -> Continuation<N>,
+        ) -> Best<'_, F>
+        + Sync,
+    ) -> Result<Recurrence<N, E>, BuildError> {
+        self.record(0, |moves| {
+            rule(moves, Budget(0), |n, left| next(n, left, Demand(0)))
+        })
+    }
+}
+
+impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
+    fn record<F: Completion>(
+        self,
+        demand: i32,
+        rule: impl Fn(Alternatives<'_, N, E>) -> Best<'_, F> + Sync,
+    ) -> Result<Recurrence<N, E>, BuildError> {
+        let graph = self.graph;
+        let Parts { edges, moves, .. } = &*graph.parts;
+        // `Alternatives::best` and the later stages find a record by the number of its edge.
+        let outcomes = moves.iter().flatten().flat_map(Outcomes::as_slice);
+        let numbers = outcomes.map(|&(_, EdgeId(edge))| edge as usize);
+        debug_assert!(numbers.eq(0..edges.len()), "the edges are in another order");
+        let mut records: Records = graph.parts.memory.buffer(edges.len())?;
+        // Every edge gets its own record below.
+        let unset = (Cost::new(0), Cover::new(0, End::Forbidden));
+        records.par_extend(repeat_n(unset, edges.len()));
+        let ends = moves.groups().map(|nodes| moves.edges_before(nodes.end));
+        let groups: Vec<_> = (moves.groups())
+            .zip(split_at_ends(&mut records, ends))
+            .collect();
+        let invalid = groups.into_par_iter().find_map_first(|(nodes, mut rest)| {
+            nodes.into_iter().find(|&node| {
+                let moves = moves.of(NodeId(node as u32));
+                let count = moves.iter().map(|outcomes| outcomes.as_slice().len()).sum();
+                let (records, after) = mem::take(&mut rest).split_at_mut(count);
+                rest = after;
+                let alternatives = Alternatives {
+                    graph,
+                    moves,
+                    records,
+                };
+                !rule(alternatives).valid
+            })
+        });
+        if let Some(node) = invalid {
+            return Err(Refusal::InvalidRule { node }.into());
+        }
+        let schedule = graph.schedule(self.scope, F::MODE, self.order, |EdgeId(i)| {
+            records[i as usize].0
+        })?;
+        Ok(Recurrence {
+            schedule,
+            demand,
+            limits: Arc::new(records),
+        })
+    }
+}
+
+/// A recorded rule. Budget ranges and move costs are shared by every demand resolution.
+#[derive(Debug)]
+pub struct Recurrence<N, E> {
+    schedule: Schedule<N, E>,
+    demand: i32,
+    limits: Arc<Records>,
+}
+
+type Records = Buffer<(Cost, Cover)>;
+
+impl<N: Node, E: Send + Sync> Recurrence<N, E> {
+    /// Changes only the speed. With `from_root`, the crate puts nodes that expensive moves read
+    /// first, because that makes the buffers smallest. `key` orders the others.
+    pub fn node_order<K: Ord + Send>(
+        self,
+        key: impl Fn(&N) -> K + Sync,
+    ) -> Result<Self, OutOfMemory> {
+        Ok(Self {
+            schedule: self.schedule.node_order(key)?,
+            ..self
+        })
+    }
+
+    /// Changes only the speed and the memory. Nodes of a group share a row while the crate computes
+    /// which demands each budget needs. A group whose nodes cover different amounts makes the table
+    /// wider than necessary. The crate never puts nodes with different shifts in one group.
+    pub fn reach_group<G: Copy + Eq + Hash>(
+        self,
+        group: impl Fn(&N) -> G,
+    ) -> Result<Self, OutOfMemory> {
+        Ok(Self {
+            schedule: self.schedule.reach_group(group)?,
+            ..self
+        })
+    }
+
+    /// Lay out the original demand, ready for repeated scoring.
+    pub fn layout(&self, scratch: &Scratch<'_>) -> Result<Shape<N, E>, BuildError> {
+        self.layout_at(1, scratch)
+    }
+
+    /// Round both the target and each contribution up in units of `step`.
+    /// The lookup demand must use the same units.
+    pub fn layout_at(&self, step: i32, scratch: &Scratch<'_>) -> Result<Shape<N, E>, BuildError> {
+        if step <= 0 {
+            return Err(Refusal::TooLarge.into());
+        }
+        let units = |n: i32| u32::try_from(n).unwrap_or(0).div_ceil(step.unsigned_abs());
+        let demand = u16::try_from(units(self.demand)).map_err(|_| Refusal::TooLarge)?;
+        let limits = if step == 1 {
+            Arc::clone(&self.limits)
+        } else {
+            let limits = self.limits.iter();
+            let limits = limits.map(|&(cost, c)| (cost, Cover::new(units(c.demand) as i32, c.end)));
+            Arc::new(self.schedule.memory().collect(limits)?)
+        };
+        self.schedule.layout(demand, scratch, limits)
+    }
+}
+
+/// Symbolic remaining budget in a fill order. Its coefficient is always one.
+#[derive(Debug)]
+pub struct OrderBudget(());
+/// A fill layer, expressed as the remaining budget plus a node's offset.
+#[derive(Debug)]
+pub struct Layer(u16);
+
+impl Add<u16> for OrderBudget {
+    type Output = Layer;
+
+    fn add(self, offset: u16) -> Layer {
+        Layer(offset)
     }
 }
 
@@ -371,8 +513,6 @@ pub struct Transition<'a, N, E> {
     pub gain: Reward,
 }
 
-type Records = Buffer<(Cost, Cover)>;
-
 /// The moves available at one node.
 pub struct Alternatives<'a, N, E> {
     graph: &'a Graph<N, E>,
@@ -418,145 +558,5 @@ impl<'a, N: Node, E> Alternatives<'a, N, E> {
             row: PhantomData,
             valid,
         }
-    }
-}
-
-/// A recorded rule. Budget ranges and move costs are shared by every demand resolution.
-#[derive(Debug)]
-pub struct Recurrence<N, E> {
-    schedule: Schedule<N, E>,
-    demand: i32,
-    limits: Arc<Records>,
-}
-
-impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
-    fn record<F: Completion>(
-        self,
-        demand: i32,
-        rule: impl Fn(Alternatives<'_, N, E>) -> Best<'_, F> + Sync,
-    ) -> Result<Recurrence<N, E>, BuildError> {
-        let graph = self.graph;
-        let Parts { edges, moves, .. } = &*graph.parts;
-        // `Alternatives::best` and the later stages find a record by the number of its edge.
-        let outcomes = moves.iter().flatten().flat_map(Outcomes::as_slice);
-        let numbers = outcomes.map(|&(_, EdgeId(edge))| edge as usize);
-        debug_assert!(numbers.eq(0..edges.len()), "the edges are in another order");
-        let mut records: Records = graph.parts.memory.buffer(edges.len())?;
-        // Every edge gets its own record below.
-        let unset = (Cost::new(0), Cover::new(0, End::Forbidden));
-        records.par_extend(repeat_n(unset, edges.len()));
-        let ends = moves.groups().map(|nodes| moves.edges_before(nodes.end));
-        let groups: Vec<_> = (moves.groups())
-            .zip(split_at_ends(&mut records, ends))
-            .collect();
-        let invalid = groups.into_par_iter().find_map_first(|(nodes, mut rest)| {
-            nodes.into_iter().find(|&node| {
-                let moves = moves.of(NodeId(node as u32));
-                let count = moves.iter().map(|outcomes| outcomes.as_slice().len()).sum();
-                let (records, after) = mem::take(&mut rest).split_at_mut(count);
-                rest = after;
-                let alternatives = Alternatives {
-                    graph,
-                    moves,
-                    records,
-                };
-                !rule(alternatives).valid
-            })
-        });
-        if let Some(node) = invalid {
-            return Err(Refusal::InvalidRule { node }.into());
-        }
-        let schedule = graph.schedule(self.scope, F::MODE, self.order, |EdgeId(i)| {
-            records[i as usize].0
-        })?;
-        Ok(Recurrence {
-            schedule,
-            demand,
-            limits: Arc::new(records),
-        })
-    }
-}
-
-impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16> Budgeted<'_, N, E, K, i32> {
-    /// Record the rule once per node, in parallel. The last argument constructs a continuation.
-    pub fn max_plus<C: Completion>(
-        self,
-        rule: impl Fn(
-            Alternatives<'_, N, E>,
-            Budget,
-            Demand,
-            fn(N, Remaining, Demand) -> Continuation<N>,
-        ) -> Best<'_, Stop<C>>
-        + Sync,
-    ) -> Result<Recurrence<N, E>, BuildError> {
-        let demand = self.demand;
-        self.record(demand, |moves| rule(moves, Budget(0), Demand(0), next))
-    }
-}
-
-impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
-    /// Record a rule without a demand. Use `one() + moves.best(...)` to allow stopping anywhere.
-    pub fn max_plus<F: Completion>(
-        self,
-        rule: impl Fn(
-            Alternatives<'_, N, E>,
-            Budget,
-            fn(N, Remaining) -> Continuation<N>,
-        ) -> Best<'_, F>
-        + Sync,
-    ) -> Result<Recurrence<N, E>, BuildError> {
-        self.record(0, |moves| {
-            rule(moves, Budget(0), |n, left| next(n, left, Demand(0)))
-        })
-    }
-}
-
-impl<N: Node, E: Send + Sync> Recurrence<N, E> {
-    /// Changes only the speed. With `from_root`, the crate puts nodes that expensive moves read
-    /// first, because that makes the buffers smallest. `key` orders the others.
-    pub fn node_order<K: Ord + Send>(
-        self,
-        key: impl Fn(&N) -> K + Sync,
-    ) -> Result<Self, OutOfMemory> {
-        Ok(Self {
-            schedule: self.schedule.node_order(key)?,
-            ..self
-        })
-    }
-
-    /// Changes only the speed and the memory. Nodes of a group share a row while the crate computes
-    /// which demands each budget needs. A group whose nodes cover different amounts makes the table
-    /// wider than necessary. The crate never puts nodes with different shifts in one group.
-    pub fn reach_group<G: Copy + Eq + Hash>(
-        self,
-        group: impl Fn(&N) -> G,
-    ) -> Result<Self, OutOfMemory> {
-        Ok(Self {
-            schedule: self.schedule.reach_group(group)?,
-            ..self
-        })
-    }
-
-    /// Lay out the original demand, ready for repeated scoring.
-    pub fn layout(&self, scratch: &Scratch<'_>) -> Result<Shape<N, E>, BuildError> {
-        self.layout_at(1, scratch)
-    }
-
-    /// Round both the target and each contribution up in units of `step`.
-    /// The lookup demand must use the same units.
-    pub fn layout_at(&self, step: i32, scratch: &Scratch<'_>) -> Result<Shape<N, E>, BuildError> {
-        if step <= 0 {
-            return Err(Refusal::TooLarge.into());
-        }
-        let units = |n: i32| u32::try_from(n).unwrap_or(0).div_ceil(step.unsigned_abs());
-        let demand = u16::try_from(units(self.demand)).map_err(|_| Refusal::TooLarge)?;
-        let limits = if step == 1 {
-            Arc::clone(&self.limits)
-        } else {
-            let limits = self.limits.iter();
-            let limits = limits.map(|&(cost, c)| (cost, Cover::new(units(c.demand) as i32, c.end)));
-            Arc::new(self.schedule.memory().collect(limits)?)
-        };
-        self.schedule.layout(demand, scratch, limits)
     }
 }
