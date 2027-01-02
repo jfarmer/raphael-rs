@@ -22,6 +22,11 @@ pub(super) struct SortedLabels {
     groups: [Buffer<Label>; GROUPS],
 }
 
+pub(super) struct Split {
+    pub beam: SortedLabels,
+    pub waiting: SortedLabels,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Sorted<'a>(&'a [Label]);
 
@@ -80,15 +85,14 @@ impl SortedLabels {
     }
 
     /// The choice does not depend on the order of labels with the same key.
-    pub fn split(
-        self,
-        width: NonZeroUsize,
-        memory: &MemoryBudget,
-    ) -> Result<(Self, Self), OutOfMemory> {
+    pub fn split(self, width: NonZeroUsize, memory: &MemoryBudget) -> Result<Split, OutOfMemory> {
         let width = width.get();
         let len = self.len();
         if len <= width {
-            return Ok((self, Self::default()));
+            return Ok(Split {
+                beam: self,
+                waiting: Self::default(),
+            });
         }
         let threads = Threads::for_labels(len);
         let mut ranks = memory.zeroed::<u64>(len)?;
@@ -162,7 +166,10 @@ impl SortedLabels {
             Ok(())
         })?;
         debug_assert_eq!(best.len(), width);
-        Ok((best, others))
+        Ok(Split {
+            beam: best,
+            waiting: others,
+        })
     }
 }
 

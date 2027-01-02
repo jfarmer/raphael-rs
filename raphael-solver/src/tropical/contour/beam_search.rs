@@ -8,7 +8,7 @@ use super::{
     Breakpoints, Label, Pending, QualityBound, QueuedLayer, Score, Solution, SolveContext,
     Statistics, Trace,
     expand::{BATCH, Expansion, ScoreToBeat},
-    search_queue::{SearchQueue, SortedLabels},
+    search_queue::{SearchQueue, SortedLabels, Split},
 };
 use crate::tropical::bound_table::most_child_bytes;
 use dp_tables::memory::{OutOfMemory, Reservation};
@@ -75,7 +75,7 @@ impl<'a> BeamSearch<'a> {
             let depth = layer.depth();
             let score_to_beat = self.score_to_beat(best.as_ref());
             let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;
-            let (beam, waiting) = labels.split(beam_width, self.context.memory())?;
+            let Split { beam, waiting } = labels.split(beam_width, self.context.memory())?;
             self.search_queue.set_waiting(depth, waiting);
             let beam = Arc::new(beam);
             (self.search_queue).add_expanded(depth, Arc::clone(&beam))?;

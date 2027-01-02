@@ -163,10 +163,10 @@ fn ties_are_split_in_the_order_of_their_keys() {
                 .count()
                 > 4
         );
-        let (best, others) = layer
+        let Split { beam, waiting } = layer
             .split(NonZeroUsize::new(width).unwrap(), &memory)
             .unwrap();
-        for (part, expected) in [(best, &sorted[..width]), (others, &sorted[width..])] {
+        for (part, expected) in [(beam, &sorted[..width]), (waiting, &sorted[width..])] {
             let [mut part, mut expected] = [parents(&part.joined()), parents(expected)];
             part.sort_unstable();
             expected.sort_unstable();
@@ -381,15 +381,18 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
             expanded.add(3, Arc::new(shorter), &memory).unwrap();
             let left = sources(&first, none(), 0, &expanded);
             let width = NonZeroUsize::new(left.len() / 3).unwrap();
-            let (waiting, rest) = left.split(width, &memory).unwrap();
-            assert_eq!(waiting.len(), width.get());
+            let Split {
+                beam,
+                waiting: rest,
+            } = left.split(width, &memory).unwrap();
+            assert_eq!(beam.len(), width.get());
             let threads = Threads::for_labels(rest.len() + count);
             assert_eq!(threads == Threads::All, count > 200);
             assert!(
-                waiting.joined().iter().map(Label::rank).min()
+                beam.joined().iter().map(Label::rank).min()
                     >= rest.joined().iter().map(Label::rank).max()
             );
-            expanded.add(4, Arc::new(waiting), &memory).unwrap();
+            expanded.add(4, Arc::new(beam), &memory).unwrap();
             let last = SortedLabels::new(last, root_bound);
             expanded.add(3, Arc::new(last), &memory).unwrap();
 
@@ -439,8 +442,8 @@ fn the_choice_of_the_best_labels_ignores_the_order_of_labels_with_one_key() {
     for width in (1..sorted.len()).filter_map(NonZeroUsize::new) {
         let split = |labels: &[Label]| {
             let labels = SortedLabels::from_sorted(labels.to_vec());
-            let (best, others) = labels.split(width, &memory).unwrap();
-            [best, others].map(|labels| {
+            let Split { beam, waiting } = labels.split(width, &memory).unwrap();
+            [beam, waiting].map(|labels| {
                 let labels = labels.joined();
                 assert!(labels.is_sorted_by_key(Label::key));
                 let mut ranks: Vec<_> = labels.iter().map(|x| (x.rank(), x.parent)).collect();
@@ -481,7 +484,7 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
         let layer = QueuedLayer::new(depth, labels.iter().copied());
         let score_to_beat = ScoreToBeat::new(None, 0, 100);
         let labels = (queue.merge_waiting(layer, score_to_beat, root_bound)).unwrap();
-        let (beam, waiting) = labels.split(width, &MemoryBudget::unlimited()).unwrap();
+        let Split { beam, waiting } = labels.split(width, &MemoryBudget::unlimited()).unwrap();
         queue.set_waiting(depth, waiting);
         let beam = Arc::new(beam);
         queue.add_expanded(depth, Arc::clone(&beam)).unwrap();

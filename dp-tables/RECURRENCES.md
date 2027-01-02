@@ -307,7 +307,7 @@ pub fn run(
         let depth = layer.depth();
         let score_to_beat = self.score_to_beat(best.as_ref());
         let labels = (self.search_queue).merge_waiting(layer, score_to_beat, root_bound)?;
-        let (beam, waiting) = labels.split(beam_width, self.context.memory())?;
+        let Split { beam, waiting } = labels.split(beam_width, self.context.memory())?;
         self.search_queue.set_waiting(depth, waiting);
         let beam = Arc::new(beam);
         (self.search_queue).add_expanded(depth, Arc::clone(&beam))?;
