@@ -17,7 +17,7 @@ fn check_plan<C: Encoding>(
     assert_eq!(expected.estimate().updates, actual.estimate().updates);
     assert_eq!(expected.estimate().peak_bytes, actual.estimate().peak_bytes);
     for row in 0..expected.rows.nodes.len() {
-        let moves = |plan: &Plan<usize, C>| plan.moves.with_edges(row).collect::<Vec<_>>();
+        let moves = |plan: &Plan<usize, C>| plan.moves.of(row).collect::<Vec<_>>();
         assert_eq!(moves(expected), moves(actual));
     }
     let fill = |plan: &Plan<usize, C>| plan.reserve().unwrap().fill(stop).unwrap();

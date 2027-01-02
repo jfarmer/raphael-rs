@@ -143,7 +143,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 
     /// Whether the table does not store the earlier layers as the fill reads them.
     pub(crate) fn needs_buffers(&self) -> bool {
-        self.layout.is_shared() || !self.rows.stored_as_filled()
+        self.layout.is_shared() || !self.rows.is_stored_in_fill_order()
     }
 
     /// Which rows of the earlier layers the buffers have.
@@ -154,7 +154,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     fn compute_window(&self) -> Window {
         let rows = self.rows.nodes.len();
         let reads = |row| {
-            let outcomes = self.moves.with_edges(row).flat_map(|outcomes| {
+            let outcomes = self.moves.of(row).flat_map(|outcomes| {
                 let (first, second) = match outcomes {
                     Outcomes::Single(outcome) => (outcome, None),
                     Outcomes::Worst([a, b]) => (a, Some(b)),

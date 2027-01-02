@@ -288,7 +288,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
             }
             let layer = self.layout.layers[t];
             if let Some(buffers) = &mut buffers {
-                let mut values = buffers.next();
+                let mut values = buffers.take_free();
                 plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut values);
                 if layer.group == self.groups.len() {
                     let mut cells = next_group();
@@ -532,7 +532,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             "the demand is above the one of the root"
         );
         let place = table.rows.find(&node).expect("the bound is known");
-        let mut row = table.rows.fill_row(place) as usize;
+        let mut row = table.rows.row_in_fill_order(place) as usize;
         let layer = place.layers.layer(budget as usize);
         let mut layer = layer.expect("the bound is known");
         let mut demand = demand.max(0) as usize;
@@ -549,7 +549,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             if plan.complete == Complete::Whenever && best == complete {
                 return Ok(Walk::new(walk, &self.plan.rows.node_map));
             }
-            let m = (plan.moves.with_edges(row))
+            let m = (plan.moves.of(row))
                 .find(|m| plan.value(cell, m, layer, demand) == best)
                 .expect("a move has the value of the cell");
             let (packed, edge) = match m {

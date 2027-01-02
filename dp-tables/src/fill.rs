@@ -139,7 +139,7 @@ impl<W: Copy> Moves<W> {
     }
 
     /// The moves of `row` with their edges, first those with one outcome and then those with two.
-    pub(crate) fn with_edges(&self, row: usize) -> impl Iterator<Item = Move<W>> {
+    pub(crate) fn of(&self, row: usize) -> impl Iterator<Item = Move<W>> {
         let [singles, pairs] = match self {
             Self::Own(list) => list.ranges(row),
             Self::Shared { list, .. } => list.ranges(row),

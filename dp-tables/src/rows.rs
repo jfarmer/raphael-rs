@@ -119,8 +119,7 @@ impl<N: Node> Rows<N> {
         Layout::new(memory, layers, NonZeroUsize::MIN)
     }
 
-    /// Whether the rows are stored in the order in which they are filled.
-    pub(crate) fn stored_as_filled(&self) -> bool {
+    pub(crate) fn is_stored_in_fill_order(&self) -> bool {
         self.stored.is_sorted()
     }
 
@@ -128,8 +127,7 @@ impl<N: Node> Rows<N> {
         self.places[node as usize]
     }
 
-    /// The row of a place in the order in which the rows are filled.
-    pub(crate) fn fill_row(&self, place: Place) -> u32 {
+    pub(crate) fn row_in_fill_order(&self, place: Place) -> u32 {
         self.stored[place.index as usize]
     }
 
@@ -138,7 +136,7 @@ impl<N: Node> Rows<N> {
     pub(crate) fn row_layers(&self, node: NodeId) -> NodeLayers {
         let place = self.place(node).expect("the scope has the node");
         NodeLayers {
-            last: self.last[self.fill_row(place) as usize],
+            last: self.last[self.row_in_fill_order(place) as usize],
             ..place.layers
         }
     }

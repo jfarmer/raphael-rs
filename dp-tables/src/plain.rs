@@ -13,7 +13,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             values.fold(self.nothing(), |best, value| self.cells.better(best, value))
         };
         let row = |row| {
-            let moves: Vec<_> = self.moves.with_edges(row).collect();
+            let moves: Vec<_> = self.moves.of(row).collect();
             (0..=self.most_demand)
                 .map(|demand| cell(&moves, demand))
                 .collect()
@@ -82,7 +82,7 @@ impl<N: Node, C: Encoding> PlainTable<'_, N, C> {
         let score = self
             .plan
             .cells
-            .score(self.layers[layer][self.plan.rows.fill_row(place) as usize][demand]);
+            .score(self.layers[layer][self.plan.rows.row_in_fill_order(place) as usize][demand]);
         score.map_or(Bound::NoWalk, Bound::AtMost)
     }
 }

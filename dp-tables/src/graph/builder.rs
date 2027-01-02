@@ -65,7 +65,7 @@ impl<N: Node, E: Counted> Found<N, E> {
             let mut target = |found: &mut Self, (to, edge)| {
                 let target = match last {
                     Some((node, target)) if node == to => target,
-                    _ => found.find(node_map, to)?,
+                    _ => found.find_or_add_node(node_map, to)?,
                 };
                 last = Some((to, target));
                 found.edges.push_or_grow(edge)?;
@@ -81,7 +81,7 @@ impl<N: Node, E: Counted> Found<N, E> {
         Ok(())
     }
 
-    fn find(&mut self, node_map: &NodeMap<N>, node: N) -> Result<Target, Refusal> {
+    fn find_or_add_node(&mut self, node_map: &NodeMap<N>, node: N) -> Result<Target, Refusal> {
         if let Some(&id) = node_map.ids.get(&node) {
             return Ok(Target::Known(id));
         }

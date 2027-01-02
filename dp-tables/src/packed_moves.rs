@@ -232,7 +232,10 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
         let (cost, cover) = self.limits[edge as usize];
         let child = self.child(to);
         Packed {
-            child: Child::new(self.rows.fill_row(child), cover.end == End::Allowed),
+            child: Child::new(
+                self.rows.row_in_fill_order(child),
+                cover.end == End::Allowed,
+            ),
             cost: cost.layers_between(from, child.layers),
             needs: cost.needs as u16 + from.shift,
             cover: cover.demand.clamp(0, self.demand.into()) as u16,

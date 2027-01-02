@@ -1081,7 +1081,7 @@ fn buffers_change_no_value() {
                     let mut outcomes = m.as_slice().iter();
                     outcomes.any(|(packed, _)| usize::from(packed.cost) > window.full)
                 };
-                let moves = (0..plan.rows.nodes.len()).flat_map(|row| plan.moves.with_edges(row));
+                let moves = (0..plan.rows.nodes.len()).flat_map(|row| plan.moves.of(row));
                 let moves: Vec<_> = moves.collect();
                 let old: Vec<_> = moves.iter().filter(is_old).collect();
                 let is_pair = |m: &&&_| matches!(m, Outcomes::Worst(_));
@@ -1139,7 +1139,7 @@ fn shared_budgets_are_the_best_of_their_group() {
                 };
                 let node = graph.find(&position.node).unwrap();
                 let place = shape.place(node).unwrap();
-                let row = plan.rows.fill_row(place) as usize;
+                let row = plan.rows.row_in_fill_order(place) as usize;
                 let layer = position.budget as usize + usize::from(place.layers.shift);
                 let demand = position.demand.min((4 * TARGET).into()) as usize;
                 let group = layer.div_ceil(amounts);
@@ -1803,7 +1803,7 @@ fn a_plan_has_the_moves_of_many_nodes() {
         let plan = shape.earns(Points, |_| 1).unwrap();
         assert_eq!(plan.rows.nodes.len(), NODES as usize);
         for (row, &node) in plan.rows.nodes.iter().enumerate() {
-            let edges = plan.moves.with_edges(row).map(|m| m.map(|(_, edge)| edge));
+            let edges = plan.moves.of(row).map(|m| m.map(|(_, edge)| edge));
             let expected = graph.parts.moves.of(node).iter();
             let expected = expected.map(|m| m.map(|(_, edge)| edge));
             assert!(edges.eq(expected), "{row}");

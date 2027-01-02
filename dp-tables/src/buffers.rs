@@ -169,7 +169,7 @@ impl<V: Copy + Send + Sync> Buffers<V> {
     }
 
     /// The memory for the next layer. It can have the values of another layer.
-    pub(crate) fn next(&mut self) -> Buffer<V> {
+    pub(crate) fn take_free(&mut self) -> Buffer<V> {
         self.full.free.pop_front().expect("a buffer is free")
     }
 
