@@ -223,8 +223,8 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     };
     assert!(!is_due(&mut bound, enough - 1));
     assert!(is_due(&mut bound, enough));
-    // The tables that `check_length` adds count too. The best prices for a longer length are not
-    // those that `build` chose.
+    // The subproblems that `run_cutting_planes` adds count too. The best multipliers for a longer length
+    // are not those that `build` chose.
     let length = (bound.first_length() + 4).try_into().unwrap();
     bound
         .run_cutting_planes(&context, length, CellUpdates(u64::MAX))

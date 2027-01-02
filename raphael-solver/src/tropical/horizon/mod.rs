@@ -118,7 +118,7 @@ impl<'a> HorizonSolver<'a> {
                     }
                 }
             }
-            if self.check_length(steps)? == Verdict::Impossible {
+            if self.run_cutting_planes(steps)? == Verdict::Impossible {
                 previous = None;
                 continue;
             }
@@ -183,7 +183,7 @@ impl<'a> HorizonSolver<'a> {
         self.context.build_quality_bound(free)
     }
 
-    fn check_length(&mut self, steps: NonZeroU8) -> Result<Verdict, SolverException> {
+    fn run_cutting_planes(&mut self, steps: NonZeroU8) -> Result<Verdict, SolverException> {
         self.bound
             .run_cutting_planes(self.context, steps, search_work(self.context))
     }

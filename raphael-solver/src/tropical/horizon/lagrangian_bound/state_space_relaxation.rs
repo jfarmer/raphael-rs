@@ -288,8 +288,8 @@ impl<'a> StateSpaceRelaxation<'a> {
         let start = start(sim) / GAIN.powi(demand);
         while !stop.is_set() {
             let solution = master.solution();
-            let least = i128::from(reward) * i128::from(solution.denominator);
-            if i128::from(solution.objective) >= least {
+            let target = i128::from(reward) * i128::from(solution.denominator);
+            if i128::from(solution.objective) >= target {
                 return Ok(None);
             }
             let multipliers = ExactMultipliers::in_lowest_terms(&solution)?;

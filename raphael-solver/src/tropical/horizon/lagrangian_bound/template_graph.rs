@@ -181,7 +181,7 @@ pub(super) struct TemplateGraph {
     pub(super) graph: Graph<Template, Edge>,
     pub(super) changes: Buffer<ResourceChange>,
     pub(super) exact: Shape<Template, Edge>,
-    /// A state without Waste Not has every move at the same multipliers, so its value bounds both.
+    /// If durability is free, a state without Waste Not has every move, so its value bounds both.
     pub(super) free_durability: Shape<Template, Edge>,
     /// The memory of these fields without the `NodeMap`.
     pub(super) bytes: usize,
