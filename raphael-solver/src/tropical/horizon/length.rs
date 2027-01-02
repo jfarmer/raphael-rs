@@ -12,7 +12,7 @@ use super::{
 use crate::{
     SolverException,
     tropical::{
-        Score, Solution, SolveContext, Statistics,
+        Score, Solution, SolveContext,
         bound_table::most_child_bytes,
         contour::quality_bound::QualityBound,
         layer::{Pending, copy_bytes},
@@ -53,11 +53,10 @@ impl<'a> FixedLength<'a> {
     pub(super) fn new(
         solver: &'a mut HorizonSolver<'_>,
         steps: NonZeroU8,
-        stats: &mut Statistics,
     ) -> Result<Self, NoAnswer> {
-        let layers = (solver.bound).prepare(steps, solver.context.stop(), stats)?;
+        let layers = (solver.bound).prepare(solver.context, steps)?;
         let frontier = Frontier::new(solver.settings, solver.context.memory())?;
-        stats.generated_labels += 1;
+        solver.context.count_generated(1);
         Ok(Self {
             steps,
             context: solver.context,
@@ -97,15 +96,14 @@ impl<'a> FixedLength<'a> {
         Ok(parts)
     }
 
-    pub(super) fn needs_progress_bound(&self, parts: &[Buffer<Label>], stats: &Statistics) -> bool {
+    pub(super) fn needs_progress_bound(&self, parts: &[Buffer<Label>]) -> bool {
         let bound = self.layers.current();
         bound.requirement() == Requirement::Quality
-            && stats.expanded_labels + count(parts) > 4 * bound.layer_size()
+            && self.context.expanded_labels() + count(parts) > 4 * bound.layer_size()
     }
 
     pub(super) fn get_or_build_progress_bound(
         &mut self,
-        stats: &mut Statistics,
     ) -> Result<Option<&'a ProgressInSteps>, SolverException> {
         let table = match self.progress_bound.get() {
             Some(table) => table,
@@ -117,7 +115,7 @@ impl<'a> FixedLength<'a> {
                     Some(graph) => Ok(graph),
                     None => ProgressGraph::explore(context.settings(), context.memory(), stop),
                 };
-                let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
+                let built = graph.and_then(|graph| ProgressInSteps::build(context, &graph));
                 let built = optional(built)?;
                 self.progress_bound.get_or_init(|| built)
             }
@@ -131,7 +129,6 @@ impl<'a> FixedLength<'a> {
         progress_bound: Option<&ProgressInSteps>,
         quality_bound: Option<&QualityBound>,
         fastest: Option<Label>,
-        stats: &mut Statistics,
     ) -> Result<Option<Label>, SolverException> {
         if self.context.stop().is_set() {
             return Err(SolverException::Interrupted);
@@ -147,15 +144,12 @@ impl<'a> FixedLength<'a> {
             progress_bound,
         };
         let children = self.frontier.record_and_expand(labels, &expansion)?;
-        Ok(self.accept(children, fastest, stats)?)
+        Ok(self.accept(children, fastest)?)
     }
 
-    pub(super) fn build_quality_bound(
-        &mut self,
-        stats: &mut Statistics,
-    ) -> Result<&'a QualityBound, SolverException> {
+    pub(super) fn build_quality_bound(&mut self) -> Result<&'a QualityBound, SolverException> {
         let context = self.context;
-        context.build_quality_bound(|| self.free_memory(None), stats)
+        context.build_quality_bound(|| self.free_memory(None))
     }
 
     pub(super) fn keep_promising(&mut self, quality_bound: &QualityBound) {
@@ -176,12 +170,11 @@ impl<'a> FixedLength<'a> {
         &mut self,
         children: Vec<(Vec<Label>, LabelCounts)>,
         mut fastest: Option<Label>,
-        stats: &mut Statistics,
     ) -> Result<Option<Label>, OutOfMemory> {
         for (children, counts) in children {
             self.frontier.counts += counts;
-            stats.expanded_labels += counts.expanded;
-            stats.generated_labels += children.len();
+            self.context.count_expanded(counts.expanded);
+            self.context.count_generated(children.len());
             for mut child in children {
                 if child.state.progress >= self.settings.max_progress() {
                     if fastest.is_none_or(|best| child.improves(&best)) {
@@ -206,9 +199,9 @@ impl<'a> FixedLength<'a> {
             })
     }
 
-    pub(super) fn needs_quality_bound(&self, stats: &Statistics) -> Result<bool, SolverException> {
+    pub(super) fn needs_quality_bound(&self) -> Result<bool, SolverException> {
         let bound = self.layers.current();
-        let work = search_work(stats).saturating_add(bound.spent_work());
+        let work = search_work(self.context).saturating_add(bound.spent_work());
         Ok(self.frontier.pending.exceeds_limit()
             || self.timing == BoundTiming::AfterEqualWork
                 && quality_bound_is_due(self.context, bound.layer_size(), work)?)

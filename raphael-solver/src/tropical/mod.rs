@@ -78,25 +78,29 @@ impl<'a> TropicalSolver<'a> {
             horizon::reward_in_exact_steps,
             contour::quality_with_cp_and_durability,
         )?;
-        let stats = &mut self.last_solve_runtime_stats;
-        let winner = match horizon::shortest_at_max_quality(&context, stats) {
-            Ok(solution) => solution,
-            Err(NoAnswer::GaveUp(reason)) => {
-                log::info!("Horizon gave up: {reason:?}");
-                if let Reason::NoTable(BuildError::Invalid(error)) = reason {
-                    report_invalid(error);
-                }
-                contour::best_at_any_length(&mut context, stats)?
-            }
-            Err(NoAnswer::Failed(error)) => return Err(error),
-        };
-        let actions = context.replay(winner)?;
+        let winner = find_winner(&mut context);
+        self.last_solve_runtime_stats = context.statistics();
+        let actions = context.replay(winner?)?;
         (self.solution_callback)(&actions);
         Ok(actions)
     }
 
     pub fn runtime_stats(&self) -> Statistics {
         self.last_solve_runtime_stats
+    }
+}
+
+fn find_winner(context: &mut SolveContext<'_>) -> Result<Solution, SolverException> {
+    match horizon::shortest_at_max_quality(context) {
+        Ok(solution) => Ok(solution),
+        Err(NoAnswer::GaveUp(reason)) => {
+            log::info!("Horizon gave up: {reason:?}");
+            if let Reason::NoTable(BuildError::Invalid(error)) = reason {
+                report_invalid(error);
+            }
+            contour::best_at_any_length(context)
+        }
+        Err(NoAnswer::Failed(error)) => Err(error),
     }
 }
 

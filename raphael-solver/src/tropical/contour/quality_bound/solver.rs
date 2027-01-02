@@ -5,7 +5,7 @@ use super::{
     table::{Frozen, QualityRule, Table, TablePlan},
 };
 use crate::tropical::{
-    CellUpdates, CraftSettings, Statistics, TABLE_BYTES, bound_table::BoundTable,
+    CellUpdates, CraftSettings, SolveContext, TABLE_BYTES, bound_table::BoundTable,
 };
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
@@ -68,15 +68,11 @@ impl QualityBoundPlan {
         self.first.refusals.contains(&Refusal::OutOfMemory)
     }
 
-    fn build(
-        self,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
-    ) -> Result<Selection<Table>, SolverException> {
-        let mut fill = |planned: TablePlan| {
+    fn build(self, context: &SolveContext<'_>) -> Result<Selection<Table>, SolverException> {
+        let fill = |planned: TablePlan| {
             let cells = planned.estimate().cells;
-            let table = planned.fill(stop)?;
-            stats.bound_values = stats.bound_values.saturating_add(cells);
+            let table = planned.fill(context.stop())?;
+            context.count_bound_values(cells);
             Ok(table)
         };
         let Selection { accepted, refusals } = self.first;
@@ -92,9 +88,13 @@ impl QualityBoundPlan {
                 refusals,
             }),
             // There was not enough memory for this table. Fill the first one that fits.
-            Err(BuildError::Refused(_)) => {
-                select(self.settings, self.quality, &self.memory, stop, fill)
-            }
+            Err(BuildError::Refused(_)) => select(
+                self.settings,
+                self.quality,
+                &self.memory,
+                context.stop(),
+                fill,
+            ),
             Err(error) => Err(exception(error)),
         }
     }
@@ -175,15 +175,14 @@ fn warn_unavailable(refusals: &[Refusal]) {
 impl QualityBound {
     pub(in crate::tropical) fn build(
         planned: QualityBoundPlan,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
+        context: &SolveContext<'_>,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         let sim = planned.settings().simulator_settings;
         let Selection {
             accepted: table,
             refusals,
-        } = planned.build(stop, stats)?;
+        } = planned.build(context)?;
         let target = sim.max_quality;
         let root_bound = match &table {
             Some(table) => {

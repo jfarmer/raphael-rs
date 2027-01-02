@@ -5,8 +5,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 use crate::{SolverException, actions::ActionCombo};
 
 use super::{
-    Breakpoints, Label, Pending, QualityBound, QueuedLayer, Score, Solution, SolveContext,
-    Statistics, Trace,
+    Breakpoints, Label, Pending, QualityBound, QueuedLayer, Score, Solution, SolveContext, Trace,
     expand::{BATCH, Expansion, ScoreToBeat},
     search_queue::{SearchQueue, SortedLabels, Split},
 };
@@ -67,7 +66,6 @@ impl<'a> BeamSearch<'a> {
         &mut self,
         beam_width: NonZeroUsize,
         mut best: Option<Solution>,
-        stats: &mut Statistics,
     ) -> Result<Option<Solution>, SolverException> {
         self.pending = Pending::new(self.context.memory());
         let root_bound = self.quality_bound.root_bound();
@@ -81,7 +79,7 @@ impl<'a> BeamSearch<'a> {
             self.search_queue.set_waiting(depth, waiting);
             let beam = Arc::new(beam);
             (self.search_queue).add_expanded(depth, Arc::clone(&beam))?;
-            best = self.expand(&beam, depth, best, stats)?;
+            best = self.expand(&beam, depth, best)?;
         }
         Ok(best)
     }
@@ -125,7 +123,6 @@ impl<'a> BeamSearch<'a> {
         labels: &SortedLabels,
         depth: u16,
         mut best: Option<Solution>,
-        stats: &mut Statistics,
     ) -> Result<Option<Solution>, SolverException> {
         let score_to_beat = self.score_to_beat(best.as_ref());
         let record_bytes = Trace::record_bytes(labels.len());
@@ -166,14 +163,14 @@ impl<'a> BeamSearch<'a> {
             );
             let children = expansion.block(block)?;
             let count = block.iter().map(|batch| batch.labels().len()).sum();
-            stats.expanded_labels = stats.expanded_labels.saturating_add(count);
-            best = self.accept_all(depth, children, best, stats)?;
+            self.context.count_expanded(count);
+            best = self.accept_all(depth, children, best)?;
             if self.pending.exceeds_limit() {
                 // A dominated label cannot lead to a better result, so it does not have to wait.
                 self.pending.prune(self.quality_bound.root_bound())?;
             }
         }
-        self.context.report(stats.expanded_labels);
+        self.context.report_progress();
         Ok(best)
     }
 
@@ -184,10 +181,9 @@ impl<'a> BeamSearch<'a> {
         depth: u16,
         batches: Vec<Vec<Label>>,
         mut best: Option<Solution>,
-        stats: &mut Statistics,
     ) -> Result<Option<Solution>, OutOfMemory> {
         for batch in batches {
-            stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
+            self.context.count_generated(batch.len());
             best = self.accept(depth, batch, best)?;
         }
         Ok(best)
@@ -258,9 +254,7 @@ mod tests {
         let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {}))
             .unwrap()
             .without_table();
-        let quality = context
-            .get_or_build_quality_bound(&mut Statistics::default())
-            .unwrap();
+        let quality = context.get_or_build_quality_bound().unwrap();
         // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
         // is expanded.
         let labels: Vec<_> = (0..10)
@@ -273,12 +267,11 @@ mod tests {
             search_queue: SearchQueue::with_waiting(labels, quality.root_bound()),
             ..BeamSearch::new(&context, quality).unwrap()
         };
-        let mut stats = Statistics::default();
         for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
             let width = NonZeroUsize::new(width).unwrap();
-            search.run(width, None, &mut stats).unwrap();
+            search.run(width, None).unwrap();
             assert_eq!(
-                (stats.expanded_labels, !search.has_waiting_labels()),
+                (context.expanded_labels(), !search.has_waiting_labels()),
                 (expanded, finished)
             );
         }
@@ -291,9 +284,7 @@ mod tests {
         let context = SolveContext::new(synthesis_only(), &stop, ProgressReporter::new(&|_| {}))
             .unwrap()
             .without_table();
-        let quality = context
-            .get_or_build_quality_bound(&mut Statistics::default())
-            .unwrap();
+        let quality = context.get_or_build_quality_bound().unwrap();
         let labels = (0..1000)
             .map(|progress| Label {
                 progress,
@@ -322,7 +313,7 @@ mod tests {
             let best = Some(unbeatable(&search));
             let memory = search.context.memory();
             let _held = memory.reserve(memory.left() - (16 << 10)).unwrap();
-            let result = search.run(NonZeroUsize::MAX, best, &mut Statistics::default());
+            let result = search.run(NonZeroUsize::MAX, best);
             assert_eq!(result.err(), None);
         });
     }
@@ -336,7 +327,7 @@ mod tests {
             let best = Some(unbeatable(&search));
             let memory = search.context.memory();
             let _held = memory.reserve(memory.left() - 2 * bytes).unwrap();
-            let result = search.expand(&labels, 0, best, &mut Statistics::default());
+            let result = search.expand(&labels, 0, best);
             assert_eq!(result.err(), None);
         });
     }

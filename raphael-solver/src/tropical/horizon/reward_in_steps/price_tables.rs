@@ -5,9 +5,8 @@ use super::{
     state::Missing,
     template_graph::{AFTER_NORMAL, Edge, TemplateGraph},
 };
-use crate::AtomicFlag;
 use crate::tropical::{
-    CellUpdates, Statistics, TABLE_BYTES,
+    CellUpdates, SolveContext, TABLE_BYTES,
     horizon::{DEFAULT_HORIZON, MAX_HORIZON, NoAnswer, Reason, Verdict},
     template_graph::Template,
 };
@@ -53,13 +52,12 @@ impl PriceTables {
 
     pub(super) fn check_length(
         &mut self,
+        context: &SolveContext<'_>,
         k: u8,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
     ) -> Result<Verdict, BuildError> {
         self.drop_excess(k);
         for table in self.tables.iter_mut().rev() {
-            table.extend(k, stop, stats)?;
+            table.extend(context, k)?;
             if self.root.upper(table, k) < self.root.target {
                 return Ok(Verdict::Impossible);
             }
@@ -105,9 +103,8 @@ impl PriceTables {
     /// Never replace the table that bounds the root best.
     pub(super) fn replace(
         &mut self,
+        context: &SolveContext<'_>,
         proposal: &Proposal,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
     ) -> Result<(), BuildError> {
         let &Proposal {
             length,
@@ -128,7 +125,7 @@ impl PriceTables {
                 self.tables.remove(dropped);
             }
         }
-        added.extend(length, stop, stats)?;
+        added.extend(context, length)?;
         self.tables.push(added);
         Ok(())
     }
@@ -140,14 +137,13 @@ impl PriceTables {
 
     pub(super) fn extend_to(
         &mut self,
+        context: &SolveContext<'_>,
         end: u8,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
     ) -> Result<(), BuildError> {
         self.drop_excess(end);
         loop {
             let mut tables = self.tables.iter_mut().rev();
-            match tables.try_for_each(|table| table.extend(end, stop, stats)) {
+            match tables.try_for_each(|table| table.extend(context, end)) {
                 Err(BuildError::Refused(Refusal::OutOfMemory)) => self.free_oldest()?,
                 result => return result,
             }

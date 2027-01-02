@@ -4,7 +4,7 @@ use super::{DEFAULT_HORIZON, NODE_LIMIT, Verdict, reward_in_steps::optional};
 use crate::{
     AtomicFlag, SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
-    tropical::{CraftSettings, Statistics, TABLE_BYTES, polyfill},
+    tropical::{CraftSettings, SolveContext, TABLE_BYTES, polyfill},
     utils::ScopedTimer,
 };
 use dp_tables::{
@@ -149,15 +149,14 @@ impl ProgressGraph {
 
     pub(super) fn check_progress(
         &self,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
+        context: &SolveContext<'_>,
     ) -> Result<Verdict, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
         let Self { settings, graph } = self;
         let craft = CpTerms::craft(&settings.simulator_settings);
         let scratch = Scratch {
             bytes: TABLE_BYTES,
-            stop,
+            stop: context.stop(),
         };
         let answer = graph.may_have_walk(craft, &scratch, |_, edge, _| CpTerms::action(edge));
         let Some(answer) = optional(answer)? else {
@@ -165,7 +164,7 @@ impl ProgressGraph {
         };
         // `may_have_walk` can stop before it has computed all of these.
         let values = graph.node_count() * (usize::from(settings.max_cp()) + 1);
-        stats.bound_values = stats.bound_values.saturating_add(values);
+        context.count_bound_values(values);
         Ok(match answer {
             MayHaveWalk::Yes => Verdict::Unknown,
             MayHaveWalk::No(_) => Verdict::Impossible,
@@ -181,9 +180,8 @@ pub(super) struct ProgressInSteps {
 
 impl ProgressInSteps {
     pub(super) fn build(
+        context: &SolveContext<'_>,
         ProgressGraph { settings, graph }: &ProgressGraph,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
     ) -> Result<Self, BuildError> {
         let sim = &settings.simulator_settings;
         // The bounds hold for all prices that are not negative. These go up to the base progress for
@@ -202,12 +200,12 @@ impl ProgressInSteps {
             })?
             .layout(&Scratch {
                 bytes: TABLE_BYTES,
-                stop,
+                stop: context.stop(),
             })?
             .earns(FourPoints, |edge| terms.score(edge))?
             .reserve()?
-            .fill(stop)?;
-        stats.bound_values += 4 * graph.node_count() * (usize::from(DEFAULT_HORIZON) + 1);
+            .fill(context.stop())?;
+        context.count_bound_values(4 * graph.node_count() * (usize::from(DEFAULT_HORIZON) + 1));
         Ok(Self {
             target: sim.max_progress,
             terms,
@@ -234,24 +232,21 @@ impl ProgressInSteps {
 mod tests {
     use super::*;
     use crate::SolverSettings;
-    use crate::tropical::tests::settings;
+    use crate::tropical::{ProgressReporter, tests::settings};
     use Action::*;
 
     fn table(settings: SolverSettings) -> ProgressInSteps {
-        let craft = CraftSettings::new(settings).unwrap();
         let stop = AtomicFlag::new();
-        let memory = MemoryBudget::unlimited();
-        let graph = ProgressGraph::explore(craft, &memory, &stop).unwrap();
-        ProgressInSteps::build(&graph, &stop, &mut Statistics::default()).unwrap()
+        let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let graph = ProgressGraph::explore(context.settings(), context.memory(), &stop).unwrap();
+        ProgressInSteps::build(&context, &graph).unwrap()
     }
 
     fn verdict(settings: SolverSettings) -> Verdict {
-        let craft = CraftSettings::new(settings).unwrap();
         let stop = AtomicFlag::new();
-        let memory = MemoryBudget::unlimited();
-        let graph = ProgressGraph::explore(craft, &memory, &stop).unwrap();
-        let verdict = graph.check_progress(&stop, &mut Statistics::default());
-        verdict.unwrap()
+        let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let graph = ProgressGraph::explore(context.settings(), context.memory(), &stop).unwrap();
+        graph.check_progress(&context).unwrap()
     }
 
     /// The most progress of any macro with `k` steps. Every state on the way must have a bound that is

@@ -4,8 +4,7 @@ use super::{
     state::{Resources, Term, budget, held, optional_perfection, perfection_index},
     template_graph::{Places, TemplateGraph},
 };
-use crate::AtomicFlag;
-use crate::tropical::{Statistics, template_graph::Template};
+use crate::tropical::{SolveContext, template_graph::Template};
 use dp_tables::{Bounds, BuildError, Growing, Points, Position};
 use raphael_sim::{Effects, SimulationState};
 use tropical_algebra::{MaxPlus, number::Number};
@@ -42,16 +41,11 @@ impl PriceTable {
         })
     }
 
-    pub(super) fn extend(
-        &mut self,
-        end: u8,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
-    ) -> Result<(), BuildError> {
+    pub(super) fn extend(&mut self, context: &SolveContext<'_>, end: u8) -> Result<(), BuildError> {
         let filled = self.table.filled_cells();
-        let result = self.table.extend_to(end.into(), stop);
+        let result = self.table.extend_to(end.into(), context.stop());
         let added = self.table.filled_cells() - filled;
-        stats.bound_values = stats.bound_values.saturating_add(added);
+        context.count_bound_values(added);
         result
     }
 

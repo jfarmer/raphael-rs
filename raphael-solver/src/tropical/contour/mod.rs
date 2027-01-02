@@ -16,7 +16,7 @@ use crate::{
     SolverException,
     actions::ActionCombo,
     tropical::{
-        CheckedSettings, Score, Solution, SolveContext, Statistics,
+        CheckedSettings, Score, Solution, SolveContext,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
         reversed, sort_key,
         template_graph::Template,
@@ -38,27 +38,23 @@ const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
 pub(super) fn best_at_any_length(
     context: &mut SolveContext<'_>,
-    stats: &mut Statistics,
 ) -> Result<Solution, SolverException> {
     let _timer = ScopedTimer::new("Tropical / Contour");
     context.drop_bound_that_ran_out_of_memory();
-    let best = solve(context, stats)?;
+    let best = solve(context)?;
     if context.stop().is_set() {
         return Err(SolverException::Interrupted);
     }
     best.ok_or(SolverException::NoSolution)
 }
 
-fn solve(
-    context: &SolveContext<'_>,
-    stats: &mut Statistics,
-) -> Result<Option<Solution>, SolverException> {
-    let quality = context.get_or_build_quality_bound(stats)?;
+fn solve(context: &SolveContext<'_>) -> Result<Option<Solution>, SolverException> {
+    let quality = context.get_or_build_quality_bound()?;
     let mut search = BeamSearch::new(context, quality)?;
     let mut beam_width = search.initial_width();
     let mut best = None;
     while search.has_waiting_labels() {
-        best = search.run(beam_width, best, stats)?;
+        best = search.run(beam_width, best)?;
         beam_width = beam_width.saturating_mul(TWICE);
     }
     Ok(best)

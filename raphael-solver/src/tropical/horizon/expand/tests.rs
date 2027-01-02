@@ -3,7 +3,7 @@ use crate::{
     AtomicFlag, SolverSettings,
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     tropical::{
-        CraftSettings, Statistics,
+        ProgressReporter, SolveContext,
         horizon::{
             reward_in_steps::{Requirement, RewardInSteps},
             settings::WasteNotRule,
@@ -80,13 +80,10 @@ fn expansion_matches_the_simulator() {
             allow_non_max_quality_solutions: false,
         };
         let stop = AtomicFlag::new();
-        let settings = HorizonSettings::new(CraftSettings::new(settings).unwrap());
-        let mut stats = Statistics::default();
-        let mut bound =
-            RewardInSteps::without_contour(settings, requirement, &stop, &mut stats).unwrap();
-        let mut layers = bound
-            .prepare(11.try_into().unwrap(), &stop, &mut stats)
-            .unwrap();
+        let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let settings = HorizonSettings::new(context.settings());
+        let mut bound = RewardInSteps::without_contour(&context, requirement).unwrap();
+        let mut layers = bound.prepare(&context, 11.try_into().unwrap()).unwrap();
         let (mut kept, mut finished, mut possible, mut fewer) = (0, 0, 0, 0);
         for steps_left in (1..=11).rev().filter_map(NonZeroU8::new) {
             layers.steps_left = steps_left;

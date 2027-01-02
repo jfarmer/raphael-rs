@@ -2,6 +2,7 @@ use super::*;
 use crate::SolverSettings;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::{
+    ProgressReporter,
     bound_table::FrozenBound,
     contour::quality_with_cp_and_durability,
     state_block::{StateBlock, States},
@@ -255,7 +256,6 @@ fn cancellation_stops_planning() {
 fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
     use Action::*;
     let stop = AtomicFlag::new();
-    let memory = MemoryBudget::unlimited();
     for target in [1000, u16::MAX - 1, u16::MAX] {
         for adversarial in [false, true] {
             let mut s = settings(&[BasicTouch, PreparatoryTouch, Innovation, BasicSynthesis]);
@@ -269,12 +269,9 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
                 durability: 40,
                 ..SimulationState::new(sim)
             };
-            let settings = CraftSettings::new(s).unwrap();
-            let planned =
-                QualityBoundPlan::new(settings, quality_with_cp_and_durability, &memory, &stop)
-                    .unwrap();
-            let built = planned.build(&stop, &mut Statistics::default()).unwrap();
-            let bound = built.accepted.expect("every width has a table");
+            let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+            let quality = context.get_or_build_quality_bound().unwrap();
+            let bound = quality.table();
             for quality in [0, target / 2, target] {
                 assert_eq!(bound.upper(SimulationState { quality, ..state }), -1);
             }

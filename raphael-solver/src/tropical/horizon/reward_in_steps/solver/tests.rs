@@ -1,10 +1,9 @@
 use super::*;
 use crate::tropical::{
-    CheckedSettings, CraftSettings,
+    CheckedSettings, ProgressReporter,
     bound_table::FrozenBound,
     horizon::{
         pareto_front::Label,
-        reward_in_exact_steps,
         reward_in_steps::{
             price_table::{PriceTable, Root},
             prices::{NO_WALK, PriceDomain, UNIT, tests::solution},
@@ -22,7 +21,7 @@ use crate::tropical::{
     tests::settings,
 };
 use crate::{
-    SolverSettings,
+    AtomicFlag, SolverSettings,
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
 };
 use dp_tables::Outcomes;
@@ -32,27 +31,20 @@ use rustc_hash::FxHashMap;
 
 impl RewardInSteps {
     pub(in crate::tropical::horizon) fn without_contour(
-        settings: HorizonSettings,
+        context: &SolveContext<'_>,
         requirement: Requirement,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
     ) -> Result<Self, NoAnswer> {
-        Self::build(
-            settings,
-            requirement,
-            reward_in_exact_steps,
-            |_| Ok(false),
-            &MemoryBudget::unlimited(),
-            stop,
-            stats,
-        )
+        let settings = HorizonSettings::new(context.settings());
+        Self::build(context, settings, requirement, |_| Ok(false))
     }
 }
 
 fn build(g: &TemplateGraph, price: Prices, end: u8) -> PriceTable {
+    let stop = AtomicFlag::new();
+    let context =
+        SolveContext::new(*g.model.settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut table = PriceTable::new(g, price).unwrap();
-    let mut stats = Statistics::default();
-    table.extend(end, &AtomicFlag::new(), &mut stats).unwrap();
+    table.extend(&context, end).unwrap();
     table
 }
 
@@ -114,11 +106,8 @@ fn continue_after_every_initial_length_is_excluded() {
     let stop = AtomicFlag::new();
     for progress in [120, 3600] {
         s.simulator_settings.max_progress = progress;
-        let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
-        let mut stats = Statistics::default();
-        let bound =
-            RewardInSteps::without_contour(checked, Requirement::Progress, &stop, &mut stats)
-                .unwrap();
+        let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let bound = RewardInSteps::without_contour(&context, Requirement::Progress).unwrap();
         if progress == 120 {
             assert_eq!(*bound.candidate_lengths.start(), 2);
         } else {
@@ -131,9 +120,10 @@ fn continue_after_every_initial_length_is_excluded() {
 
 #[test]
 fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
-    let g = graph(settings(&[Action::BasicSynthesis]), Requirement::Progress);
+    let s = settings(&[Action::BasicSynthesis]);
+    let g = graph(s, Requirement::Progress);
     let stop = AtomicFlag::new();
-    let mut stats = Statistics::default();
+    let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let price = |cp| Prices {
         cp,
         ..Prices::default()
@@ -144,7 +134,7 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
     }
     // Six tables of 33 layers fit in 203 layers. Six of 34 do not.
     for (end, oldest) in [(30, 0), (32, 0), (33, 1), (39, 1), (40, 2)] {
-        price_tables.extend_to(end, &stop, &mut stats).unwrap();
+        price_tables.extend_to(&context, end).unwrap();
         assert!(price_tables.tables.iter().map(|t| t.price.cp).eq(oldest..6));
         for table in &price_tables.tables {
             assert_eq!(
@@ -172,16 +162,13 @@ fn freed_lengths_do_not_change_the_bound() {
         s.simulator_settings.max_quality = 1000;
         s.simulator_settings.adversarial = adversarial;
         let sim = s.simulator_settings;
-        let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
-        let mut stats = Statistics::default();
-        let mut freed =
-            RewardInSteps::without_contour(checked, requirement, &stop, &mut stats).unwrap();
-        let mut full =
-            RewardInSteps::without_contour(checked, requirement, &stop, &mut stats).unwrap();
+        let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let mut freed = RewardInSteps::without_contour(&context, requirement).unwrap();
+        let mut full = RewardInSteps::without_contour(&context, requirement).unwrap();
         let (mut live, mut total) = (0, 0);
         for horizon in (14..=16).filter_map(NonZeroU8::new) {
-            let mut expected = full.prepare(horizon, &stop, &mut stats).unwrap();
-            let mut layers = freed.prepare(horizon, &stop, &mut stats).unwrap();
+            let mut expected = full.prepare(&context, horizon).unwrap();
+            let mut layers = freed.prepare(&context, horizon).unwrap();
             let [price_tables, all] = [&layers.bound.price_tables, &expected.bound.price_tables];
             for (table, expected) in price_tables.tables.iter().zip(&all.tables) {
                 for k in 0..horizon.get() {
@@ -231,10 +218,9 @@ fn freed_lengths_do_not_change_the_bound() {
 fn unread_lengths_are_freed_before_a_table() {
     let mut s = settings(&[]);
     s.simulator_settings.allowed_actions = ActionMask::all();
-    let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
-    let (stop, mut stats) = (AtomicFlag::new(), Statistics::default());
-    let mut bound =
-        RewardInSteps::without_contour(checked, Requirement::Quality, &stop, &mut stats).unwrap();
+    let stop = AtomicFlag::new();
+    let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut bound = RewardInSteps::without_contour(&context, Requirement::Quality).unwrap();
     let tables = [0, 100].map(|cp| {
         let price = Prices {
             cp,
@@ -243,9 +229,7 @@ fn unread_lengths_are_freed_before_a_table() {
         build(&bound.price_tables.graph, price, 8)
     });
     bound.price_tables.tables = tables.into();
-    let mut layers = bound
-        .prepare(9.try_into().unwrap(), &stop, &mut stats)
-        .unwrap();
+    let mut layers = bound.prepare(&context, 9.try_into().unwrap()).unwrap();
     layers.steps_left = 7.try_into().unwrap();
     for sizes in [&[7, 7][..], &[7]] {
         assert_eq!(layers.free_least_useful(), Ok(()));
@@ -464,17 +448,21 @@ fn tables_match_the_changes_one_at_a_time_and_attaining_walks() {
             .unwrap();
         let table = build(&g, x, 6);
         scalar_check(&table, &g);
-        let mut stats = Statistics::default();
+        let stop = AtomicFlag::new();
+        let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let mut delayed = PriceTable::new(&g, x).unwrap();
         let mut used = 0;
         for k in [1, 1, 4, 2, 6] {
             used = used.max(k + 1);
-            delayed.extend(k, &AtomicFlag::new(), &mut stats).unwrap();
+            delayed.extend(&context, k).unwrap();
             assert_eq!(length_count(&g, &delayed), used.into());
             for k in 0..used {
                 assert_eq!(values(&g, &delayed, k), values(&g, &table, k));
             }
-            assert_eq!(stats.bound_values, delayed.table.filled_cells());
+            assert_eq!(
+                context.statistics().bound_values,
+                delayed.table.filled_cells()
+            );
         }
         let root = craft_root(&g);
         for (k, demand) in (1..=6).flat_map(|k| (0..=root.demand).map(move |d| (k, d))) {
@@ -686,10 +674,8 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
             candidate_lengths: 1..=9,
         };
         let stop = AtomicFlag::new();
-        let mut stats = Statistics::default();
-        let mut layers = bound
-            .prepare(12.try_into().unwrap(), &stop, &mut stats)
-            .unwrap();
+        let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let mut layers = bound.prepare(&context, 12.try_into().unwrap()).unwrap();
         let (mut live, mut total) = (0, 0);
         // The last three layers have no room for every action.
         for steps_left in (4..=12).rev().filter_map(NonZeroU8::new) {
@@ -770,15 +756,13 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
         let sim = &s.simulator_settings;
         let steps = actions.iter().map(|a| a.steps()).sum::<u8>();
         let steps = NonZeroU8::new(steps).unwrap();
-        let settings = HorizonSettings::new(CraftSettings::new(s).unwrap());
-        let mut stats = Statistics::default();
-        let mut bound =
-            RewardInSteps::without_contour(settings, requirement, &stop, &mut stats).unwrap();
+        let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let mut bound = RewardInSteps::without_contour(&context, requirement).unwrap();
         assert!(bound.candidate_lengths.contains(&steps.get()));
         // Also check the tables that this adds.
-        let check = bound.check_length(steps, CellUpdates(u64::MAX), &stop, &mut stats);
+        let check = bound.check_length(&context, steps, CellUpdates(u64::MAX));
         assert!(check == Ok(Verdict::Unknown));
-        let mut layers = bound.prepare(steps, &stop, &mut stats).ok().unwrap();
+        let mut layers = bound.prepare(&context, steps).ok().unwrap();
         let mut state = SimulationState::new(sim);
         for action in &actions[..actions.len() - 1] {
             state = use_action_combo(&s, state, *action).unwrap();
@@ -802,15 +786,10 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
     for requirement in [Requirement::Progress, Requirement::Quality].repeat(3) {
         let (s, actions) = crate::tropical::horizon::tests::random_craft(&mut rng, 12);
         let total = actions.iter().map(|a| a.steps()).sum::<u8>();
-        let settings = HorizonSettings::new(CraftSettings::new(s).unwrap());
-        let mut stats = Statistics::default();
-        let mut bound =
-            RewardInSteps::without_contour(settings, requirement, &stop, &mut stats).unwrap();
+        let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let mut bound = RewardInSteps::without_contour(&context, requirement).unwrap();
         for steps in *bound.candidate_lengths.start()..=total {
-            bound
-                .price_tables
-                .extend_to(steps, &stop, &mut stats)
-                .unwrap();
+            bound.price_tables.extend_to(&context, steps).unwrap();
             let upper = |bound: &RewardInSteps| {
                 let price_tables = &bound.price_tables;
                 let tables = price_tables.tables.iter();
@@ -823,9 +802,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
             let length = NonZeroU8::new(steps).unwrap();
             for tables in [0, 20] {
                 let limit = CellUpdates(bound.spent_work.0 + tables * work.0 + work.0 - 1);
-                let check = bound
-                    .check_length(length, limit, &stop, &mut stats)
-                    .unwrap();
+                let check = bound.check_length(&context, length, limit).unwrap();
                 assert!(bound.spent_work <= limit);
                 assert!(bound.price_tables.tables.len() <= count.max(LARGE_SEARCH_TABLES));
                 assert!(steps < total || check == Verdict::Unknown, "{actions:?}");
@@ -849,7 +826,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         let price = Prices::default();
         bound.price_tables.tables = vec![build(&bound.price_tables.graph, price, shorter.get())];
         if !bound.price_tables.rules_out(shorter.get()) {
-            let check = bound.check_length(shorter, CellUpdates(u64::MAX), &stop, &mut stats);
+            let check = bound.check_length(&context, shorter, CellUpdates(u64::MAX));
             assert!(check == Ok(Verdict::Impossible));
             excluded += 1;
         }

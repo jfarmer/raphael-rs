@@ -67,14 +67,14 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
     s.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
     let mut context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut stats = Statistics::default();
     assert!(matches!(
-        horizon::shortest_at_max_quality(&context, &mut stats),
+        horizon::shortest_at_max_quality(&context),
         Err(NoAnswer::GaveUp(_))
     ));
     assert!(context.cached_quality_bound().is_none());
-    let winner = contour::best_at_any_length(&mut context, &mut stats).unwrap();
+    let winner = contour::best_at_any_length(&mut context).unwrap();
     assert!(context.cached_quality_bound().is_some());
+    let built = context.statistics().bound_values;
     let answers = RefCell::new(Vec::new());
     let mut solver = TropicalSolver::new(
         s,
@@ -84,7 +84,7 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
     );
     let actions = solver.solve().unwrap();
     assert_eq!(answers.borrow().as_slice(), &[winner.actions]);
-    assert_eq!(solver.runtime_stats().bound_values, stats.bound_values);
+    assert_eq!(solver.runtime_stats().bound_values, built);
     let end = SimulationState::from_macro(&s.simulator_settings, &actions).unwrap();
     assert!(end.progress >= s.max_progress() && end.quality == 0);
     assert_eq!(actions.len(), 1);
@@ -103,20 +103,19 @@ fn a_bound_that_ran_out_of_memory_is_built_again() {
     let s = settings(&[Action::BasicSynthesis]);
     let stop = AtomicFlag::new();
     let context = || SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut stats = Statistics::default();
     let mut too_large = context().without_table();
-    let reference = contour::best_at_any_length(&mut too_large, &mut stats).unwrap();
+    let reference = contour::best_at_any_length(&mut too_large).unwrap();
     assert!(!too_large.cached_quality_bound().unwrap().has_table());
     let planned = context().without_memory();
     let built = context().without_memory();
     assert!(
         built
-            .get_or_build_quality_bound(&mut stats)
+            .get_or_build_quality_bound()
             .unwrap()
             .ran_out_of_memory()
     );
     for mut context in [planned, built] {
-        let winner = contour::best_at_any_length(&mut context, &mut stats).unwrap();
+        let winner = contour::best_at_any_length(&mut context).unwrap();
         assert_eq!(winner.actions, reference.actions);
         assert!(context.cached_quality_bound().unwrap().has_table());
     }
@@ -133,29 +132,33 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
     s.simulator_settings.max_progress = 16;
     let stop = AtomicFlag::new();
     let mut context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut stats = Statistics::default();
     assert!(matches!(
-        horizon::shortest_at_max_quality(&context, &mut stats),
+        horizon::shortest_at_max_quality(&context),
         Err(NoAnswer::GaveUp(_))
     ));
     assert!(context.cached_quality_bound().is_some());
-    let built = stats.bound_values;
+    let before = context.statistics();
 
-    let mut fresh = Statistics::default();
     let mut fresh_context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let cold = contour::best_at_any_length(&mut fresh_context, &mut fresh).unwrap();
+    let cold = contour::best_at_any_length(&mut fresh_context).unwrap();
+    let fresh = fresh_context.statistics();
     assert!(fresh.bound_values > 0);
-    let expanded = stats.expanded_labels;
-    let generated = stats.generated_labels;
-    let warm = contour::best_at_any_length(&mut context, &mut stats).unwrap();
-    assert_eq!(stats.expanded_labels, expanded + fresh.expanded_labels);
-    assert_eq!(stats.generated_labels, generated + fresh.generated_labels);
-    assert_eq!(stats.bound_values, built);
+    let warm = contour::best_at_any_length(&mut context).unwrap();
+    let stats = context.statistics();
+    assert_eq!(
+        stats.expanded_labels,
+        before.expanded_labels + fresh.expanded_labels
+    );
+    assert_eq!(
+        stats.generated_labels,
+        before.generated_labels + fresh.generated_labels
+    );
+    assert_eq!(stats.bound_values, before.bound_values);
 
     let mut solver = TropicalSolver::new(s, Box::new(|_| {}), Box::new(|_| {}), stop.clone());
     let dispatched = solver.solve().unwrap();
-    assert_eq!(solver.runtime_stats().bound_values, built);
     let runtime = solver.runtime_stats();
+    assert_eq!(runtime.bound_values, before.bound_values);
     assert_eq!(runtime.expanded_labels, stats.expanded_labels);
     assert_eq!(runtime.generated_labels, stats.generated_labels);
     for actions in [cold.actions, warm.actions, dispatched] {
@@ -292,8 +295,7 @@ fn replay_rejects_an_inconsistent_witness() {
     s.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
     let mut context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut candidate =
-        contour::best_at_any_length(&mut context, &mut Statistics::default()).unwrap();
+    let mut candidate = contour::best_at_any_length(&mut context).unwrap();
     candidate.score.duration += 1;
     assert!(matches!(
         context.replay(candidate),

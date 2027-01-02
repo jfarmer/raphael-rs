@@ -68,12 +68,11 @@ fn compare(sim: Settings) {
         simulator_settings: sim,
         allow_non_max_quality_solutions: true,
     };
-    let mut stats = Statistics::default();
     for allow in [false, true] {
         settings.allow_non_max_quality_solutions = allow;
         let expected = if allow { optimum } else { full };
         let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let fixed = match horizon::shortest_at_max_quality(&context, &mut stats) {
+        let fixed = match horizon::shortest_at_max_quality(&context) {
             Ok(winner) => {
                 let replayed = score(&sim, &winner.actions);
                 assert_eq!(replayed, winner.score.rank(sim.max_quality));
@@ -93,7 +92,7 @@ fn compare(sim: Settings) {
             let context = if use_table {
                 // The table does not support the largest budgets.
                 let supported = sim.max_cp <= 10_000 && sim.max_durability <= 1000;
-                match context.get_or_build_quality_bound(&mut stats) {
+                match context.get_or_build_quality_bound() {
                     Ok(bound) => assert!(bound.has_table() || !supported),
                     Err(SolverException::NoSolution) => {
                         assert_eq!(optimum, None, "incorrect bound for {sim:?}");
@@ -105,7 +104,7 @@ fn compare(sim: Settings) {
             } else {
                 context.without_table()
             };
-            let best = super::solve(&context, &mut stats).unwrap();
+            let best = super::solve(&context).unwrap();
             let answer = best.map(|w| {
                 let replayed = score(&sim, &w.actions);
                 assert_eq!(replayed, w.score.rank(sim.max_quality));
@@ -429,19 +428,18 @@ fn no_table_still_decides_the_threshold_and_allows_interruption() {
         allow_non_max_quality_solutions: true,
     };
     let stop = AtomicFlag::new();
-    let mut stats = Statistics::default();
-    let run = |s, st: &mut Statistics| {
+    let run = |s| {
         let mut context =
             SolveContext::new(s, &stop, ProgressReporter::new(&|_| {}))?.without_table();
-        let winner = best_at_any_length(&mut context, st)?;
-        context.replay(winner)
+        let winner = best_at_any_length(&mut context);
+        assert_eq!(context.statistics().bound_values, 0);
+        context.replay(winner?)
     };
-    assert_eq!(run(s, &mut stats), Ok(vec![Action::BasicSynthesis]));
+    assert_eq!(run(s), Ok(vec![Action::BasicSynthesis]));
     s.allow_non_max_quality_solutions = false;
-    assert_eq!(run(s, &mut stats), Err(SolverException::NoSolution));
+    assert_eq!(run(s), Err(SolverException::NoSolution));
     stop.set();
-    assert_eq!(run(s, &mut stats), Err(SolverException::Interrupted));
-    assert_eq!(stats.bound_values, 0);
+    assert_eq!(run(s), Err(SolverException::Interrupted));
 }
 
 #[test]
@@ -455,8 +453,7 @@ fn a_macro_too_long_for_its_duration_is_an_error() {
     (sim.base_progress, sim.base_quality) = (1, 1);
     let stop = AtomicFlag::new();
     let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut stats = Statistics::default();
-    let result = super::solve(&context, &mut stats);
+    let result = super::solve(&context);
     assert_eq!(
         result.err(),
         Some(SolverException::SearchQueueCapacityExceeded)

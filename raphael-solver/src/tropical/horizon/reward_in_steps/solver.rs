@@ -7,15 +7,15 @@ use super::{
     state::Requirement,
     template_graph::TemplateGraph,
 };
+use crate::SolverException;
 use crate::tropical::{
-    CellUpdates, Statistics,
+    CellUpdates, SolveContext,
     contour::quality_bound::QualityBoundPlan,
-    horizon::{DEFAULT_HORIZON, HorizonSettings, NoAnswer, Reason, RewardRule, Verdict},
+    horizon::{DEFAULT_HORIZON, HorizonSettings, NoAnswer, Reason, Verdict},
     report_invalid,
 };
-use crate::{AtomicFlag, SolverException};
 use dp_tables::BuildError;
-use dp_tables::memory::{MemoryBudget, OutOfMemory};
+use dp_tables::memory::OutOfMemory;
 use std::{num::NonZeroU8, ops::RangeInclusive};
 
 /// The first table has only zero prices and excludes few states, so one table is not enough.
@@ -31,16 +31,18 @@ pub struct RewardInSteps {
 
 impl RewardInSteps {
     pub fn build(
+        context: &SolveContext<'_>,
         settings: HorizonSettings,
         requirement: Requirement,
-        reward_in_exact_steps: RewardRule,
         is_contour_cheaper: impl Fn(CellUpdates) -> Result<bool, SolverException>,
-        memory: &MemoryBudget,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
     ) -> Result<Self, NoAnswer> {
-        let graph =
-            TemplateGraph::new(*settings, requirement, reward_in_exact_steps, memory, stop)?;
+        let graph = TemplateGraph::new(
+            *settings,
+            requirement,
+            context.reward_rule(),
+            context.memory(),
+            context.stop(),
+        )?;
         let plan = PricePlan::for_shape(&graph.exact).ok_or(Reason::NoBound)?;
         let mut horizon = DEFAULT_HORIZON;
         let mut price_tables = PriceTables::new(graph, plan)?;
@@ -52,7 +54,7 @@ impl RewardInSteps {
         let mut first_round = true;
         price_tables.add(Prices::default())?;
         let contour_is_cheaper = loop {
-            while price_tables.check_length(current, stop, stats)? == Verdict::Impossible {
+            while price_tables.check_length(context, current)? == Verdict::Impossible {
                 current += 1;
                 if current > horizon {
                     horizon = plan.horizon_after(horizon).ok_or(Reason::NoLengthLeft)?;
@@ -66,8 +68,8 @@ impl RewardInSteps {
                 break false;
             };
             if first_round
-                && let Some(proof) =
-                    BuffClasses::new(&price_tables.graph).prove_max_quality_unreachable(stop)?
+                && let Some(proof) = BuffClasses::new(&price_tables.graph)
+                    .prove_max_quality_unreachable(context.stop())?
             {
                 return Err(settings.no_answer(proof));
             }
@@ -94,10 +96,9 @@ impl RewardInSteps {
     /// Filling the new tables takes at most `search_work` in the whole search.
     pub fn check_length(
         &mut self,
+        context: &SolveContext<'_>,
         steps: NonZeroU8,
         search_work: CellUpdates,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
     ) -> Result<Verdict, SolverException> {
         let k = steps.get();
         let price_tables = &mut self.price_tables;
@@ -107,7 +108,7 @@ impl RewardInSteps {
             return Ok(Verdict::Unknown);
         }
         price_tables.least_tables = LARGE_SEARCH_TABLES;
-        if optional(price_tables.extend_to(k, stop, stats))?.is_none() {
+        if optional(price_tables.extend_to(context, k))?.is_none() {
             return Ok(Verdict::Unknown);
         }
         let mut cuts = RootCuts::new(k);
@@ -119,7 +120,7 @@ impl RewardInSteps {
                 return Ok(Verdict::Unknown);
             };
             self.spent_work.0 += work.0;
-            if optional(price_tables.replace(&proposal, stop, stats))?.is_none() {
+            if optional(price_tables.replace(context, &proposal))?.is_none() {
                 return Ok(Verdict::Unknown);
             }
         }
@@ -128,13 +129,11 @@ impl RewardInSteps {
 
     pub fn prepare(
         &mut self,
+        context: &SolveContext<'_>,
         horizon: NonZeroU8,
-        stop: &AtomicFlag,
-        stats: &mut Statistics,
     ) -> Result<RemainingLayers<'_>, BuildError> {
         // The first action spends at least one step.
-        self.price_tables
-            .extend_to(horizon.get() - 1, stop, stats)?;
+        self.price_tables.extend_to(context, horizon.get() - 1)?;
         Ok(RemainingLayers {
             bound: self,
             steps_left: horizon,

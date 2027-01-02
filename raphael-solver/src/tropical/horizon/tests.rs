@@ -87,14 +87,9 @@ fn a_required_quality_out_of_reach_has_no_solution() {
         s.simulator_settings.max_quality = quality;
         s.allow_non_max_quality_solutions = !strict;
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut stats = Statistics::default();
-        let settings = HorizonSettings::new(context.settings());
         let requirement = Requirement::select(&s.simulator_settings);
-        let bound = RewardInSteps::without_contour(settings, requirement, &stop, &mut stats);
-        for error in [
-            bound.err(),
-            shortest_at_max_quality(&context, &mut stats).err(),
-        ] {
+        let bound = RewardInSteps::without_contour(&context, requirement);
+        for error in [bound.err(), shortest_at_max_quality(&context).err()] {
             match error {
                 Some(NoAnswer::GaveUp(Reason::MaxQualityOutOfReach)) => assert!(solvable),
                 Some(NoAnswer::Failed(SolverException::NoSolution)) => assert!(!solvable),
@@ -115,8 +110,7 @@ fn an_invalid_recurrence_is_the_reason_for_giving_up() {
         |_, _, _| Err(InvalidRecurrence::Rule { node: 0 }.into()),
     )
     .unwrap();
-    let stats = &mut Statistics::default();
-    let error = shortest_at_max_quality(&context, stats).err();
+    let error = shortest_at_max_quality(&context).err();
     assert!(
         matches!(
             error,
@@ -139,7 +133,7 @@ fn an_exclusion_for_a_lowered_budget_is_not_an_answer() {
     sim.max_quality = 0;
     let stop = AtomicFlag::new();
     let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let result = shortest_at_max_quality(&context, &mut Statistics::default());
+    let result = shortest_at_max_quality(&context);
     assert!(matches!(
         result,
         Err(NoAnswer::GaveUp(Reason::NoLengthLeft))
@@ -167,8 +161,7 @@ pub(in crate::tropical) fn check_enumeration(context: &SolveContext<'_>) {
     let sim = &s.simulator_settings;
     let mut best = None;
     enumerate(**s, SimulationState::new(sim), 0, 0, &mut best);
-    let mut stats = Statistics::default();
-    let solution = shortest_at_max_quality(context, &mut stats).unwrap();
+    let solution = shortest_at_max_quality(context).unwrap();
     let actions = context.replay(solution).unwrap();
     let state = SimulationState::from_macro(sim, &actions).unwrap();
     assert!(state.progress >= s.max_progress());
@@ -177,6 +170,7 @@ pub(in crate::tropical) fn check_enumeration(context: &SolveContext<'_>) {
         best,
         Some((actions.len() as u8, duration, Reverse(state.quality)))
     );
+    let stats = context.statistics();
     assert!(stats.expanded_labels > 0 && stats.expanded_labels <= stats.generated_labels);
 }
 
@@ -221,25 +215,16 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     s.simulator_settings.allowed_actions = ActionMask::regular();
     s.simulator_settings.max_cp = 200;
     let stop = AtomicFlag::new();
-    let mut stats = Statistics::default();
-    let horizon = HorizonSettings::new(CraftSettings::new(s).unwrap());
-    let mut bound =
-        RewardInSteps::without_contour(horizon, Requirement::Quality, &stop, &mut stats).unwrap();
     let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut bound = RewardInSteps::without_contour(&context, Requirement::Quality).unwrap();
     let table = context.plan_quality_table().unwrap();
     let CellUpdates(work) = table.expect("a table should fit").work;
-    let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
+    let enough = work.div_ceil(UPDATES_PER_LABEL);
     assert!(enough > 1);
-    let mut is_due = |bound: &mut RewardInSteps, expanded_labels| {
-        let layers = bound
-            .prepare(5.try_into().unwrap(), &stop, &mut stats)
-            .unwrap();
+    let is_due = |bound: &mut RewardInSteps, expanded_labels| {
+        let layers = bound.prepare(&context, 5.try_into().unwrap()).unwrap();
         let layer = layers.current();
-        let stats = Statistics {
-            expanded_labels,
-            ..Statistics::default()
-        };
-        let work = search_work(&stats).saturating_add(layer.spent_work());
+        let work = CellUpdates::for_labels(expanded_labels).saturating_add(layer.spent_work());
         quality_bound_is_due(&context, layer.layer_size(), work).unwrap()
     };
     assert!(!is_due(&mut bound, enough - 1));
@@ -248,12 +233,7 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     // those that `build` chose.
     let length = (bound.candidate_lengths.start() + 4).try_into().unwrap();
     bound
-        .check_length(
-            length,
-            CellUpdates(u64::MAX),
-            &stop,
-            &mut Statistics::default(),
-        )
+        .check_length(&context, length, CellUpdates(u64::MAX))
         .unwrap();
     assert!(is_due(&mut bound, enough - 1));
 }
@@ -282,11 +262,9 @@ fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wid
     let stop = AtomicFlag::new();
     let context = || SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let timing = |context: SolveContext<'_>, expanded| {
-        let mut stats = Statistics::default();
         let settings = HorizonSettings::new(context.settings());
         let requirement = Requirement::select(&s.simulator_settings);
-        let bound =
-            RewardInSteps::without_contour(settings, requirement, &stop, &mut stats).unwrap();
+        let bound = RewardInSteps::without_contour(&context, requirement).unwrap();
         let mut solver = HorizonSolver::new(&context, settings, bound, None);
         let previous = LabelCounts {
             expanded,
@@ -295,9 +273,9 @@ fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wid
         };
         assert!(!previous.stalled());
         let first = NonZeroU8::new(*solver.bound.candidate_lengths.start()).unwrap();
-        let timing = solver.bound_timing(first, Some(previous), &stats).unwrap();
+        let timing = solver.bound_timing(first, Some(previous)).unwrap();
         if timing == BoundTiming::Now {
-            let bound = solver.build_quality_bound(&mut stats).unwrap();
+            let bound = solver.build_quality_bound().unwrap();
             assert!(!bound.root_may_reach_max_quality());
         }
         timing
@@ -318,13 +296,12 @@ fn the_first_tables_stop_once_they_cost_as_much_as_the_quality_bound() {
         s.allow_non_max_quality_solutions = allow_lower_quality;
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let context = context.with_wide_columns();
-        let mut stats = Statistics::default();
-        let result = shortest_at_max_quality(&context, &mut stats);
+        let result = shortest_at_max_quality(&context);
         assert!(matches!(
             result,
             Err(NoAnswer::GaveUp(Reason::MaxQualityOutOfReach))
         ));
-        stats
+        context.statistics()
     });
     // All of the first tables together cost more than the quality bound, which ends the search
     // before it starts.
@@ -346,8 +323,7 @@ fn horizon_continues_if_the_quality_bound_allows_max_quality() {
     let [lenient, strict] = [true, false].map(|allow_lower_quality| {
         s.allow_non_max_quality_solutions = allow_lower_quality;
         let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let mut stats = Statistics::default();
-        let solution = shortest_at_max_quality(&context, &mut stats).unwrap();
+        let solution = shortest_at_max_quality(&context).unwrap();
         let bound = context.cached_quality_bound();
         assert!(bound.is_some_and(|bound| bound.has_table() && bound.root_may_reach_max_quality()));
         solution.score
@@ -402,7 +378,7 @@ fn a_solution_makes_the_quality_bound_unnecessary() {
     s.simulator_settings.max_quality = 100;
     let stop = AtomicFlag::new();
     let context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let result = shortest_at_max_quality(&context, &mut Statistics::default());
+    let result = shortest_at_max_quality(&context);
     assert!(result.is_ok());
     assert!(context.cached_quality_bound().is_none());
 }
@@ -414,14 +390,13 @@ fn horizon_and_contour_agree_on_random_crafts() {
     let mut solved = 0;
     for _ in 0..12 {
         let (s, _) = random_craft(&mut rng, 7);
-        let mut stats = Statistics::default();
         let mut context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let horizon = match shortest_at_max_quality(&context, &mut stats) {
+        let horizon = match shortest_at_max_quality(&context) {
             Ok(solution) => solution,
             Err(NoAnswer::GaveUp(_)) => continue,
             Err(NoAnswer::Failed(error)) => panic!("{error:?}"),
         };
-        let contour = contour::best_at_any_length(&mut context, &mut stats).unwrap();
+        let contour = contour::best_at_any_length(&mut context).unwrap();
         let score = |x: &Solution| (x.score.quality, x.score.steps, x.score.duration);
         assert_eq!(score(&horizon), score(&contour), "{s:?}");
         solved += 1;

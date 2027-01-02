@@ -63,16 +63,25 @@ let mut context = SolveContext::with_bounds(
     horizon::reward_in_exact_steps,
     contour::quality_with_cp_and_durability,
 )?;
-let stats = &mut self.last_solve_runtime_stats;
-let winner = match horizon::shortest_at_max_quality(&context, stats) {
-    Ok(solution) => solution,
-    Err(NoAnswer::GaveUp(reason)) => {
-        log::info!("Horizon gave up: {reason:?}");
-        contour::best_at_any_length(&mut context, stats)?
+let winner = find_winner(&mut context);
+self.last_solve_runtime_stats = context.statistics();
+let actions = context.replay(winner?)?;
+```
+
+```rust
+fn find_winner(context: &mut SolveContext<'_>) -> Result<Solution, SolverException> {
+    match horizon::shortest_at_max_quality(context) {
+        Ok(solution) => Ok(solution),
+        Err(NoAnswer::GaveUp(reason)) => {
+            log::info!("Horizon gave up: {reason:?}");
+            if let Reason::NoTable(BuildError::Invalid(error)) = reason {
+                report_invalid(error);
+            }
+            contour::best_at_any_length(context)
+        }
+        Err(NoAnswer::Failed(error)) => Err(error),
     }
-    Err(NoAnswer::Failed(error)) => return Err(error),
-};
-let actions = context.replay(winner)?;
+}
 ```
 
 Horizon can ask for an estimate, build Contour's table, or leave it
@@ -89,13 +98,13 @@ the search stalls with it. It skips lengths ruled out by the price
 tables. At the first length that works, the fastest finish wins.
 
 ```rust
-fn solve(&mut self, stats: &mut Statistics) -> Result<Solution, NoAnswer> {
+fn solve(&mut self) -> Result<Solution, NoAnswer> {
     let mut previous = None;
     for steps in self.bound.candidate_lengths() {
         if self.context.cached_quality_bound().is_none() {
-            self.timing = self.bound_timing(steps, previous, stats)?;
+            self.timing = self.bound_timing(steps, previous)?;
             if self.timing == BoundTiming::Now {
-                let bound = self.build_quality_bound(stats)?;
+                let bound = self.build_quality_bound()?;
                 if !bound.root_may_reach_max_quality() {
                     return Err(Reason::MaxQualityOutOfReach.into());
                 }
@@ -104,11 +113,11 @@ fn solve(&mut self, stats: &mut Statistics) -> Result<Solution, NoAnswer> {
                 }
             }
         }
-        if self.check_length(steps, stats)? == Verdict::Impossible {
+        if self.check_length(steps)? == Verdict::Impossible {
             previous = None;
             continue;
         }
-        match self.fastest_finish(steps, stats)? {
+        match self.fastest_finish(steps)? {
             AtLength::Fastest(winner) => return Ok(winner),
             AtLength::Exhausted(counts) => {
                 if counts.stalled() && self.context.cached_quality_bound().is_some() {
@@ -275,16 +284,13 @@ width for the prefixes still waiting. If no table fits, the quality cap
 is still a valid upper bound and the search starts at full width.
 
 ```rust
-fn solve(
-    context: &SolveContext<'_>,
-    stats: &mut Statistics,
-) -> Result<Option<Solution>, SolverException> {
-    let quality = context.get_or_build_quality_bound(stats)?;
+fn solve(context: &SolveContext<'_>) -> Result<Option<Solution>, SolverException> {
+    let quality = context.get_or_build_quality_bound()?;
     let mut search = BeamSearch::new(context, quality)?;
     let mut beam_width = search.initial_width();
     let mut best = None;
     while search.has_waiting_labels() {
-        best = search.run(beam_width, best, stats)?;
+        best = search.run(beam_width, best)?;
         beam_width = beam_width.saturating_mul(TWICE);
     }
     Ok(best)
@@ -299,7 +305,6 @@ pub fn run(
     &mut self,
     beam_width: NonZeroUsize,
     mut best: Option<Solution>,
-    stats: &mut Statistics,
 ) -> Result<Option<Solution>, SolverException> {
     self.pending = Pending::new(self.context.memory());
     let root_bound = self.quality_bound.root_bound();
@@ -313,7 +318,7 @@ pub fn run(
         self.search_queue.set_waiting(depth, waiting);
         let beam = Arc::new(beam);
         (self.search_queue).add_expanded(depth, Arc::clone(&beam))?;
-        best = self.expand(&beam, depth, best, stats)?;
+        best = self.expand(&beam, depth, best)?;
     }
     Ok(best)
 }

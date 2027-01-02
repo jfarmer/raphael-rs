@@ -30,48 +30,38 @@ fn input(target: u16) -> SolverSettings {
 #[test]
 fn consecutive_targets_have_independent_tables() {
     let stop = AtomicFlag::new();
-    let mut stats = Statistics::default();
     for target in [1, 100, 1] {
         let mut context =
             SolveContext::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
         assert_eq!(
             context
-                .get_or_build_quality_bound(&mut stats)
+                .get_or_build_quality_bound()
                 .unwrap()
                 .root_bound()
                 .upper(),
             target
         );
-        let allocated = stats.bound_values;
+        let allocated = context.statistics().bound_values;
         assert!(allocated > 0);
-        let actions = best_at_any_length(&mut context, &mut stats)
-            .unwrap()
-            .actions;
+        let actions = best_at_any_length(&mut context).unwrap().actions;
         assert_eq!(actions, [Action::BasicTouch, Action::BasicSynthesis]);
         // The all-length pass also needs the table. It should already be present.
-        assert_eq!(stats.bound_values, allocated);
+        assert_eq!(context.statistics().bound_values, allocated);
     }
 }
 
 #[test]
 fn progress_and_quality_use_different_targets() {
     let stop = AtomicFlag::new();
-    let mut stats = Statistics::default();
     let mut settings = input(100);
     settings.simulator_settings.max_progress = 200;
     settings.simulator_settings.max_durability = 30;
     let mut context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let quality_bound = context.get_or_build_quality_bound(&mut stats).unwrap();
+    let quality_bound = context.get_or_build_quality_bound().unwrap();
     let root = SimulationState::new(&settings.simulator_settings);
     assert_eq!(quality_bound.upper(root), Some(100));
     assert!(quality_bound.may_reach_max_quality(root));
-    assert_eq!(
-        best_at_any_length(&mut context, &mut stats)
-            .unwrap()
-            .actions
-            .len(),
-        3
-    );
+    assert_eq!(best_at_any_length(&mut context).unwrap().actions.len(), 3);
 }
 
 pub(super) fn synthesis_only() -> SolverSettings {
@@ -95,13 +85,12 @@ fn a_craft_that_cannot_finish_is_not_searched() {
         let sim = &mut second.simulator_settings;
         (sim.max_cp, sim.max_durability, sim.max_progress) = (36, 5, 360);
         for mut settings in [short, second] {
-            let mut stats = Statistics::default();
             settings.simulator_settings.max_quality = target;
             let mut context =
                 SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-            let result = best_at_any_length(&mut context, &mut stats);
+            let result = best_at_any_length(&mut context);
             assert_eq!(result.err(), Some(SolverException::NoSolution));
-            assert_eq!(stats.expanded_labels, 0);
+            assert_eq!(context.expanded_labels(), 0);
         }
     }
 }
@@ -144,10 +133,7 @@ fn when_both_words_reach_max_quality_the_faster_one_survives() {
     assert!(x.quality > y.quality && x.duration > y.duration);
     let stop = AtomicFlag::new();
     let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let root_bound = context
-        .get_or_build_quality_bound(&mut Statistics::default())
-        .unwrap()
-        .root_bound();
+    let root_bound = context.get_or_build_quality_bound().unwrap().root_bound();
     assert_eq!((x.quality, x.duration), (468, 9));
     assert_eq!((y.quality, y.duration), (332, 8));
     let labels = pruned(vec![x, y], root_bound);
@@ -157,11 +143,10 @@ fn when_both_words_reach_max_quality_the_faster_one_survives() {
 #[test]
 fn interrupted_queries_never_report_an_infeasible_threshold() {
     let stop = AtomicFlag::new();
-    let mut stats = Statistics::default();
     let cancel = |_| stop.set();
     let mut context = SolveContext::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
     assert!(matches!(
-        best_at_any_length(&mut context, &mut stats),
+        best_at_any_length(&mut context),
         Err(SolverException::Interrupted)
     ));
 }
@@ -193,9 +178,8 @@ fn check_expansion(adversarial: bool) {
     };
     let stop = AtomicFlag::new();
     let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut stats = Statistics::default();
     let breakpoints = Breakpoints::new(*context.settings());
-    let quality_bound = context.get_or_build_quality_bound(&mut stats).unwrap();
+    let quality_bound = context.get_or_build_quality_bound().unwrap();
     assert!(quality_bound.has_table());
     let (mut kept, mut finished, mut possible) = (0, 0, 0);
     for _ in 0..300 {
@@ -377,7 +361,7 @@ fn a_zero_quality_finish_beats_an_empty_language() {
     let stop = AtomicFlag::new();
     let run = |s| {
         let mut context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {}))?;
-        let winner = best_at_any_length(&mut context, &mut Statistics::default())?;
+        let winner = best_at_any_length(&mut context)?;
         context.replay(winner)
     };
     assert_eq!(run(settings), Ok(vec![Action::BasicSynthesis]));
@@ -453,20 +437,14 @@ mod stellar {
             for progress in [505, 506, 765] {
                 settings.simulator_settings.max_progress = progress;
                 let sim = &settings.simulator_settings;
-                let mut stats = Statistics::default();
                 let mut context =
                     SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let bound = context
-                    .get_or_build_quality_bound(&mut stats)
-                    .unwrap()
-                    .table();
+                let bound = context.get_or_build_quality_bound().unwrap().table();
                 let value = exact(&settings, SimulationState::new(sim), bound);
                 quality_bound::for_each_table(&settings, |table| {
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
                 });
-                let actions = best_at_any_length(&mut context, &mut stats)
-                    .unwrap()
-                    .actions;
+                let actions = best_at_any_length(&mut context).unwrap().actions;
                 let s = SimulationState::from_macro(sim, &actions).unwrap();
                 assert!(s.progress >= progress);
                 assert_eq!(
@@ -516,10 +494,9 @@ mod stellar {
                     allow_non_max_quality_solutions: true,
                 };
                 let sim = &settings.simulator_settings;
-                let mut stats = Statistics::default();
                 let context =
                     SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let quality = context.get_or_build_quality_bound(&mut stats).unwrap();
+                let quality = context.get_or_build_quality_bound().unwrap();
                 let Some(best) = exact(&settings, SimulationState::new(sim), quality.table())
                 else {
                     continue;
@@ -529,7 +506,7 @@ mod stellar {
                     let mut found = None;
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
-                        found = search.run(width, found, &mut stats).unwrap();
+                        found = search.run(width, found).unwrap();
                         while forget && search.free_first_expanded().is_ok() {}
                         let optimal =
                             (found.as_ref()).is_some_and(|x| x.score.rank(sim.max_quality) == best);

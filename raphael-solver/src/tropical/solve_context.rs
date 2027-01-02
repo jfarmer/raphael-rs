@@ -123,6 +123,7 @@ pub(super) struct SolveContext<'a> {
     quality: QualityRule,
     planned: Cell<Option<QualityBoundPlan>>,
     quality_bound: OnceCell<QualityBound>,
+    statistics: Cell<Statistics>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +174,7 @@ impl<'a> SolveContext<'a> {
             quality,
             planned: Cell::new(None),
             quality_bound: OnceCell::new(),
+            statistics: Cell::default(),
         })
     }
 
@@ -192,8 +194,37 @@ impl<'a> SolveContext<'a> {
         self.stop
     }
 
-    pub(super) fn report(&self, processed: usize) {
-        self.progress.report(processed);
+    pub(super) fn statistics(&self) -> Statistics {
+        self.statistics.get()
+    }
+
+    pub(super) fn expanded_labels(&self) -> usize {
+        self.statistics().expanded_labels
+    }
+
+    pub(super) fn count_expanded(&self, labels: usize) {
+        self.statistics.update(|before| Statistics {
+            expanded_labels: before.expanded_labels.saturating_add(labels),
+            ..before
+        });
+    }
+
+    pub(super) fn count_generated(&self, labels: usize) {
+        self.statistics.update(|before| Statistics {
+            generated_labels: before.generated_labels.saturating_add(labels),
+            ..before
+        });
+    }
+
+    pub(super) fn count_bound_values(&self, values: usize) {
+        self.statistics.update(|before| Statistics {
+            bound_values: before.bound_values.saturating_add(values),
+            ..before
+        });
+    }
+
+    pub(super) fn report_progress(&self) {
+        self.progress.report(self.expanded_labels());
     }
 
     pub(super) fn cached_quality_bound(&self) -> Option<&QualityBound> {
@@ -214,15 +245,12 @@ impl<'a> SolveContext<'a> {
         Ok(table)
     }
 
-    pub(super) fn get_or_build_quality_bound(
-        &self,
-        stats: &mut Statistics,
-    ) -> Result<&QualityBound, SolverException> {
+    pub(super) fn get_or_build_quality_bound(&self) -> Result<&QualityBound, SolverException> {
         let quality_bound = match self.quality_bound.get() {
             Some(quality_bound) => quality_bound,
             None => {
                 let planned = self.take_or_make_plan()?;
-                let built = QualityBound::build(planned, self.stop, stats)?;
+                let built = QualityBound::build(planned, self)?;
                 self.quality_bound.get_or_init(|| built)
             }
         };
@@ -235,11 +263,10 @@ impl<'a> SolveContext<'a> {
     pub(super) fn build_quality_bound(
         &self,
         free: impl FnMut() -> Result<(), OutOfMemory>,
-        stats: &mut Statistics,
     ) -> Result<&QualityBound, SolverException> {
         let bytes = self.plan_quality_table()?.map_or(0, |table| table.bytes);
         self.memory.make_room(bytes, free)?;
-        self.get_or_build_quality_bound(stats)
+        self.get_or_build_quality_bound()
     }
 
     /// Let Contour retry a failed allocation once Horizon has released its tables.
